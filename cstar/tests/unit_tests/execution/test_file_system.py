@@ -161,6 +161,41 @@ def test_file_system_clear_refuses_a_linked_directory(tmp_path: Path) -> None:
     assert (fs.temp_output_dir / "d.txt").exists()
 
 
+def test_file_system_clear_refuses_a_linked_input_directory(tmp_path: Path) -> None:
+    """A linked `input` stops `clear` before it deletes inside the link's target."""
+    fs = RomsFileSystemManager(tmp_path / "step")
+    target = tmp_path / "shared_input"
+    (target / "compile_time_code").mkdir(parents=True)
+    (target / "compile_time_code" / "a.txt").touch()
+    fs.root_dir.mkdir()
+    fs.input_dir.symlink_to(target, target_is_directory=True)
+    fs.prepare()
+    (fs.temp_output_dir / "d.txt").touch()
+
+    with pytest.raises(CstarExpectationFailed, match="does not clear a linked"):
+        fs.clear()
+
+    assert (target / "compile_time_code" / "a.txt").exists()
+    assert (fs.temp_output_dir / "d.txt").exists()
+
+
+def test_file_system_clear_refuses_a_file_in_place_of_a_directory(
+    tmp_path: Path,
+) -> None:
+    """A file named like `output` stops `clear` before it deletes anything."""
+    fs = RomsFileSystemManager(tmp_path / "step")
+    fs.prepare()
+    fs.output_dir.rmdir()
+    fs.output_dir.write_text("not a directory")
+    (fs.compile_time_code_dir / "a.txt").touch()
+
+    with pytest.raises(CstarExpectationFailed, match="is not a directory"):
+        fs.clear()
+
+    assert fs.output_dir.is_file()
+    assert (fs.compile_time_code_dir / "a.txt").exists()
+
+
 def test_file_system_pickle_job_fs(tmp_path: Path) -> None:
     """Verify the attributes of the file-system object match pre- and post-pickling."""
     fsm = JobFileSystemManager(tmp_path)

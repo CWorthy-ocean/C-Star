@@ -1153,9 +1153,12 @@ async def test_slurmlauncher_launch_cancels_the_prior_job_of_a_clobbered_step(
     await _persist_prior(single_step, mock_run_id)
     events: list[str] = []
 
-    with _slurm_doubles(
-        [in_progress, ExecutionStatus.CANCELLED], events, {}
-    ) as doubles:
+    with (
+        _slurm_doubles([in_progress, ExecutionStatus.CANCELLED], events, {}) as doubles,
+        mock.patch(
+            "cstar.orchestration.launch.slurm.warn_of_clobbered_output"
+        ) as mock_warn,
+    ):
         task = await SlurmLauncher.launch(single_step, [], run_uuid="")
 
     doubles.scancel.assert_called_once()
@@ -1163,6 +1166,8 @@ async def test_slurmlauncher_launch_cancels_the_prior_job_of_a_clobbered_step(
     assert events == ["scancel", "submit"]
     assert doubles.batch.await_count == 2
     assert task.handle.pid == "4242"
+    # the new job is the one to cancel to keep the old output
+    mock_warn.assert_called_once_with(single_step, task.handle, "scancel 4242")
 
 
 async def test_slurmlauncher_launch_refuses_when_scancel_fails(

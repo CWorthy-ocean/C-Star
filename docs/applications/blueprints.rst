@@ -138,8 +138,8 @@ Running a blueprint
 C-Star reads the ``application`` line, hands the blueprint to that
 application, and runs it in the foreground, printing the application's log
 as it goes. Results land in the working directory described above. Pass
-``--clobber`` to empty the working directory first, deleting the previous
-run's output too; without it, a
+``--clobber`` to empty the working directory first (for UCLA-ROMS this
+deletes the previous run's output too); without it, a
 non-empty working directory is refused so a previous result is never
 overwritten by accident.
 

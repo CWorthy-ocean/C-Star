@@ -421,6 +421,8 @@ def warn_of_clobbered_output(
     output_dir = step.fsm.output_dir
     # the job is already submitted: a failure here must not lose its handle
     try:
+        # stands in for "its clobber empties output/": true of the resumable
+        # applications today, which all clear through RomsFileSystemManager
         if not get_application(step.application).resumable:
             return
         count = sum(1 for _ in output_dir.iterdir())

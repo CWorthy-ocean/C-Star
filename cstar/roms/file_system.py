@@ -95,8 +95,9 @@ class RomsFileSystemManager(JobFileSystemManager):
         Raises
         ------
         CstarExpectationFailed
-            If any directory to be removed is a symbolic link. Nothing is
-            deleted in that case.
+            If a directory to be removed, or the `input` directory holding most
+            of them, is a symbolic link or not a directory. Nothing is deleted
+            in that case.
         """
         msg = f"Emptying ROMS working directories for job `{self.root_dir.name}`"
         self.log.debug(msg)
@@ -109,12 +110,19 @@ class RomsFileSystemManager(JobFileSystemManager):
             self.temp_output_dir,
             self.output_dir,
         ]
-        for directory in directories:
+        # the root is resolved, so only these can lead the removal elsewhere
+        for directory in [self.input_dir, *directories]:
             if directory.is_symlink():
                 msg = (
                     f"{directory} is a link to {os.readlink(directory)}, and "
                     "C-Star does not clear a linked directory. Remove the link "
                     "(or empty its target yourself) and run again."
+                )
+                raise CstarExpectationFailed(msg)
+            if directory.exists() and not directory.is_dir():
+                msg = (
+                    f"{directory} is not a directory, so C-Star cannot clear it. "
+                    "Move it aside and run again."
                 )
                 raise CstarExpectationFailed(msg)
 
