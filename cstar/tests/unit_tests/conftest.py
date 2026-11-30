@@ -1432,7 +1432,7 @@ def romsexternalcodebase(
     Patches `SourceData` calls to avoid network and filesystem interaction.
     """
     location = "https://github.com/roms/repo.git"
-    identifier = "roms_branch"
+    identifier = "0.16.0"
     source_data = mocksourcedata_remote_repo(location=location, identifier=identifier)
     patch_source_data = mock.patch(
         "cstar.base.external_codebase.SourceData", return_value=source_data

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from itertools import chain, pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Optional, TypeVar, cast
 
 import yaml
 from pydantic import ValidationError
@@ -74,6 +74,7 @@ from cstar.roms.discretization import ROMSDiscretization
 from cstar.roms.external_codebase import ROMSExternalCodeBase
 from cstar.roms.file_system import (
     BUILD_RECORD_NAME,
+    CPPDEFS_FILE_NAME,
     GENERATED_NAMELIST_NAME,
     ROMS_EXECUTABLE_NAME,
     RomsFileSystemManager,
@@ -135,6 +136,20 @@ if TYPE_CHECKING:
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
+    from cstar.roms.namelist import RomsNamelistV0_17_0
+
+
+MAKE_VARIABLE_MARBL: Final[str] = "MARBL"
+"""The `make` variable that builds ucla-roms with MARBL (releases without `cppdefs.opt`)."""
+
+MAKE_VARIABLE_PIO: Final[str] = "PIO"
+"""The `make` variable that builds ucla-roms with ParallelIO (releases without `cppdefs.opt`)."""
+
+MAKE_OPTION_YES: Final[str] = "yes"
+"""The value of a `make` build option that is on."""
+
+MAKE_OPTION_NO: Final[str] = "no"
+"""The value of a `make` build option that is off."""
 
 
 def _join_workers(n_procs: int) -> int:
@@ -301,8 +316,10 @@ class ROMSSimulation(Simulation):
     roms_runtime_settings : RomsNamelistBase
         A validated namelist read from the runtime_code, with key parameters overridden
         from the simulation configuration.
-    compile_time_code : AdditionalCode
-        Additional ROMS source code to be included at compile time (e.g. `.opt` files)
+    compile_time_code : AdditionalCode or None
+        Additional ROMS source code to be included at compile time (e.g. a
+        `cppdefs.opt`). Required by ucla-roms releases that read `cppdefs.opt`
+        (before 0.17.0); optional from 0.17.0.
     model_grid : ROMSModelGrid
         The model grid used in the simulation.
     initial_conditions : ROMSInitialConditions
@@ -400,7 +417,9 @@ class ROMSSimulation(Simulation):
         runtime_code : AdditionalCode, optional
             ROMS runtime configuration files (e.g. a `.nml` Fortran namelist) required for execution.
         compile_time_code : AdditionalCode, optional
-            Additional source code or modifications needed for compiling ROMS (e.g. `.opt` files).
+            Additional source code or modifications needed for compiling ROMS (e.g. a
+            `cppdefs.opt`). Required by ucla-roms releases that read `cppdefs.opt`
+            (before 0.17.0); `build()` refuses a build without it for those.
         codebase : ExternalCodeBase, optional
             The ROMS source code repository to be used (a `ROMSExternalCodeBase`, or
             the GPU model's codebase for a subclass). If not provided, a default ROMS
@@ -437,7 +456,9 @@ class ROMSSimulation(Simulation):
             If True, ROMS uses the ParallelIO library for input/output, reading and
             writing joined files directly: input datasets are not partitioned and
             outputs are not joined. Requires `#define PARALLEL_IO` in the
-            compile-time `cppdefs.opt`.
+            compile-time `cppdefs.opt`, or from ucla-roms 0.17.0
+            `pio_settings.parallel_io = .true.` in the namelist (the build is
+            then made with `make PIO=yes`).
         pio_codebase : PIOExternalCodeBase, optional
             External codebase for the ParallelIO library. Only valid alongside
             `use_pio=True`; if `use_pio` is True and no codebase is provided, a
@@ -563,27 +584,47 @@ class ROMSSimulation(Simulation):
     def _check_compile_time_code(
         cls, compile_time_code: "AdditionalCode | None"
     ) -> None:
-        """Refuse a simulation constructed without compile-time code.
+        """Check the compile-time code a simulation is constructed with.
+
+        `None` is accepted: whether the build needs compile-time code depends on
+        the ucla-roms release, which is known only once its codebase is staged
+        (`build()` refuses `None` for a release that reads `cppdefs.opt`).
 
         An override point: a subclass whose build takes no compile-time code
-        overrides this to accept `None`.
+        refuses any here.
 
         Parameters
         ----------
         compile_time_code : AdditionalCode or None
             The compile-time code the simulation was constructed with.
-
-        Raises
-        ------
-        NotImplementedError
-            If `compile_time_code` is `None`.
         """
-        if compile_time_code is None:
-            raise NotImplementedError(
-                "This version of C-Star does not support ROMSSimulation instances "
-                + "without code to be included at compile time (.opt files, etc.), but "
-                + "could not find a 'compile_time_code' entry."
-            )
+
+    def _reads_cppdefs_opt(self, nml: RomsNamelistBase | None = None) -> bool:
+        """Whether the pinned ucla-roms release reads a compile-time `cppdefs.opt`.
+
+        The one place the release boundary is asked: every build step that differs
+        across it (the compile-time code a build needs, the `make` options, the
+        build-flag checks, the build switches the output checks read) asks this.
+        Answered from the namelist schema the executable was built for (recorded
+        by `build()`, read back by `attach()`), else the one selected for the pin;
+        or, given a namelist, the schema it was read with.
+
+        Parameters
+        ----------
+        nml : RomsNamelistBase, optional
+            A namelist this simulation read, whose type is then the schema.
+
+        Returns
+        -------
+        bool
+            `True` for a release up to 0.16.0, which takes MARBL, ParallelIO and
+            every feature switch from `cppdefs.opt`; `False` from 0.17.0, which
+            takes them from the namelist and `make MARBL=... PIO=...`.
+        """
+        if nml is not None:
+            return type(nml).reads_cppdefs_opt
+        schema = self._namelist_schema or self._select_namelist_schema()
+        return schema.reads_cppdefs_opt
 
     def _find_namelist_file(self) -> None:
         """Identify the Fortran namelist (.nml) file from runtime code.
@@ -1421,12 +1462,12 @@ class ROMSSimulation(Simulation):
         NamelistConsistencyError
             If a rule fails.
         """
-        cppdefs = self._active_cppdefs_for_precheck()
+        cppdefs = self._active_cppdefs_for_precheck(nml)
         if applies_to(type(nml)):
             check_output_streams_divide_rst(nml, cppdefs)
         if averages_end_on_marbl_step_applies_to_schema(type(nml)):
             check_averages_end_on_marbl_step(nml, cppdefs)
-        return self._check_output_cadence(nml, cppdefs, self._staged_cppdefs())
+        return self._check_output_cadence(nml, cppdefs, self._build_switches(nml))
 
     def _check_output_cadence(
         self,
@@ -1440,7 +1481,7 @@ class ROMSSimulation(Simulation):
         A run that writes nothing is an error, except when `namelist_overrides`
         sets `time_stepping.ntimes`: a run cut short to see the model start and
         step may want no output, so it is a warning then. With `cppdefs.opt` not
-        staged yet, every cppdef-gated stream counts as writing. An override
+        staged yet (a release that reads one), every cppdef-gated stream counts as writing. An override
         point: a model whose output writer differs replaces these rules.
 
         Parameters
@@ -1448,10 +1489,10 @@ class ROMSSimulation(Simulation):
         nml : RomsNamelistBase
             The namelist to check.
         cppdefs : dict[str, bool]
-            The build's cppdefs (`_active_cppdefs_for_precheck`), empty if not
+            The build's switches (`_active_cppdefs_for_precheck`), empty if not
             staged, for the rules that refuse.
         staged : dict[str, bool] or None
-            The same, `None` if not staged (`_staged_cppdefs`), for the rule that
+            The same, `None` if not staged (`_build_switches`), for the rule that
             must not miss a stream.
 
         Returns
@@ -1569,8 +1610,6 @@ class ROMSSimulation(Simulation):
         ------
         ValueError
             If essential keys such as 'discretization' or 'runtime_code' are missing.
-        NotImplementedError
-            If `compile_time_code` is not provided, as it is currently required.
 
         See Also
         --------
@@ -1847,7 +1886,11 @@ class ROMSSimulation(Simulation):
             directory=bp.effective_working_dir,
             discretization=DiscretizationAdapter(bp).adapt(),
             runtime_code=AddtlCodeAdapter(bp, "run_time").adapt(),
-            compile_time_code=AddtlCodeAdapter(bp, "compile_time").adapt(),
+            compile_time_code=(
+                AddtlCodeAdapter(bp, "compile_time").adapt()
+                if bp.code.compile_time is not None
+                else None
+            ),
             codebase=CodebaseAdapter(bp).adapt(),
             start_date=bp.runtime_params.start_date,
             end_date=bp.runtime_params.end_date,
@@ -2120,8 +2163,9 @@ class ROMSSimulation(Simulation):
         if self.runtime_code is not None:
             self.runtime_code.get(runtime_code_dir)
 
-        # The output rules read only the namelist, its overrides, `cppdefs.opt`
-        # and the dates: refuse before the inputs are staged.
+        # The output rules read only the namelist, its overrides, the build
+        # switches (`cppdefs.opt`, or the namelist) and the dates: refuse before
+        # the inputs are staged.
         self._validate_output_settings()
 
         # InputDatasets
@@ -2353,13 +2397,16 @@ class ROMSSimulation(Simulation):
                 problems.append(f"compiled ROMS executable {exe_path}")
             else:
                 try:
+                    # the recorded schema first: it names the release the
+                    # executable was built for, which decides the flag checks
+                    self._attach_namelist_schema(build_dir)
                     self._validate_build_flags(build_dir)
                     verify_roms_linkage(exe_path)
-                    self._attach_namelist_schema(build_dir)
                     self.exe_path = exe_path
                     self._exe_hash = _get_sha256_hash(exe_path)
                     self.log.debug(f"Attached ROMS executable at {exe_path}")
                 except self._ATTACH_COMPONENT_ERRORS as e:
+                    self._namelist_schema = None
                     problems.append(f"compiled ROMS executable {exe_path}: {e}")
 
         if not problems and self.use_pio:
@@ -2408,10 +2455,13 @@ class ROMSSimulation(Simulation):
         Returns
         -------
         Path or None
-            The common parent of the staged compile-time code, or `None` when
-            there is no compile-time code or it is not staged.
+            The common parent of the staged compile-time code, or `None` when it
+            is not staged. Without compile-time code, the directory it would have
+            been staged into.
         """
-        if self.compile_time_code is not None and self.compile_time_code.working_copy:
+        if self.compile_time_code is None:
+            return self.fs_manager.compile_time_code_dir
+        if self.compile_time_code.working_copy:
             return self.compile_time_code.working_copy.common_parent
         return None
 
@@ -2442,12 +2492,17 @@ class ROMSSimulation(Simulation):
         Raises
         ------
         ValueError
-            If `compile_time_code` is None or its working path is not set.
+            If `compile_time_code` is None and the pinned ucla-roms release reads
+            `cppdefs.opt`, if it is not staged, or if the build flags disagree with
+            the compile-time code or namelist (see `_validate_build_flags`).
         RuntimeError
             If an error occurs during the compilation process.
 
         Notes
         -----
+        - A ucla-roms release without `cppdefs.opt` (0.17.0 onward) builds without
+          compile-time code, in the directory it would have been staged into;
+          MARBL and ParallelIO are `make` options then (`_make_options`).
         - This method first attempts to clean the build directory before compilation.
         - The compiled executable is stored in the `exe_path` attribute.
         - Compilation uses the system's default compiler, which can be configured
@@ -2468,20 +2523,28 @@ class ROMSSimulation(Simulation):
         setup : Ensures necessary files are available before compilation.
         run : Executes the compiled ROMS model.
         """
-        if (not self.compile_time_code) or (not self.compile_time_code.working_copy):
+        if self.compile_time_code is None and self._reads_cppdefs_opt():
+            raise ValueError(
+                "Unable to compile ROMSSimulation: ucla-roms "
+                f"{self.codebase.source.checkout_target!r} reads a compile-time "
+                f"{CPPDEFS_FILE_NAME}, so the blueprint needs code.compile_time "
+                f"with a {CPPDEFS_FILE_NAME}."
+            )
+        if (build_dir := self._build_dir) is None:
             raise ValueError(
                 "Unable to compile ROMSSimulation: "
                 + "\nROMSSimulation.compile_time_code is not staged locally."
                 + "\n Call ROMSSimulation.compile_time_code.get() and try again"
             )
-
-        build_dir = self.compile_time_code.working_copy.common_parent
+        build_dir.mkdir(parents=True, exist_ok=True)
         self._validate_build_flags(build_dir)
 
         exe_path = build_dir / ROMS_EXECUTABLE_NAME
         if (
             (exe_path.exists())
-            and (self.compile_time_code.exists_locally)
+            and (
+                self.compile_time_code is None or self.compile_time_code.exists_locally
+            )
             and (self._exe_hash is not None)
             and (_get_sha256_hash(exe_path) == self._exe_hash)
             and not rebuild
@@ -2526,8 +2589,10 @@ class ROMSSimulation(Simulation):
         rpath_flags = rpath_link_flags()
         rpath_clause = f"USER_LDFLAGS='{rpath_flags}' " if rpath_flags else ""
 
+        options_clause = self._make_options()
+
         _run_cmd(
-            f"make {mode_clause}{wrapper_clause}{rpath_clause}COMPILER={cstar_sysmgr.environment.compiler}",
+            f"make {mode_clause}{wrapper_clause}{rpath_clause}{options_clause}COMPILER={cstar_sysmgr.environment.compiler}",
             cwd=build_dir,
             msg_pre="Compiling UCLA-ROMS configuration...",
             msg_post=f"UCLA-ROMS compiled at {build_dir}",
@@ -2655,10 +2720,13 @@ class ROMSSimulation(Simulation):
         self._namelist_schema = schema
 
     def _validate_build_flags(self, build_dir: Path) -> None:
-        """Ensure the staged `cppdefs.opt` agrees with the simulation's build flags.
+        """Ensure what the build is told agrees with the simulation's build flags.
 
-        Checks `use_pio` (`PARALLEL_IO`), `auto_tiling` (`MPI_MASKING`) and the
-        presence of `cdr_forcing` (`CDR_FORCING`).
+        For a release that reads `cppdefs.opt`, the staged file is checked
+        against `use_pio` (`PARALLEL_IO`), `auto_tiling` (`MPI_MASKING`) and the
+        presence of `cdr_forcing` (`CDR_FORCING`). For a release without it, the
+        namelist is checked against the same flags and `marbl_codebase`, and a
+        staged `cppdefs.opt` is refused.
 
         Shared by `build()` (before compiling) and `attach()` (before adopting
         a previously compiled executable), so a resumed run fails as loudly
@@ -2667,14 +2735,24 @@ class ROMSSimulation(Simulation):
         Parameters
         ----------
         build_dir : Path
-            The directory holding `cppdefs.opt`.
+            The directory holding the compile-time code (and `cppdefs.opt`).
 
         Raises
         ------
         ValueError
-            If a required define is missing or a defined feature is disabled.
+            If a required define or namelist setting is missing or a feature
+            is disabled, or a release without `cppdefs.opt` finds one.
         """
-        cppdefs = build_dir / "cppdefs.opt"
+        if self._reads_cppdefs_opt():
+            self._validate_cppdefs_flags(build_dir)
+        else:
+            self._validate_namelist_flags(build_dir)
+
+    def _validate_cppdefs_flags(self, build_dir: Path) -> None:
+        """Check the staged `cppdefs.opt` against the build flags
+        (see `_validate_build_flags`).
+        """
+        cppdefs = build_dir / CPPDEFS_FILE_NAME
 
         self._validate_cppdef_flag(
             build_dir,
@@ -2717,6 +2795,98 @@ class ROMSSimulation(Simulation):
             ),
         )
 
+    def _validate_namelist_flags(self, build_dir: Path) -> None:
+        """Check the namelist against the build flags, for a release without
+        `cppdefs.opt` (see `_validate_build_flags`).
+
+        The namelist is read with `namelist_overrides` applied: what ROMS will
+        read. A MARBL or ParallelIO build is made by `make MARBL=... PIO=...`
+        from `marbl_codebase` and `use_pio`, so those two must agree with the
+        namelist's `use_marbl` and `parallel_io` (a non-PIO build also needs
+        `parallel_io = .false.`: its Fortran default is `.true.`).
+        """
+        if (build_dir / CPPDEFS_FILE_NAME).exists():
+            raise ValueError(
+                f"ucla-roms {self.codebase.source.checkout_target!r} reads no "
+                f"{CPPDEFS_FILE_NAME}, but the compile-time code stages one at "
+                f"{build_dir / CPPDEFS_FILE_NAME}, and the build stops on it. "
+                f"Convert it with $ROMS_ROOT/Tools-Roms/convert_cppdefs.py "
+                f"{CPPDEFS_FILE_NAME} <namelist> and use the namelist it writes."
+            )
+
+        nml = cast("RomsNamelistV0_17_0", self._composed_namelist())
+        parallel_io = nml.pio_settings.parallel_io
+        if self.use_pio and not parallel_io:
+            raise ValueError(
+                "use_pio is True but pio_settings.parallel_io is .false. in the "
+                "namelist, so ROMS would run without ParallelIO and produce "
+                "partitioned outputs that post_run will not join. Set "
+                "pio_settings.parallel_io to .true. or partitioning.use_pio to false."
+            )
+        if parallel_io and not self.use_pio:
+            raise ValueError(
+                "pio_settings.parallel_io is .true. in the namelist (its default) "
+                "but use_pio is False, so ParallelIO is not built and ROMS stops "
+                "at start-up. Set pio_settings.parallel_io to .false. or "
+                "partitioning.use_pio to true."
+            )
+        if self.auto_tiling and not nml.param_settings.mpi_masking:
+            raise ValueError(
+                "auto_tiling is True but param_settings.mpi_masking is .false. in "
+                "the namelist. Set param_settings.mpi_masking to .true. or "
+                "partitioning.auto_tiling to false."
+            )
+        if self.cdr_forcing is not None and not nml.cdr_frc_settings.cdr_source:
+            raise ValueError(
+                "CDR forcing is given but cdr_frc_settings.cdr_source is .false. in "
+                "the namelist, so ROMS would stage the CDR forcing file and never "
+                "read it. Set cdr_frc_settings.cdr_source to .true. (in a forge "
+                "blueprint, set cdr.mode, e.g. upscaled) or remove the CDR forcing."
+            )
+        if nml.marbl_biogeochemistry_settings.use_marbl and self.marbl_codebase is None:
+            raise ValueError(
+                "marbl_biogeochemistry_settings.use_marbl is .true. in the namelist "
+                "but the simulation has no MARBL codebase, which the MARBL=yes build "
+                "needs (MARBL_ROOT). Add code.marbl to the blueprint or set "
+                "marbl_biogeochemistry_settings.use_marbl to .false."
+            )
+
+    def _make_options(self) -> str:
+        """The `make` build options a release without `cppdefs.opt` takes.
+
+        Returns
+        -------
+        str
+            `MARBL=yes|no PIO=yes|no ` (trailing space) from `marbl_codebase` and
+            `use_pio`; empty for a release that reads `cppdefs.opt`, whose
+            Makedefs takes both from it (and could read a `MARBL` variable).
+        """
+        if self._reads_cppdefs_opt():
+            return ""
+
+        def option(on: bool) -> str:
+            return MAKE_OPTION_YES if on else MAKE_OPTION_NO
+
+        return (
+            f"{MAKE_VARIABLE_MARBL}={option(self.marbl_codebase is not None)} "
+            f"{MAKE_VARIABLE_PIO}={option(self.use_pio)} "
+        )
+
+    def _composed_namelist(self) -> RomsNamelistBase:
+        """Read the runtime namelist and layer `namelist_overrides` onto it.
+
+        What the model would read, but for the settings C-Star derives from the
+        staged inputs: enough to answer for the build's constants and features.
+
+        Raises
+        ------
+        ValueError
+            If the namelist is not staged, or it or the overrides fail
+            validation.
+        """
+        nml, schema, chosen_by = self._read_raw_namelist()
+        return self._layer_namelist_overrides(nml, schema, chosen_by)
+
     # Fortran cppdef macro -> the lowercase key
     # `cstar.roms.precheck.check_output_streams_divide_rst` expects (its
     # `_STREAM_CHECKS` cppdef_guard names); `cdr_lite` is read only by
@@ -2731,9 +2901,11 @@ class ROMSSimulation(Simulation):
         "BIOLOGY_BEC2": "biology_bec2",
     }
 
-    def _active_cppdefs_for_precheck(self) -> dict[str, bool]:
-        """The staged `cppdefs.opt` as the cppdefs mapping
-        `check_output_streams_divide_rst` expects (see `_staged_cppdefs`).
+    def _active_cppdefs_for_precheck(
+        self, nml: RomsNamelistBase | None = None
+    ) -> dict[str, bool]:
+        """The build's switches as the cppdefs mapping
+        `check_output_streams_divide_rst` expects (see `_build_switches`).
 
         Returns an EMPTY mapping -- every cppdef-gated stream then skipped,
         exactly as an un-compiled cppdef would be -- if `compile_time_code`
@@ -2741,9 +2913,51 @@ class ROMSSimulation(Simulation):
         `roms_runtime_settings` can be accessed before `build()` stages the
         compile-time code (and in tests); a real run still enforces the same
         rule at startup once the actual build's `cppdefs.opt` is in place.
-        Never raises out of this method.
+        A release without `cppdefs.opt` always has its switches.
         """
-        return self._staged_cppdefs() or {}
+        return self._build_switches(nml) or {}
+
+    def _build_switches(
+        self, nml: RomsNamelistBase | None = None
+    ) -> dict[str, bool] | None:
+        """The features the build compiles in, keyed as `_PRECHECK_CPPDEF_MACROS`.
+
+        The one place the output rules, the carbonate-sensitivity check and
+        `_cdr_lite_enabled` learn the build. A release that reads `cppdefs.opt`
+        answers from the staged file (`_staged_cppdefs`). A release without it
+        compiles every stream in and gates them by namelist settings, so the
+        answer is a concrete map from the namelist: `marbl` and `marbl_diags` are
+        `use_marbl`, `biology_bec2` is off, `cdr_forcing`, `upscaling` and
+        `diagnostics` are on, and `cdr_lite` is whether it has any CDR_LITE tracer.
+
+        Parameters
+        ----------
+        nml : RomsNamelistBase, optional
+            The namelist the run reads, with `namelist_overrides` applied; read
+            from the runtime code when not given (a release without `cppdefs.opt`).
+
+        Returns
+        -------
+        dict[str, bool] or None
+            `None` only for a release that reads `cppdefs.opt` when it is not
+            staged: the build is unknown.
+        """
+        if self._reads_cppdefs_opt(nml):
+            return self._staged_cppdefs()
+        if nml is None:
+            nml = self._composed_namelist()
+        nml = cast("RomsNamelistV0_17_0", nml)
+        use_marbl = nml.marbl_biogeochemistry_settings.use_marbl
+        n_cdr_lite = nml.param_settings.nt_cdr_oae + nml.param_settings.nt_cdr_dor
+        return {
+            "marbl": use_marbl,
+            "marbl_diags": use_marbl,
+            "biology_bec2": False,
+            "cdr_forcing": True,
+            "upscaling": True,
+            "diagnostics": True,
+            "cdr_lite": n_cdr_lite > 0,
+        }
 
     def _staged_cppdefs(self) -> dict[str, bool] | None:
         """Parse the staged `cppdefs.opt` (defensively) into a mapping of the
@@ -2757,7 +2971,7 @@ class ROMSSimulation(Simulation):
         """
         try:
             build_dir = self.compile_time_code.working_copy.common_parent  # type: ignore[union-attr]
-            cppdefs_text = (build_dir / "cppdefs.opt").read_text()
+            cppdefs_text = (build_dir / CPPDEFS_FILE_NAME).read_text()
         except (AttributeError, FileNotFoundError, OSError):
             return None
 
@@ -2810,7 +3024,7 @@ class ROMSSimulation(Simulation):
             If `enabled` and the presence of `#define {define}` disagree, per
             `error_if_missing`/`error_if_defined_but_disabled` above.
         """
-        cppdefs = build_dir / "cppdefs.opt"
+        cppdefs = build_dir / CPPDEFS_FILE_NAME
         try:
             cppdefs_text = cppdefs.read_text()
         except FileNotFoundError:
@@ -2827,7 +3041,12 @@ class ROMSSimulation(Simulation):
             raise ValueError(error_if_defined_but_disabled)
 
     def _ensure_makefile(self, build_dir: Path):
-        """If a Makefile was not supplied, copy the correct one from the ROMS repo.
+        """Keep a Makefile the compile-time code supplies; otherwise copy the
+        pinned ROMS repo's, replacing any copy an earlier build left.
+
+        The copy is made on every build: an earlier one may be from another
+        release (a 0.16.0 Makefile never runs the `cppdefs.opt` check of 0.17.0
+        and takes no `MARBL`/`PIO` option).
 
         Parameters
         ----------
@@ -2837,11 +3056,16 @@ class ROMSSimulation(Simulation):
         if self.codebase.working_copy is None:
             raise ValueError("Unable to copy makefile with null working copy")
 
-        makefile_target = build_dir / "Makefile"
+        if self.compile_time_code is not None and any(
+            f.basename == "Makefile" for f in self.compile_time_code.source
+        ):
+            return
 
-        if not makefile_target.exists():
-            makefile_repo = self.codebase.working_copy.path / "Work" / "Makefile"
-            shutil.copyfile(makefile_repo, makefile_target)
+        makefile_target = build_dir / "Makefile"
+        makefile_repo = self.codebase.working_copy.path / "Work" / "Makefile"
+        # unlink first: copyfile writes through a symlink left at the target
+        makefile_target.unlink(missing_ok=True)
+        shutil.copyfile(makefile_repo, makefile_target)
 
     def pre_run(self, overwrite_existing_files: bool = False) -> None:
         """Perform pre-processing steps needed to run the ROMS simulation.
@@ -3022,7 +3246,8 @@ class ROMSSimulation(Simulation):
         Returns
         -------
         bool
-            `True` when `CDR_LITE` is defined in the staged `cppdefs.opt`.
+            `True` when `CDR_LITE` is defined in the staged `cppdefs.opt`; for a
+            release without it, when the namelist has any OAE or DOR tracer.
         """
         return self._active_cppdefs_for_precheck().get("cdr_lite", False)
 

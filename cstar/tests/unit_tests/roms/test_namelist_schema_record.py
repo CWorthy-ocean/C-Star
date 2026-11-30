@@ -81,24 +81,27 @@ def _write_record(sim: ROMSSimulation, content: str) -> None:
 
 @pytest.fixture
 def staged_sim(stub_romssimulation: ROMSSimulation) -> Iterator[ROMSSimulation]:
-    """`stub_romssimulation` with a working directory a previous attempt staged,
-    built and partitioned, its runtime namelist a real 0.17.0 one, and the
+    """`stub_romssimulation` pinned to a ucla-roms branch (so the newest release,
+    which has no `cppdefs.opt` and needs no compile-time code), with a working
+    directory a previous attempt staged, built and partitioned, its runtime
+    namelist a real 0.17.0 one that agrees with the stub's build flags, and the
     codebase and linkage checks of `attach()` patched out.
     """
     sim = stub_romssimulation
-    assert sim.compile_time_code is not None
+    sim.codebase.source._identifier = "roms_branch"
+    sim.compile_time_code = None
     np_xi, np_eta = sim.discretization.n_procs_x, sim.discretization.n_procs_y
     assert np_xi is not None and np_eta is not None
 
-    for code, target in (
-        (sim.compile_time_code, sim.fs_manager.compile_time_code_dir),
-        (sim.runtime_code, sim.fs_manager.runtime_code_dir),
-    ):
-        target.mkdir(parents=True, exist_ok=True)
-        for f in code.source:
-            (target / f.basename).write_text("x")
+    sim.fs_manager.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
+    sim.fs_manager.runtime_code_dir.mkdir(parents=True, exist_ok=True)
+    for f in sim.runtime_code.source:
+        (sim.fs_manager.runtime_code_dir / f.basename).write_text("x")
     (sim.fs_manager.runtime_code_dir / sim._namelist_file).write_text(
-        (FIXTURES / "example_namelist_v0_17_0.nml").read_text()
+        (FIXTURES / "example_namelist_v0_17_0.nml")
+        .read_text()
+        .replace("parallel_io = .true.", "parallel_io = .false.")
+        .replace("cdr_source = .false.", "cdr_source = .true.")
     )
     (sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME).write_text("binary")
 
@@ -131,10 +134,12 @@ def build(
     the ucla-roms clone at commit ``abc123``.
     """
     sim = staged_sim
-    assert sim.compile_time_code is not None
-    build_dir = sim.fs_manager.compile_time_code_dir
-    sim.compile_time_code._working_copy = stageddatacollection_remote_files(
-        paths=[build_dir / f.basename for f in sim.compile_time_code.source]
+    sim.runtime_code._working_copy = stageddatacollection_remote_files(
+        paths=[
+            sim.fs_manager.runtime_code_dir / f.basename
+            for f in sim.runtime_code.source
+        ],
+        sources=sim.runtime_code.source,
     )
     with tempfile.TemporaryDirectory() as tmpdir:
         (Path(tmpdir) / "Work").mkdir()

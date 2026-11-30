@@ -347,6 +347,45 @@ class TestNamelistOverrides:
             UclaRomsBlueprint.model_validate(complete_blueprint_dict)
 
 
+class TestCompileTimeCode:
+    """`code.compile_time` is required where the pinned release reads `cppdefs.opt`."""
+
+    @pytest.mark.parametrize(
+        ("pin", "valid"),
+        [
+            ("0.16.0", False),
+            ("v0.11.0", False),
+            ("0.17.0", True),
+            ("main", True),
+            ("a" * 40, True),
+        ],
+    )
+    def test_required_for_a_release_that_reads_cppdefs_opt(
+        self, complete_blueprint_dict, pin: str, valid: bool
+    ):
+        """An old release tag needs it; `0.17.0`, a branch and a hash do not (the
+        build checks the last two once the pin is resolved).
+        """
+        complete_blueprint_dict["code"]["roms"]["branch"] = pin
+        complete_blueprint_dict["code"].pop("compile_time")
+
+        if valid:
+            assert UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+        else:
+            with pytest.raises(
+                ValidationError, match="code.compile_time is required"
+            ) as exc:
+                UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+            assert pin in str(exc.value)
+
+    def test_given_for_an_old_release_is_valid(self, complete_blueprint_dict):
+        """An old release tag with compile-time code validates."""
+        complete_blueprint_dict["code"]["roms"]["branch"] = "0.16.0"
+        assert complete_blueprint_dict["code"]["compile_time"]
+
+        assert UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+
 class TestPartitioningParameterSet:
     """Tests for the `PartitioningParameterSet` validation rules."""
 
@@ -771,4 +810,5 @@ class TestCodebaseLocations:
         bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
 
         assert str(bp.code.run_time.location) == str(tmp_path)
+        assert bp.code.compile_time is not None
         assert str(bp.code.compile_time.location) == str(tmp_path)

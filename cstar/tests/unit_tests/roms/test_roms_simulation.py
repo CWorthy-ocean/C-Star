@@ -37,7 +37,7 @@ from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.pio.external_codebase import PIOExternalCodeBase
 from cstar.roms.discretization import ROMSDiscretization
 from cstar.roms.external_codebase import ROMSExternalCodeBase
-from cstar.roms.file_system import BUILD_RECORD_NAME
+from cstar.roms.file_system import BUILD_RECORD_NAME, CPPDEFS_FILE_NAME
 from cstar.roms.forcing_window import read_file_times
 from cstar.roms.input_dataset import (
     CARBONATE_SENSITIVITY_REMEDY,
@@ -113,6 +113,9 @@ EXAMPLE_NAMELIST_V0_15_0 = (
 )
 EXAMPLE_NAMELIST_V0_16_0 = (
     Path(__file__).parent / "fixtures" / "example_namelist_v0_16_0.nml"
+)
+EXAMPLE_NAMELIST_V0_17_0 = (
+    Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 )
 _MARBL_CPPDEFS = {"marbl": True, "marbl_diags": True, "cdr_forcing": True}
 _REAL_NAMELIST_READ = RomsNamelist.read
@@ -194,7 +197,7 @@ class TestROMSSimulationInitialization:
         }
 
         assert sim.codebase.source.location == "https://github.com/roms/repo.git"
-        assert sim.codebase.source.checkout_target == "roms_branch"
+        assert sim.codebase.source.checkout_target == "0.16.0"
         assert all(
             [
                 Path(s.location).parent == Path("/some/local/dir/subdir")
@@ -311,28 +314,23 @@ class TestROMSSimulationInitialization:
                 valid_end_date="2012-01-02",
             )
 
-    def test_init_raises_if_no_compile_time_code(self, tmp_path, additionalcode_local):
-        """Test `ROMSSimulation` raises a `NotImplementedError` if no compile-time code
-        is provided.
-
-        This test verifies that attempting to instantiate `ROMSSimulation` without a
-        `compile_time_code` parameter results in a `NotImplementedError`. The error message
-        should indicate that the `compile_time_code` entry is missing.
+    def test_init_accepts_no_compile_time_code(self, tmp_path, roms_runtime_code):
+        """A `ROMSSimulation` can be constructed without compile-time code: whether
+        the build needs it depends on the ucla-roms release, which `build()` checks.
         """
-        with pytest.raises(
-            NotImplementedError, match="could not find a 'compile_time_code' entry"
-        ):
-            ROMSSimulation(
-                name="test",
-                directory=tmp_path,
-                discretization=ROMSDiscretization(),
-                runtime_code=additionalcode_local,
-                compile_time_code=None,
-                start_date="2012-01-01",
-                end_date="2012-01-02",
-                valid_start_date="2012-01-01",
-                valid_end_date="2012-01-02",
-            )
+        sim = ROMSSimulation(
+            name="test",
+            directory=tmp_path,
+            discretization=ROMSDiscretization(),
+            runtime_code=roms_runtime_code,
+            compile_time_code=None,
+            start_date="2012-01-01",
+            end_date="2012-01-02",
+            valid_start_date="2012-01-01",
+            valid_end_date="2012-01-02",
+        )
+
+        assert sim.compile_time_code is None
 
     def test_default_codebase_assignment(
         self, roms_runtime_code, roms_compile_time_code, tmp_path, caplog
@@ -741,6 +739,7 @@ class TestROMSSimulationInitialization:
         class was selected.
         """
         sim = stub_romssimulation
+        sim.codebase.source._identifier = "roms_branch"
         sim.runtime_code._working_copy = stageddatacollection_remote_files()
         mock_grid_path.return_value = [Path("grid.nc")]
         mock_ini_path.return_value = [Path("fake_ini.nc")]
@@ -6101,12 +6100,9 @@ class TestOverridePoints:
     `roms_runtime_settings`).
     """
 
-    def test_check_compile_time_code_refuses_none(self) -> None:
-        """The base class requires compile-time code."""
-        with pytest.raises(
-            NotImplementedError, match="could not find a 'compile_time_code' entry"
-        ):
-            ROMSSimulation._check_compile_time_code(None)
+    def test_check_compile_time_code_accepts_none(self) -> None:
+        """The base class accepts no compile-time code: `build()` decides by release."""
+        ROMSSimulation._check_compile_time_code(None)
 
     def test_check_compile_time_code_accepts_code(
         self, roms_compile_time_code: AdditionalCode
@@ -6117,21 +6113,13 @@ class TestOverridePoints:
     def test_a_subclass_without_compile_time_code(
         self, stub_romssimulation: ROMSSimulation
     ) -> None:
-        """A subclass whose build takes no compile-time code overrides the
-        check, and has no build directory.
+        """Without compile-time code, the build directory is the directory it
+        would have been staged into.
         """
-
-        class _NoCompileTimeCode(ROMSSimulation):
-            @classmethod
-            def _check_compile_time_code(cls, compile_time_code) -> None:
-                return None
-
-        sim = _rebuilt_as(
-            _NoCompileTimeCode, stub_romssimulation, compile_time_code=None
-        )
+        sim = _rebuilt_as(ROMSSimulation, stub_romssimulation, compile_time_code=None)
 
         assert sim.compile_time_code is None
-        assert sim._build_dir is None
+        assert sim._build_dir == sim.fs_manager.compile_time_code_dir
 
     def test_build_dir_and_executable_name(
         self, stub_romssimulation: ROMSSimulation, stageddatacollection_remote_files
@@ -7455,3 +7443,384 @@ class TestForcingCoverage:
             pytest.raises(ValueError, match="^coverage$"),
         ):
             sim.attach()
+
+
+class TestReleaseWithoutCppdefs:
+    """A ucla-roms release without `cppdefs.opt` (0.17.0 on): MARBL and
+    ParallelIO are `make` options, the feature switches are namelist settings,
+    and the build needs no compile-time code. Each behaviour is checked beside
+    the release that reads `cppdefs.opt`.
+    """
+
+    NEW_REF = "0.17.0"
+    OLD_REF = "0.16.0"
+
+    @staticmethod
+    def _namelist_text(**settings: str) -> str:
+        """The 0.17.0 example namelist with ParallelIO off and CDR forcing on
+        (what the stub's build flags agree with), and `settings` replaced.
+        """
+        values = {"parallel_io": ".false.", "cdr_source": ".true.", **settings}
+        text = EXAMPLE_NAMELIST_V0_17_0.read_text()
+        for key, value in values.items():
+            text, n = re.subn(
+                rf"^(\s*{key}\s*=\s*)\S+", rf"\g<1>{value}", text, flags=re.MULTILINE
+            )
+            assert n == 1, key
+        return text
+
+    @pytest.fixture
+    def new_sim(
+        self, stub_romssimulation: ROMSSimulation, stageddatacollection_remote_files
+    ) -> ROMSSimulation:
+        """The stub pinned to 0.17.0, with no compile-time code, no ParallelIO
+        and a staged namelist its build flags agree with.
+        """
+        sim = stub_romssimulation
+        sim.codebase.source._identifier = self.NEW_REF
+        sim.compile_time_code = None
+        sim.use_pio = False
+        sim.auto_tiling = False
+        runtime_dir = sim.fs_manager.runtime_code_dir
+        runtime_dir.mkdir(parents=True)
+        sim.runtime_code._working_copy = stageddatacollection_remote_files(
+            paths=[runtime_dir / f.basename for f in sim.runtime_code.source],
+            sources=sim.runtime_code.source,
+        )
+        self._write_namelist(sim)
+        return sim
+
+    def _write_namelist(self, sim: ROMSSimulation, **settings: str) -> None:
+        (sim.fs_manager.runtime_code_dir / sim._namelist_file).write_text(
+            self._namelist_text(**settings)
+        )
+
+    @staticmethod
+    def _run_build(sim: ROMSSimulation, *, makefile_text: str = "roms makefile") -> Any:
+        """`build()` with the compiler and toolchain checks patched out and the
+        ucla-roms clone a temporary directory; returns the `subprocess.run` mock.
+        """
+        with (
+            mock.patch("cstar.roms.simulation.rpath_link_flags", return_value=None),
+            mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+            mock.patch("cstar.roms.simulation.assert_single_toolchain_stack"),
+            mock.patch("cstar.roms.simulation.explicit_mpi_wrapper", return_value=None),
+            mock.patch("cstar.roms.simulation._get_sha256_hash", return_value="hash"),
+            mock.patch("subprocess.run") as mock_run,
+            tempfile.TemporaryDirectory() as tmpdir,
+        ):
+            mock_run.return_value = mock.MagicMock(returncode=0, stderr="")
+            codebase = mock.MagicMock()
+            codebase.working_copy.path = Path(tmpdir)
+            codebase.working_copy.checkout_hash = "abc123"
+            codebase.source.checkout_target = sim.codebase.source.checkout_target
+            sim.codebase = codebase
+            (Path(tmpdir) / "Work").mkdir()
+            (Path(tmpdir) / "Work" / "Makefile").write_text(makefile_text)
+            sim.build()
+        return mock_run
+
+    @staticmethod
+    def _make_command(mock_run: Any) -> str:
+        commands = [c.args[0] for c in mock_run.call_args_list]
+        (command,) = [c for c in commands if c != "make compile_clean"]
+        return command
+
+    @pytest.mark.parametrize(
+        ("ref", "marbl", "pio", "options"),
+        [
+            # releases that read cppdefs.opt take MARBL and PIO from it
+            ("0.16.0", True, True, ""),
+            ("0.16.0", False, False, ""),
+            ("0.17.0", True, False, "MARBL=yes PIO=no "),
+            ("0.17.0", False, True, "MARBL=no PIO=yes "),
+        ],
+    )
+    def test_make_command(
+        self,
+        new_sim: ROMSSimulation,
+        roms_compile_time_code: AdditionalCode,
+        stageddatacollection_remote_files,
+        ref: str,
+        marbl: bool,
+        pio: bool,
+        options: str,
+    ) -> None:
+        """Only the release without `cppdefs.opt` passes `MARBL=` and `PIO=`."""
+        sim = new_sim
+        build_dir = sim.fs_manager.compile_time_code_dir
+        if ref == self.OLD_REF:
+            sim.codebase.source._identifier = ref
+            sim.compile_time_code = roms_compile_time_code
+            build_dir.mkdir(parents=True)
+            sim.compile_time_code._working_copy = stageddatacollection_remote_files(
+                paths=[build_dir / f.basename for f in sim.compile_time_code.source],
+                sources=sim.compile_time_code.source,
+            )
+        if not marbl:
+            sim.marbl_codebase = None
+            self._write_namelist(sim, use_marbl=".false.")
+        if pio:
+            sim.use_pio = True
+            self._write_namelist(
+                sim, parallel_io=".true.", **({} if marbl else {"use_marbl": ".false."})
+            )
+
+        mock_run = self._run_build(sim)
+
+        compiler = get_sysmgr().environment.compiler
+        assert self._make_command(mock_run) == f"make {options}COMPILER={compiler}"
+
+    def test_build_without_compile_time_code(self, new_sim: ROMSSimulation) -> None:
+        """The build directory is where compile-time code would have been staged,
+        created if needed, and holds the pinned release's Makefile.
+        """
+        sim = new_sim
+        build_dir = sim.fs_manager.compile_time_code_dir
+        assert not build_dir.exists()
+
+        self._run_build(sim)
+
+        assert (build_dir / "Makefile").read_text() == "roms makefile"
+        assert sim.exe_path == build_dir / "roms"
+        assert sim._build_dir == build_dir
+
+    def test_old_release_without_compile_time_code_is_refused(
+        self, new_sim: ROMSSimulation
+    ) -> None:
+        """A release that reads `cppdefs.opt` is refused at the start of `build()`,
+        naming the release and what the blueprint needs.
+        """
+        sim = new_sim
+        sim.codebase.source._identifier = self.OLD_REF
+
+        with (
+            mock.patch("subprocess.run") as mock_run,
+            pytest.raises(
+                ValueError, match=r"'0\.16\.0' reads a compile-time cppdefs"
+            ) as exc,
+        ):
+            sim.build()
+
+        assert "code.compile_time" in str(exc.value)
+        mock_run.assert_not_called()
+
+    def test_the_recorded_schema_decides_the_release(
+        self, new_sim: ROMSSimulation
+    ) -> None:
+        """The schema `build()` recorded wins over the one the pin selects."""
+        sim = new_sim
+        assert not sim._reads_cppdefs_opt()
+        sim._namelist_schema = RomsNamelistV0_16_0
+        assert sim._reads_cppdefs_opt()
+
+    def test_ensure_makefile_replaces_an_earlier_copy(
+        self, new_sim: ROMSSimulation
+    ) -> None:
+        """A Makefile left by an earlier build (of another release) is replaced by
+        the pinned release's, including one that is a symlink.
+        """
+        sim = new_sim
+        build_dir = sim.fs_manager.compile_time_code_dir
+        build_dir.mkdir(parents=True)
+        elsewhere = build_dir.parent / "elsewhere"
+        elsewhere.write_text("0.16.0 makefile")
+        (build_dir / "Makefile").symlink_to(elsewhere)
+
+        self._run_build(sim, makefile_text="0.17.0 makefile")
+
+        assert (build_dir / "Makefile").read_text() == "0.17.0 makefile"
+        assert not (build_dir / "Makefile").is_symlink()
+        assert elsewhere.read_text() == "0.16.0 makefile"
+
+    def test_ensure_makefile_keeps_one_the_compile_time_code_supplies(
+        self, new_sim: ROMSSimulation
+    ) -> None:
+        """A Makefile among the compile-time code's files is the user's: kept."""
+        sim = new_sim
+        build_dir = sim.fs_manager.compile_time_code_dir
+        build_dir.mkdir(parents=True)
+        (build_dir / "Makefile").write_text("the case's makefile")
+        sim.compile_time_code = mock.MagicMock(
+            source=[mock.MagicMock(basename="Makefile")]
+        )
+        sim.codebase = mock.MagicMock()
+
+        sim._ensure_makefile(build_dir)
+
+        assert (build_dir / "Makefile").read_text() == "the case's makefile"
+
+    def test_cppdefs_opt_is_refused(self, new_sim: ROMSSimulation) -> None:
+        """A staged `cppdefs.opt` stops the build; the message says how to convert it."""
+        sim = new_sim
+        build_dir = sim.fs_manager.compile_time_code_dir
+        build_dir.mkdir(parents=True)
+        (build_dir / CPPDEFS_FILE_NAME).write_text("#define MARBL\n")
+
+        with pytest.raises(ValueError, match="reads no cppdefs.opt") as exc:
+            sim._validate_build_flags(build_dir)
+
+        assert "convert_cppdefs.py cppdefs.opt <namelist>" in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("changes", "settings", "message"),
+        [
+            # use_pio <=> parallel_io, both directions
+            (
+                {"use_pio": True},
+                {"parallel_io": ".false."},
+                "use_pio is True but pio_settings.parallel_io is .false.",
+            ),
+            (
+                {"use_pio": False},
+                {"parallel_io": ".true."},
+                "pio_settings.parallel_io is .true. in the namelist",
+            ),
+            # auto_tiling => mpi_masking, not the other way round
+            (
+                {"use_pio": True, "auto_tiling": True},
+                {"parallel_io": ".true.", "mpi_masking": ".false."},
+                "auto_tiling is True but param_settings.mpi_masking is .false.",
+            ),
+            # a CDR forcing dataset => cdr_source, not the other way round
+            (
+                {},
+                {"cdr_source": ".false."},
+                "CDR forcing is given but cdr_frc_settings.cdr_source is .false.",
+            ),
+            # use_marbl => a MARBL codebase, not the other way round
+            (
+                {"marbl_codebase": None},
+                {},
+                "use_marbl is .true. in the namelist but the simulation has no MARBL",
+            ),
+        ],
+    )
+    def test_namelist_flags_are_refused(
+        self,
+        new_sim: ROMSSimulation,
+        changes: dict[str, Any],
+        settings: dict[str, str],
+        message: str,
+    ) -> None:
+        """Each build flag that disagrees with the namelist is refused."""
+        sim = new_sim
+        for name, value in changes.items():
+            setattr(sim, name, value)
+        self._write_namelist(sim, **settings)
+
+        with pytest.raises(ValueError, match=re.escape(message)):
+            sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
+
+    @pytest.mark.parametrize(
+        ("changes", "settings"),
+        [
+            ({}, {}),
+            ({"use_pio": True}, {"parallel_io": ".true."}),
+            (
+                {"use_pio": True, "auto_tiling": True},
+                {"parallel_io": ".true.", "mpi_masking": ".true."},
+            ),
+            # mpi_masking without auto_tiling, no CDR forcing with cdr_source on
+            (
+                {"use_pio": True, "cdr_forcing": None},
+                {"parallel_io": ".true.", "mpi_masking": ".true."},
+            ),
+            # a MARBL codebase with use_marbl off
+            ({}, {"use_marbl": ".false."}),
+        ],
+    )
+    def test_namelist_flags_that_agree_pass(
+        self, new_sim: ROMSSimulation, changes: dict[str, Any], settings: dict[str, str]
+    ) -> None:
+        """Flags that agree with the namelist, and the one-directional rules'
+        other direction, pass.
+        """
+        sim = new_sim
+        for name, value in changes.items():
+            setattr(sim, name, value)
+        self._write_namelist(sim, **settings)
+
+        sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
+
+    def test_namelist_flags_read_the_overrides(self, new_sim: ROMSSimulation) -> None:
+        """The namelist is read as ROMS will: with `namelist_overrides` applied."""
+        sim = new_sim
+        sim.use_pio = True
+        sim.namelist_overrides = {"pio_settings": {"parallel_io": True}}
+
+        sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
+
+    @pytest.mark.parametrize(
+        ("use_marbl", "overrides", "cdr_lite"),
+        [
+            (".true.", {}, False),
+            (".false.", {}, False),
+            (".true.", {"param_settings": {"nt_cdr_oae": 1}}, True),
+            (".false.", {"param_settings": {"nt_cdr_dor": 2}}, True),
+        ],
+    )
+    def test_build_switches_come_from_the_namelist(
+        self,
+        new_sim: ROMSSimulation,
+        use_marbl: str,
+        overrides: dict[str, dict[str, Any]],
+        cdr_lite: bool,
+    ) -> None:
+        """Every stream is compiled in; the namelist's switches gate them, so
+        the map is always concrete, and CDR-LiTE is its tracer counts.
+        """
+        sim = new_sim
+        self._write_namelist(sim, use_marbl=use_marbl)
+        sim.namelist_overrides = overrides
+        marbl = use_marbl == ".true."
+        expected = {
+            "marbl": marbl,
+            "marbl_diags": marbl,
+            "biology_bec2": False,
+            "cdr_forcing": True,
+            "upscaling": True,
+            "diagnostics": True,
+            "cdr_lite": cdr_lite,
+        }
+
+        assert sim._build_switches() == expected
+        assert sim._active_cppdefs_for_precheck() == expected
+        assert sim._cdr_lite_enabled() is cdr_lite
+
+    def test_build_switches_read_the_staged_cppdefs_for_an_old_release(
+        self, new_sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A release that reads `cppdefs.opt` answers from it, `None` if unstaged."""
+        sim = new_sim
+        sim.codebase.source._identifier = self.OLD_REF
+        assert sim._build_switches() is None
+        assert sim._active_cppdefs_for_precheck() == {}
+
+        with mock.patch.object(
+            ROMSSimulation, "_staged_cppdefs", return_value={"marbl": True}
+        ):
+            assert sim._build_switches() == {"marbl": True}
+
+    def test_round_trip_without_compile_time_code(
+        self,
+        patch_romssimulation_init_sourcedata,
+        stub_romssimulation: ROMSSimulation,
+    ) -> None:
+        """`to_dict`, `from_dict` and `tree` leave compile-time code out."""
+        sim = stub_romssimulation
+        sim.compile_time_code = None
+        assert "compile_time_code" not in sim.tree()
+
+        sim_dict = sim.to_dict()
+        assert "compile_time_code" not in sim_dict
+        with patch_romssimulation_init_sourcedata():
+            sim2 = ROMSSimulation.from_dict(
+                sim_dict,
+                directory=sim.directory,
+                start_date=sim.start_date,
+                end_date=sim.end_date,
+            )
+
+        assert sim2.compile_time_code is None
+        assert sim2.to_dict() == sim_dict
