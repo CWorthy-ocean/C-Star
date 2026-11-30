@@ -49,6 +49,7 @@ sacct_status_map = defaultdict(
         "DEADLINE": ExecutionStatus.TIMEOUT,
         "REQUEUED": ExecutionStatus.PENDING,
         "SUSPENDED": ExecutionStatus.HELD,
+        "RESIZING": ExecutionStatus.RUNNING,
     },
 )
 """Map sacct states to ExecutionStatus enum."""

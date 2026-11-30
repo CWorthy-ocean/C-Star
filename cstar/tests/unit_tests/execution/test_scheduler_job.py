@@ -1704,6 +1704,7 @@ async def test_get_slurm_batches() -> None:
         (ExecutionStatus.TIMEOUT, "DEADLINE"),
         (ExecutionStatus.PENDING, "REQUEUED"),
         (ExecutionStatus.HELD, "SUSPENDED"),
+        (ExecutionStatus.RUNNING, "RESIZING"),
     ],
 )
 def test_get_slurm_batch_sync(exp_status: ExecutionStatus, raw_status: str) -> None:
