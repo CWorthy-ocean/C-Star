@@ -41,6 +41,7 @@ from cstar.orchestration.transforms import (
     DirectiveConfig,
 )
 from cstar.roms.file_system import (
+    CPPDEFS_FILE_NAME,
     GENERATED_NAMELIST_NAME,
     ROMS_EXECUTABLE_NAME,
     RomsFileSystemManager,
@@ -422,7 +423,7 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         """
         # a manager on a placeholder root only spells the layout; it touches no disk
         fs = RomsFileSystemManager(Path("/"))
-        cppdefs = fs.compile_time_code_dir / "cppdefs.opt"
+        cppdefs = fs.compile_time_code_dir / CPPDEFS_FILE_NAME
         return roms_artifacts(
             fs,
             executable=fs.compile_time_code_dir / ROMS_EXECUTABLE_NAME,

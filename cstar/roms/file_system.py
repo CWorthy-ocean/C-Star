@@ -13,6 +13,10 @@ BUILD_RECORD_NAME: t.Final[str] = "cstar_build.json"
 """The name of the record C-Star writes beside the compiled ROMS executable: the
 namelist schema it was built for, which a resumed run writes its namelist with."""
 
+CPPDEFS_FILE_NAME: t.Final[str] = "cppdefs.opt"
+"""The name of the compile-time file of CPP keys that ucla-roms releases before
+0.17.0 read from the compile-time code directory."""
+
 GENERATED_NAMELIST_NAME: t.Final[str] = "cstar_generated_roms.nml"
 """The name of the namelist C-Star generates for a run, in the run directory."""
 

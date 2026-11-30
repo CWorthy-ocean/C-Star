@@ -479,9 +479,29 @@ class UclaRomsBlueprint(Blueprint):
             )
             raise ValueError(msg)
 
+        self._validate_compile_time_code()
         self._validate_namelist_overrides()
 
         return self
+
+    def _validate_compile_time_code(self) -> None:
+        """Require `code.compile_time` where the pinned release reads `cppdefs.opt`.
+
+        Only a strict release tag decides it here, as for `namelist_overrides`:
+        a branch or a commit hash may be a release that needs no compile-time
+        code, so `ROMSSimulation.build` checks those once the pin is resolved.
+        """
+        ref = self.code.roms.checkout_target
+        if (
+            self.code.compile_time is None
+            and _parse_semver(ref) is not None
+            and namelist_schema_for_ref(ref).reads_cppdefs_opt
+        ):
+            msg = (
+                f"ucla-roms {ref} reads a compile-time cppdefs.opt, so "
+                "code.compile_time is required"
+            )
+            raise ValueError(msg)
 
     def _validate_namelist_overrides(self) -> None:
         """Check `namelist_overrides` names and partitioning consistency early.

@@ -666,21 +666,6 @@ class ROMSGpuSimulation(ROMSSimulation):
         """The file name of the GPU executable in `_build_dir`."""
         return GPU_EXECUTABLE_NAME
 
-    def _composed_namelist(self) -> RomsNamelistBase:
-        """Read the runtime namelist and layer `namelist_overrides` onto it.
-
-        What the model would read, but for the settings C-Star derives from the
-        staged inputs: enough to answer for the build's constants and features.
-
-        Raises
-        ------
-        ValueError
-            If the namelist is not staged, or it or the overrides fail
-            validation.
-        """
-        nml, schema, chosen_by = self._read_raw_namelist()
-        return self._layer_namelist_overrides(nml, schema, chosen_by)
-
     def _check_runtime_settings(self, nml: RomsNamelistBase) -> None:
         """Check the composed namelist against what roms-marbl-gpu needs.
 
