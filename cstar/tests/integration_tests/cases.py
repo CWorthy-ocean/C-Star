@@ -8,12 +8,14 @@ There is no tides case yet: the TPXO source needs a ``{grid, h, u}`` path mappin
 ``SourceSpec.path`` is typed ``str | None`` (see ``catalog/README.md``).
 """
 
+import functools
 import os
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from cstar.applications.forge.namelist_model import BgcMode
+from cstar.roms.namelist import namelist_schema_for_ref, release_ref_for_remote
 
 RUN_START = datetime(2012, 1, 1, 12)
 RUN_END = datetime(2012, 1, 1, 13)
@@ -24,6 +26,19 @@ PINNED_ROMS_REF = "0.16.0"
 # the ucla-roms ref the bundled ``roms-marbl-0.16-default`` ModelSpec pins
 ROMS_REF = os.environ.get("CSTAR_IT_ROMS_REF") or PINNED_ROMS_REF
 """The ucla-roms ref under test; ``CSTAR_IT_ROMS_REF`` is the weekly extended workflow's override."""
+UCLA_ROMS_URL = "https://github.com/CWorthy-ocean/ucla-roms.git"
+"""The ucla-roms repository the test ModelSpec pins."""
+
+
+@functools.cache
+def roms_ref_reads_cppdefs() -> bool:
+    """Whether the ucla-roms ref under test reads ``cppdefs.opt`` (releases before
+    0.17.0). Later releases take every build switch from the namelist and
+    ``make``, and Forge writes no ``cppdefs.opt`` for them. Resolved as Forge
+    resolves it: a commit hash to its nearest release tag.
+    """
+    release = release_ref_for_remote(UCLA_ROMS_URL, ROMS_REF)
+    return namelist_schema_for_ref(release).reads_cppdefs_opt
 
 
 @dataclass(frozen=True)

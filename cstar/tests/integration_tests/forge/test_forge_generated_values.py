@@ -25,6 +25,7 @@ from cstar.applications.forge.engine import (
 )
 from cstar.applications.forge.executor import ForgeExecutor
 from cstar.applications.forge.host import HostPaths
+from cstar.tests.integration_tests.cases import roms_ref_reads_cppdefs
 
 if TYPE_CHECKING:
     from cstar.applications.forge.blueprint import ForgeBlueprint
@@ -57,7 +58,8 @@ class Processed:
 
     cfg: "ForgeBlueprint"
     namelist: f90nml.Namelist
-    cppdefs: str
+    cppdefs: str | None
+    """The rendered ``cppdefs.opt``; `None` for a ucla-roms release without one."""
     executor: ForgeExecutor
 
 
@@ -103,10 +105,14 @@ def processed(
     executor = process_forge_blueprint(cfg, host=host, use_dask=False)
     assert isinstance(executor, ForgeExecutor)
     (namelist_path,) = working_dir.rglob("namelist.nml")
-    (cppdefs_path,) = working_dir.rglob("cppdefs.opt")
-    return Processed(
-        cfg, f90nml.read(namelist_path), cppdefs_path.read_text(), executor
-    )
+    cppdefs_paths = list(working_dir.rglob("cppdefs.opt"))
+    if roms_ref_reads_cppdefs():
+        (cppdefs_path,) = cppdefs_paths
+        cppdefs: str | None = cppdefs_path.read_text()
+    else:
+        assert not cppdefs_paths, cppdefs_paths
+        cppdefs = None
+    return Processed(cfg, f90nml.read(namelist_path), cppdefs, executor)
 
 
 def test_coarse_surface_files_are_interpolated(processed: Processed) -> None:
@@ -131,7 +137,10 @@ def test_partitioning_and_boundaries_come_from_the_domain(
     processed: Processed,
 ) -> None:
     assert processed.namelist["param_settings"]["np_xi"] == 2
-    assert "#define OBC_WEST" in processed.cppdefs
+    if processed.cppdefs is None:
+        assert processed.namelist["open_boundary_settings"]["obc_west"] is True
+    else:
+        assert "#define OBC_WEST" in processed.cppdefs
 
 
 def test_values_known_before_generation_match_what_generation_wrote(
