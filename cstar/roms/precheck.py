@@ -81,8 +81,8 @@ Rule G -- :func:`check_gpu_array_sizes`: roms-marbl-gpu declares some namelist
 arrays smaller than UCLA ROMS does (``frcfiles(max_frc)`` with ``max_frc = 64`` in
 ``src/host/frc_io.F90``, the same at v0.1.3-beta and on ``main``, where ucla-roms
 0.11.0 reads 360, see Rule E). A namelist that gives more values stops the GPU
-model while it reads the group. Same scope and call points as Rule F; for a GPU run it is the tighter of
-the two forcing-file limits.
+model while it reads the group. Same scope and call points as Rule F; for a GPU
+run it is the tighter of the two forcing-file limits.
 
 Rule H -- :func:`check_output_periods_divisible_by_dt` mirrors ucla-roms' start-up
 checks that the history and average periods (``init_avg_arrays`` in
@@ -1836,9 +1836,10 @@ _GPU_ARRAY_SIZES: tuple[tuple[str, str, int, str], ...] = (
 )
 """``(group, key, size, remedy)`` of the namelist arrays roms-marbl-gpu (v0.1.3-beta
 and ``main``) declares smaller than UCLA ROMS does: ``frcfiles(max_frc)``,
-``max_frc = 64``, in ``src/host/frc_io.F90``, against ucla-roms 0.11.0's 360 (Rule E). ``remedy`` ends
-the error. (v0.1.3-beta reads ``akt_bak`` and ``tnu2`` with up to 512 values, one
-per tracer as ucla-roms writes them, so they are not listed.)"""
+``max_frc = 64``, in ``src/host/frc_io.F90``, against ucla-roms 0.11.0's 360
+(Rule E). ``remedy`` ends the error. (v0.1.3-beta reads ``akt_bak`` and ``tnu2``
+with up to 512 values, one per tracer as ucla-roms writes them, so they are not
+listed.)"""
 
 
 def check_gpu_array_sizes(settings: RomsNamelistBase | Mapping[str, Any]) -> None:
