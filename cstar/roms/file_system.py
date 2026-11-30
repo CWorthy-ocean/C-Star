@@ -1,7 +1,9 @@
+import os
 import shutil
 import typing as t
 from pathlib import Path
 
+from cstar.base.exceptions import CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager
 
 ROMS_EXECUTABLE_NAME: t.Final[str] = "roms"
@@ -82,19 +84,52 @@ class RomsFileSystemManager(JobFileSystemManager):
         return self.codebases_dir / key
 
     def clear(self) -> None:
-        """Ensure the job's working directories are empty."""
+        """Empty the job's working directories, including `output`.
+
+        Removes the compile-time code, runtime code, input datasets, codebases
+        and `temp_output` directories, the files in `work/` other than the
+        `.yml` and `.yaml` blueprints, and everything in `output`, which is
+        left in place and empty. `logs/`, `tasks/` and the files at the step
+        root, such as `cstar-step.yaml`, are kept.
+
+        Raises
+        ------
+        CstarExpectationFailed
+            If any directory to be removed is a symbolic link. Nothing is
+            deleted in that case.
+        """
         msg = f"Emptying ROMS working directories for job `{self.root_dir.name}`"
         self.log.debug(msg)
 
-        for directory in [
+        directories = [
             self.compile_time_code_dir,
             self.runtime_code_dir,
             self.input_datasets_dir,
             self.codebases_dir,
             self.temp_output_dir,
-        ]:
+            self.output_dir,
+        ]
+        for directory in directories:
+            if directory.is_symlink():
+                msg = (
+                    f"{directory} is a link to {os.readlink(directory)}, and "
+                    "C-Star does not clear a linked directory. Remove the link "
+                    "(or empty its target yourself) and run again."
+                )
+                raise CstarExpectationFailed(msg)
+
+        if self.output_dir.is_dir():
+            n_entries = sum(1 for _ in self.output_dir.iterdir())
+            if n_entries:
+                self.log.info(
+                    f"Deleting {n_entries} files left in {self.output_dir} "
+                    "by an earlier attempt"
+                )
+
+        for directory in directories:
             if directory.exists():
                 shutil.rmtree(directory)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # clear everything from workdir except blueprints
         if self.run_dir.exists():

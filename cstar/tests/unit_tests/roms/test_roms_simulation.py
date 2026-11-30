@@ -2425,6 +2425,27 @@ class TestProcessingAndExecution:
 
         sim.setup(clobber=True)
 
+    @mock.patch.object(ROMSInputDataset, "get")
+    @mock.patch.object(AdditionalCode, "get")
+    @mock.patch.object(ExternalCodeBase, "setup")
+    def test_setup_clobber_deletes_earlier_output(
+        self,
+        mock_externalcodebase_setup: mock.Mock,
+        mock_additionalcode_get: mock.Mock,
+        mock_inputdataset_get: mock.Mock,
+        stub_romssimulation: ROMSSimulation,
+    ) -> None:
+        """`setup(clobber=True)` deletes the output an earlier attempt left."""
+        sim = stub_romssimulation
+        sim.setup()
+        stale = sim.fs_manager.output_dir / "output_his.20120101000000.nc"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.touch()
+
+        sim.setup(clobber=True)
+
+        assert not stale.exists()
+
     @mock.patch.object(ROMSSimulation, "build")
     @mock.patch.object(ROMSInputDataset, "get")
     @mock.patch.object(AdditionalCode, "get")
@@ -5086,8 +5107,9 @@ class TestAttach:
         assert sim.tidal_forcing.source.location in msg
         # the advice to clobber warns what it deletes for a non-ParallelIO step
         assert not sim.use_pio
-        assert f"--clobber deletes {sim.fs_manager.temp_output_dir}" in msg
-        assert "restart pieces; move it aside first" in msg
+        assert f"--clobber deletes {sim.fs_manager.output_dir}" in msg
+        assert f"{sim.fs_manager.temp_output_dir}, which holds its unjoined" in msg
+        assert "restart pieces; move them aside first" in msg
         mock_partition.assert_not_called()
 
     @mock.patch.object(ROMSExternalCodeBase, "attach")
@@ -6058,8 +6080,9 @@ class TestIOLayout:
     def test_attach_of_a_joined_layout(
         self, stub_romssimulation: ROMSSimulation, tmp_path: Path
     ) -> None:
-        """`attach` asks a joined layout for no processor grid and does not warn
-        that `--clobber` deletes `temp_output`, where a partitioned one does.
+        """`attach` asks a joined layout for no processor grid. Its `--clobber`
+        warning names `output` but not `temp_output`, which a partitioned one
+        also names.
         """
         joined = _rebuilt_as(_JoinedLayoutSimulation, stub_romssimulation)
         messages: dict[IOLayout, str] = {}
@@ -6086,10 +6109,18 @@ class TestIOLayout:
             messages[sim.io_layout] = str(exc_info.value)
 
         assert "Cannot partition input datasets" in messages[IOLayout.PARTITIONED]
-        assert "--clobber deletes" in messages[IOLayout.PARTITIONED]
+        part_fs = stub_romssimulation.fs_manager
+        assert (
+            f"--clobber deletes {part_fs.output_dir}" in messages[IOLayout.PARTITIONED]
+        )
+        assert str(part_fs.temp_output_dir) in messages[IOLayout.PARTITIONED]
         assert "compiled ROMS executable" in messages[IOLayout.JOINED]
         assert "Cannot partition input datasets" not in messages[IOLayout.JOINED]
-        assert "--clobber deletes" not in messages[IOLayout.JOINED]
+        assert (
+            f"--clobber deletes {joined.fs_manager.output_dir}"
+            in messages[IOLayout.JOINED]
+        )
+        assert str(joined.fs_manager.temp_output_dir) not in messages[IOLayout.JOINED]
 
 
 class TestOverridePoints:
@@ -6618,11 +6649,15 @@ class TestSameNamedInputs:
         keep = sim.fs_manager.input_datasets_dir / "keep.txt"
         keep.parent.mkdir(parents=True)
         keep.write_text("x")
+        old_output = sim.fs_manager.output_dir / "output_his.20120101000000.nc"
+        old_output.parent.mkdir(parents=True, exist_ok=True)
+        old_output.touch()
 
         with pytest.raises(ValueError, match="share a name"):
             sim.setup(clobber=True)
 
         assert keep.exists()
+        assert old_output.exists()
         mock_inputdataset_get.assert_not_called()
 
     @mock.patch.object(ROMSSimulation, "_validate_build_flags")

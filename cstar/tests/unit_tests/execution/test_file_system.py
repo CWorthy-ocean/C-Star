@@ -14,7 +14,7 @@ import pytest
 import requests
 
 from cstar.base.env import ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
-from cstar.base.exceptions import CstarError
+from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.execution.file_system import (
     LOCK_FIRST_RETRY,
     LOCK_LOG_DELAY,
@@ -117,6 +117,9 @@ def test_file_system_clear(
     (fs.run_dir / "e.txt").touch()
     (fs.run_dir / "f.yaml").touch()
     (fs.run_dir / "g.yml").touch()
+    (fs.output_dir / "output_rst.20120101000000.nc").touch()
+    (fs.logs_dir / "run.log").touch()
+    (fs.root_dir / "cstar-step.yaml").touch()
 
     fs.clear()
 
@@ -129,6 +132,33 @@ def test_file_system_clear(
     assert not (fs.run_dir / "e.txt").exists()
     assert (fs.run_dir / "f.yaml").exists()
     assert (fs.run_dir / "g.yml").exists()
+
+    # earlier output goes; the directory stays, empty. Logs and the record stay.
+    assert fs.output_dir.is_dir()
+    assert list(fs.output_dir.iterdir()) == []
+    assert (fs.logs_dir / "run.log").exists()
+    assert (fs.root_dir / "cstar-step.yaml").exists()
+
+
+def test_file_system_clear_refuses_a_linked_directory(tmp_path: Path) -> None:
+    """A linked `output` stops `clear` before it deletes anything."""
+    fs = RomsFileSystemManager(tmp_path / "step")
+    fs.prepare()
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "output_his.20120101000000.nc").touch()
+    fs.output_dir.rmdir()
+    fs.output_dir.symlink_to(target, target_is_directory=True)
+    (fs.compile_time_code_dir / "a.txt").touch()
+    (fs.temp_output_dir / "d.txt").touch()
+
+    with pytest.raises(CstarExpectationFailed, match="does not clear a linked"):
+        fs.clear()
+
+    assert (target / "output_his.20120101000000.nc").exists()
+    assert fs.output_dir.is_symlink()
+    assert (fs.compile_time_code_dir / "a.txt").exists()
+    assert (fs.temp_output_dir / "d.txt").exists()
 
 
 def test_file_system_pickle_job_fs(tmp_path: Path) -> None:
