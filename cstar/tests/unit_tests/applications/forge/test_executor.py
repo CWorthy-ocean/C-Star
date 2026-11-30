@@ -91,6 +91,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
 )
 from cstar.system.scheduler import SCHEDULER_PBS, SCHEDULER_SLURM
 
@@ -4332,6 +4333,7 @@ class TestGoldenNamelist:
         carbonate_sensitivity: Any = None,
         capture: dict[str, Any] | None = None,
         run_time_overrides: dict[str, Any] | None = None,
+        roms_ref: str | None = None,
     ) -> str:
         """Shared body for the golden namelist tests: drives the real
         ``generate_inputs()`` -> ``configure_build()`` chain against ``model_path``
@@ -4360,7 +4362,8 @@ class TestGoldenNamelist:
         receives the run's objects -- ``cfg`` (the resolved ForgeBlueprint),
         ``builder`` (the ForgeExecutor) and ``emitted`` (the ucla_roms blueprint
         ``generate_inputs`` returned) -- for assertions beyond the namelist.
-        ``run_time_overrides`` is handed to ``build_forge_blueprint`` as is.
+        ``run_time_overrides`` and ``roms_ref`` (a per-run override of the spec's
+        ucla-roms pin) are handed to ``build_forge_blueprint`` as is.
         """
         mode_kwargs: dict[str, Any] = (
             {
@@ -4384,6 +4387,7 @@ class TestGoldenNamelist:
             output_settings=_OUTPUT_SETTINGS,
             carbonate_sensitivity=carbonate_sensitivity,
             run_time_overrides=run_time_overrides,
+            roms_ref=roms_ref,
             **mode_kwargs,
             # Explicit False (matches cson_roms-marbl_v0.1's own default) so both
             # golden cases stay decoupled from PIO: roms-marbl-0.5-default bakes in
@@ -5528,12 +5532,16 @@ class TestGoldenNamelist:
         Test name note: contains ``roms0160`` so the legacy golden's ``-k``
         selector (``... and not roms0160``) excludes it, like the other tiers.
         """
+        capture: dict[str, Any] = {}
         normalized = self._run_golden_namelist_case(
             mock_grid,
             tmp_path,
             _MODEL_PATH_ROMS0160,
             "golden_namelist_test-tiny-roms0160.nml",
+            capture=capture,
         )
+        # A release that reads cppdefs.opt still renders compile-time code.
+        assert capture["builder"].ucla_roms_blueprint.code.compile_time is not None
 
         pio_settings = normalized.split("&pio_settings")[1].split("/", 1)[0]
         assert "pio_direct_read = 'on'" in pio_settings
@@ -5543,6 +5551,39 @@ class TestGoldenNamelist:
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_16_0.read(namelist_path)
         assert nml.pio_settings.pio_direct_read == "on"
+
+    def test_golden_namelist_test_tiny_roms0160_main(self, mock_grid, tmp_path):
+        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.17.0, no
+        ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
+        compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
+
+        Differs from the roms0160 golden by the groups and keys the 0.17.0 schema
+        adds (written at their defaults, except the ones the case's ``cppdefs``
+        set), and ``ub_tune`` written as ``apply_sponge_tune``.
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0160,
+            "golden_namelist_test-tiny-roms0160-main.nml",
+            roms_ref="main",
+            capture=capture,
+        )
+        builder = capture["builder"]
+        assert "ub_tune" not in normalized
+        assert not builder.compile_time_code_dir.exists()
+        assert not list((tmp_path / "run").rglob("cppdefs.opt"))
+        # The emitted blueprint is a valid ucla_roms blueprint without it.
+        validated = builder._validated_ucla_roms_blueprint()
+        assert validated.code.compile_time is None
+        assert builder.ucla_roms_blueprint.code.compile_time is None
+
+        namelist_path = tmp_path / "golden_roms0160_main.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_17_0.read(namelist_path)
+        assert nml.pio_settings.parallel_io is False
+        assert nml.sponge_tune_settings.apply_sponge_tune is False
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

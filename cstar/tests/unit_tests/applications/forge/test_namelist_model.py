@@ -24,12 +24,16 @@ from cstar.applications.forge.blueprint import (
     SourceSpec,
 )
 from cstar.applications.forge.namelist_model import (
+    _CPPDEFS_NO_NAMELIST_EFFECT,
+    _CPPDEFS_PARTNERS,
+    _CPPDEFS_TO_NAMELIST,
     _GATED_SECTION_SWITCHES,
     _PRECHECK_SECTIONS,
     _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA,
     BGC_INPUTS_REQUIRED_MIN_ROMS,
     CDR_LITE_MODE_MIN_ROMS,
     CDR_NZ_CHD_FROM_FILE_MIN_ROMS,
+    CPPDEFS_KEYS,
     DIAGNOSTICS_PIO_MIN_ROMS,
     RIVER_TRACERS_WITHOUT_CDR_MIN_ROMS,
     UPSCALED_CDR_WITHOUT_MARBL_MIN_ROMS,
@@ -57,6 +61,7 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_14_0,
     RunTimeSettingsV0_15_0,
     RunTimeSettingsV0_16_0,
+    RunTimeSettingsV0_17_0,
     TsOutputCfg,
     TsOutputCfgV0_14_0,
     VSpongeCfg,
@@ -109,6 +114,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
     format_roms_version,
     release_ref_for_remote,
 )
@@ -127,6 +133,7 @@ _ALL_SETTINGS_TIERS = (
     RunTimeSettingsV0_14_0,
     RunTimeSettingsV0_15_0,
     RunTimeSettingsV0_16_0,
+    RunTimeSettingsV0_17_0,
 )
 
 
@@ -1227,9 +1234,15 @@ def test_run_time_settings_for_ref_0_15_0_up_to_0_16_0_selects_v0_15_0(recwarn):
     assert len(recwarn) == 0
 
 
-def test_run_time_settings_for_ref_0_16_0_and_later_selects_v0_16_0(recwarn):
-    for ref in ("0.16.0", "v0.16.0"):
+def test_run_time_settings_for_ref_0_16_0_up_to_0_17_0_selects_v0_16_0(recwarn):
+    for ref in ("0.16.0", "v0.16.0", "0.16.9"):
         assert run_time_settings_for_ref(ref) is RunTimeSettingsV0_16_0
+    assert len(recwarn) == 0
+
+
+def test_run_time_settings_for_ref_0_17_0_and_later_selects_v0_17_0(recwarn):
+    for ref in ("0.17.0", "v0.17.0"):
+        assert run_time_settings_for_ref(ref) is RunTimeSettingsV0_17_0
     assert len(recwarn) == 0
 
 
@@ -1252,12 +1265,12 @@ def test_run_time_settings_for_ref_newer_than_known_release_warns(ref):
     """
     with pytest.warns(UserWarning) as record:
         cls = run_time_settings_for_ref(ref)
-    assert cls is RunTimeSettingsV0_16_0
+    assert cls is RunTimeSettingsV0_17_0
     assert len(record) == 1
     message = str(record[0].message)
     assert f"ucla-roms release {ref} is {_NEWER_THAN_KNOWN}" in message
     assert f"({format_roms_version(NEWEST_KNOWN_UCLA_ROMS)})" in message
-    assert RomsNamelistV0_16_0.__name__ in message
+    assert RomsNamelistV0_17_0.__name__ in message
 
 
 def test_run_time_settings_for_ref_hash_at_newer_than_known_release_warns():
@@ -1273,7 +1286,7 @@ def test_run_time_settings_for_ref_hash_at_newer_than_known_release_warns():
         UserWarning, match=f"release {_NEWER_TAG} is {_NEWER_THAN_KNOWN}"
     ):
         cls = run_time_settings_for_ref(ref)
-    assert cls is RunTimeSettingsV0_16_0
+    assert cls is RunTimeSettingsV0_17_0
 
 
 def test_write_roms_namelist_newer_than_known_release_warns(tmp_path):
@@ -1283,15 +1296,19 @@ def test_write_roms_namelist_newer_than_known_release_warns(tmp_path):
     """
     with pytest.warns(UserWarning, match=_NEWER_THAN_KNOWN):
         write_roms_namelist(
-            _populated_rt_dict(), tmp_path, n_tracers=34, roms_ref=_NEWER_TAG
+            _populated_rt_dict(),
+            tmp_path,
+            n_tracers=34,
+            roms_ref=_NEWER_TAG,
+            cppdefs=_CPPDEFS_OFF,
         )
-    RomsNamelistV0_16_0.read(tmp_path / "namelist.nml")
+    RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
 
 
 def test_run_time_settings_for_ref_branch_warns_and_uses_latest():
     with pytest.warns(UserWarning, match="not a release tag"):
         cls = run_time_settings_for_ref("main")
-    assert cls is RunTimeSettingsV0_16_0
+    assert cls is RunTimeSettingsV0_17_0
 
 
 def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
@@ -1300,7 +1317,7 @@ def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
     """
     with pytest.warns(UserWarning, match="not a release tag"):
         cls = run_time_settings_for_ref("a1b2c3d4")
-    assert cls is RunTimeSettingsV0_16_0
+    assert cls is RunTimeSettingsV0_17_0
 
 
 def test_run_time_settings_for_ref_empty_string_selects_legacy():
@@ -1457,6 +1474,7 @@ def test_output_precheck_applies_to_v0_4_0_settings_cls_is_false():
         RunTimeSettingsV0_14_0,
         RunTimeSettingsV0_15_0,
         RunTimeSettingsV0_16_0,
+        RunTimeSettingsV0_17_0,
     ],
 )
 def test_output_precheck_applies_to_versioned_settings_cls_is_true(settings_cls):
@@ -1744,7 +1762,10 @@ def test_forge_writes_time_interpolation_cstar_reads_it(tmp_path):
 # ---------------------------------------------------------------------------
 # ucla-roms >= 0.13.0: RunTimeSettingsV0_13_0 (tracer diffusivity of the sponge)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS[:-4])
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_13_0)],
+)
 @pytest.mark.parametrize("requested", [0.0, 400.0, "0", "not-a-number", float("nan")])
 def test_pre_0_13_0_tiers_reject_a_requested_v_sponge_trc(settings_cls, requested):
     """ucla-roms < 0.13.0 gives tracers ``v_sponge``: ``extra="ignore"`` would
@@ -1863,7 +1884,10 @@ def _ts_output(**switches):
     return {**default_catalog.output_data("standard")["ts_output"], **switches}
 
 
-@pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS[:-3])
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0)],
+)
 @pytest.mark.parametrize("key", _AVG_TS_KEYS)
 @pytest.mark.parametrize("requested", [True, "true", 1, "not-a-bool"])
 def test_pre_0_14_0_tiers_reject_a_requested_avg_ts_key(settings_cls, key, requested):
@@ -1879,7 +1903,10 @@ def test_pre_0_14_0_tiers_reject_a_requested_avg_ts_key(settings_cls, key, reque
         TypeAdapter(annotation).validate_python(_ts_output(**{key: requested}))
 
 
-@pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS[:-3])
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0)],
+)
 def test_pre_0_14_0_tiers_name_every_requested_avg_ts_key_in_one_error(settings_cls):
     annotation = settings_cls.model_fields["ts_output"].annotation
     with pytest.raises(ValidationError) as excinfo:
@@ -1901,7 +1928,10 @@ def test_avg_ts_rejection_names_the_version_from_the_constant():
         TsOutputCfg.model_validate(_ts_output(wrt_avg_temp=True))
 
 
-@pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS[:-3])
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0)],
+)
 @pytest.mark.parametrize("off", [False, "false", 0, None])
 def test_pre_0_14_0_tiers_drop_a_switched_off_avg_ts_key(settings_cls, off):
     """A shared spec may carry the keys switched off: they pass and are dropped."""
@@ -2908,7 +2938,8 @@ def test_namelist_field_for_agrees_with_build_namelist(settings_cls):
     """
     rt = settings_cls.model_validate(_populated_rt_dict())
     n_tracers = 34
-    nml = build_namelist(rt, n_tracers=n_tracers)
+    # Every cppdefs switch on, so the partner keys leave the sections' values be.
+    nml = build_namelist(rt, n_tracers, {key: True for key in CPPDEFS_KEYS})
     for section, field in _settings_fields(settings_cls):
         section_value = getattr(rt, section)
         value = getattr(section_value, field, section_value)  # scalar: itself
@@ -2996,7 +3027,10 @@ def _surf_flux(**switches):
     return {**default_catalog.output_data("daily-restarts")["surf_flux"], **switches}
 
 
-@pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS[:-4])
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_13_0)],
+)
 def test_pre_0_13_0_tiers_reject_wrt_rstflx(settings_cls):
     """ucla-roms < 0.13.0 reads ``wrt_rstflx`` but writes no restoring flux."""
     annotation = settings_cls.model_fields["surf_flux"].annotation
@@ -3184,3 +3218,137 @@ def test_check_marbl_bgc_inputs_gate(ref, refused):
             _check(_forcing(), roms_ref=ref)
     else:
         _check(_forcing(), roms_ref=ref)
+
+
+# ucla-roms >= 0.17.0: RunTimeSettingsV0_17_0 (no cppdefs.opt; cppdefs -> namelist)
+_CPPDEFS_OFF = {key: False for key in CPPDEFS_KEYS}
+
+
+def _v0_17_0_namelist(cppdefs, *, ub_tune=False, **section_updates):
+    """The 0.17.0 namelist ``build_namelist`` writes for ``cppdefs`` and a
+    ``sponge_tune.ub_tune`` (plus ``section_updates``, merged over the sections).
+    """
+    d = _populated_rt_dict()
+    d["sponge_tune"]["ub_tune"] = ub_tune
+    for section, updates in section_updates.items():
+        d[section].update(updates)
+    rt = RunTimeSettingsV0_17_0.model_validate(d)
+    nml = build_namelist(rt, n_tracers=34, cppdefs=cppdefs)
+    assert type(nml) is RomsNamelistV0_17_0
+    return nml
+
+
+def test_run_time_settings_v0_17_0_adds_no_section():
+    assert set(RunTimeSettingsV0_17_0.model_fields) == set(
+        RunTimeSettingsV0_16_0.model_fields
+    )
+    assert _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[RomsNamelistV0_17_0] is (
+        RunTimeSettingsV0_17_0
+    )
+
+
+def test_every_cppdefs_key_is_classified():
+    """A key added to ``CPPDEFS_KEYS`` must be translated, a partner, or declared
+    to have no namelist effect: a future key cannot silently drop.
+    """
+    classes = [
+        set(_CPPDEFS_TO_NAMELIST),
+        _CPPDEFS_PARTNERS,
+        _CPPDEFS_NO_NAMELIST_EFFECT,
+    ]
+    assert set().union(*classes) == CPPDEFS_KEYS
+    assert sum(len(c) for c in classes) == len(CPPDEFS_KEYS)  # disjoint
+
+
+@pytest.mark.parametrize("cpp_key", sorted(_CPPDEFS_TO_NAMELIST))
+def test_build_namelist_v0_17_0_translates_each_cppdefs_key(cpp_key):
+    group, key = _CPPDEFS_TO_NAMELIST[cpp_key]
+    on = _v0_17_0_namelist({**_CPPDEFS_OFF, cpp_key: True})
+    off = _v0_17_0_namelist({**_CPPDEFS_OFF, cpp_key: False})
+    absent = _v0_17_0_namelist({})
+    assert getattr(getattr(on, group), key) is True
+    assert getattr(getattr(off, group), key) is False
+    assert getattr(getattr(absent, group), key) is False  # absent means off
+
+
+def test_build_namelist_v0_17_0_always_writes_all_four_open_boundaries():
+    """The Fortran default is open, so a side the cppdefs leave out is written
+    closed, not omitted.
+    """
+    nml = _v0_17_0_namelist({"obc_east": True})
+    ob = nml.to_f90nml_dict()["open_boundary_settings"]
+    assert {k: ob[k] for k in ("obc_east", "obc_west", "obc_north", "obc_south")} == {
+        "obc_east": True,
+        "obc_west": False,
+        "obc_north": False,
+        "obc_south": False,
+    }
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_build_namelist_v0_17_0_diagnostics_partner(flag):
+    """``diagnostics`` off forces diag_uv/diag_trc off; on keeps the section's."""
+    nml = _v0_17_0_namelist(
+        {"diagnostics": flag}, diagnostics={"diag_uv": True, "diag_trc": True}
+    )
+    assert nml.diagnostics_settings.diag_uv is flag
+    assert nml.diagnostics_settings.diag_trc is flag
+
+
+@pytest.mark.parametrize("ub_tune", [True, False])
+@pytest.mark.parametrize("sponge_tune", [True, False])
+def test_build_namelist_v0_17_0_apply_sponge_tune_needs_both(ub_tune, sponge_tune):
+    """``apply_sponge_tune`` is ``sponge_tune.ub_tune`` AND ``cppdefs.sponge_tune``."""
+    nml = _v0_17_0_namelist({"sponge_tune": sponge_tune}, ub_tune=ub_tune)
+    assert nml.sponge_tune_settings.apply_sponge_tune is (ub_tune and sponge_tune)
+    assert "ub_tune" not in nml.to_f90nml_dict()["sponge_tune_settings"]
+
+
+def test_build_namelist_v0_17_0_writes_unset_keys_at_the_schema_default():
+    nml = _v0_17_0_namelist(_CPPDEFS_OFF)
+    assert nml.numerics_settings == type(nml.numerics_settings)(
+        upstream_ts_land_curv=False, parabolic_splines=False
+    )
+    assert nml.nhmg_settings == type(nml.nhmg_settings)()
+    assert nml.periodic_settings == type(nml.periodic_settings)()
+
+
+def test_build_namelist_v0_17_0_requires_the_cppdefs():
+    """A missing section would write every boundary closed: refuse it."""
+    rt = RunTimeSettingsV0_17_0.model_validate(_populated_rt_dict())
+    with pytest.raises(ValueError, match="pass the cppdefs section"):
+        build_namelist(rt, n_tracers=34)
+
+
+def test_build_namelist_older_tiers_ignore_cppdefs():
+    rt = RunTimeSettingsV0_16_0.model_validate(_populated_rt_dict())
+    cppdefs = {key: True for key in CPPDEFS_KEYS}
+    assert build_namelist(rt, 34, cppdefs).model_dump() == (
+        build_namelist(rt, 34).model_dump()
+    )
+
+
+def test_namelist_field_for_follows_the_ub_tune_rename():
+    assert namelist_field_for(RunTimeSettingsV0_17_0, "sponge_tune", "ub_tune") == (
+        "sponge_tune_settings",
+        "apply_sponge_tune",
+    )
+    assert namelist_field_for(RunTimeSettingsV0_16_0, "sponge_tune", "ub_tune") == (
+        "sponge_tune_settings",
+        "ub_tune",
+    )
+
+
+def test_write_roms_namelist_v0_17_0_round_trips(tmp_path):
+    write_roms_namelist(
+        _populated_rt_dict(),
+        tmp_path,
+        n_tracers=34,
+        roms_ref="0.17.0",
+        cppdefs={"obc_east": True, "use_pio": True, "marbl": True},
+    )
+    nml = RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
+    assert nml.open_boundary_settings.obc_east is True
+    assert nml.open_boundary_settings.obc_west is False
+    assert nml.pio_settings.parallel_io is True
+    assert nml.marbl_biogeochemistry_settings.use_marbl is True

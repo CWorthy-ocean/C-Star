@@ -74,6 +74,7 @@ from cstar.applications.forge.namelist_model import (
     cppdefs_for_precheck,
     ensure_cdr_output_marbl_diagnostics,
     n_tracers_from_param,
+    namelist_schema_for,
     normalize_legacy_sections,
     output_precheck_applies_to,
     prune_version_gated_sections,
@@ -2790,7 +2791,9 @@ class ForgeExecutor(BaseModel):
         # can't reuse an object built later in this method.)
         if output_precheck_applies_to(settings_cls):
             rt = settings_cls.model_validate(self._settings_run_time)
-            nml = build_namelist(rt, n_tracers)
+            nml = build_namelist(
+                rt, n_tracers, self._settings_compile_time.get("cppdefs", {})
+            )
             check_output_streams_divide_rst(
                 nml.model_dump(),
                 cppdefs_for_precheck(
@@ -2823,28 +2826,32 @@ class ForgeExecutor(BaseModel):
             log.warning(message)
 
         # Ensure build output directories exist before writing files.
-        self.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
         self.run_time_code_dir.mkdir(parents=True, exist_ok=True)
 
         # ------------------------------------------------------------------
-        # 1. Compile-time: render cppdefs.opt from its Jinja2 template.
-        #    All other former *.opt outputs are now handled by the namelist.
+        # 1. Compile-time: render cppdefs.opt from its Jinja2 template, on a
+        #    release that reads one. A release without it (ucla-roms >= 0.17.0)
+        #    takes the cppdefs settings from the namelist (step 3) and needs no
+        #    compile-time code at all. All other former *.opt outputs are
+        #    already handled by the namelist.
         #    The template may reference run-time namelist sections (e.g.
         #    cdr_frc, upscale_output) to gate CPP flags, so we merge the
         #    run-time settings into the render context alongside the
         #    compile-time settings. Extra keys are ignored by the template.
         # ------------------------------------------------------------------
-        cppdefs_render_dict = {
-            **self._settings_compile_time,
-            **self._settings_run_time,
-        }
-        compile_time_code = render_roms_settings(
-            template_files=["cppdefs.opt.j2"],
-            template_dir=self._stage_templates("compile_time"),
-            settings_dict=cppdefs_render_dict,
-            code_output_dir=self.compile_time_code_dir,
-            n_tracers=n_tracers,
-        )
+        compile_time_code: dict[str, Any] | None = None
+        if namelist_schema_for(settings_cls).reads_cppdefs_opt:
+            self.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
+            compile_time_code = render_roms_settings(
+                template_files=["cppdefs.opt.j2"],
+                template_dir=self._stage_templates("compile_time"),
+                settings_dict={
+                    **self._settings_compile_time,
+                    **self._settings_run_time,
+                },
+                code_output_dir=self.compile_time_code_dir,
+                n_tracers=n_tracers,
+            )
 
         # ------------------------------------------------------------------
         # 2. Run-time static files: copy any non-template files listed in the
@@ -2867,7 +2874,8 @@ class ForgeExecutor(BaseModel):
         # ------------------------------------------------------------------
         # 3. Run-time namelist: write namelist.nml from merged settings.
         #    This replaces the former roms.in template output and absorbs
-        #    all former *.opt parameters (except cppdefs.opt).
+        #    all former *.opt parameters, and on a release without cppdefs.opt
+        #    the cppdefs settings too.
         # ------------------------------------------------------------------
         write_roms_namelist(
             settings_run_time=self._settings_run_time,
@@ -2876,6 +2884,7 @@ class ForgeExecutor(BaseModel):
             # Selects the namelist schema variant; None (code_spec unset) keeps
             # the legacy (< 0.4.0) schema.
             roms_ref=effective_roms_ref,
+            cppdefs=self._settings_compile_time.get("cppdefs", {}),
         )
 
         # Build the run-time code descriptor: namelist + any copied static files.
@@ -2890,8 +2899,10 @@ class ForgeExecutor(BaseModel):
             ucla_roms_blueprint_dict = self.ucla_roms_blueprint.model_dump(mode="json")
             code_dict = ucla_roms_blueprint_dict["code"]
             # Convert dicts from render_roms_settings / write_roms_namelist to CodeRepository objects
-            code_dict["compile_time"] = cstar_models.CodeRepository.model_construct(
-                **compile_time_code
+            code_dict["compile_time"] = (
+                None
+                if compile_time_code is None
+                else cstar_models.CodeRepository.model_construct(**compile_time_code)
             )
             code_dict["run_time"] = cstar_models.CodeRepository.model_construct(
                 **run_time_code
