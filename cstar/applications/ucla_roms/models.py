@@ -219,8 +219,10 @@ class ROMSCompositeCodeRepository(ConfiguredBaseModel):
     run_time: CodeRepository
     """Codebase used to modify the runtime behavior of ROMS."""
 
-    compile_time: CodeRepository
-    """Codebase used to modify base ROMS compilation."""
+    compile_time: CodeRepository | None = Field(default=None, validate_default=False)
+    """Codebase used to modify base ROMS compilation (``cppdefs.opt`` and source
+    overrides). Required by ucla-roms releases that read ``cppdefs.opt`` (before
+    0.17.0); optional from 0.17.0, where a case needs no compile-time files."""
 
     marbl: RemoteCodeRepository | None = Field(default=None, validate_default=False)
     """Codebase used to add MARBL to the simulation."""
@@ -386,7 +388,7 @@ class PartitioningParameterSet(ParameterSet):
 class UclaRomsBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation."""
 
-    schema_version: str = "3.3.1"
+    schema_version: str = "3.4.0"
     """The blueprint schema version."""
 
     @property
