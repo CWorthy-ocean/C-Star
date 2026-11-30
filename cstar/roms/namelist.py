@@ -68,7 +68,8 @@ runtime namelist, apply simulation overrides, and write the run-time copy.
 The GPU application's namelist follows a separate, much shorter registry,
 :data:`GPU_NAMELIST_SCHEMA_REGISTRY`, keyed on roms-marbl-gpu versions rather than
 ucla-roms ones: a roms-marbl-gpu release reads the namelist vocabulary of one
-ucla-roms release (today :class:`RomsNamelistV0_11_0` for every release), and
+ucla-roms release (:class:`RomsNamelistV0_11_0` up to v0.1.3-beta,
+:class:`RomsNamelistV0_17_0` from v0.2.0, the CPU's own namelist), and
 :func:`gpu_namelist_schema_for_ref` selects it from the pinned roms-marbl-gpu ref.
 
 Every group of a forge-produced namelist (which mirrors the pinned ucla-roms
@@ -2106,29 +2107,40 @@ def release_ref_for_remote(location: str, checkout_target: str) -> str:
 # read as versions). The repository tags them with a pre-release suffix
 # (``v0.1.3-beta``), which `_parse_gpu_release` drops.
 UCLA_ROMS_GPU_0_1_3: Final[tuple[int, int, int]] = (0, 1, 3)
+# Provisional: upstream has not tagged the release that reads the ucla-roms 0.17.0
+# namelist (roms-marbl-gpu main after v0.1.3-beta). Rename here (and only here) if
+# it ships under another version.
+UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
 
 # Half-open roms-marbl-gpu version ranges ``[lower, upper)`` mapped to the schema
 # class C-Star writes for them, in the shape of `NAMELIST_SCHEMA_REGISTRY`.
 #
 # roms-marbl-gpu is a CUDA-Fortran port of ucla-roms. Each release reads the
 # namelist vocabulary of one ucla-roms release, recorded in the repository's
-# ``NAMELIST_COMPAT`` file and README: every release up to v0.1.3-beta reads the
-# ucla-roms 0.11.0 vocabulary (the file's table has no v0.1.3-beta row yet; the
-# README names 0.11.0), and v0.1.3-beta takes ``akt_bak`` and ``tnu2`` with one
-# value per tracer, as ucla-roms writes them. From v0.1.2-beta a key
-# the GPU does not know, in a group it reads, stops the run, so C-Star writes
-# the 0.11.0 tier (`RomsNamelistV0_11_0`) and never a newer one: ucla-roms
-# 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and 0.13.0 adds
-# ``v_sponge_trc``, and the GPU rejects both.
+# ``NAMELIST_COMPAT`` file and README. From v0.1.2-beta a key the GPU does not
+# know, in a group it reads, stops the run, so C-Star writes exactly that
+# vocabulary:
+#
+# - up to v0.1.3-beta, the ucla-roms 0.11.0 vocabulary (`RomsNamelistV0_11_0`;
+#   the file's table has no v0.1.3-beta row, the README names 0.11.0), with
+#   ``akt_bak`` and ``tnu2`` taking one value per tracer from v0.1.3-beta.
+#   ucla-roms 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and
+#   0.13.0 adds ``v_sponge_trc``, which these releases reject.
+# - from v0.2.0 (main after v0.1.3-beta), the ucla-roms 0.17.0 vocabulary
+#   (`RomsNamelistV0_17_0`), the namelist the CPU model reads: every former cpp
+#   key, the restoring switches, ``use_marbl`` and ``parallel_io``. The GPU-only
+#   groups ``&tile_settings`` and ``&passive_tracers`` and ``&param_settings n``
+#   are optional and not modelled. It stops on ``ub_tune`` (now
+#   ``apply_sponge_tune``), so it cannot read the 0.11.0 tier.
 #
 # Recipe for a roms-marbl-gpu release that moves to a newer vocabulary (e.g. a
-# v0.2.0 reading the ucla-roms 0.14.0 namelist, `RomsNamelistV0_14_0`):
+# v0.3.0 reading the ucla-roms 0.18.0 namelist, `RomsNamelistV0_18_0`):
 #   1. Add the release constant:
-#        UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+#        UCLA_ROMS_GPU_0_3_0: Final[tuple[int, int, int]] = (0, 3, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
+#        (UCLA_ROMS_GPU_0_2_0, UCLA_ROMS_GPU_0_3_0, RomsNamelistV0_17_0),
 #   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_GPU_0_2_0, None, RomsNamelistV0_14_0),
+#        (UCLA_ROMS_GPU_0_3_0, None, RomsNamelistV0_18_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS_GPU (below) to the new release.
 # A release that only adds keys to the vocabulary it already reads needs no new
 # entry, only the bump in step 4 once checked.
@@ -2137,12 +2149,15 @@ GPU_NAMELIST_SCHEMA_REGISTRY: tuple[
         tuple[int, int, int] | None, tuple[int, int, int] | None, type[RomsNamelistBase]
     ],
     ...,
-] = ((None, None, RomsNamelistV0_11_0),)
+] = (
+    (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
+    (UCLA_ROMS_GPU_0_2_0, None, RomsNamelistV0_17_0),
+)
 
 # The newest roms-marbl-gpu release whose namelist vocabulary C-Star has checked
 # (``NAMELIST_COMPAT`` at that release). A release above it still selects the
 # last registry entry, but warns: it may read a vocabulary C-Star does not write.
-NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_1_3
+NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_2_0
 
 # The oldest roms-marbl-gpu release C-Star drives. Earlier releases read two
 # ``akt_bak`` values where C-Star writes one per tracer, so they stop at start-up;

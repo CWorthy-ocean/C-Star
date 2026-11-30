@@ -293,6 +293,43 @@ class TestNamelistOverrides:
 
         UclaRomsGpuBlueprint.model_validate(data)
 
+    @pytest.mark.parametrize(
+        "pin",
+        [
+            {"branch": "main"},
+            {"commit": "v0.2.0-beta"},
+        ],
+        ids=["branch", "tag"],
+    )
+    def test_a_value_the_main_gpu_model_stops_on_is_rejected(
+        self, template_dict: dict[str, t.Any], pin: dict[str, str]
+    ) -> None:
+        """From v0.2.0 the guard also stops on namelist values (here `parallel_io`)."""
+        template_dict["code"]["roms"] = {
+            "location": "https://github.com/CWorthy-ocean/roms-marbl-gpu.git",
+            **pin,
+        }
+        data = _with_overrides(template_dict, {"pio_settings": {"parallel_io": False}})
+
+        with pytest.raises(ValidationError, match="parallel_io = .false."):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_a_branch_pin_gives_no_warning_of_its_own(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        """The run warns when it selects the schema; validation stays quiet."""
+        template_dict["code"]["roms"] = {
+            "location": "https://github.com/CWorthy-ocean/roms-marbl-gpu.git",
+            "branch": "main",
+        }
+        data = _with_overrides(
+            template_dict, {"frc_output_settings": {"wrt_frc": False}}
+        )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UclaRomsGpuBlueprint.model_validate(data)
+
     @pytest.mark.parametrize("tag", ["v0.1.2-beta", "v0.1.0-beta"])
     def test_a_release_older_than_supported_is_rejected(
         self, template_dict: dict[str, t.Any], tag: str

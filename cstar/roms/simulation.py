@@ -1176,6 +1176,15 @@ class ROMSSimulation(Simulation):
             repo_path=codebase_copy.path if codebase_copy is not None else None,
         )
 
+    def _derive_io_settings(self, nml: "RomsNamelistBase") -> None:
+        """Set the I/O settings of the composed namelist that C-Star derives.
+
+        Called by `roms_runtime_settings` after the override merge. The base
+        implementation fills an unset `pio_stride` (`_fill_pio_stride`); a model
+        whose I/O settings are fixed by its design overrides this.
+        """
+        self._fill_pio_stride(nml)
+
     def _fill_pio_stride(self, nml: "RomsNamelistBase") -> None:
         """Replace an unset `pio_settings.pio_stride` with the ranks per node.
 
@@ -1301,8 +1310,9 @@ class ROMSSimulation(Simulation):
            of time steps (`ntimes`) is derived from the run length and the
            *effective* `dt` (i.e. after any override), unless the user has
            explicitly overridden `time_stepping.ntimes`, in which case their
-           value stands. A PIO build's unset `pio_stride` becomes the most
-           ranks the launch places on one node (one I/O task per node).
+           value stands. The I/O settings are then derived by
+           `_derive_io_settings`: a PIO build's unset `pio_stride` becomes the
+           most ranks the launch places on one node (one I/O task per node).
 
         Returns
         -------
@@ -1416,7 +1426,7 @@ class ROMSSimulation(Simulation):
                 )
             setattr(nml.param_settings, key, n_procs)
 
-        self._fill_pio_stride(nml)
+        self._derive_io_settings(nml)
 
         dt = nml.time_stepping.dt
         if dt <= 0:

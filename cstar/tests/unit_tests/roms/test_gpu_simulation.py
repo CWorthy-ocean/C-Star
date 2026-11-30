@@ -43,7 +43,7 @@ from cstar.roms.input_dataset import (
     ROMSModelGrid,
     ROMSSurfaceForcing,
 )
-from cstar.roms.namelist import RomsNamelistV0_11_0
+from cstar.roms.namelist import RomsNamelistV0_11_0, RomsNamelistV0_17_0
 from cstar.roms.precheck import (
     MAX_NAMELIST_FILE_NAME_LENGTH,
     NamelistConsistencyError,
@@ -54,6 +54,7 @@ from cstar.system.manager import registered_context
 from cstar.system.toolchain import Toolchain
 
 V0_11_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_11_0.nml"
+V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 PACKAGE_ROOT = Path(cstar.__file__).parent
 TEMPLATE_BLUEPRINT = (
     PACKAGE_ROOT / "additional_files/templates/bp/ucla_roms_gpu/blueprint.1.0.0.yaml"
@@ -333,6 +334,8 @@ def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
 
     By default 8 tiles (4 x 2) on 2 nodes with one writer per node; the
     fixture's CPU namelist (one `akt_bak` per tracer) is one the GPU reads.
+    `release` pins another roms-marbl-gpu tag and `namelist_text` replaces the
+    runtime namelist (the 0.17.0 era: `v0.2.0-beta` and the 0.17.0 fixture).
     """
 
     def _make(
@@ -342,8 +345,12 @@ def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
         writers_per_node: int = 1,
         namelist_overrides: dict[str, dict[str, Any]] | None = None,
         stage_runtime_code: bool = True,
+        release: str | None = None,
+        namelist_text: str | None = None,
         **kwargs: Any,
     ) -> ROMSGpuSimulation:
+        if namelist_text is not None:
+            (runtime_source / "namelist.nml").write_text(namelist_text)
         sim = ROMSGpuSimulation(
             name="gpu-test",
             directory=tmp_path / "simulation",
@@ -353,7 +360,13 @@ def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
             runtime_code=AdditionalCode(
                 location=str(runtime_source), files=["namelist.nml", "marbl_in"]
             ),
-            codebase=ROMSGpuExternalCodeBase(),
+            codebase=(
+                ROMSGpuExternalCodeBase()
+                if release is None
+                else ROMSGpuExternalCodeBase(
+                    source_repo=GPU_REPO, checkout_target=release
+                )
+            ),
             start_date="2012-01-01",
             end_date="2012-01-02",
             valid_start_date="2012-01-01",
@@ -682,7 +695,7 @@ class TestRestoringData:
         self.stage(sim, physics, restoring)
 
         with pytest.raises(ValueError, match="surface restoring data") as raised:
-            sim._refuse_restoring_data()
+            sim._check_restoring_data()
 
         message = str(raised.value)
         assert "frc_restoring.nc: sss (sflx_corr), sst (qcorrection)" in message
@@ -702,7 +715,7 @@ class TestRestoringData:
         with pytest.raises(
             ValueError, match=r"corrections.nc: sDIC \(cflx_corr\), sALK \(cflx_corr\)"
         ):
-            sim._refuse_restoring_data()
+            sim._check_restoring_data()
 
     def test_upper_case_flux_fields_are_not_restoring_data(
         self, make_simulation: SimulationFactory, data: Path
@@ -713,7 +726,7 @@ class TestRestoringData:
         sim = make_simulation(surface_forcing=[flux])
         self.stage(sim, flux)
 
-        sim._refuse_restoring_data()  # no error
+        sim._check_restoring_data()  # no error
 
     def test_an_unstaged_dataset_is_not_read(
         self, make_simulation: SimulationFactory, data: Path
@@ -724,7 +737,7 @@ class TestRestoringData:
         sim = make_simulation(surface_forcing=[restoring])
 
         with mock.patch("cstar.roms.gpu_simulation.netcdf_variable_names") as mock_read:
-            sim._refuse_restoring_data()
+            sim._check_restoring_data()
 
         mock_read.assert_not_called()
 
@@ -751,6 +764,267 @@ class TestRestoringData:
             getattr(sim, step)()
 
         mock_base_step.assert_called_once()
+
+
+def switches(**on: bool) -> str:
+    """The 0.17.0 fixture's namelist, with the named restoring switches set."""
+    text = V0_17_0_NAMELIST.read_text()
+    for switch in ("sflx_corr", "qcorrection", "cflx_corr"):
+        text = text.replace(
+            f"    {switch} = .false.\n",
+            f"    {switch} = {'.true.' if on.get(switch) else '.false.'}\n",
+        )
+    return text
+
+
+class TestRestoringDataV0_17_0:
+    """From v0.2.0 the namelist writes the restoring switches, so the model's own
+    rules apply: a switch on needs its data, data with its switch off is a warning.
+    """
+
+    @pytest.fixture
+    def data(self, tmp_path: Path) -> Path:
+        data = tmp_path / "data"
+        data.mkdir()
+        return data
+
+    @staticmethod
+    def build(
+        make_simulation: SimulationFactory, data: Path, *names: str, **on: bool
+    ) -> ROMSGpuSimulation:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", *names))
+        )
+        sim = make_simulation(
+            release="v0.2.0-beta",
+            namelist_text=switches(**on),
+            surface_forcing=[restoring],
+        )
+        restoring.get(sim.fs_manager.input_datasets_dir)
+        return sim
+
+    def test_the_era_reads_the_0_17_0_tier(
+        self, make_simulation: SimulationFactory
+    ) -> None:
+        sim = make_simulation(release="v0.2.0-beta", namelist_text=switches())
+
+        assert sim._select_namelist_schema() is RomsNamelistV0_17_0
+        assert sim._reads_cppdefs_opt() is False
+
+    def test_data_with_its_switch_on_passes(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sim = self.build(
+            make_simulation,
+            data,
+            "sss",
+            "sst",
+            "sDIC",
+            "sALK",
+            sflx_corr=True,
+            qcorrection=True,
+            cflx_corr=True,
+        )
+
+        with caplog.at_level(logging.WARNING):
+            sim._check_restoring_data()
+
+        assert "restoring data" not in caplog.text
+
+    def test_a_switch_set_by_an_override_is_read(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", "sss"))
+        )
+        sim = make_simulation(
+            release="v0.2.0-beta",
+            namelist_text=switches(),
+            surface_forcing=[restoring],
+            namelist_overrides={"surf_frc_settings": {"sflx_corr": True}},
+        )
+        restoring.get(sim.fs_manager.input_datasets_dir)
+
+        sim._check_restoring_data()  # no error
+
+    @pytest.mark.parametrize(
+        ("switch", "variables"),
+        [
+            ("sflx_corr", "sss"),
+            ("qcorrection", "sst"),
+            ("cflx_corr", "sDIC, sALK"),
+        ],
+    )
+    def test_a_switch_on_without_its_data_is_refused(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        switch: str,
+        variables: str,
+    ) -> None:
+        sim = self.build(make_simulation, data, "uwnd", **{switch: True})
+
+        with pytest.raises(
+            ValueError, match=f"{switch} is on but the staged forcing lacks"
+        ) as raised:
+            sim._check_restoring_data()
+
+        assert variables in str(raised.value)
+
+    def test_cflx_corr_with_only_one_of_dic_and_alk_is_refused(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        sim = self.build(make_simulation, data, "sDIC", cflx_corr=True)
+
+        with pytest.raises(ValueError, match="cflx_corr is on") as raised:
+            sim._check_restoring_data()
+
+        message = str(raised.value)
+        assert "lacks sALK" in message
+        assert "sDIC" not in message.split("lacks")[1]
+
+    def test_data_with_its_switch_off_warns_and_passes(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sim = self.build(make_simulation, data, "sss", "sst")
+
+        with caplog.at_level(logging.WARNING):
+            sim._check_restoring_data()
+
+        assert "frc_restoring.nc holds sss" in caplog.text
+        assert "sflx_corr is off" in caplog.text
+        assert "frc_restoring.nc holds sst" in caplog.text
+        assert "qcorrection is off" in caplog.text
+
+    def test_upper_case_flux_fields_are_not_restoring_data(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sim = self.build(make_simulation, data, "SSS", "SST", sflx_corr=False)
+
+        with caplog.at_level(logging.WARNING):
+            sim._check_restoring_data()
+
+        assert "restoring data" not in caplog.text
+
+    def test_a_dataset_without_a_staged_file_is_skipped(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", "sss"))
+        )
+        sim = make_simulation(
+            release="v0.2.0-beta",
+            namelist_text=switches(),
+            surface_forcing=[restoring],
+        )
+
+        with mock.patch("cstar.roms.gpu_simulation.netcdf_variable_names") as mock_read:
+            sim._check_restoring_data()
+
+        mock_read.assert_not_called()
+
+    def test_v0_1_3_beta_still_refuses_restoring_data(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", "sss"))
+        )
+        sim = make_simulation(release="v0.1.3-beta", surface_forcing=[restoring])
+        restoring.get(sim.fs_manager.input_datasets_dir)
+
+        with pytest.raises(ValueError, match=r"sss \(sflx_corr\)"):
+            sim._check_restoring_data()
+
+
+class TestParallelIo:
+    """roms-marbl-gpu v0.2.0 onwards reads and writes joined files only."""
+
+    @staticmethod
+    def with_parallel_io(value: str) -> str:
+        text = V0_17_0_NAMELIST.read_text()
+        assert "    parallel_io = .true.\n" in text
+        return text.replace(
+            "    parallel_io = .true.\n", f"    parallel_io = {value}\n"
+        )
+
+    def test_the_namelist_file_value_true_is_kept_without_a_message(
+        self,
+        make_simulation: SimulationFactory,
+        caplog: pytest.LogCaptureFixture,
+        recwarn: pytest.WarningsRecorder,
+    ) -> None:
+        sim = make_simulation(release="v0.2.0-beta", namelist_text=switches())
+
+        caplog.set_level(logging.INFO, logger=sim.log.name)
+
+        nml = sim.roms_runtime_settings
+
+        assert type(nml) is RomsNamelistV0_17_0
+        assert nml.pio_settings.parallel_io is True
+        assert "parallel_io" not in caplog.text
+        assert not [w for w in recwarn if "parallel_io" in str(w.message)]
+
+    def test_a_false_in_the_namelist_file_is_replaced_and_logged(
+        self,
+        make_simulation: SimulationFactory,
+        caplog: pytest.LogCaptureFixture,
+        recwarn: pytest.WarningsRecorder,
+    ) -> None:
+        sim = make_simulation(
+            release="v0.2.0-beta", namelist_text=self.with_parallel_io(".false.")
+        )
+
+        caplog.set_level(logging.INFO, logger=sim.log.name)
+
+        nml = sim.roms_runtime_settings
+
+        assert nml.pio_settings.parallel_io is True  # type: ignore[attr-defined]
+        assert "pio_settings.parallel_io = .false." in caplog.text
+        assert not [w for w in recwarn if issubclass(w.category, UserWarning)]
+
+    def test_a_false_override_is_superseded_with_a_warning(
+        self, make_simulation: SimulationFactory
+    ) -> None:
+        sim = make_simulation(
+            release="v0.2.0-beta",
+            namelist_text=switches(),
+            namelist_overrides={"pio_settings": {"parallel_io": False}},
+        )
+
+        with pytest.warns(UserWarning, match="parallel_io.*joined"):
+            nml = sim.roms_runtime_settings
+
+        assert nml.pio_settings.parallel_io is True  # type: ignore[attr-defined]
+
+    def test_the_written_namelist_says_true(
+        self, make_simulation: SimulationFactory, tmp_path: Path
+    ) -> None:
+        sim = make_simulation(
+            release="v0.2.0-beta", namelist_text=self.with_parallel_io(".false.")
+        )
+
+        written = tmp_path / "written.nml"
+        sim.roms_runtime_settings.write(written)
+
+        assert "parallel_io = .true." in written.read_text()
+
+    def test_the_0_11_0_namelist_is_left_as_it_is(self, sim: ROMSGpuSimulation) -> None:
+        nml = sim.roms_runtime_settings
+
+        assert type(nml) is RomsNamelistV0_11_0
+        assert not hasattr(nml.pio_settings, "parallel_io")
+        with mock.patch.object(ROMSSimulation, "_fill_pio_stride") as fill:
+            _ = sim.roms_runtime_settings
+        fill.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

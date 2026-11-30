@@ -1,8 +1,10 @@
 """A ROMS simulation that runs on roms-marbl-gpu, the CUDA-Fortran port of ucla-roms.
 
 The GPU model is built from its own source (MARBL included, as a git submodule)
-by `make gpu`, takes no cppdefs or compile-time code, reads the ucla-roms 0.11.0
-namelist vocabulary, reads whole input files and writes whole NetCDF-4 outputs.
+by `make gpu`, takes no cppdefs or compile-time code, reads a ucla-roms namelist
+vocabulary (0.11.0 up to v0.1.3-beta, 0.17.0 from v0.2.0; see
+`cstar.roms.namelist.GPU_NAMELIST_SCHEMA_REGISTRY`), reads whole input files and
+writes whole NetCDF-4 outputs.
 It runs on the `gpu` toolchain profile of the system (see
 `cstar.system.manager.CStarSystemManager.environment_for`).
 
@@ -22,9 +24,10 @@ import json
 import math
 import os
 import shlex
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import yaml
 
@@ -88,7 +91,7 @@ if TYPE_CHECKING:
         ROMSSurfaceForcing,
         ROMSTidalForcing,
     )
-    from cstar.roms.namelist import RomsNamelistBase
+    from cstar.roms.namelist import RomsNamelistBase, RomsNamelistV0_17_0
     from cstar.system.environment import CStarEnvironment
 
 GPU_EXECUTABLE_NAME: Final = "roms_gpu_cuda"
@@ -114,11 +117,14 @@ GPU_RESTORING_DATA: Final[tuple[tuple[str, str, str], ...]] = (
     ("sDIC", "cflx_corr", "CFLX_CORR"),
     ("sALK", "cflx_corr", "CFLX_CORR"),
 )
-"""Surface restoring data roms-marbl-gpu v0.1.3-beta looks for in the forcing files
-(`warn_unused_restoring`, `src/host/frc_io.F90`), as (variable, the GPU-only
-`&surf_frc_settings` switch that uses it, the ucla-roms cpp key the switch stands
-in for). The names are case-sensitive: a flux file's upper-case `SST` and `SSS` are
-not restoring data."""
+"""Surface restoring data roms-marbl-gpu looks for in the forcing files, as
+(variable, the `&surf_frc_settings` switch that uses it, the ucla-roms cpp key the
+switch stands in for). With the switch on, the model binds the variable (`sss`,
+`sst`, `sDIC` and `sALK`) and stops at start-up when it is missing (`init_forcing`,
+`src/host/frc_io.F90:304-326`); with the switch off, it warns when a forcing file
+holds the variable (`warn_unused_restoring`, `src/host/frc_io.F90:1213-1226`).
+The names are case-sensitive: a flux file's upper-case `SST` and `SSS` are not
+restoring data."""
 
 
 def fortran_double_literal(value: float) -> str:
@@ -530,8 +536,8 @@ class ROMSGpuSimulation(ROMSSimulation):
     def _select_namelist_schema(self) -> type[RomsNamelistBase]:
         """Select the namelist schema for this simulation's roms-marbl-gpu pin.
 
-        Every roms-marbl-gpu release reads the ucla-roms 0.11.0 vocabulary (see
-        `gpu_namelist_schema_for_ref`).
+        A release before v0.2.0 reads the ucla-roms 0.11.0 vocabulary; v0.2.0
+        onwards reads the 0.17.0 one (see `gpu_namelist_schema_for_ref`).
         """
         codebase_copy = self.codebase.working_copy
         return gpu_namelist_schema_for_ref(
@@ -575,12 +581,17 @@ class ROMSGpuSimulation(ROMSSimulation):
         CstarError
             If the system has no GPU toolchain.
         ValueError
-            If the staged forcing holds surface restoring data (see
-            `_refuse_restoring_data`).
+            If the staged forcing does not match the restoring switches of the
+            namelist, or holds restoring data the 0.11.0 namelist cannot switch on
+            (see `_check_restoring_data`).
+
+        Warns
+        -----
+        Logs a warning for restoring data whose switch is off (0.17.0 namelist).
         """
         self._gpu_environment()
         super().setup(clobber=clobber)
-        self._refuse_restoring_data()
+        self._check_restoring_data()
 
     def attach(self) -> None:
         """Adopt a previously staged and built working directory, in the system's
@@ -597,47 +608,113 @@ class ROMSGpuSimulation(ROMSSimulation):
         CstarExpectationFailed
             Listing every previously staged component that is missing or invalid.
         ValueError
-            If the staged forcing holds surface restoring data (see
-            `_refuse_restoring_data`).
+            If the staged forcing does not match the restoring switches of the
+            namelist, or holds restoring data the 0.11.0 namelist cannot switch on
+            (see `_check_restoring_data`).
+
+        Warns
+        -----
+        Logs a warning for restoring data whose switch is off (0.17.0 namelist).
         """
         self._gpu_environment()
         super().attach()
-        self._refuse_restoring_data()
+        self._check_restoring_data()
 
-    def _refuse_restoring_data(self) -> None:
-        """Refuse a run whose staged forcing holds surface restoring data.
+    def _check_restoring_data(self) -> None:
+        """Check the staged forcing against the surface restoring switches.
 
         roms-marbl-gpu restores sea-surface salinity, temperature or DIC/ALK only
-        when GPU-only `&surf_frc_settings` switches (`sflx_corr`, `qcorrection`,
-        `cflx_corr`, default off) are on, where ucla-roms uses cpp keys. C-Star's
-        0.11.0 namelist cannot write those switches, so the model would ignore the
-        data and only warn in its log. Refused instead until C-Star models them.
+        when the `&surf_frc_settings` switches `sflx_corr`, `qcorrection` and
+        `cflx_corr` (default off) are on, where ucla-roms uses cpp keys.
+
+        With the 0.11.0 namelist (`_reads_cppdefs_opt`), which cannot write the
+        switches, the model would ignore restoring data and only warn in its
+        log, so any is refused.
+
+        With the 0.17.0 namelist, the switches come from the composed namelist
+        (file and overrides) and the model's own rules apply: a switch that is on
+        needs its variables in the forcing files, or the model stops at
+        start-up (`sflx_corr`: `sss`; `qcorrection`: `sst`; `cflx_corr`: `sDIC`
+        and `sALK`; `src/host/frc_io.F90:304-326`); restoring data whose
+        switch is off make the model warn (`src/host/frc_io.F90:1213-1226`),
+        and C-Star warns likewise.
 
         Reads the header of the first staged file of each forcing dataset (all
         files of one dataset come from one writer) for the variables in
         `GPU_RESTORING_DATA`. A dataset with no staged file is skipped: the base
-        class reports missing inputs.
+        class reports missing inputs. The model's `*_time` variables are not
+        checked.
+
+        Raises
+        ------
+        ValueError
+            With the 0.11.0 namelist, naming each forcing file that holds
+            restoring data and its variables. With the 0.17.0 namelist, naming
+            each switch that is on and the variables the forcing lacks.
+        """
+        held_in: dict[str, list[str]] = {}
+        for dataset in self._forcing_datasets:
+            files = dataset._working_copy_files()
+            if not files or not files[0].exists():
+                continue
+            names = netcdf_variable_names(files[0])
+            for var, _, _ in GPU_RESTORING_DATA:
+                if var in names:
+                    held_in.setdefault(var, []).append(files[0].name)
+
+        if self._reads_cppdefs_opt():
+            self._refuse_restoring_data(held_in)
+            return
+
+        surf_frc = cast(
+            "RomsNamelistV0_17_0", self._composed_namelist()
+        ).surf_frc_settings
+        missing: dict[str, list[str]] = {}
+        for var, switch, _ in GPU_RESTORING_DATA:
+            if getattr(surf_frc, switch):
+                if var not in held_in:
+                    missing.setdefault(switch, []).append(var)
+            else:
+                for file_name in held_in.get(var, []):
+                    self.log.warning(
+                        f"{file_name} holds {var} (restoring data) but "
+                        f"&surf_frc_settings {switch} is off, so roms-marbl-gpu "
+                        "does not restore with it. Set the switch in the "
+                        "namelist (namelist_overrides) to restore."
+                    )
+        if missing:
+            problems = "; ".join(
+                f"{switch} is on but the staged forcing lacks {', '.join(variables)}"
+                for switch, variables in missing.items()
+            )
+            raise ValueError(
+                f"{problems}. roms-marbl-gpu stops at start-up when a restoring "
+                "switch is on and its data are missing: add the data to the "
+                "blueprint's forcing, or switch the restoring off."
+            )
+
+    @staticmethod
+    def _refuse_restoring_data(held_in: dict[str, list[str]]) -> None:
+        """Refuse restoring data the 0.11.0 namelist cannot switch on.
+
+        Parameters
+        ----------
+        held_in : dict[str, list[str]]
+            For each variable of `GPU_RESTORING_DATA` the staged forcing holds,
+            the names of the files that hold it.
 
         Raises
         ------
         ValueError
             Naming each forcing file that holds restoring data and its variables.
         """
-        found: list[str] = []
-        for dataset in self._forcing_datasets:
-            files = dataset._working_copy_files()
-            if not files or not files[0].exists():
-                continue
-            names = netcdf_variable_names(files[0])
-            held = [
-                f"{var} ({switch})"
-                for var, switch, _ in GPU_RESTORING_DATA
-                if var in names
-            ]
-            if held:
-                found.append(f"{files[0].name}: {', '.join(held)}")
-        if not found:
+        by_file: dict[str, list[str]] = {}
+        for var, switch, _ in GPU_RESTORING_DATA:
+            for file_name in held_in.get(var, []):
+                by_file.setdefault(file_name, []).append(f"{var} ({switch})")
+        if not by_file:
             return
+        found = [f"{name}: {', '.join(held)}" for name, held in by_file.items()]
         cpp_keys = ", ".join(dict.fromkeys(key for _, _, key in GPU_RESTORING_DATA))
         raise ValueError(
             "The staged forcing holds surface restoring data that roms-marbl-gpu "
@@ -649,6 +726,48 @@ class ROMSGpuSimulation(ROMSSimulation):
             "file from the blueprint's forcing; to run with restoring, use the "
             "ucla_roms application."
         )
+
+    def _derive_io_settings(self, nml: RomsNamelistBase) -> None:
+        """Set `pio_settings.parallel_io` for a 0.17.0 namelist, then as the base.
+
+        roms-marbl-gpu reads and writes joined files only: it stops on
+        `parallel_io = .false.` (`src/host/case_io.F90:189`), the value the
+        ucla-roms template writes for a CPU build without ParallelIO. C-Star
+        therefore writes `.true.`, whatever the namelist says. An override of
+        `parallel_io` to False is superseded with a warning; a `.false.` in the
+        namelist file alone is replaced with a log line, as one namelist file
+        serves the CPU and the GPU. The 0.11.0 namelist has no such key.
+
+        Warns
+        -----
+        UserWarning
+            If `namelist_overrides` sets `pio_settings.parallel_io` to False.
+        """
+        super()._derive_io_settings(nml)
+        if self._reads_cppdefs_opt(nml):
+            return
+        pio = cast("RomsNamelistV0_17_0", nml).pio_settings
+        if not pio.parallel_io:
+            if (
+                self.namelist_overrides.get("pio_settings", {}).get("parallel_io")
+                is False
+            ):
+                warnings.warn(
+                    "namelist override 'pio_settings.parallel_io' (False) is "
+                    "superseded by True: roms-marbl-gpu reads and writes joined "
+                    "files only.",
+                    UserWarning,
+                    # the caller of roms_runtime_settings, as for np_xi/np_eta
+                    stacklevel=3,
+                )
+            else:
+                self.log.info(
+                    "The namelist has pio_settings.parallel_io = .false. (the "
+                    "ucla-roms template's value for a build without ParallelIO); "
+                    "roms-marbl-gpu reads and writes joined files only, so "
+                    "C-Star writes .true."
+                )
+        pio.parallel_io = True
 
     @property
     def _build_dir(self) -> Path | None:
@@ -677,15 +796,18 @@ class ROMSGpuSimulation(ROMSSimulation):
         it declares smaller than ucla-roms (also checked before the build), then
         the base class's rules. Of those, rule D (file names too long to read)
         mirrors the model, with ucla-roms' shorter name buffers; rule E (forcing
-        files) allows ucla-roms 0.11.0's 360, more than the GPU's 64, which
-        Rule G checks first;
+        files) allows ucla-roms' 360 with the 0.11.0 namelist and 10000 with the
+        0.17.0 one, more than the GPU's 64, which Rule G checks first;
         rule A (every output stream's rollover divides the restart period) the
         GPU model does not check, but it names and splits files as ucla-roms
         does, so a rollover that does not divide the restart period leaves a
         partial file at every restart that resume and `continue-from` start
-        from; and rule C applies to ucla-roms 0.13 namelists only, never to the
-        0.11.0 vocabulary the GPU reads. With no cppdefs, rule A checks only the
-        streams no ucla-roms cppdef gates. Rules H, I and K (output periods and
+        from. With the 0.11.0 namelist, which has no cppdefs, rule A checks only
+        the streams no ucla-roms cppdef gates and rule C does not apply; with the
+        0.17.0 namelist, rule A checks every stream the namelist switches gate
+        (`_build_switches`) and rule C applies, as the model checks
+        `check_avg_ends_on_marbl_step` too (`src/host/bgc_out.F90:147`,
+        `src/host/cdr_out.F90:107`). Rules H, I and K (output periods and
         the MARBL step against dt, a run that writes nothing) are left out; see
         `_check_output_cadence`.
 
@@ -707,7 +829,7 @@ class ROMSGpuSimulation(ROMSSimulation):
             output stream whose rollover does not divide the restart period, or
             names a file too long for the model to read.
         """
-        check_gpu_features(nml)
+        check_gpu_features(nml, type(nml))
         check_gpu_array_sizes(nml)
         super()._check_runtime_settings(nml)
 
