@@ -432,16 +432,17 @@ def warn_of_clobbered_output(
     if not count:
         return
 
+    # a plain submit after the cancel clobbers the cancelled step again
     log.warning(
         "Step '%s' runs again from scratch: when its job (%s) starts, the %d "
         "files in %s from an earlier attempt are deleted. To keep them, cancel "
-        "it first (%s), then submit again with %s to continue a failed step, "
-        "or without %s.",
+        "the job first (%s) and submit again with %s; submitting again without "
+        "%s runs the step from scratch again.",
         step.name,
         handle.pid,
         count,
         output_dir,
         cancel,
         ARG_RESUME,
-        ARG_CLOBBER,
+        ARG_RESUME,
     )

@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 
 from cstar.base.exceptions import CstarExpectationFailed
-from cstar.entrypoint.utils import ARG_CLOBBER, ARG_RESUME
+from cstar.entrypoint.utils import ARG_RESUME
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
@@ -712,8 +712,9 @@ def test_warn_of_clobbered_output_names_what_is_deleted(
         (
             f"Step 'test step' runs again from scratch: when its job (12345) starts, "
             f"the 3 files in {output_dir} from an earlier attempt are deleted. To "
-            f"keep them, cancel it first (scancel 12345), then submit again with "
-            f"{ARG_RESUME} to continue a failed step, or without {ARG_CLOBBER}."
+            f"keep them, cancel the job first (scancel 12345) and submit again with "
+            f"{ARG_RESUME}; submitting again without {ARG_RESUME} runs the step "
+            f"from scratch again."
         )
     ]
 
