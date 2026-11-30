@@ -7668,6 +7668,29 @@ class TestReleaseWithoutCppdefs:
         assert "code.compile_time" in str(exc.value)
         mock_run.assert_not_called()
 
+    @mock.patch.object(ROMSInputDataset, "get")
+    @mock.patch.object(AdditionalCode, "get")
+    @mock.patch.object(ExternalCodeBase, "setup")
+    def test_old_release_without_compile_time_code_is_refused_by_setup(
+        self,
+        mock_externalcodebase_setup,
+        mock_additionalcode_get,
+        mock_inputdataset_get,
+        new_sim: ROMSSimulation,
+    ) -> None:
+        """A pin the blueprint cannot judge (a commit hash) is refused by `setup()`
+        once the codebase names the release, before any input is staged.
+        """
+        sim = new_sim
+        sim.codebase.source._identifier = self.OLD_REF
+
+        # the fixture staged the runtime code into its own temporary directory
+        with pytest.raises(ValueError, match=r"reads a compile-time cppdefs"):
+            sim.setup(clobber=True)
+
+        mock_externalcodebase_setup.assert_called()
+        mock_inputdataset_get.assert_not_called()
+
     def test_the_recorded_schema_decides_the_release(
         self, new_sim: ROMSSimulation
     ) -> None:
