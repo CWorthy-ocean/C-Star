@@ -57,7 +57,6 @@ from cstar.roms.namelist import (
     ForcingFiles,
     FsMode,
     Gamma2Settings,
-    LateralViscSettings,
     PioDirectRead,
     Rho0Settings,
     RomsNamelist,
@@ -73,11 +72,10 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
     SimulationNameSettings,
-    SurfFrcSettings,
     TracerDiff2,
     UbindSettings,
-    VerticalMixingSettings,
     format_roms_version,
     is_commit_hash,
     namelist_schema_for_ref,
@@ -2772,8 +2770,9 @@ class _RunTimeSettingsCommon(_SettingsSection):
     (0.12.0 <= ucla-roms < 0.13.0), :class:`RunTimeSettingsV0_13_0`
     (0.13.0 <= ucla-roms < 0.14.0), :class:`RunTimeSettingsV0_14_0`
     (0.14.0 <= ucla-roms < 0.15.0), :class:`RunTimeSettingsV0_15_0`
-    (0.15.0 <= ucla-roms < 0.16.0), or :class:`RunTimeSettingsV0_16_0`
-    (>= 0.16.0), or select one with :func:`run_time_settings_for_ref`.
+    (0.15.0 <= ucla-roms < 0.16.0), :class:`RunTimeSettingsV0_16_0`
+    (0.16.0 <= ucla-roms < 0.17.0), or :class:`RunTimeSettingsV0_17_0`
+    (>= 0.17.0), or select one with :func:`run_time_settings_for_ref`.
     """
 
     title: TitleCfg
@@ -3000,6 +2999,18 @@ class RunTimeSettingsV0_16_0(RunTimeSettingsV0_15_0):
     pio_settings: PioSettingsCfgV0_16_0 = Field(default_factory=PioSettingsCfgV0_16_0)
 
 
+class RunTimeSettingsV0_17_0(RunTimeSettingsV0_16_0):
+    """Forge's run-time settings dict for ucla-roms >= 0.17.0, typed + validated.
+
+    Mirrors C-Star's ``RomsNamelistV0_17_0(RomsNamelistV0_16_0)``, the first
+    release without ``cppdefs.opt``. It adds no settings section: the keys the
+    schema gains are written at their defaults, except the ones
+    :func:`build_namelist` translates from the ``cppdefs`` section
+    (:data:`_CPPDEFS_TO_NAMELIST`) and ``sponge_tune.ub_tune``, which is written
+    as ``apply_sponge_tune``.
+    """
+
+
 # Maps each namelist schema class (C-Star, keyed by ucla-roms version range) to
 # the matching run-time settings class (forge's settings vocabulary).
 _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: dict[
@@ -3017,6 +3028,7 @@ _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: dict[
     RomsNamelistV0_14_0: RunTimeSettingsV0_14_0,
     RomsNamelistV0_15_0: RunTimeSettingsV0_15_0,
     RomsNamelistV0_16_0: RunTimeSettingsV0_16_0,
+    RomsNamelistV0_17_0: RunTimeSettingsV0_17_0,
 }
 
 # The inverse of _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: the namelist schema a
@@ -3232,7 +3244,8 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         :class:`RunTimeSettingsV0_13_0` for 0.13.0 <= ucla-roms < 0.14.0;
         :class:`RunTimeSettingsV0_14_0` for 0.14.0 <= ucla-roms < 0.15.0;
         :class:`RunTimeSettingsV0_15_0` for 0.15.0 <= ucla-roms < 0.16.0;
-        :class:`RunTimeSettingsV0_16_0` for ucla-roms >= 0.16.0.
+        :class:`RunTimeSettingsV0_16_0` for 0.16.0 <= ucla-roms < 0.17.0;
+        :class:`RunTimeSettingsV0_17_0` for ucla-roms >= 0.17.0.
 
     Warns
     -----
@@ -3350,6 +3363,92 @@ _STRUCTURAL_FIELDS: dict[tuple[str, str], tuple[str, str]] = {
 }
 
 
+# A namelist key a later tier renames, with the section Forge keeps writing it
+# from: (group, key) -> the new key. :func:`_renamed_for_tier` applies it only
+# when the tier's group no longer has the old key, so no tier lists its own
+# version here.
+_RENAMED_KEYS: dict[tuple[str, str], str] = {
+    # ucla-roms PR #486: ub_tune -> apply_sponge_tune. Forge keeps the old name.
+    ("sponge_tune_settings", "ub_tune"): "apply_sponge_tune",
+}
+
+# The ucla-roms >= 0.17.0 namelist replaces cppdefs.opt, so Forge's ``cppdefs``
+# section (its compile-time-feature vocabulary, unchanged on every tier) is
+# translated into namelist keys: cppdefs key -> (namelist group, key). After
+# ``Tools-Roms/convert_cppdefs.py`` in ucla-roms, whose SWITCHES/MARBL_SWITCHES
+# tables name each pair: a key defined in cppdefs.opt writes ``.true.`` and an
+# absent one ``.false.``, which is how the template read ``cppdefs`` too. The
+# obc_* sides are always written: the Fortran default is open, so an omitted
+# side would run open. MARBL and ParallelIO are also ``make`` options, which
+# C-Star's build passes from the same blueprint fields.
+_CPPDEFS_TO_NAMELIST: dict[str, tuple[str, str]] = {
+    "obc_east": ("open_boundary_settings", "obc_east"),
+    "obc_west": ("open_boundary_settings", "obc_west"),
+    "obc_north": ("open_boundary_settings", "obc_north"),
+    "obc_south": ("open_boundary_settings", "obc_south"),
+    "auto_tiling": ("param_settings", "mpi_masking"),
+    "use_pio": ("pio_settings", "parallel_io"),
+    "marbl": ("marbl_biogeochemistry_settings", "use_marbl"),
+    "nhy_forcing": ("bgc_settings", "use_nhy_forcing"),
+    "nox_forcing": ("bgc_settings", "use_nox_forcing"),
+    "co2_tvarying": ("bgc_settings", "use_xco2air_forcing"),
+    "sal_restore": ("surf_frc_settings", "sflx_corr"),
+    "upstream_ts_land_curv": ("numerics_settings", "upstream_ts_land_curv"),
+    "parabolic_splines": ("numerics_settings", "parabolic_splines"),
+}
+
+# cppdefs keys that gated a namelist switch Forge writes from its own section
+# (convert_cppdefs.py "Partner" keys): off forces the switch(es) off, on keeps
+# the section's own value. See :func:`_cppdefs_namelist_values`.
+_CPPDEFS_PARTNERS: frozenset[str] = frozenset({"diagnostics", "sponge_tune"})
+
+# cppdefs keys with no namelist effect: another setting already switches the
+# feature, which is what the namelist reads.
+#   tides:       TIDAL_FRC_SETTINGS' bry_tides/pot_tides switch tides on.
+#   cdr_forcing: cdr_frc.cdr_source is the switch. The template defined
+#                CDR_FORCING when cdr_forcing or cdr_frc.cdr_source, so
+#                cdr_source stands.
+#   cdr_lite:    the CDR-lite tracer counts (nt_cdr_oae/nt_cdr_dor) switch it;
+#                Forge already refuses counts without cdr_lite from 0.9.0.
+#   do_upscale:  upscale_output.do_upscale is the switch (not a real cpp key).
+_CPPDEFS_NO_NAMELIST_EFFECT: frozenset[str] = frozenset(
+    {"tides", "cdr_forcing", "cdr_lite", "do_upscale"}
+)
+
+
+def _renamed_for_tier(
+    namelist_cls: type[RomsNamelistBase], group: str, key: str
+) -> tuple[str, str]:
+    """``(group, key)`` as ``namelist_cls`` names it.
+
+    The :data:`_RENAMED_KEYS` new name when its group no longer has ``key``.
+    """
+    group_cls = namelist_cls.model_fields[group].annotation
+    new_key = _RENAMED_KEYS.get((group, key))
+    if new_key is not None and key not in group_cls.model_fields:  # type: ignore[union-attr]
+        return group, new_key
+    return group, key
+
+
+def _cppdefs_namelist_values(
+    rt: _RunTimeSettingsCommon, cppdefs: Mapping[str, Any]
+) -> dict[str, dict[str, bool]]:
+    """The namelist values a ``cppdefs`` section sets on a tier without
+    ``cppdefs.opt``: ``{group: {key: value}}`` from :data:`_CPPDEFS_TO_NAMELIST`
+    (an absent key is off) and :data:`_CPPDEFS_PARTNERS`.
+    """
+    values: dict[str, dict[str, bool]] = {}
+    for cpp_key, (group, key) in _CPPDEFS_TO_NAMELIST.items():
+        values.setdefault(group, {})[key] = _flag_requested(cppdefs.get(cpp_key))
+    if not _flag_requested(cppdefs.get("diagnostics")):
+        values["diagnostics_settings"] = {"diag_uv": False, "diag_trc": False}
+    values["sponge_tune_settings"] = {
+        "apply_sponge_tune": rt.sponge_tune.ub_tune
+        and _flag_requested(cppdefs.get("sponge_tune"))
+    }
+    return values
+
+
 def namelist_schema_for(
     settings_cls: type[_RunTimeSettingsCommon],
 ) -> type[RomsNamelistBase]:
@@ -3391,10 +3490,18 @@ def namelist_field_for(
     if cfg_fields is None:  # a scalar section (gamma2, ubind)
         return group, field
     info = cfg_fields.get(field)
-    return None if info is None else (group, info.serialization_alias or field)
+    if info is None:
+        return None
+    return _renamed_for_tier(
+        namelist_schema_for(settings_cls), group, info.serialization_alias or field
+    )
 
 
-def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBase:
+def build_namelist(
+    rt: _RunTimeSettingsCommon,
+    n_tracers: int,
+    cppdefs: Mapping[str, Any] | None = None,
+) -> RomsNamelistBase:
     """The settings -> namelist transform.
 
     Most groups map 1:1 from a settings section via ``model_dump(by_alias=True)``
@@ -3418,11 +3525,34 @@ def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBa
     ``cdr_gas_exch_output``) only reach the namelist schemas that accept them;
     ``cdr_lite_output`` is written as ``&CDR_TRACER_OUTPUT_SETTINGS`` on the
     0.7/0.8 schema and ``&CDR_LITE_OUTPUT_SETTINGS`` on 0.9+.
+
+    ``cppdefs`` is Forge's ``cppdefs`` section. A schema that reads
+    ``cppdefs.opt`` (:attr:`RomsNamelistBase.reads_cppdefs_opt`) ignores it; one
+    that does not takes every former CPP key from the namelist, so
+    :func:`_cppdefs_namelist_values` translates the section into the keys it
+    names and ``None`` is refused there (it would silently close every open
+    boundary). Groups that schema types as subclasses are built as those
+    subclasses, and ``sponge_tune.ub_tune`` is written as ``apply_sponge_tune``.
     """
     namelist_cls = namelist_schema_for(type(rt))
+    if namelist_cls.reads_cppdefs_opt:
+        overrides: dict[str, dict[str, bool]] = {}
+    elif cppdefs is None:
+        raise ValueError(
+            f"{namelist_cls.__name__} takes the cppdefs settings in the namelist: "
+            f"pass the cppdefs section to build_namelist."
+        )
+    else:
+        overrides = _cppdefs_namelist_values(rt, cppdefs)
 
     def grp(section) -> dict:
         return section.model_dump(by_alias=True)
+
+    def group_of(group: str, **fields: Any) -> Any:
+        """``group`` as ``namelist_cls`` types it, the cppdefs values over ``fields``."""
+        return namelist_cls.model_fields[group].annotation(
+            **{**fields, **overrides.pop(group, {})}
+        )
 
     # A *_bgc_path field is a list (one path per bgc source); every other
     # forcing field is a single optional scalar path. ROMS scans all listed
@@ -3444,26 +3574,35 @@ def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBa
         ),  # regroup
         forcing_files=ForcingFiles(frcfiles=frc),  # 6 *_path -> frcfiles list
         tracer_diff2=TracerDiff2(tnu2=[rt.tracer_diff2.tnu2_default] * n_tracers),
-        vertical_mixing_settings=VerticalMixingSettings(
+        vertical_mixing_settings=group_of(
+            "vertical_mixing_settings",
             **rt.vertical_mixing.model_dump(by_alias=True, exclude={"akt_default"}),
             akt_bak=[rt.vertical_mixing.akt_default] * n_tracers,
         ),
         rho0_settings=Rho0Settings(rho0=rt.lateral_visc.rho0),  # cross-section
         gamma2_settings=Gamma2Settings(gamma2=rt.gamma2),
         ubind_settings=UbindSettings(ubind=rt.ubind),
-        lateral_visc_settings=LateralViscSettings(
-            **rt.lateral_visc.model_dump(by_alias=True, exclude={"rho0"})
+        lateral_visc_settings=group_of(
+            "lateral_visc_settings",
+            **rt.lateral_visc.model_dump(by_alias=True, exclude={"rho0"}),
         ),
-        surf_frc_settings=SurfFrcSettings(**{**grp(rt.blk_frc), **grp(rt.flux_frc)}),
+        surf_frc_settings=group_of(
+            "surf_frc_settings", **grp(rt.blk_frc), **grp(rt.flux_frc)
+        ),
     )
     # ---- 1:1 groups (aliases handle the renames) ----
     for section in _ONE_TO_ONE_GROUPS:
         if section not in type(rt).model_fields:
             continue
         group = _one_to_one_group(namelist_cls, section)
-        kwargs[group] = namelist_cls.model_fields[group].annotation(
-            **grp(getattr(rt, section))
-        )
+        fields = {
+            _renamed_for_tier(namelist_cls, group, key)[1]: value
+            for key, value in grp(getattr(rt, section)).items()
+        }
+        kwargs[group] = group_of(group, **fields)
+    # Groups only the cppdefs translation sets (numerics, open boundaries, ...).
+    for group in list(overrides):
+        kwargs[group] = group_of(group)
     return namelist_cls(**kwargs)
 
 

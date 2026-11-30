@@ -7,6 +7,7 @@ Fortran namelist file (namelist.nml) used by the new ROMS input system.
 """
 
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,7 @@ def write_roms_namelist(
     output_dir: str | Path,
     n_tracers: int,
     roms_ref: str | None = None,
+    cppdefs: Mapping[str, Any] | None = None,
 ) -> None:
     """
     Write the ROMS Fortran namelist file (``<output_dir>/namelist.nml``) from
@@ -420,6 +422,10 @@ def write_roms_namelist(
         The ucla-roms git ref (tag, branch, or commit hash) the blueprint's
         code is pinned to; selects the namelist schema variant. ``None``
         (default) preserves the legacy (< 0.4.0) schema.
+    cppdefs : Mapping or None
+        Forge's ``cppdefs`` section. Releases without ``cppdefs.opt`` (ucla-roms
+        >= 0.17.0) take its settings from the namelist and require it; older
+        releases ignore it.
     """
     rt = run_time_settings_for_ref(roms_ref).model_validate(settings_run_time)
-    build_namelist(rt, n_tracers).write(Path(output_dir) / "namelist.nml")
+    build_namelist(rt, n_tracers, cppdefs).write(Path(output_dir) / "namelist.nml")
