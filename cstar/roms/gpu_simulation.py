@@ -500,6 +500,10 @@ class ROMSGpuSimulation(ROMSSimulation):
                 "code (cppdefs.opt or source files); remove the compile-time code."
             )
 
+    def _compile_time_code_required(self) -> bool:
+        """`False`: the GPU model is built from its own source."""
+        return False
+
     @property
     def io_layout(self) -> IOLayout:
         """The GPU model reads whole input files and writes joined NetCDF-4

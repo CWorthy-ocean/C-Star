@@ -3551,7 +3551,7 @@ def build_namelist(
     def group_of(group: str, **fields: Any) -> Any:
         """``group`` as ``namelist_cls`` types it, the cppdefs values over ``fields``."""
         return namelist_cls.model_fields[group].annotation(
-            **{**fields, **overrides.pop(group, {})}
+            **{**fields, **overrides.get(group, {})}
         )
 
     # A *_bgc_path field is a list (one path per bgc source); every other
@@ -3601,7 +3601,7 @@ def build_namelist(
         }
         kwargs[group] = group_of(group, **fields)
     # Groups only the cppdefs translation sets (numerics, open boundaries, ...).
-    for group in list(overrides):
+    for group in overrides.keys() - kwargs.keys():
         kwargs[group] = group_of(group)
     return namelist_cls(**kwargs)
 

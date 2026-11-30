@@ -626,6 +626,32 @@ class ROMSSimulation(Simulation):
         schema = self._namelist_schema or self._select_namelist_schema()
         return schema.reads_cppdefs_opt
 
+    def _compile_time_code_required(self) -> bool:
+        """Whether this build needs compile-time code: a ucla-roms release that
+        reads `cppdefs.opt` does. An override point: a model built from its own
+        source answers `False`.
+        """
+        return self._reads_cppdefs_opt()
+
+    def _refuse_missing_compile_time_code(self) -> None:
+        """Refuse a build without the compile-time code its release needs.
+
+        Called by `setup()` once the codebase is staged (the release is known
+        then, before the inputs are staged) and again by `build()`.
+
+        Raises
+        ------
+        ValueError
+            If there is no compile-time code and `_compile_time_code_required`.
+        """
+        if self.compile_time_code is None and self._compile_time_code_required():
+            raise ValueError(
+                "Unable to compile ROMSSimulation: ucla-roms "
+                f"{self.codebase.source.checkout_target!r} reads a compile-time "
+                f"{CPPDEFS_FILE_NAME}, so the blueprint needs code.compile_time "
+                f"with a {CPPDEFS_FILE_NAME}."
+            )
+
     def _find_namelist_file(self) -> None:
         """Identify the Fortran namelist (.nml) file from runtime code.
 
@@ -2153,6 +2179,10 @@ class ROMSSimulation(Simulation):
             codebase.setup(codebase_dir)
             os.environ[codebase.root_env_var] = str(codebase_dir)
 
+        # The staged codebase names the release: refuse a build without the
+        # compile-time code it needs before any input is staged.
+        self._refuse_missing_compile_time_code()
+
         # Compile-time code
         self.log.info("📦 Fetching compile-time code...")
         if self.compile_time_code is not None:
@@ -2523,13 +2553,7 @@ class ROMSSimulation(Simulation):
         setup : Ensures necessary files are available before compilation.
         run : Executes the compiled ROMS model.
         """
-        if self.compile_time_code is None and self._reads_cppdefs_opt():
-            raise ValueError(
-                "Unable to compile ROMSSimulation: ucla-roms "
-                f"{self.codebase.source.checkout_target!r} reads a compile-time "
-                f"{CPPDEFS_FILE_NAME}, so the blueprint needs code.compile_time "
-                f"with a {CPPDEFS_FILE_NAME}."
-            )
+        self._refuse_missing_compile_time_code()
         if (build_dir := self._build_dir) is None:
             raise ValueError(
                 "Unable to compile ROMSSimulation: "
