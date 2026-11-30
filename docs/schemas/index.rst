@@ -79,6 +79,9 @@ executes a UCLA-ROMS simulation on GPUs (roms-marbl-gpu).
 - :download:`UCLA-ROMS GPU Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.1.0.0.json>`
 - :download:`UCLA-ROMS GPU Blueprint Schema v1.0.1 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.1.0.1.json>`:
   declares the optional ``$schema`` key that names the schema a blueprint follows.
+- :download:`UCLA-ROMS GPU Blueprint Schema v1.0.2 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.1.0.2.json>`:
+  the ``code.run_time`` description names the namelist each roms-marbl-gpu release
+  reads (the ucla-roms 0.17.0 namelist from v0.2.0).
 
 ROMS-MARBL Blueprint (earlier name)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
