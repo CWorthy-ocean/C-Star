@@ -33,7 +33,11 @@ blueprint has these:
    point at the compile-time files (``cppdefs.opt``, ``param.opt`` and the
    other ``.opt`` files, and the ``Makefile``) and the run-time files (the
    namelist and the MARBL settings): a repository, a directory, or a URL,
-   with a ``filter`` listing the files to take.
+   with a ``filter`` listing the files to take. From ucla-roms 0.17.0 the
+   model reads every setting from the namelist and ``compile_time`` is
+   optional; leave it out unless you build with your own source files. A
+   ``cppdefs.opt`` stops that build: convert it with ucla-roms'
+   ``Tools-Roms/convert_cppdefs.py``.
 ``grid``, ``initial_conditions``
    The grid file and the initial conditions file.
 ``forcing``
