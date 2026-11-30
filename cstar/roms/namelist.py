@@ -42,9 +42,19 @@ subclasses:
 - :class:`RomsNamelistV0_15_0` — the schema for ucla-roms **>= 0.15.0, < 0.16.0**.
   Adds the optional ``&IMPLICIT_FS`` group (the barotropic scheme: split-explicit
   or implicit free surface), on top of 0.14.0.
-- :class:`RomsNamelistV0_16_0` — the schema for ucla-roms **>= 0.16.0**. Adds
-  ``pio_direct_read`` to ``&PIO_SETTINGS`` (how the grid and initial/restart files
-  are read; ucla-roms PR #462), on top of 0.15.0.
+- :class:`RomsNamelistV0_16_0` — the schema for ucla-roms **>= 0.16.0, < 0.17.0**.
+  Adds ``pio_direct_read`` to ``&PIO_SETTINGS`` (how the grid and initial/restart
+  files are read; ucla-roms PR #462), on top of 0.15.0.
+- :class:`RomsNamelistV0_17_0` — the schema for ucla-roms **>= 0.17.0**, the first
+  release without ``cppdefs.opt`` (ucla-roms PRs #503-#521). Every former CPP key
+  is a namelist setting: adds ``&NUMERICS_SETTINGS``, ``&OPEN_BOUNDARY_SETTINGS``,
+  ``&PERIODIC_SETTINGS`` and ``&NHMG_SETTINGS``, and keys in ``&GRID_SETTINGS``,
+  ``&PARAM_SETTINGS``, ``&PIO_SETTINGS``, ``&INITIAL_CONDITIONS``,
+  ``&SURF_FRC_SETTINGS``, ``&TS_OUTPUT_SETTINGS``, ``&BGC_SETTINGS``,
+  ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``, ``&BOTTOM_DRAG_SETTINGS``,
+  ``&VERTICAL_MIXING_SETTINGS`` and ``&V_SPONGE_SETTINGS``, and renames ``ub_tune``
+  in ``&SPONGE_TUNE_SETTINGS`` to ``apply_sponge_tune``, on top of 0.16.0. Its
+  :attr:`~RomsNamelistBase.reads_cppdefs_opt` is ``False``.
 
 Later breaking releases add a further ``RomsNamelistV<major>_<minor>_<patch>``
 subclass following the same ``V<major>_<minor>_<patch>`` suffix convention.
@@ -185,6 +195,20 @@ class GridSettings(_NmlGroup):
     """Grid file path"""
 
 
+class GridSettingsV0_17_0(GridSettings):
+    """``&GRID_SETTINGS`` for ucla-roms >= 0.17.0: adds the former cpp keys
+    ANA_GRID, SPHERICAL and CURVGRID. Each default is the Fortran initializer
+    (``src/dimensions.F90``), so a namelist without the keys still validates.
+    """
+
+    ana_grid: bool = Field(default=False)
+    """T: the grid from the case's ana_grid.h (grdname not used)"""
+    spherical: bool = Field(default=True)
+    """T: longitudes and latitudes (lon_rho, lat_rho; f from the latitude); F: Cartesian x_rho, y_rho, f"""
+    curvgrid: bool = Field(default=True)
+    """T: orthogonal curvilinear grid (grid angle; with uv_adv the curvilinear metric terms)"""
+
+
 class SCoord(_NmlGroup):
     theta_s: float
     """S-coordinate surface stretching parameter"""
@@ -225,6 +249,18 @@ class ParamSettingsV0_4_0(ParamSettings):
     """Number of DOR (DIC-mimicking) passive CDR tracers"""
 
 
+class ParamSettingsV0_17_0(ParamSettingsV0_4_0):
+    """``&PARAM_SETTINGS`` for ucla-roms >= 0.17.0: adds the former cpp keys
+    SALINITY and MPI_MASKING, with the Fortran initializers as defaults
+    (``src/param.F90``).
+    """
+
+    salinity: bool = Field(default=True)
+    """Carry salinity; .false. for temperature-only cases (was the cpp key SALINITY)"""
+    mpi_masking: bool = Field(default=False)
+    """Choose NP_XI x NP_ETA at start-up from the land mask, without all-land tiles (was the cpp key MPI_MASKING); needs parallel_io = .true. and a joined grid file"""
+
+
 class PioSettings(_NmlGroup):
     """Parallel-IO (PIO) library run-time settings (ucla-roms `&PIO_SETTINGS`)."""
 
@@ -262,6 +298,17 @@ class PioSettingsV0_16_0(PioSettings):
     'verify' (read both ways, report values that differ, run on PIO's values)"""
 
 
+class PioSettingsV0_17_0(PioSettingsV0_16_0):
+    """``&PIO_SETTINGS`` for ucla-roms >= 0.17.0: adds ``parallel_io``, the former
+    cpp key PARALLEL_IO. Its default is the Fortran initializer (``.true.``,
+    ``src/pio_roms.F90``), which differs from the template namelist (``.false.``):
+    a build made without ``make PIO=yes`` stops on ``.true.``.
+    """
+
+    parallel_io: bool = Field(default=True)
+    """Files: .true. (the default) reads and writes joined files with the ParallelIO library and needs a build made with make PIO=yes (was the cpp key PARALLEL_IO); .false. uses files with one piece per rank, in a build without PIO. ROMS stops when it does not match the build."""
+
+
 FsMode = Literal["split", "implicit"]
 """The barotropic schemes `&IMPLICIT_FS` offers (ucla-roms `fs_mode`), named once."""
 
@@ -295,6 +342,16 @@ class InitialConditions(_NmlGroup):
     """Initial conditions (IC) file path"""
 
 
+class InitialConditionsV0_17_0(InitialConditions):
+    """``&INITIAL_CONDITIONS`` for ucla-roms >= 0.17.0: adds ``ana_initial``, the
+    former cpp key ANA_INITIAL (Fortran initializer ``.false.``,
+    ``src/roms_read_write.F90``).
+    """
+
+    ana_initial: bool = Field(default=False)
+    """T: start from the case's ana_init.h; a file named by inifile is read over it"""
+
+
 class ForcingFiles(_NmlGroup):
     frcfiles: list[str] = Field(default_factory=list)
     """Forcing file paths (e.g. boundary, surface flux, and river forcing)"""
@@ -313,6 +370,27 @@ class SurfFrcSettings(_NmlGroup):
     """Check units of input vars if T"""
     interp_flux_frc: bool
     """Interpolate forcing from coarser input grid if T"""
+
+
+SurfFrcType = Literal["bulk", "flux", "none"]
+"""The surface-flux choices `surf_frc_type` offers (ucla-roms `&SURF_FRC_SETTINGS`)."""
+
+
+class SurfFrcSettingsV0_17_0(SurfFrcSettings):
+    """``&SURF_FRC_SETTINGS`` for ucla-roms >= 0.17.0: adds ``surf_frc_type`` and
+    the surface-restoring switches (former cpp keys BULK_FRC/ANA_*FLUX,
+    SFLX_CORR, QCORRECTION, CFLX_CORR). Defaults are the Fortran initializers
+    (``src/surf_flux.F90``). ROMS stops on any other ``surf_frc_type``.
+    """
+
+    surf_frc_type: SurfFrcType = Field(default="bulk")
+    """Surface fluxes: 'bulk' (bulk formulae, the default), 'flux' (read from the forcing files) or 'none' (all zero)"""
+    sflx_corr: bool = Field(default=False)
+    """Restore salinity toward sss if T (needs salinity = .true.)"""
+    qcorrection: bool = Field(default=False)
+    """Restore temperature toward sst if T"""
+    cflx_corr: bool = Field(default=False)
+    """Restore DIC and ALK toward sDIC and sALK if T (needs MARBL)"""
 
 
 class RiverFrcSettings(_NmlGroup):
@@ -449,6 +527,16 @@ class TsOutputSettingsV0_14_0(TsOutputSettings):
     """Include `salt` in averages files"""
 
 
+class TsOutputSettingsV0_17_0(TsOutputSettingsV0_14_0):
+    """``&TS_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0: adds ``wrt_passive``
+    (ucla-roms PR #488). Its default is the Fortran initializer (``.true.``,
+    ``src/tracers.F90``), what earlier releases always did.
+    """
+
+    wrt_passive: bool = Field(default=True)
+    """Include the passive and CDR_LITE tracers in history files"""
+
+
 class FrcOutputSettings(_NmlGroup):
     wrt_frc: bool
     """Write model forcing to its own output file"""
@@ -567,9 +655,14 @@ class ExtractDataSettingsV0_12_0(_ExtractDataSettingsCommon):
         return self
 
 
-class SpongeTuneSettings(_NmlGroup):
-    ub_tune: bool
-    """Tune boundary "sponge" to match parent bry conditions"""
+class _SpongeTuneSettingsCommon(_NmlGroup):
+    """The ``&SPONGE_TUNE_SETTINGS`` keys every release shares.
+
+    The switch is the one key that differs (``ub_tune`` before ucla-roms 0.17.0,
+    ``apply_sponge_tune`` from it on), and a subclass cannot drop a field, so each
+    release's group is this class plus its own switch.
+    """
+
     sponge_timescale: float
     """Filtering time scale (s)"""
     wrt_sponge: bool
@@ -580,6 +673,29 @@ class SpongeTuneSettings(_NmlGroup):
     """Number of records per sponge file"""
     output_period_sponge: float
     """Output frequency of sponge tuning file"""
+
+
+class _UbTuneSwitch(_NmlGroup):
+    ub_tune: bool
+    """Tune boundary "sponge" to match parent bry conditions"""
+
+
+# The switch is a separate base, listed last, so that `ub_tune` stays the first key
+# written (pydantic orders fields from the last base to the first).
+class SpongeTuneSettings(_SpongeTuneSettingsCommon, _UbTuneSwitch):
+    """``&SPONGE_TUNE_SETTINGS`` before ucla-roms 0.17.0, where the switch is ``ub_tune``."""
+
+
+class SpongeTuneSettingsV0_17_0(_SpongeTuneSettingsCommon):
+    """``&SPONGE_TUNE_SETTINGS`` for ucla-roms >= 0.17.0: ``ub_tune`` is renamed
+    ``apply_sponge_tune`` (ucla-roms PR #486), and ROMS stops with a read error on
+    ``ub_tune``. The default is the Fortran initializer (``.false.``,
+    ``src/sponge_tune.F90``). ROMS also stops on ``apply_sponge_tune = .true.``
+    without ``calc_pflx`` in ``&CALC_PFLX_SETTINGS``.
+    """
+
+    apply_sponge_tune: bool = Field(default=False)
+    """Tune boundary "sponge" to match parent bry conditions (needs calc_pflx)"""
 
 
 class CalcPflxSettings(_NmlGroup):
@@ -651,6 +767,22 @@ class BgcSettings(_NmlGroup):
     """Atmospheric xCO2 (ppm) when PCO2AIR_FORCING is off"""
 
 
+class BgcSettingsV0_17_0(BgcSettings):
+    """``&BGC_SETTINGS`` for ucla-roms >= 0.17.0: adds the forcing switches
+    (former cpp keys PCO2AIR_FORCING, NOX_FORCING, NHY_FORCING). The defaults are
+    the Fortran initializers (``.true.``, ``src/bgc_forces.F90``), where the
+    template namelist also has ``.true.``. ROMS reads the group only with
+    ``use_marbl``.
+    """
+
+    use_xco2air_forcing: bool = Field(default=True)
+    """Read xco2_air and xco2_air_alt from the forcing files; if F, use xco2air_default"""
+    use_nox_forcing: bool = Field(default=True)
+    """Read nox (NOx deposition) from the forcing files; if F, none"""
+    use_nhy_forcing: bool = Field(default=True)
+    """Read nhy (NHy deposition) from the forcing files; if F, none"""
+
+
 class MarblBiogeochemistrySettings(_NmlGroup):
     marbl_config_file: str = "marbl_in"
     """MARBL configuration file"""
@@ -693,6 +825,18 @@ class MarblBiogeochemistrySettingsV0_11_0(MarblBiogeochemistrySettings):
     """Hold MARBL's dissolved iron (Fe) at constant_Fe_value everywhere, overriding MARBL, transport and inputs"""
     constant_fe_value: float = Field(default=3.0e-3, ge=0.0)
     """Fe imposed when use_constant_Fe (mmol/m^3, Fe's units; 1 nM = 1e-3)"""
+
+
+class MarblBiogeochemistrySettingsV0_17_0(MarblBiogeochemistrySettingsV0_11_0):
+    """``&MARBL_BIOGEOCHEMISTRY_SETTINGS`` for ucla-roms >= 0.17.0: adds
+    ``use_marbl``, the former cpp key MARBL (now also the build option
+    ``make MARBL=yes``). Its default is the Fortran initializer (``.false.``,
+    ``src/param.F90``), which differs from the template namelist (``.true.``):
+    a namelist without the key runs without MARBL.
+    """
+
+    use_marbl: bool = Field(default=False)
+    """Run MARBL (needs a build made with make MARBL=yes); nt_bgc must be its tracer count"""
 
 
 class CdrFrcSettings(_NmlGroup):
@@ -919,6 +1063,16 @@ class BottomDragSettings(_NmlGroup):
     """Bottom roughness height (m)"""
 
 
+class BottomDragSettingsV0_17_0(BottomDragSettings):
+    """``&BOTTOM_DRAG_SETTINGS`` for ucla-roms >= 0.17.0: adds ``linear_drag``, the
+    former cpp key LINEAR_DRAG_ONLY (Fortran initializer ``.false.``,
+    ``src/scalars.F90``).
+    """
+
+    linear_drag: bool = Field(default=False)
+    """T: linear drag rdrg only (no quadratic or log-layer drag)"""
+
+
 class VerticalMixingSettings(_NmlGroup):
     akv_bak: float
     """Vertical viscosity (m2/s)"""
@@ -930,6 +1084,31 @@ class VerticalMixingSettings(_NmlGroup):
     def _wrap(cls, v: Any) -> list:
         """Re-wrap a scalar `akt_bak` value into a list (f90nml read collapse)."""
         return _as_list(v)
+
+
+class VerticalMixingSettingsV0_17_0(VerticalMixingSettings):
+    """``&VERTICAL_MIXING_SETTINGS`` for ucla-roms >= 0.17.0: adds ``ana_vmix`` and
+    the ``lmd_*`` switches (former cpp keys ANA_VMIX, LMD_MIXING, LMD_KPP,
+    LMD_BKPP, LMD_NONLOCAL, LMD_RIMIX, LMD_CONVEC). Defaults are the Fortran
+    initializers (``src/scalars.F90``); ROMS resolves their interdependencies at
+    start-up (``ana_vmix`` needs ``lmd_mixing`` off, ``lmd_convec`` needs
+    ``lmd_mixing`` and ``lmd_rimix``).
+    """
+
+    ana_vmix: bool = Field(default=False)
+    """T: Akv and Akt from the case's ana_vmix.h (needs lmd_mixing = .false.)"""
+    lmd_mixing: bool = Field(default=True)
+    """T: vertical mixing of Large et al. (1994); F: Akv, Akt = akv_bak, akt_bak (or ana_vmix)"""
+    lmd_kpp: bool = Field(default=True)
+    """T: with lmd_mixing, the KPP surface boundary layer"""
+    lmd_bkpp: bool = Field(default=True)
+    """T: with lmd_mixing, the KPP bottom boundary layer"""
+    lmd_nonlocal: bool = Field(default=True)
+    """T: with lmd_kpp, the nonlocal flux of the surface boundary layer"""
+    lmd_rimix: bool = Field(default=True)
+    """T: with lmd_mixing, interior mixing by shear instability (gradient Richardson number)"""
+    lmd_convec: bool = Field(default=False)
+    """T: with lmd_rimix, convective adjustment where the Richardson number is negative"""
 
 
 class LateralViscSettings(_NmlGroup):
@@ -956,6 +1135,22 @@ class VSpongeSettingsV0_13_0(VSpongeSettings):
 
     v_sponge_trc: float = Field(default=-1.0)
     """Maximum tracer diffusivity in sponge layer (m2/s); 0 for a sponge on currents only, negative for the same as v_sponge"""
+
+
+SpongeProfile = Literal["linear", "cosine"]
+"""The sponge profiles `sponge_profile` offers (ucla-roms `&V_SPONGE_SETTINGS`)."""
+
+
+class VSpongeSettingsV0_17_0(VSpongeSettingsV0_13_0):
+    """``&V_SPONGE_SETTINGS`` for ucla-roms >= 0.17.0: adds ``use_boundary_sponge``
+    and ``sponge_profile`` (former cpp keys SPONGE and PACIFIC). Defaults are the
+    Fortran initializers (``src/scalars.F90``).
+    """
+
+    use_boundary_sponge: bool = Field(default=True)
+    """Extra viscosity and diffusivity along the open boundaries if T (the default)"""
+    sponge_profile: SpongeProfile = Field(default="linear")
+    """Profile of the sponge across its width: 'linear' or 'cosine'"""
 
 
 class SssCorrection(_NmlGroup):
@@ -1075,6 +1270,104 @@ class ParticlesSettingsV0_5_0(_ParticlesSettingsCommon):
     """Number of records per file"""
 
 
+class PeriodicSettings(_NmlGroup):
+    """Periodic directions (ucla-roms `&PERIODIC_SETTINGS`, ucla-roms >= 0.17.0).
+
+    Optional in ucla-roms: without the group no direction is periodic. The former
+    cpp keys EW_PERIODIC and NS_PERIODIC; defaults are the Fortran initializers
+    (``src/open_boundary_mod.F90``).
+    """
+
+    ew_periodic: bool = Field(default=False)
+    """The domain is periodic in the west-east direction"""
+    ns_periodic: bool = Field(default=False)
+    """The domain is periodic in the south-north direction"""
+
+
+ObcM2 = Literal["flather", "specified", "gradient"]
+"""The `obc_m2` schemes for zeta, ubar and vbar (ucla-roms `&OPEN_BOUNDARY_SETTINGS`)."""
+ObcM3 = Literal["orlanski", "gradient"]
+"""The `obc_m3` schemes for u and v (ucla-roms `&OPEN_BOUNDARY_SETTINGS`)."""
+ObcT = Literal["orlanski", "gradient"]
+"""The `obc_t` schemes for the tracers (ucla-roms `&OPEN_BOUNDARY_SETTINGS`)."""
+ObcRad = Literal["oblique", "normal", "npo"]
+"""The `obc_rad` phase-speed choices of the orlanski scheme (ucla-roms `&OPEN_BOUNDARY_SETTINGS`)."""
+
+
+class OpenBoundarySettings(_NmlGroup):
+    """Open boundaries (ucla-roms `&OPEN_BOUNDARY_SETTINGS`, ucla-roms >= 0.17.0).
+
+    Optional in ucla-roms: the former cpp keys OBC_*, M3_FRC_BRY, T_FRC_BRY and
+    the ``OBC_*ORLANSKI``/``OBC_M2*``/``OBC_RAD_*`` choices. A side that is not
+    open is closed (a wall), and sides in a periodic direction
+    (:class:`PeriodicSettings`) are never open. Defaults are the Fortran
+    initializers (``src/open_boundary_mod.F90``).
+    """
+
+    obc_west: bool = Field(default=True)
+    """The sides that are open"""
+    obc_east: bool = Field(default=True)
+    """The sides that are open"""
+    obc_south: bool = Field(default=True)
+    """The sides that are open"""
+    obc_north: bool = Field(default=True)
+    """The sides that are open"""
+    obc_m2: ObcM2 = Field(default="flather")
+    """Scheme of zeta, ubar and vbar: 'flather', 'specified' or 'gradient'"""
+    obc_m3: ObcM3 = Field(default="orlanski")
+    """Scheme of u and v (and w): 'orlanski' or 'gradient'"""
+    obc_t: ObcT = Field(default="orlanski")
+    """Scheme of the tracers: 'orlanski' or 'gradient'"""
+    obc_rad: ObcRad = Field(default="oblique")
+    """Phase speed of the orlanski scheme of u and v: 'oblique', 'normal' or 'npo'"""
+    use_m3_boundary_data: bool = Field(default=True)
+    """Relax u and v toward boundary data (with obc_m3 = 'orlanski')"""
+    use_t_boundary_data: bool = Field(default=True)
+    """Relax the tracers toward boundary data (with obc_t = 'orlanski')"""
+
+
+EosType = Literal["nonlinear", "linear"]
+"""The equations of state `eos` offers (ucla-roms `&NUMERICS_SETTINGS`)."""
+
+
+class NumericsSettings(_NmlGroup):
+    """Numerical schemes (ucla-roms `&NUMERICS_SETTINGS`, ucla-roms >= 0.17.0).
+
+    Optional in ucla-roms: without the group every key keeps its default. The
+    former cpp keys ADV_ISONEUTRAL, UPSTREAM_TS_LAND_CURV, PARABOLIC_SPLINES,
+    NONLIN_EOS (with SPLIT_EOS), UV_ADV and UV_COR; defaults are the Fortran
+    initializers (``src/numerics_settings_mod.F90``). With ``eos = 'linear'`` ROMS
+    reads ``&LIN_RHO_EOS_SETTINGS``.
+    """
+
+    adv_isoneutral: bool = Field(default=False)
+    """T: isoneutral biharmonic tracer hyperdiffusion, with 4th-order centred (not upstream) horizontal tracer advection in the corrector step"""
+    upstream_ts_land_curv: bool = Field(default=False)
+    """T: drop the curvature term of upstream tracer advection at faces whose stencil touches land (2nd-order centred there; ignored with adv_isoneutral)"""
+    parabolic_splines: bool = Field(default=False)
+    """T: vertical tracer advection with parabolic splines instead of thickness-aware C4 (predictor) and U3 (corrector)"""
+    eos: EosType = Field(default="nonlinear")
+    """equation of state: 'nonlinear' (Jackett and McDougall 1995, split form) or 'linear' (coefficients in LIN_RHO_EOS_SETTINGS)"""
+    uv_adv: bool = Field(default=True)
+    """T: advection of momentum (with curvgrid in GRID_SETTINGS, also the curvilinear metric terms)"""
+    uv_cor: bool = Field(default=True)
+    """T: Coriolis force in the momentum equations"""
+
+
+class NhmgSettings(_NmlGroup):
+    """Non-hydrostatic solver (ucla-roms `&NHMG_SETTINGS`, ucla-roms >= 0.17.0).
+
+    Optional in ucla-roms: without the group ``nhmg`` is off. The library is
+    always built; ``nhmg = .true.`` switches it on (the former cpp key NHMG).
+    Untested and unmaintained upstream; ROMS stops with ``fs_mode = 'implicit'``
+    or ``mpi_masking``. The default is the Fortran initializer
+    (``src/nhmg_settings_mod.F90``).
+    """
+
+    nhmg: bool = Field(default=False)
+    """Non-hydrostatic solver on (T) or off (F)"""
+
+
 class RomsNamelistBase(BaseModel):
     """Base model for a complete ROMS ``namelist.nml``, round-trippable via ``f90nml``.
 
@@ -1100,8 +1393,17 @@ class RomsNamelistBase(BaseModel):
     the averages-file switches ``wrt_avg_temp`` and ``wrt_avg_salt``, or
     :class:`RomsNamelistV0_15_0` for ucla-roms >= 0.15.0, < 0.16.0, which adds
     ``&IMPLICIT_FS``, or :class:`RomsNamelistV0_16_0` for ucla-roms >= 0.16.0,
-    which adds ``pio_direct_read`` to ``&PIO_SETTINGS``) or select one
-    automatically with :func:`namelist_schema_for_ref`.
+    < 0.17.0, which adds ``pio_direct_read`` to ``&PIO_SETTINGS``, or
+    :class:`RomsNamelistV0_17_0` for ucla-roms >= 0.17.0, which takes every former
+    cpp key from the namelist) or select one automatically with
+    :func:`namelist_schema_for_ref`.
+    """
+
+    reads_cppdefs_opt: ClassVar[bool] = True
+    """Whether the release reads a compile-time ``cppdefs.opt`` and takes MARBL and
+    ParallelIO from it, rather than from the namelist and ``make MARBL=... PIO=...``.
+
+    A plain class attribute (not a field): never validated or written to a namelist.
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
@@ -1144,7 +1446,7 @@ class RomsNamelistBase(BaseModel):
     ts_output_settings: TsOutputSettings
     frc_output_settings: FrcOutputSettings
     extract_data_settings: ExtractDataSettings
-    sponge_tune_settings: SpongeTuneSettings
+    sponge_tune_settings: _SpongeTuneSettingsCommon
     calc_pflx_settings: CalcPflxSettings
     zslice_settings: ZsliceSettings
     bgc_settings: BgcSettings
@@ -1283,6 +1585,7 @@ class RomsNamelist(RomsNamelistBase):
 
     basic_output_settings: BasicOutputSettings
     particles_settings: ParticlesSettings
+    sponge_tune_settings: SpongeTuneSettings
 
 
 class RomsNamelistV0_4_0(RomsNamelist):
@@ -1305,6 +1608,7 @@ class RomsNamelistV0_5_0(RomsNamelistBase):
     param_settings: ParamSettingsV0_4_0
     basic_output_settings: BasicOutputSettingsV0_5_0
     particles_settings: ParticlesSettingsV0_5_0
+    sponge_tune_settings: SpongeTuneSettings
 
 
 class RomsNamelistV0_6_0(RomsNamelistV0_5_0):
@@ -1424,7 +1728,7 @@ class RomsNamelistV0_15_0(RomsNamelistV0_14_0):
 
 
 class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
-    """The ROMS namelist schema for ucla-roms >= 0.16.0.
+    """The ROMS namelist schema for ucla-roms >= 0.16.0, < 0.17.0.
 
     Adds `pio_direct_read` to `&PIO_SETTINGS` (see :class:`PioSettingsV0_16_0`) on
     top of the 0.15.0 schema. It is always written, which is why earlier releases
@@ -1432,6 +1736,48 @@ class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
     """
 
     pio_settings: PioSettingsV0_16_0 = Field(default_factory=PioSettingsV0_16_0)
+
+
+class RomsNamelistV0_17_0(RomsNamelistV0_16_0):
+    """The ROMS namelist schema for ucla-roms >= 0.17.0.
+
+    The first release without ``cppdefs.opt`` (ucla-roms PRs #503-#521): every
+    former CPP key is a namelist setting, and MARBL and ParallelIO are build
+    options (``make MARBL=yes PIO=yes``), so :attr:`reads_cppdefs_opt` is
+    ``False``. On top of the 0.16.0 schema this adds ``&NUMERICS_SETTINGS``,
+    ``&OPEN_BOUNDARY_SETTINGS``, ``&PERIODIC_SETTINGS`` and ``&NHMG_SETTINGS``;
+    retypes ``&GRID_SETTINGS``, ``&PARAM_SETTINGS``, ``&PIO_SETTINGS``,
+    ``&INITIAL_CONDITIONS``, ``&SURF_FRC_SETTINGS``, ``&TS_OUTPUT_SETTINGS``,
+    ``&BGC_SETTINGS``, ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``,
+    ``&BOTTOM_DRAG_SETTINGS``, ``&VERTICAL_MIXING_SETTINGS`` and
+    ``&V_SPONGE_SETTINGS``; and writes ``apply_sponge_tune`` for ``ub_tune`` in
+    ``&SPONGE_TUNE_SETTINGS`` (ROMS stops on ``ub_tune``). All new keys are always
+    written, which is why earlier releases (which stop on unknown keys) keep the
+    0.16.0 schema.
+    """
+
+    reads_cppdefs_opt: ClassVar[bool] = False
+
+    grid_settings: GridSettingsV0_17_0
+    param_settings: ParamSettingsV0_17_0
+    pio_settings: PioSettingsV0_17_0 = Field(default_factory=PioSettingsV0_17_0)
+    initial_conditions: InitialConditionsV0_17_0
+    surf_frc_settings: SurfFrcSettingsV0_17_0
+    ts_output_settings: TsOutputSettingsV0_17_0
+    # Not a subclass of the inherited `SpongeTuneSettings` (a subclass cannot drop
+    # `ub_tune`), so mypy sees an incompatible override; pydantic accepts it.
+    sponge_tune_settings: SpongeTuneSettingsV0_17_0  # type: ignore[assignment]
+    bgc_settings: BgcSettingsV0_17_0
+    marbl_biogeochemistry_settings: MarblBiogeochemistrySettingsV0_17_0
+    bottom_drag_settings: BottomDragSettingsV0_17_0
+    vertical_mixing_settings: VerticalMixingSettingsV0_17_0
+    v_sponge_settings: VSpongeSettingsV0_17_0
+    periodic_settings: PeriodicSettings = Field(default_factory=PeriodicSettings)
+    open_boundary_settings: OpenBoundarySettings = Field(
+        default_factory=OpenBoundarySettings
+    )
+    numerics_settings: NumericsSettings = Field(default_factory=NumericsSettings)
+    nhmg_settings: NhmgSettings = Field(default_factory=NhmgSettings)
 
 
 # ---- Schema version selection ----
@@ -1449,19 +1795,22 @@ UCLA_ROMS_0_13_0: Final[tuple[int, int, int]] = (0, 13, 0)
 UCLA_ROMS_0_14_0: Final[tuple[int, int, int]] = (0, 14, 0)
 UCLA_ROMS_0_15_0: Final[tuple[int, int, int]] = (0, 15, 0)
 UCLA_ROMS_0_16_0: Final[tuple[int, int, int]] = (0, 16, 0)
+# Provisional: upstream has not tagged the release that removes cppdefs.opt.
+# Rename here (and only here) if it ships under another version.
+UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
 
 # Half-open ucla-roms version ranges ``[lower, upper)`` mapped to the schema
 # class that applies; `None` bounds are unbounded. Ranges must be contiguous
 # and non-overlapping, ordered oldest-first; the last entry's upper bound
 # must be `None` (it covers "latest known release and beyond").
 #
-# Recipe for the next breaking namelist release (e.g. 0.17.0):
+# Recipe for the next breaking namelist release (e.g. 0.18.0):
 #   1. Add the release constant:
-#        UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
+#        UCLA_ROMS_0_18_0: Final[tuple[int, int, int]] = (0, 18, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (UCLA_ROMS_0_16_0, UCLA_ROMS_0_17_0, RomsNamelistV0_16_0),
+#        (UCLA_ROMS_0_17_0, UCLA_ROMS_0_18_0, RomsNamelistV0_17_0),
 #   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_0_17_0, None, RomsNamelistV0_17_0),
+#        (UCLA_ROMS_0_18_0, None, RomsNamelistV0_18_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS (below) to the new release.
 NAMELIST_SCHEMA_REGISTRY: tuple[
     tuple[
@@ -1480,7 +1829,8 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
     (UCLA_ROMS_0_13_0, UCLA_ROMS_0_14_0, RomsNamelistV0_13_0),
     (UCLA_ROMS_0_14_0, UCLA_ROMS_0_15_0, RomsNamelistV0_14_0),
     (UCLA_ROMS_0_15_0, UCLA_ROMS_0_16_0, RomsNamelistV0_15_0),
-    (UCLA_ROMS_0_16_0, None, RomsNamelistV0_16_0),
+    (UCLA_ROMS_0_16_0, UCLA_ROMS_0_17_0, RomsNamelistV0_16_0),
+    (UCLA_ROMS_0_17_0, None, RomsNamelistV0_17_0),
 )
 
 # The newest ucla-roms release whose namelist C-Star has been checked against.
@@ -1489,7 +1839,7 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
 # with every new tier (recipe step 4 above) and also for a release that changes
 # no namelist key (a patch release such as 0.12.1), once checked. Never below the last entry's
 # lower bound.
-NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_16_0
+NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_17_0
 
 
 def _parse_semver(ref: str) -> tuple[int, int, int] | None:
