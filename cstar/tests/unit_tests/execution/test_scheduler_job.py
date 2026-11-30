@@ -1698,6 +1698,12 @@ async def test_get_slurm_batches() -> None:
         (ExecutionStatus.FAILED, "FAILED"),
         (ExecutionStatus.TIMEOUT, "TIMEOUT"),
         (ExecutionStatus.FAILED, "OUT_OF_MEMORY"),
+        (ExecutionStatus.FAILED, "NODE_FAIL"),
+        (ExecutionStatus.FAILED, "BOOT_FAIL"),
+        (ExecutionStatus.CANCELLED, "PREEMPTED"),
+        (ExecutionStatus.TIMEOUT, "DEADLINE"),
+        (ExecutionStatus.PENDING, "REQUEUED"),
+        (ExecutionStatus.HELD, "SUSPENDED"),
     ],
 )
 def test_get_slurm_batch_sync(exp_status: ExecutionStatus, raw_status: str) -> None:

@@ -43,6 +43,12 @@ sacct_status_map = defaultdict(
         "FAILED": ExecutionStatus.FAILED,
         "TIMEOUT": ExecutionStatus.TIMEOUT,
         "OUT_OF_MEMORY": ExecutionStatus.FAILED,
+        "NODE_FAIL": ExecutionStatus.FAILED,
+        "BOOT_FAIL": ExecutionStatus.FAILED,
+        "PREEMPTED": ExecutionStatus.CANCELLED,
+        "DEADLINE": ExecutionStatus.TIMEOUT,
+        "REQUEUED": ExecutionStatus.PENDING,
+        "SUSPENDED": ExecutionStatus.HELD,
     },
 )
 """Map sacct states to ExecutionStatus enum."""
