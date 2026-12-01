@@ -267,6 +267,42 @@ class TestPIOExternalCodeBaseConfigure:
         assert "partitioning.use_pio: false" in str(excinfo.value)
         assert "export it in the shell" in str(excinfo.value)
 
+    def test_dependency_problem_none_when_configured(self, pioexternalcodebase_staged):
+        """Each location may come from the system env or the shell; no instance is
+        needed to ask.
+        """
+        with (
+            mock.patch(
+                "cstar.system.environment.CStarEnvironment.environment_variables",
+                new_callable=mock.PropertyMock,
+                return_value={"NETCDFHOME": "/netcdf/home"},
+            ),
+            mock.patch.dict(os.environ, {"PNETCDFHOME": "/pnetcdf/home"}, clear=True),
+        ):
+            assert PIOExternalCodeBase.dependency_problem() is None
+
+    def test_check_dependencies_raises_the_dependency_problem(
+        self, pioexternalcodebase_staged
+    ):
+        """`check_dependencies` raises the message `dependency_problem` returns,
+        which names every missing location.
+        """
+        with (
+            mock.patch(
+                "cstar.system.environment.CStarEnvironment.environment_variables",
+                new_callable=mock.PropertyMock,
+                return_value={},
+            ),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            problem = PIOExternalCodeBase.dependency_problem()
+            with pytest.raises(OSError) as excinfo:
+                pioexternalcodebase_staged.check_dependencies()
+
+        assert problem is not None
+        assert "NETCDFHOME and PNETCDFHOME not set" in problem
+        assert str(excinfo.value) == problem
+
     @mock.patch("cstar.base.utils.subprocess.run")
     def test_cmake_failure(
         self,
