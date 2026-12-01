@@ -3445,6 +3445,19 @@ class TestCaptureOutput:
         assert "Traceback (most recent call last)" in content
         assert "ValueError: boom" in content
 
+    def test_bar_cut_off_by_a_failure_is_logged_before_the_traceback(self, tmp_path):
+        """A download that fails mid-bar never closes it; the log keeps the bar's
+        last state, ahead of the traceback.
+        """
+        with pytest.raises(ValueError, match="boom"):
+            with forge_run._capture_output(tmp_path) as log_path:
+                sys.stderr.write("\r 10%")
+                sys.stderr.write("\r 47%")  # held: well inside the interval
+                raise ValueError("boom")
+
+        content = log_path.read_text()
+        assert " 10%\n 47%\nTraceback (most recent call last)" in content
+
     def test_logging_handler_created_during_capture_survives_exit(
         self, tmp_path, capsys
     ):
@@ -3571,6 +3584,33 @@ class TestTeeProgress:
     def test_write_returns_length_of_input(self) -> None:
         tee = forge_run._Tee(io.StringIO(), io.StringIO())
         assert tee.write("\r50%   ") == len("\r50%   ")
+
+    @pytest.mark.parametrize("tty", [False, True])
+    def test_finish_writes_a_cut_off_bars_last_state(self, tty: bool) -> None:
+        """A bar that never writes its closing newline (gdown on a failed download)
+        still leaves its last state in the log; a terminal already shows it.
+        """
+        clock = _FakeClock()
+        screen = _TtyStringIO() if tty else io.StringIO()
+        fh = io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r47%")
+
+        tee.finish()
+        tee.finish()  # nothing left the second time
+
+        assert fh.getvalue() == "10%\n47%\n"
+        assert screen.getvalue() == ("\r10%\r47%" if tty else "10%\n47%\n")
+
+    def test_finish_after_a_closed_bar_writes_nothing(self) -> None:
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=_FakeClock())
+        tee.write("\r100%")
+        tee.write("\n")
+        tee.finish()
+        assert screen.getvalue() == fh.getvalue() == "100%\n"
 
 
 class TestProcessCapturesRunOutput:

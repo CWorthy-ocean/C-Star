@@ -99,6 +99,14 @@ class _ProgressLines:
         self._held = text
         return ""
 
+    def finish(self) -> str:
+        """End any bar in progress, returning its held state as a line (or "")."""
+        pending = f"{self._held}\n" if self._held is not None else ""
+        self._in_bar = False
+        self._held = None
+        self._last_emit = None
+        return pending
+
 
 class _Tee:
     """Write to the original stream AND a file, forwarding attribute access (isatty,
@@ -134,17 +142,29 @@ class _Tee:
     def write(self, data):
         with self._lock:
             text = self._lines.feed(data)
-            if self._is_tty:
-                self._stream.write(data)
-            elif text:
-                self._stream.write(text)
-            fh = self._fh
-            if fh is not None and text:
-                try:
-                    fh.write(text)
-                except (ValueError, OSError):
-                    self._fh = None
+            self._emit(data if self._is_tty else text, text)
             return len(data)
+
+    def finish(self) -> None:
+        """Write out the held state of a bar the run cut off before its closing
+        newline (gdown closes its bar only when the download succeeds), so the log
+        shows where it stopped. Best effort: never raises.
+        """
+        with self._lock:
+            text = self._lines.finish()
+            # a terminal already shows the bar's latest state
+            with contextlib.suppress(ValueError, OSError):
+                self._emit("" if self._is_tty else text, text)
+
+    def _emit(self, screen: str, logged: str) -> None:
+        if screen:
+            self._stream.write(screen)
+        fh = self._fh
+        if fh is not None and logged:
+            try:
+                fh.write(logged)
+            except (ValueError, OSError):
+                self._fh = None
 
     def flush(self):
         self._stream.flush()
@@ -243,7 +263,10 @@ def _capture_output(working_dir, *, verbose=False, cfg=None):
         except BaseException:
             # The pretty traceback (typer/rich) is rendered by our caller only after
             # this context has restored stderr and closed the file, so record the
-            # failure here or the log ends silently mid-run.
+            # failure here or the log ends silently mid-run. A bar the failure cut
+            # off goes first, so the log shows how far it got.
+            out_tee.finish()
+            err_tee.finish()
             fh.write(traceback.format_exc())
             raise
         finally:
@@ -254,6 +277,8 @@ def _capture_output(working_dir, *, verbose=False, cfg=None):
             # Detach the tees we created (by reference, not by re-reading sys.stdout
             # /sys.stderr here) before the `with` above closes fh, so anything that
             # captured out_tee/err_tee mid-run keeps writing safely afterwards.
+            out_tee.finish()
+            err_tee.finish()
             out_tee.detach()
             err_tee.detach()
 
