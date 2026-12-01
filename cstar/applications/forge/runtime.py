@@ -17,9 +17,12 @@ import logging
 import os
 import shutil
 import sys
+import threading
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cstar
 from cstar.applications.forge import config
@@ -36,24 +39,94 @@ from cstar.execution.file_system import JobFileSystemManager
 from cstar.system.manager import get_sysmgr
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 # Loggers whose level gets lowered while capturing, so the file actually receives
 # useful content on the C-Star app path (which never calls logging.basicConfig).
 # Forge's own loggers now live under "cstar.applications.forge.*", covered by "cstar".
 _CAPTURED_LOGGER_NAMES = ("cstar", "roms_tools")
 
 
+# Seconds between progress-bar lines on a pipe or in the log file. A bar redraws
+# several times a second, which is useful on a terminal and a flood anywhere else.
+_REDRAW_INTERVAL_S = 10.0
+
+
+class _ProgressLines:
+    """Turn a stream of writes into what a pipe or file should receive.
+
+    A progress bar (tqdm, dask) redraws itself with a lone carriage-return write
+    and ends with a separate newline. Each redraw becomes one line, but only the first
+    and then at most one every ``_REDRAW_INTERVAL_S`` seconds; the bar's final state
+    is always written when the bar ends. Every other write passes through unchanged.
+    Pure: it does no I/O, so callers decide where the text goes.
+
+    Parameters
+    ----------
+    clock : Callable[[], float], optional
+        Monotonic time in seconds; replaced in tests.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._in_bar = False
+        self._held: str | None = None
+        self._last_emit: float | None = None
+
+    def feed(self, data: str) -> str:
+        """Return the text to write for ``data``, possibly empty."""
+        if not (data.startswith("\r") and "\n" not in data):
+            if not self._in_bar:
+                return data
+            pending = f"{self._held}\n" if self._held is not None else ""
+            self._in_bar = False
+            self._held = None
+            self._last_emit = None
+            # Our bar lines already end in a newline; drop the bar's own.
+            return pending + data.removeprefix("\n")
+
+        self._in_bar = True
+        text = data.rsplit("\r", 1)[-1].rstrip()
+        if not text:
+            self._held = None
+            return ""
+        now = self._clock()
+        if self._last_emit is None or now - self._last_emit >= _REDRAW_INTERVAL_S:
+            self._held = None
+            self._last_emit = now
+            return text + "\n"
+        self._held = text
+        return ""
+
+    def finish(self) -> str:
+        """End any bar in progress, returning its held state as a line (or "")."""
+        pending = f"{self._held}\n" if self._held is not None else ""
+        self._in_bar = False
+        self._held = None
+        self._last_emit = None
+        return pending
+
+
 class _Tee:
     """Write to the original stream AND a file, forwarding attribute access (isatty,
     fileno, encoding, ...) to the original stream so tty-probing libs keep working.
 
-    Lone carriage-return redraws (tqdm/dask progress bars) are written to the screen
-    as usual but skipped in the file, so a progress bar doesn't turn into megabytes
-    of redraw lines in the log.
+    On a terminal, progress bars (tqdm/dask) stay live on screen. On a pipe or file,
+    and in the log file, a bar becomes at most one line every ``_REDRAW_INTERVAL_S``
+    seconds plus its final state, so it doesn't turn into megabytes of redraw lines.
     """
 
-    def __init__(self, stream, fh):
+    def __init__(self, stream, fh, *, clock: Callable[[], float] = time.monotonic):
         self._stream = stream
         self._fh = fh
+        try:
+            self._is_tty = bool(stream.isatty())
+        except (AttributeError, ValueError, OSError):
+            self._is_tty = False
+        self._lines = _ProgressLines(clock)
+        # dask draws its bar from a timer thread while the main thread prints.
+        self._lock = threading.RLock()
 
     def detach(self):
         """Stop writing to the file.
@@ -67,14 +140,31 @@ class _Tee:
         self._fh = None
 
     def write(self, data):
-        self._stream.write(data)
+        with self._lock:
+            text = self._lines.feed(data)
+            self._emit(data if self._is_tty else text, text)
+            return len(data)
+
+    def finish(self) -> None:
+        """Write out the held state of a bar the run cut off before its closing
+        newline (gdown closes its bar only when the download succeeds), so the log
+        shows where it stopped. Best effort: never raises.
+        """
+        with self._lock:
+            text = self._lines.finish()
+            # a terminal already shows the bar's latest state
+            with contextlib.suppress(ValueError, OSError):
+                self._emit("" if self._is_tty else text, text)
+
+    def _emit(self, screen: str, logged: str) -> None:
+        if screen:
+            self._stream.write(screen)
         fh = self._fh
-        if fh is not None and data and not (data.startswith("\r") and "\n" not in data):
+        if fh is not None and logged:
             try:
-                fh.write(data)
+                fh.write(logged)
             except (ValueError, OSError):
                 self._fh = None
-        return len(data)
 
     def flush(self):
         self._stream.flush()
@@ -173,7 +263,10 @@ def _capture_output(working_dir, *, verbose=False, cfg=None):
         except BaseException:
             # The pretty traceback (typer/rich) is rendered by our caller only after
             # this context has restored stderr and closed the file, so record the
-            # failure here or the log ends silently mid-run.
+            # failure here or the log ends silently mid-run. A bar the failure cut
+            # off goes first, so the log shows how far it got.
+            out_tee.finish()
+            err_tee.finish()
             fh.write(traceback.format_exc())
             raise
         finally:
@@ -184,6 +277,8 @@ def _capture_output(working_dir, *, verbose=False, cfg=None):
             # Detach the tees we created (by reference, not by re-reading sys.stdout
             # /sys.stderr here) before the `with` above closes fh, so anything that
             # captured out_tee/err_tee mid-run keeps writing safely afterwards.
+            out_tee.finish()
+            err_tee.finish()
             out_tee.detach()
             err_tee.detach()
 

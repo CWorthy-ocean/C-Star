@@ -21,6 +21,7 @@ Tests cover:
 import asyncio
 import contextlib
 import copy
+import io
 import logging
 import os
 import re
@@ -3444,6 +3445,19 @@ class TestCaptureOutput:
         assert "Traceback (most recent call last)" in content
         assert "ValueError: boom" in content
 
+    def test_bar_cut_off_by_a_failure_is_logged_before_the_traceback(self, tmp_path):
+        """A download that fails mid-bar never closes it; the log keeps the bar's
+        last state, ahead of the traceback.
+        """
+        with pytest.raises(ValueError, match="boom"):
+            with forge_run._capture_output(tmp_path) as log_path:
+                sys.stderr.write("\r 10%")
+                sys.stderr.write("\r 47%")  # held: well inside the interval
+                raise ValueError("boom")
+
+        content = log_path.read_text()
+        assert " 10%\n 47%\nTraceback (most recent call last)" in content
+
     def test_logging_handler_created_during_capture_survives_exit(
         self, tmp_path, capsys
     ):
@@ -3467,6 +3481,136 @@ class TestCaptureOutput:
         finally:
             if handler is not None:
                 logger.removeHandler(handler)
+
+
+class _FakeClock:
+    """A clock the test advances by hand."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class TestProgressLines:
+    """``_ProgressLines`` turns progress-bar redraws into throttled lines."""
+
+    def test_throttles_redraws_and_keeps_final_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+
+        assert lines.feed("\r 10%  ") == " 10%\n"
+        clock.now += 1
+        assert lines.feed("\r 20%  ") == ""
+        assert lines.feed("\r 30%  ") == ""
+        clock.now += forge_run._REDRAW_INTERVAL_S
+        assert lines.feed("\r 40%  ") == " 40%\n"
+        clock.now += 1
+        assert lines.feed("\r100%  ") == ""
+        # The closing newline writes the held final state once, with no blank line.
+        assert lines.feed("\n") == "100%\n"
+        assert lines.feed("after\n") == "after\n"
+
+    def test_ordinary_text_passes_through(self) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed("hello\n") == "hello\n"
+        assert lines.feed("\n") == "\n"
+        assert lines.feed("") == ""
+
+    def test_next_bar_emits_first_redraw_at_once(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        assert lines.feed("\r1/2") == "1/2\n"
+        assert lines.feed("\n") == ""
+        clock.now += 1
+        assert lines.feed("\rnew 0%") == "new 0%\n"
+
+    @pytest.mark.parametrize("blank", ["\r", "\r    "])
+    def test_blank_redraw_emits_nothing(self, blank: str) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed(blank) == ""
+        assert lines.feed("\n") == ""
+
+    def test_clearing_a_bar_drops_the_held_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        lines.feed("\r50%")
+        clock.now += 1
+        lines.feed("\r60%")
+        assert lines.feed("\r      ") == ""
+        assert lines.feed("done\n") == "done\n"
+
+
+class TestTeeProgress:
+    """``_Tee`` sends live bars to a terminal and throttled lines everywhere else."""
+
+    @staticmethod
+    def _write_bar(tee: forge_run._Tee, clock: _FakeClock) -> None:
+        tee.write("start\n")
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r20%")
+        tee.write("\r30%")
+        tee.write("\n")
+        tee.write("end\n")
+
+    def test_non_tty_screen_and_file_get_throttled_text(self) -> None:
+        clock = _FakeClock()
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        expected = "start\n10%\n30%\nend\n"
+        assert screen.getvalue() == expected
+        assert fh.getvalue() == expected
+
+    def test_tty_screen_gets_raw_redraws(self) -> None:
+        clock = _FakeClock()
+        screen, fh = _TtyStringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        assert screen.getvalue() == "start\n\r10%\r20%\r30%\nend\n"
+        assert fh.getvalue() == "start\n10%\n30%\nend\n"
+
+    def test_write_returns_length_of_input(self) -> None:
+        tee = forge_run._Tee(io.StringIO(), io.StringIO())
+        assert tee.write("\r50%   ") == len("\r50%   ")
+
+    @pytest.mark.parametrize("tty", [False, True])
+    def test_finish_writes_a_cut_off_bars_last_state(self, tty: bool) -> None:
+        """A bar that never writes its closing newline (gdown on a failed download)
+        still leaves its last state in the log; a terminal already shows it.
+        """
+        clock = _FakeClock()
+        screen = _TtyStringIO() if tty else io.StringIO()
+        fh = io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r47%")
+
+        tee.finish()
+        tee.finish()  # nothing left the second time
+
+        assert fh.getvalue() == "10%\n47%\n"
+        assert screen.getvalue() == ("\r10%\r47%" if tty else "10%\n47%\n")
+
+    def test_finish_after_a_closed_bar_writes_nothing(self) -> None:
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=_FakeClock())
+        tee.write("\r100%")
+        tee.write("\n")
+        tee.finish()
+        assert screen.getvalue() == fh.getvalue() == "100%\n"
 
 
 class TestProcessCapturesRunOutput:

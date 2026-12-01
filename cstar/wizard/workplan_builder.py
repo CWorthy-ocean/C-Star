@@ -95,11 +95,7 @@ from cstar.wizard.fields import (
     _read_field_widget,
 )
 from cstar.wizard.review_card import SaveRefused
-from cstar.wizard.streaming import (
-    _STREAM_READ_SIZE,
-    _drain_stream_buffer,
-    _schedule_coroutine,
-)
+from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
 from cstar.wizard.ui import components
 from cstar.wizard.ui.catalog_bar import schedule_confirm_reset
 from cstar.wizard.ui.labels import label_for, section_for
@@ -3758,22 +3754,7 @@ class WorkplanBuilderPage:
         )
         self.run_status = W.HTML("")
         self._run_id_touched = False
-        # same log styling and bottom-pinned scrolling as the Blueprint page's Run
-        self.run_output = W.Output(
-            layout=W.Layout(
-                padding="6px",
-                max_height="380px",
-                overflow="auto",
-                display="flex",
-                flex_flow="column-reverse",
-            )
-        )
-        self.run_output.add_class("forge-run-log")
-        self.run_output.add_class("forge-log")
-        self._run_log_style = W.HTML(
-            "<style>.forge-run-log > .jp-OutputArea "
-            "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
-        )
+        self._run_log_style, self.run_output = components.run_log(W)
         self.run_id.observe(self._on_run_id, names="value")
         self.check_btn.on_click(lambda _b: self._start_run(CHECK))
         self.run_btn.on_click(lambda _b: self._start_run(SUBMIT))
@@ -3859,14 +3840,7 @@ class WorkplanBuilderPage:
             )
             stream = proc.stdout
             assert stream is not None  # PIPE was requested
-            buf = b""
-            while chunk := await stream.read(_STREAM_READ_SIZE):
-                lines, buf = _drain_stream_buffer(buf + chunk)
-                for line in lines:
-                    self.run_output.append_stdout(line)
-            lines, buf = _drain_stream_buffer(buf, at_eof=True)
-            for line in lines:
-                self.run_output.append_stdout(line)
+            await pump_stream(stream, functools.partial(show_log_text, self.run_output))
             code = await proc.wait()
             self.run_status.value = self._finished_html(action, path, code)
         except Exception as ex:
