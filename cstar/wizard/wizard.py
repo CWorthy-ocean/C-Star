@@ -1800,6 +1800,16 @@ class ForgeBlueprintWizard:
     def _rebuild(self, *_):
         if self._suspended:
             return
+        try:
+            self._rebuild_now()
+        except Exception:
+            # The validation banner reflects the last successful resolve and is
+            # replaced, not blanked, by each rebuild (see ReviewCard.clear_results);
+            # a failure past the expected exits must not leave it standing.
+            self.review_card.validation.value = ""
+            raise
+
+    def _rebuild_now(self) -> None:
         # The simple CDR release follows the grid and run window, and the CDR
         # plot is dropped when an input it was drawn from changed (see
         # RunCard.refresh_cdr).
@@ -1931,14 +1941,14 @@ class ForgeBlueprintWizard:
         # override box, so a non-semver ref's UserWarning would otherwise spam.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            problems = validate_run_time_sections(
+            section_problems = validate_run_time_sections(
                 cfg.model_settings, roms_ref=effective_roms_ref
             )
         # What the run would use that nothing refuses but its author likely did not
         # mean (zero BGC inputs on an older ucla-roms). The resolver only logs these,
         # which a widget callback never shows, so show them here.
         notes = resolver_warnings(cfg, roms_ref=effective_roms_ref)
-        self.review_card.show_resolved(cfg, problems, notes)
+        self.review_card.show_resolved(cfg, section_problems, notes)
         self._update_status(cfg)
 
     def _forcing_summary(self, cat: str) -> tuple[components.Pill, ...]:

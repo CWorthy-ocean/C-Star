@@ -131,10 +131,14 @@ class ReviewCard:
 
         self.derived = W.HTML("")
         self.validation = W.HTML("")
+        # A fixed height, not a max_height: every rebuild (each keystroke in a
+        # field) clears and re-prints the preview, and the frontend lays the page
+        # out with it empty in between (see components.run_log), which would
+        # shorten the page and scroll a Firefox reader near the bottom upward.
         self.preview = W.Output(
             layout=W.Layout(
                 padding="6px",
-                max_height="380px",
+                height="380px",
                 overflow="auto",
             )
         )
@@ -356,15 +360,15 @@ class ReviewCard:
         self._save_path_touched = True
 
     def clear_results(self) -> None:
-        """Clear the preview and the validation banner at the start of a rebuild.
+        """Clear the preview at the start of a rebuild (when its next output comes).
 
-        The validation banner reflects the *last successful* resolve; every early
-        return of a rebuild (missing dates, a build/validation exception) would leave
-        a stale ✓/⚠ message sitting under the summary's fresh error otherwise -- clear
-        it once up front so only `show_resolved` sets it again.
+        The validation banner is not blanked here: a rebuild runs on every
+        keystroke, and blanking it until the rebuild resolves would make the page
+        below it jump twice per key. ``show_unresolved`` (every early return of a
+        rebuild) clears it, and ``show_resolved`` replaces it, unchanged text
+        sending nothing to the browser.
         """
         self.preview.clear_output(wait=True)
-        self.validation.value = ""
 
     def show_summary(self, summary: str) -> None:
         """Set the summary line under the validation banner (an error, or what the
@@ -373,11 +377,13 @@ class ReviewCard:
         self.derived.value = summary
 
     def show_unresolved(self, summary: str, error: str | None = None) -> None:
-        """Show that the blueprint does not resolve: withdraw both download links,
-        print ``error`` (the full message) in the preview and show ``summary``.
+        """Show that the blueprint does not resolve: withdraw both download links
+        and the validation banner (it reflects the last successful resolve), print
+        ``error`` (the full message) in the preview and show ``summary``.
         """
         self.download_link.value = ""
         self.download_link_review.value = ""
+        self.validation.value = ""
         if error is not None:
             with self.preview:
                 print(error)
@@ -434,20 +440,22 @@ class ReviewCard:
         (``notes``), the summary line, and its YAML in the preview.
         """
         if problems:
-            self.validation.value = components.banner(
+            banners = components.banner(
                 "err",
                 "<b>Settings validation:</b><br>"
                 + "<br>".join(f"&nbsp;&nbsp;{p}" for p in problems[:10]),
             )
         else:
-            self.validation.value = components.banner(
+            banners = components.banner(
                 "ok", "<b>Blueprint is valid.</b> All settings pass validation."
             )
         if notes:
-            self.validation.value += components.banner(
+            banners += components.banner(
                 "warn",
                 "<br>".join(f"<b>Warning:</b> {html.escape(note)}" for note in notes),
             )
+        # one assignment: an unchanged banner then sends nothing to the browser
+        self.validation.value = banners
         comp = cfg.composition
         self.show_summary(
             f"<b>name</b>: <code>{cfg.name}</code> &nbsp; "
