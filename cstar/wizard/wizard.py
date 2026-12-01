@@ -2691,6 +2691,7 @@ class ForgeBlueprintWizard:
         )
         root.add_class("forge-app")
         root.add_class("forge-wizard")
+        components.show_tooltips(W, root)
         self._root = root
         return root
 
