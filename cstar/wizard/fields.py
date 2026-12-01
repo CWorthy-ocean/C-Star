@@ -99,6 +99,14 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "for ETOPO5.",
     (
         "grid",
+        "topography_source",
+    ): "Bathymetry the grid's depths come from. ETOPO5 (default): 5-arc-minute "
+    "global relief, fetched when the grid is built. SRTM15: Scripps SRTM15+ global "
+    "bathymetry at 15 arc-seconds; Forge downloads the pinned version. EMOD: EMODnet "
+    "bathymetry for European seas; export a file for your region from the EMODnet "
+    "viewer into <source_data>/EMOD/.",
+    (
+        "grid",
         "grid_file",
     ): "Attach a pre-made grid netCDF instead of generating one from the kwargs "
     "above. Locks the grid/topography/nesting fields (their values are read from "
@@ -110,6 +118,56 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     ): "Attach a pre-made CDR-forcing netCDF instead of building one from the "
     "uploaded roms-tools YAML above. Mutually exclusive with it; the file must "
     "exist at this exact path on the machine that runs the executor.",
+    (
+        "cdr",
+        "mode",
+    ): "Where the CDR forcing comes from. None: no release. Simple perturbation: one "
+    "alkalinity (ALK) release set by the fields below. Import ROMS-tools YAML: a "
+    "CDRForcing saved with to_yaml(). Import netCDF: a CDR forcing file already in "
+    "ROMS format. Upscaled CDR forcing: ROMS reads a child domain's upscaled signal, "
+    "which C-Star supplies when the workplan runs.",
+    (
+        "cdr",
+        "simple_name",
+    ): "Unique name for this release; roms-tools labels the release with it in the "
+    "forcing file and plots.",
+    (
+        "cdr",
+        "simple_lat",
+    ): "Latitude of the release center, in degrees North. Follows the grid center "
+    "until you edit it.",
+    (
+        "cdr",
+        "simple_lon",
+    ): "Longitude of the release center, in degrees East. Follows the grid center "
+    "until you edit it.",
+    (
+        "cdr",
+        "simple_depth",
+    ): "Depth of the release center below the sea surface, in meters (0 or more).",
+    (
+        "cdr",
+        "simple_hsc",
+    ): "Horizontal spread of the release: the standard deviation of its Gaussian "
+    "footprint, in meters.",
+    (
+        "cdr",
+        "simple_vsc",
+    ): "Vertical spread of the release: the standard deviation of its Gaussian "
+    "profile around the release depth, in meters.",
+    (
+        "cdr",
+        "simple_flux",
+    ): "Rate of alkalinity (ALK) added, in meq/s, held constant from release start "
+    "to release end.",
+    (
+        "cdr",
+        "simple_start",
+    ): "First day of the release. Follows the run's start date until you edit it.",
+    (
+        "cdr",
+        "simple_end",
+    ): "Last day of the release. Follows the run's end date until you edit it.",
     # ---- nesting ---------------------------------------------------------------
     (
         "nesting",
@@ -199,6 +257,9 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "nutrients, DIC above ALK), then dilute ALK and DIC back to the model salinity. "
     "Forge downloads the one WOA23 file this needs. Requires the CWorthy PyESPER fork "
     "(tag v1.1.1+cworthy.1 or later).",
+    "options": "Extra roms-tools keyword arguments for this item, as a JSON object, "
+    "for settings the wizard has no control for. They go to roms-tools as written; "
+    "the wizard only checks that the text is valid JSON.",
     # ---- IC BGC sources (row list) ----------------------------------------------
     (
         "ic_bgc",
@@ -212,6 +273,14 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
         "climatology",
     ): "Use this BGC source as a climatology (annual-mean repeated each year) "
     "rather than a time-varying dataset.",
+    # ---- boundary BGC sources (row list) ----------------------------------------
+    (
+        "boundary_bgc",
+        "name",
+    ): "Logical BGC source name for this boundary-forcing contributor, e.g. "
+    "'UNIFIED', 'GLODAP', 'WOA_BGC', 'constants', or 'ESPER'. Add multiple rows to "
+    "combine sources (down-select each via use_vars). 'WOA_BGC' supplies only "
+    "NO3/PO4/SiO3/O2, so pair it with a source for DIC/ALK/Fe.",
     # ---- IC --------------------------------------------------------------------
     (
         "ic",
@@ -296,6 +365,12 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "domains, especially on a grid much finer than its source. '0' takes the neighbour's "
     "value at once; 'inf' copies each column's bottom value down.",
     # ---- surface forcing -------------------------------------------------------
+    (
+        "surface",
+        "co2_mode",
+    ): "Atmospheric CO2 MARBL uses for air-sea gas exchange. Static: one constant "
+    "xCO2 for the whole run, set below. Time-varying: the NOAA marine boundary layer "
+    "CO2 record, read as surface forcing.",
     (
         "surface",
         "name",

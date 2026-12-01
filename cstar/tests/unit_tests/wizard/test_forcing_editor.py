@@ -1460,3 +1460,11 @@ def test_surface_row_name_description_starts_with_glossary_label(editor):
     w = editor._make_row("surface", {"type": "physics", "source": {"name": "ERA5"}})
     label = label_for("forcing.row.name", default="src").label
     assert w["name"].description.startswith(label)
+
+
+def test_options_textarea_co2_mode_and_boundary_bgc_source_have_tooltips(editor):
+    assert editor.ic_options.tooltip
+    assert editor.boundary_options.tooltip
+    assert editor.co2_mode.tooltip
+    bgc_w = editor._make_row("boundary_bgc", {"source": {"name": "UNIFIED"}})
+    assert bgc_w["name"].tooltip
