@@ -1083,6 +1083,7 @@ def field_row(
 
     label_widget = W.HTML(titled(_field_label_html(label), widget.tooltip, tag="div"))
     label_widget.add_class("flab")
+    # The widget that shows this one's tooltip; test_tooltips follows this link.
     widget.forge_label_widget = label_widget
 
     def _sync_tip(change: dict) -> None:

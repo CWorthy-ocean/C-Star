@@ -807,6 +807,7 @@ def _build_output_table(
                 tag="div",
             )
         )
+        # The widget that shows these cells' tooltips; test_tooltips follows it.
         for k in (period_key, records_key):
             if k and k in built:
                 built[k].forge_label_widget = label_cell
