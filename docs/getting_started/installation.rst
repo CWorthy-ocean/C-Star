@@ -9,6 +9,19 @@ its wizard.
 Install with conda
 ------------------
 
+.. note::
+
+   Conda older than 23.10 uses its classic solver, which can take more than
+   half an hour and tens of GB of memory to solve ``cstar-ocean``. An old
+   Anaconda module on a cluster is the usual case; check with ``conda
+   --version``. If yours is older, install `Miniforge
+   <https://conda-forge.org/download/>`__, use ``mamba`` in place of
+   ``conda``, or add ``--solver=libmamba`` to the commands below:
+
+   .. code-block:: console
+
+      conda create -n cstar-env -c conda-forge --solver=libmamba cstar-ocean
+
 Pick the variant that matches your machine:
 
 .. tab-set::

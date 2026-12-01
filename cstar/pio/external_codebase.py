@@ -43,6 +43,33 @@ class PIOExternalCodeBase(ExternalCodeBase):
             env_var
         ) or os.environ.get(env_var)
 
+    def check_dependencies(self) -> None:
+        """Check that the libraries ParallelIO builds against are configured.
+
+        Raises
+        ------
+        OSError
+            If NETCDFHOME or PNETCDFHOME is not set, in the env of the current
+            system or in the process environment. PNETCDFHOME is required (rather
+            than optional, as for PIO in general) because the ROMS Makedefs.inc
+            links against PnetCDF whenever PIO is enabled.
+        """
+        missing = [
+            var
+            for var in ("NETCDFHOME", "PNETCDFHOME")
+            if not self._get_dependency_root(var)
+        ]
+        if missing:
+            origin = get_sysmgr().environment.env_origin
+            raise OSError(
+                f"Cannot build ParallelIO: {' and '.join(missing)} not set. "
+                f"Set it in the env of {origin}, or export it in the shell, "
+                "pointing at a PnetCDF (and netCDF) built with that toolchain's own "
+                "compiler and MPI. ROMS links PnetCDF whenever ParallelIO is "
+                "enabled; to run without ParallelIO, set `partitioning.use_pio: "
+                "false` in the blueprint."
+            )
+
     def _configure(self) -> None:
         """Configure the PIO codebase on the local machine.
 
@@ -51,11 +78,9 @@ class PIOExternalCodeBase(ExternalCodeBase):
 
         Raises
         ------
-        EnvironmentError
-            If NETCDFHOME or PNETCDFHOME are not set for the current system.
-            PNETCDFHOME is required (rather than optional, as for PIO in general)
-            because the ROMS Makedefs.inc links against PnetCDF whenever PIO is
-            enabled.
+        OSError
+            If NETCDFHOME or PNETCDFHOME are not set (see `check_dependencies`,
+            which `ROMSSimulation.setup` calls earlier, before anything is built).
         """
         self._export_env()
 
@@ -63,21 +88,9 @@ class PIOExternalCodeBase(ExternalCodeBase):
         pio_root = self.working_copy.path
         cstar_sysmgr = get_sysmgr()
 
+        self.check_dependencies()
         netcdf_home = self._get_dependency_root("NETCDFHOME")
         pnetcdf_home = self._get_dependency_root("PNETCDFHOME")
-
-        missing = [
-            var
-            for var, val in (("NETCDFHOME", netcdf_home), ("PNETCDFHOME", pnetcdf_home))
-            if not val
-        ]
-        if missing:
-            raise OSError(
-                f"Cannot build ParallelIO: {' and '.join(missing)} not set. "
-                "These should be defined in the env of "
-                f"{cstar_sysmgr.environment.env_origin}. Note that ROMS "
-                "requires PnetCDF whenever ParallelIO is enabled."
-            )
 
         mpi_home = self._get_dependency_root("MPIHOME")
         mpicc, mpifc = "mpicc", "mpif90"

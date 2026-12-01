@@ -119,6 +119,21 @@ class TestSourceInspector:
                 "git ls-remote http://example.com/repo.git", raise_on_error=True
             )
 
+    def test_is_repository_url_without_git_raises(self):
+        """Tests that a URL cannot be classified when git is missing."""
+        inspector = _SourceInspector("https://example.com/org/repo")
+        with (
+            mock.patch("cstar.base.gitutils.shutil.which", return_value=None),
+            pytest.raises(RuntimeError, match="git is not on PATH"),
+        ):
+            _ = inspector._is_repository
+
+    def test_is_repository_local_path_without_git(self, tmp_path: Path):
+        """Tests that a local directory is not a repository when git is missing."""
+        inspector = _SourceInspector(str(tmp_path))
+        with mock.patch("cstar.base.gitutils.shutil.which", return_value=None):
+            assert inspector._is_repository is False
+
     def test_is_repository_false(self):
         """Tests that is_repository returns False if git ls-remote exits with an error."""
         inspector = _SourceInspector("http://example.com/not_a_repo")

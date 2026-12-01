@@ -335,17 +335,20 @@ cstar system check ./<name>.yaml
 Each line is `PASS`, `FAIL` or `NOT CHECKED`. Fix every `FAIL` and run it
 again:
 
+- `git`: not on `PATH`; `conda install -c conda-forge git` in the environment.
 - `prefixes`: a variable is empty or its prefix has no `lib/`; the module
-  that sets it is not loaded, or it is the wrong variable.
+  that sets it is not loaded, or it is the wrong variable; or, on a module
+  system, it points inside the conda environment (use the module's prefix).
 - `mpi wrapper`: `MPIHOME` does not hold `bin/mpifort`.
 - `nf-config`: not on `PATH`; check the `PATH` line and `NETCDFHOME`.
 - `queue <name>`: the scheduler lists no partition or QOS of that name; fix
   the queue's `name` or `query_name` (section 6).
 - `permissions`: run `chmod o-w <name>.yaml`.
 
-`NOT CHECKED` for detection means C-Star will not pick the system by itself
-here; `cstar init` sets `CSTAR_SYSTEM`. When the check passes, add a dated
-comment near the top of the file, for example:
+`NOT CHECKED` for `pnetcdf` means the toolchain sets no `PNETCDFHOME`, which
+only ParallelIO runs need. `NOT CHECKED` for detection means C-Star will not
+pick the system by itself here; `cstar init` sets `CSTAR_SYSTEM`. When the
+check passes, add a dated comment near the top of the file, for example:
 
 ```
 # cstar system check passed on <host>, <date> (C-Star <version>).

@@ -7,7 +7,11 @@ from urllib.parse import urlparse
 import charset_normalizer
 import requests
 
-from cstar.base.gitutils import _get_hash_from_checkout_target, git_location_to_raw
+from cstar.base.gitutils import (
+    _get_hash_from_checkout_target,
+    git_location_to_raw,
+    require_git,
+)
 from cstar.base.utils import _run_cmd
 from cstar.io.constants import (
     FileEncoding,
@@ -119,7 +123,17 @@ class _SourceInspector:
 
     @property
     def _is_repository(self) -> bool:
-        """Checks if self.location describes a repository using a git ls-remote subprocess."""
+        """Checks if self.location describes a repository using a git ls-remote subprocess.
+
+        Raises
+        ------
+        RuntimeError
+            If `location` is a URL and git is not on ``PATH``: without git a
+            repository cannot be told from any other URL. A local path that
+            git cannot read is reported as not a repository.
+        """
+        if self.location_type is LocationType.HTTP:
+            require_git()
         try:
             _run_cmd(f"git ls-remote {self.location}", raise_on_error=True)
             return True

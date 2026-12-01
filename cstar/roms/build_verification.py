@@ -36,7 +36,7 @@ from cstar.base.utils import _run_cmd
 from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
 log = get_logger(__name__)
 
@@ -107,6 +107,60 @@ def empty_prefix_vars(env_vars: "Mapping[str, str]") -> list[str]:
         for var in DECLARED_PREFIX_VARS
         if var in env_vars and not (env_vars[var] or "").strip()
     ]
+
+
+def conda_env_prefix_problem(
+    prefixes: "Mapping[str, str | None]", from_shell: "Collection[str]" = ()
+) -> str:
+    """Describe the prefix variables that point inside the active conda environment.
+
+    Only a module-stack (Lmod) system calls this: there ROMS builds with the
+    modules' compiler and MPI, so a prefix in the conda environment mixes the two.
+
+    Parameters
+    ----------
+    prefixes : Mapping[str, str | None]
+        Prefix variable names (e.g. `PNETCDFHOME`) and the values the build will
+        use; blank or `None` values are ignored.
+    from_shell : Collection[str]
+        The variables in `prefixes` whose value comes from the shell rather than
+        the system file; the message says to change those in the shell.
+
+    Returns
+    -------
+    str
+        An empty string when no conda environment is active or no value resolves
+        inside it; otherwise a message naming every offending variable and why
+        it breaks the build.
+    """
+    conda_prefix = _resolved_conda_prefix()
+    if conda_prefix is None:
+        return ""
+    offenders = [
+        var
+        for var, value in prefixes.items()
+        if value
+        and value.strip()
+        and Path(value).resolve().is_relative_to(conda_prefix)
+    ]
+    if not offenders:
+        return ""
+    named = ", ".join(f"{var}={prefixes[var]}" for var in offenders)
+    verb = "points" if len(offenders) == 1 else "point"
+    message = (
+        f"{named} {verb} inside the active conda environment ({conda_prefix}). "
+        "On a system whose toolchain comes from modules, ROMS builds with the "
+        "modules' compiler and MPI; a prefix inside the conda environment puts "
+        "conda's MPI headers and Fortran modules (such as mpi_f08.mod) on the "
+        "compile line, and the module compiler cannot read them. Point "
+        f"{'it' if len(offenders) == 1 else 'each'} at a copy built with the "
+        "system's modules"
+    )
+    if shell := [var for var in offenders if var in from_shell]:
+        message += (
+            f" ({', '.join(shell)} came from your shell: unset or change it there)"
+        )
+    return message + "."
 
 
 def mpifort_under(compiler: str, mpi_home: str | None) -> str | None:
@@ -212,13 +266,16 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
     """Assert that the tools that will participate in a ROMS build resolve to a
     single, consistent toolchain stack.
 
-    This performs two kinds of check:
+    This performs three kinds of check:
 
     1. Every declared prefix variable (`MPIHOME`, `NETCDFHOME`, `NETCDFFHOME`,
        `PNETCDFHOME`) that is present in the system environment file must not
        have expanded to an empty string (which usually means the module that
        provides it was not loaded).
-    2. The NetCDF (`nf-config`, `nc-config`) and MPI tools that will be used
+    2. On an Lmod system, no declared prefix variable (from the system env or
+       the shell) may point inside an active conda environment, whose MPI
+       headers and Fortran modules the module compiler cannot read.
+    3. The NetCDF (`nf-config`, `nc-config`) and MPI tools that will be used
        for the build must all come from the same place: on an Lmod
        (module-stack) system, none of them may resolve into an active conda
        environment; on a conda-based system, all of them must resolve into
@@ -234,7 +291,8 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
     Raises
     ------
     OSError
-        If a declared prefix variable is empty, if the NetCDF tooling
+        If a declared prefix variable is empty or, on an Lmod system, points
+        inside the active conda environment, if the NetCDF tooling
         cannot be found on `PATH`, or if the resolved tools do not form a
         single consistent toolchain stack for the current system. Skipped
         entirely when `CSTAR_DISABLE_BUILD_VERIFICATION=1`.
@@ -253,6 +311,12 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
             f"that provides it is not loaded (e.g. for NETCDFFHOME on Anvil, "
             "the `netcdf-fortran` module sets NETCDF_FORTRAN_HOME)."
         )
+
+    if cstar_sysmgr.environment.uses_lmod:
+        prefixes = {var: _get_dependency_root(var) for var in DECLARED_PREFIX_VARS}
+        from_shell = [var for var in DECLARED_PREFIX_VARS if not env_vars.get(var)]
+        if problem := conda_env_prefix_problem(prefixes, from_shell):
+            raise OSError(f"Cannot verify ROMS build toolchain: {problem}")
 
     tools: dict[str, str] = {}
 
@@ -293,8 +357,7 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
         name: Path(path).resolve() for name, path in tools.items()
     }
 
-    conda_prefix = os.environ.get("CONDA_PREFIX")
-    resolved_conda_prefix = Path(conda_prefix).resolve() if conda_prefix else None
+    resolved_conda_prefix = _resolved_conda_prefix()
 
     if cstar_sysmgr.environment.uses_lmod:
         if resolved_conda_prefix is not None:
