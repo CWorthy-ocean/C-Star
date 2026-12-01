@@ -206,6 +206,8 @@ def test_a_run_this_machine_cannot_build_is_refused_before_scheduling(
     assert "cannot run" in output
     assert "Cannot build ParallelIO: PNETCDFHOME not set" in output
     run_dag.assert_not_called()
+    # nothing is recorded, so submitting again once it is set starts afresh
+    assert not StateDirectoryManager.data_dir(os.environ[ENV_CSTAR_RUNID]).exists()
 
 
 def test_a_workplan_is_pointed_to_workplan_submit(
