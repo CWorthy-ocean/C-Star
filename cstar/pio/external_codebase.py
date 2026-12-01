@@ -61,9 +61,10 @@ class PIOExternalCodeBase(ExternalCodeBase):
         ]
         if missing:
             origin = get_sysmgr().environment.env_origin
+            them = "it" if len(missing) == 1 else "them"
             raise OSError(
                 f"Cannot build ParallelIO: {' and '.join(missing)} not set. "
-                f"Set it in the env of {origin}, or export it in the shell, "
+                f"Set {them} in the env of {origin}, or export {them} in the shell, "
                 "pointing at a PnetCDF (and netCDF) built with that toolchain's own "
                 "compiler and MPI. ROMS links PnetCDF whenever ParallelIO is "
                 "enabled; to run without ParallelIO, set `partitioning.use_pio: "

@@ -16,7 +16,8 @@ Install with conda
    Anaconda module on a cluster is the usual case; check with ``conda
    --version``. If yours is older, install `Miniforge
    <https://conda-forge.org/download/>`__, use ``mamba`` in place of
-   ``conda``, or add ``--solver=libmamba`` to the commands below:
+   ``conda``, or (with conda 22.11 or newer) add ``--solver=libmamba`` to the
+   commands below:
 
    .. code-block:: console
 

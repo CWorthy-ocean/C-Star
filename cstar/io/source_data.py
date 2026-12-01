@@ -123,17 +123,7 @@ class _SourceInspector:
 
     @property
     def _is_repository(self) -> bool:
-        """Checks if self.location describes a repository using a git ls-remote subprocess.
-
-        Raises
-        ------
-        RuntimeError
-            If `location` is a URL and git is not on ``PATH``: without git a
-            repository cannot be told from any other URL. A local path that
-            git cannot read is reported as not a repository.
-        """
-        if self.location_type is LocationType.HTTP:
-            require_git()
+        """Checks if self.location describes a repository using a git ls-remote subprocess."""
         try:
             _run_cmd(f"git ls-remote {self.location}", raise_on_error=True)
             return True
@@ -159,11 +149,18 @@ class _SourceInspector:
                     self._source_type = SourceType.DIRECTORY
 
         if not self._source_type:
-            raise ValueError(
+            msg = (
                 f"{self.location} does not appear to point to a valid source type. "
                 "Valid source types: \n"
                 + ("\n".join([value.value for value in SourceType]))
             )
+            # without git, `_is_repository` cannot tell a repository URL apart
+            if not self.suffix and self.location_type is LocationType.HTTP:
+                try:
+                    require_git()
+                except RuntimeError as ex:
+                    msg += f"\nIt may be a git repository, but {ex}"
+            raise ValueError(msg)
 
         return self._source_type
 
