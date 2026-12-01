@@ -21,6 +21,7 @@ Tests cover:
 import asyncio
 import contextlib
 import copy
+import io
 import logging
 import os
 import re
@@ -3467,6 +3468,109 @@ class TestCaptureOutput:
         finally:
             if handler is not None:
                 logger.removeHandler(handler)
+
+
+class _FakeClock:
+    """A clock the test advances by hand."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class TestProgressLines:
+    """``_ProgressLines`` turns progress-bar redraws into throttled lines."""
+
+    def test_throttles_redraws_and_keeps_final_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+
+        assert lines.feed("\r 10%  ") == " 10%\n"
+        clock.now += 1
+        assert lines.feed("\r 20%  ") == ""
+        assert lines.feed("\r 30%  ") == ""
+        clock.now += forge_run._REDRAW_INTERVAL_S
+        assert lines.feed("\r 40%  ") == " 40%\n"
+        clock.now += 1
+        assert lines.feed("\r100%  ") == ""
+        # The closing newline writes the held final state once, with no blank line.
+        assert lines.feed("\n") == "100%\n"
+        assert lines.feed("after\n") == "after\n"
+
+    def test_ordinary_text_passes_through(self) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed("hello\n") == "hello\n"
+        assert lines.feed("\n") == "\n"
+        assert lines.feed("") == ""
+
+    def test_next_bar_emits_first_redraw_at_once(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        assert lines.feed("\r1/2") == "1/2\n"
+        assert lines.feed("\n") == ""
+        clock.now += 1
+        assert lines.feed("\rnew 0%") == "new 0%\n"
+
+    @pytest.mark.parametrize("blank", ["\r", "\r    "])
+    def test_blank_redraw_emits_nothing(self, blank: str) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed(blank) == ""
+        assert lines.feed("\n") == ""
+
+    def test_clearing_a_bar_drops_the_held_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        lines.feed("\r50%")
+        clock.now += 1
+        lines.feed("\r60%")
+        assert lines.feed("\r      ") == ""
+        assert lines.feed("done\n") == "done\n"
+
+
+class TestTeeProgress:
+    """``_Tee`` sends live bars to a terminal and throttled lines everywhere else."""
+
+    @staticmethod
+    def _write_bar(tee: forge_run._Tee, clock: _FakeClock) -> None:
+        tee.write("start\n")
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r20%")
+        tee.write("\r30%")
+        tee.write("\n")
+        tee.write("end\n")
+
+    def test_non_tty_screen_and_file_get_throttled_text(self) -> None:
+        clock = _FakeClock()
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        expected = "start\n10%\n30%\nend\n"
+        assert screen.getvalue() == expected
+        assert fh.getvalue() == expected
+
+    def test_tty_screen_gets_raw_redraws(self) -> None:
+        clock = _FakeClock()
+        screen, fh = _TtyStringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        assert screen.getvalue() == "start\n\r10%\r20%\r30%\nend\n"
+        assert fh.getvalue() == "start\n10%\n30%\nend\n"
+
+    def test_write_returns_length_of_input(self) -> None:
+        tee = forge_run._Tee(io.StringIO(), io.StringIO())
+        assert tee.write("\r50%   ") == len("\r50%   ")
 
 
 class TestProcessCapturesRunOutput:
