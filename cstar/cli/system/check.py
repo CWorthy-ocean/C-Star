@@ -10,7 +10,7 @@ import typer
 
 from cstar.base.env import ENV_CSTAR_SYSTEM, load_user_config_for_repair
 from cstar.base.exceptions import CstarError
-from cstar.base.gitutils import GIT_INSTALL_COMMAND
+from cstar.base.gitutils import GIT_INSTALL_COMMAND, require_git
 from cstar.cli.system.add import looks_like_path, read_draft
 from cstar.orchestration.utils import ENV_CSTAR_SLURM_MAX_WALLTIME
 from cstar.roms.build_verification import (
@@ -224,14 +224,10 @@ def check_installation(file: SystemFile) -> list[CheckResult]:
 def check_git() -> CheckResult:
     """Say whether git is on PATH, and whether it lives in the conda environment."""
     step = "git"
-    found = shutil.which("git")
-    if found is None:
-        return CheckResult(
-            step,
-            STATUS_FAIL,
-            "not on PATH: C-Star clones ROMS, MARBL and ParallelIO with git; "
-            f"install it with `{GIT_INSTALL_COMMAND}`",
-        )
+    try:
+        found = require_git()
+    except RuntimeError as ex:
+        return CheckResult(step, STATUS_FAIL, str(ex))
     conda_prefix = _resolved_conda_prefix()
     if conda_prefix is not None and not Path(found).resolve().is_relative_to(
         conda_prefix
@@ -273,15 +269,8 @@ def check_prefixes(
         if (value := env_vars.get(var, "").strip())
         and not (Path(value) / "lib").is_dir()
     ]
-    if env.uses_lmod:
-        # the build reads the toolchain's value first, then the shell's
-        prefixes = {
-            var: env_vars.get(var) or os.environ.get(var)
-            for var in DECLARED_PREFIX_VARS
-        }
-        from_shell = [var for var in DECLARED_PREFIX_VARS if not env_vars.get(var)]
-        if problem := conda_env_prefix_problem(prefixes, from_shell):
-            problems.append(problem.rstrip("."))
+    if env.uses_lmod and (problem := conda_env_prefix_problem(env_vars)):
+        problems.append(problem.rstrip("."))
     results = [
         CheckResult(
             f"prefixes ({label})",

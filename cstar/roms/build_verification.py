@@ -36,7 +36,7 @@ from cstar.base.utils import _run_cmd
 from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Mapping
 
 log = get_logger(__name__)
 
@@ -109,33 +109,33 @@ def empty_prefix_vars(env_vars: "Mapping[str, str]") -> list[str]:
     ]
 
 
-def conda_env_prefix_problem(
-    prefixes: "Mapping[str, str | None]", from_shell: "Collection[str]" = ()
-) -> str:
+def conda_env_prefix_problem(env_vars: "Mapping[str, str]") -> str:
     """Describe the prefix variables that point inside the active conda environment.
 
     Only a module-stack (Lmod) system calls this: there ROMS builds with the
     modules' compiler and MPI, so a prefix in the conda environment mixes the two.
+    Each of `DECLARED_PREFIX_VARS` is read as the build reads it: the toolchain's
+    value, else the shell's (`os.environ`).
 
     Parameters
     ----------
-    prefixes : Mapping[str, str | None]
-        Prefix variable names (e.g. `PNETCDFHOME`) and the values the build will
-        use; blank or `None` values are ignored.
-    from_shell : Collection[str]
-        The variables in `prefixes` whose value comes from the shell rather than
-        the system file; the message says to change those in the shell.
+    env_vars : Mapping[str, str]
+        The variables the toolchain's env set.
 
     Returns
     -------
     str
         An empty string when no conda environment is active or no value resolves
         inside it; otherwise a message naming every offending variable and why
-        it breaks the build.
+        it breaks the build, and which of them came from the shell.
     """
     conda_prefix = _resolved_conda_prefix()
     if conda_prefix is None:
         return ""
+    prefixes = {
+        var: env_vars.get(var) or os.environ.get(var, "")
+        for var in DECLARED_PREFIX_VARS
+    }
     offenders = [
         var
         for var, value in prefixes.items()
@@ -156,7 +156,7 @@ def conda_env_prefix_problem(
         f"{'it' if len(offenders) == 1 else 'each'} at a copy built with the "
         "system's modules"
     )
-    if shell := [var for var in offenders if var in from_shell]:
+    if shell := [var for var in offenders if not env_vars.get(var)]:
         message += (
             f" ({', '.join(shell)} came from your shell: unset or change it there)"
         )
@@ -313,9 +313,7 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
         )
 
     if cstar_sysmgr.environment.uses_lmod:
-        prefixes = {var: _get_dependency_root(var) for var in DECLARED_PREFIX_VARS}
-        from_shell = [var for var in DECLARED_PREFIX_VARS if not env_vars.get(var)]
-        if problem := conda_env_prefix_problem(prefixes, from_shell):
+        if problem := conda_env_prefix_problem(env_vars):
             raise OSError(f"Cannot verify ROMS build toolchain: {problem}")
 
     tools: dict[str, str] = {}

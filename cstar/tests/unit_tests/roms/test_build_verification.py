@@ -308,10 +308,9 @@ class TestCondaEnvPrefixProblem:
         monkeypatch.delenv("CONDA_PREFIX", raising=False)
         assert conda_env_prefix_problem({"PNETCDFHOME": "/some/conda/env"}) == ""
 
-    def test_blank_and_none_values_ignored(self, tmp_path: Path, monkeypatch):
+    def test_unset_and_blank_values_ignored(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
-        prefixes = {"MPIHOME": None, "NETCDFHOME": "  ", "PNETCDFHOME": ""}
-        assert conda_env_prefix_problem(prefixes) == ""
+        assert conda_env_prefix_problem({"NETCDFHOME": "  ", "PNETCDFHOME": ""}) == ""
 
     def test_names_every_offender(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
@@ -335,12 +334,20 @@ class TestCondaEnvPrefixProblem:
         its name is part of an offender's (NETCDFHOME in PNETCDFHOME).
         """
         monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
-        problem = conda_env_prefix_problem(
-            {"NETCDFHOME": "/opt/modules/netcdf", "PNETCDFHOME": str(tmp_path)},
-            from_shell=["NETCDFHOME"],
-        )
+        monkeypatch.setenv("NETCDFHOME", "/opt/modules/netcdf")
+        problem = conda_env_prefix_problem({"PNETCDFHOME": str(tmp_path)})
         assert f"PNETCDFHOME={tmp_path} points inside" in problem
         assert "came from your shell" not in problem
+
+    def test_toolchain_value_wins_over_the_shell(self, tmp_path: Path, monkeypatch):
+        """The toolchain's value is the one the build uses; the shell's only fills
+        in a variable the toolchain does not set.
+        """
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        monkeypatch.setenv("PNETCDFHOME", str(tmp_path))
+        assert conda_env_prefix_problem({"PNETCDFHOME": "/opt/modules/pnetcdf"}) == ""
+        problem = conda_env_prefix_problem({})
+        assert "PNETCDFHOME came from your shell" in problem
 
 
 class TestPrefixVarsInsideConda:
