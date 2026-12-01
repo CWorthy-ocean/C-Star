@@ -76,6 +76,8 @@ def test_on_run_guards_on_invalid_config(monkeypatch):
     wiz.review_card._on_run(None)
     assert "invalid" in wiz.review_card.run_status.value
     assert wiz.review_card.run_output.outputs == ()
+    # a fixed-height log stays hidden until a run gives it text
+    assert wiz.review_card.run_output.layout.display == "none"
 
 
 def _wizard_whose_boundaries_cannot_be_derived(monkeypatch, tmp_path):
@@ -170,6 +172,9 @@ def test_on_run_streams_subprocess_output_and_reports_success(monkeypatch, tmp_p
     text = "".join(o["text"] for o in wiz.review_card.run_output.outputs)
     assert "line one" in text
     assert "line two" in text
+    # shown once it has text, at a fixed height an update can't collapse
+    assert wiz.review_card.run_output.layout.display == "flex"
+    assert wiz.review_card.run_output.layout.height == "380px"
     assert "✓ finished" in wiz.review_card.run_status.value
     # ...and the success message hands the user their next command, since the
     # app-framework path prints no "run it with" trailer of its own

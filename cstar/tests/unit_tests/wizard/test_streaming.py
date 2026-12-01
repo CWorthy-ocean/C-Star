@@ -3,6 +3,7 @@
 """
 
 import asyncio
+from types import SimpleNamespace
 
 from cstar.wizard.streaming import (
     _STREAM_MAX_LINE,
@@ -30,7 +31,9 @@ class _ChunkStream:
 
 
 class _Output:
-    outputs: tuple = ()
+    def __init__(self) -> None:
+        self.outputs: tuple = ()
+        self.layout = SimpleNamespace(display="none")
 
 
 def test_drain_stream_buffer_crlf_split_across_reads():
@@ -68,14 +71,16 @@ def test_drain_stream_buffer_flushes_unterminated_run_at_the_limit():
     assert rem == b""
 
 
-def test_show_log_text_sets_one_stream_output():
+def test_show_log_text_sets_one_stream_output_and_shows_the_log():
     out = _Output()
     show_log_text(out, "a\nb\n")
     assert out.outputs == (
         {"output_type": "stream", "name": "stdout", "text": "a\nb\n"},
     )
+    assert out.layout.display == "flex"
     show_log_text(out, "")
     assert out.outputs == ()
+    assert out.layout.display == "none"
 
 
 async def test_pump_stream_shows_first_output_then_final_only():

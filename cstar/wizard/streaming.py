@@ -76,11 +76,13 @@ def show_log_text(output: Any, text: str) -> None:
 
     The log is always ONE stdout stream output, so each update re-sends and
     re-renders it once. ``append_stdout`` would add a tuple entry per line, which
-    the browser rebuilds one by one on every change.
+    the browser rebuilds one by one on every change. The log (fixed-height, see
+    :func:`cstar.wizard.ui.components.run_log`) is shown only while it has text.
     """
     output.outputs = (
         ({"output_type": "stream", "name": "stdout", "text": text},) if text else ()
     )
+    output.layout.display = "flex" if text else "none"
 
 
 async def pump_stream(
