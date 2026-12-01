@@ -908,6 +908,47 @@ def style_widget(W: Any) -> Any:
     return widget
 
 
+def run_log(W: Any) -> tuple[Any, Any]:
+    """The log a page streams a subprocess into, as ``(style_html, output)``.
+
+    Place both in the pane; the ``<style>`` widget must sit beside the output.
+    Fill the output only with :func:`cstar.wizard.streaming.show_log_text`: the log
+    is a single stdout stream output, which keeps the page scrollable and the log
+    pinned to its latest lines.
+
+    - ``display=flex`` + ``column-reverse`` on the output anchors its scroll
+      position at the flex start, which ``column-reverse`` puts at the bottom.
+    - The stylesheet stops the inner ``.jp-OutputArea`` from being its own scroll
+      container: JupyterLab CSS bounds its height and gives it ``overflow: auto``,
+      so it would do the scrolling (resetting to the top on each update) while the
+      output node never overflows. ``flex: 0 0 auto`` lets it grow to its content
+      so the output node scrolls instead. (A ``Layout`` styles only the output
+      node itself, hence a real stylesheet.)
+    - ``overflow-anchor: none`` because the log's content is replaced on every
+      push, so the browser must not pick a node inside it as the page's scroll
+      anchor.
+    - A second output type (stderr, ``display_data``) would render above the
+      stream, reversed.
+    """
+    output = W.Output(
+        layout=W.Layout(
+            padding="6px",
+            max_height="380px",
+            overflow="auto",
+            display="flex",
+            flex_flow="column-reverse",
+        )
+    )
+    output.add_class("forge-run-log")
+    output.add_class("forge-log")
+    style = W.HTML(
+        "<style>.forge-run-log { overflow-anchor: none; } "
+        ".forge-run-log > .jp-OutputArea "
+        "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
+    )
+    return style, output
+
+
 def chip(text: str, kind: str, *, title: str = "") -> str:
     """An inline ``<span class='forge-chip {kind}'>`` HTML chip; ``title`` is its tooltip."""
     title_attr = f" title='{title}'" if title else ""

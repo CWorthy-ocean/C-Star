@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import html
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -33,11 +34,7 @@ from cstar.applications.forge.blueprint import (
 )
 from cstar.applications.forge.resolve import default_blueprint_description
 from cstar.wizard.fields import _tip
-from cstar.wizard.streaming import (
-    _STREAM_READ_SIZE,
-    _drain_stream_buffer,
-    _schedule_coroutine,
-)
+from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
 from cstar.wizard.ui import components
 from cstar.wizard.ui.catalog_bar import schedule_confirm_reset
 from cstar.wizard.ui.labels import section_for
@@ -220,34 +217,7 @@ class ReviewCard:
         self._workplan_confirm_timer: Any = None
         self._saved_blueprint: _SavedBlueprint | None = None
 
-        # Keep the run log pinned to the LATEST lines instead of snapping to the
-        # top on every append. Two cooperating pieces (verified live in voila):
-        # 1. display=flex + column-reverse on this node anchors its scroll
-        #    position at the flex start, which column-reverse puts at the bottom.
-        # 2. The stylesheet below stops the inner .jp-OutputArea from being its
-        #    own scroll container: JupyterLab CSS bounds its height and gives it
-        #    overflow auto, so IT would do the scrolling (resetting to the top on
-        #    each append) while this node never overflows. flex: 0 0 auto lets it
-        #    grow to its content so the scrolling happens on this node instead.
-        #    (Layout can only style this node itself, hence a real stylesheet.)
-        # Safe because _run_async only ever calls append_stdout, and the frontend
-        # merges consecutive same-stream outputs into a single block -- a second
-        # output type (stderr, display_data) would render above it, reversed.
-        self.run_output = W.Output(
-            layout=W.Layout(
-                padding="6px",
-                max_height="380px",
-                overflow="auto",
-                display="flex",
-                flex_flow="column-reverse",
-            )
-        )
-        self.run_output.add_class("forge-run-log")
-        self.run_output.add_class("forge-log")
-        self._run_log_style = W.HTML(
-            "<style>.forge-run-log > .jp-OutputArea "
-            "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
-        )
+        self._run_log_style, self.run_output = components.run_log(W)
 
         # A second, plain HTML mirror of `download_link` for the Review card --
         # `download_link` itself lives once, in the wizard's sticky bar (see its
@@ -807,7 +777,7 @@ class ReviewCard:
     async def _run_async(self):
         """Save the current blueprint through the wizard's ``save_blueprint``, then
         launch the C-Star CLI as a subprocess and stream its combined stdout/stderr
-        into ``run_output`` line by line as it arrives (not all at once at the end).
+        into ``run_output``; the log updates as output arrives, at most twice a second.
 
         A save that is refused or fails is reported in ``run_status`` and starts
         nothing, so the previous run's log stays.
@@ -849,24 +819,7 @@ class ReviewCard:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
-            # Read fixed-size chunks and reassemble lines ourselves rather than
-            # `async for line in proc.stdout` (StreamReader.readline), which raises
-            # ValueError, "Separator is not found, and chunk exceed the limit", when a
-            # child emits 64 KiB without a newline -- e.g. a \r-redrawn progress bar.
-            # append_stdout (not `with self.run_output: print(...)`) appends directly
-            # to the widget's output list, so lines land in the log whether or not a
-            # live Jupyter kernel is routing stdout via iopub messaging.
-            buf = b""
-            while True:
-                chunk = await proc.stdout.read(_STREAM_READ_SIZE)
-                if not chunk:
-                    break
-                lines, buf = _drain_stream_buffer(buf + chunk)
-                for line in lines:
-                    self.run_output.append_stdout(line)
-            lines, buf = _drain_stream_buffer(buf, at_eof=True)
-            for line in lines:
-                self.run_output.append_stdout(line)
+            await pump_stream(proc.stdout, partial(show_log_text, self.run_output))
             code = await proc.wait()
             # On success the log above names the emitted ucla_roms blueprint (the
             # runner logs where it published it). Point at it rather than restating

@@ -205,8 +205,9 @@ def test_on_run_survives_line_longer_than_stream_limit(monkeypatch, tmp_path):
     r"""A child that emits far more than 64 KiB with no newline (the classic
     \r-less/progress-less long line) must NOT raise the asyncio StreamReader
     "Separator is not found, and chunk exceed the limit" ValueError that the old
-    ``async for line in proc.stdout`` loop did -- the content still lands, split
-    across multiple appends by the memory-bounding flush.
+    ``async for line in proc.stdout`` loop did -- the content still lands, in the
+    log's single output. (The memory bound is ``_drain_stream_buffer``'s, covered in
+    test_streaming.)
     """
     from cstar.wizard.streaming import _STREAM_MAX_LINE
 
@@ -221,18 +222,17 @@ def test_on_run_survives_line_longer_than_stream_limit(monkeypatch, tmp_path):
     text = "".join(o["text"] for o in wiz.review_card.run_output.outputs)
     assert text.count("x") == _STREAM_MAX_LINE * 3 + 17  # every byte preserved
     assert "done\n" in text
-    # bounded memory => the giant run was flushed as several appends, not held whole
-    assert len(wiz.review_card.run_output.outputs) > 3
+    assert len(wiz.review_card.run_output.outputs) == 1
 
 
 def test_on_run_splits_carriage_return_progress_into_lines(monkeypatch, tmp_path):
     r"""\r-redrawn progress (git clone / tqdm) surfaces as successive log lines
-    instead of one accumulating line.
+    instead of one accumulating line, all in the log's single output.
     """
     wiz = _run_wiz_with_output(monkeypatch, tmp_path, b"10%\r20%\r30%\n")
 
     texts = [o["text"] for o in wiz.review_card.run_output.outputs]
-    assert texts == ["10%\n", "20%\n", "30%\n"]
+    assert texts == ["10%\n20%\n30%\n"]
 
 
 def test_on_run_error_status_names_the_command(monkeypatch, tmp_path):
