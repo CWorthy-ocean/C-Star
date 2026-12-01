@@ -1,1 +1,1 @@
-The blueprint wizard no longer freezes the page, making it hard to scroll, while **Run Forge here** or a workplan run streams progress into its log.
+The blueprint wizard's run log no longer freezes the page, or jumps it up on each update in Firefox, while **Run Forge here** or a workplan run streams progress into it.
