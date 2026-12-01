@@ -795,7 +795,22 @@ def _build_output_table(
         symbols = " · ".join(
             k for k in (write_key, period_key, records_key) if k and k in built
         )
-        label_cell = W.HTML(f"{row['label']}<span class='sym'>{symbols}</span>")
+        cell_tips = "\n".join(
+            built[k].tooltip
+            for k in (period_key, records_key)
+            if k and k in built and (built[k].tooltip or "").strip()
+        )
+        label_cell = W.HTML(
+            components.titled(
+                f"{row['label']}<span class='sym'>{symbols}</span>",
+                cell_tips,
+                tag="div",
+            )
+        )
+        # The widget that shows these cells' tooltips; test_tooltips follows it.
+        for k in (period_key, records_key):
+            if k and k in built:
+                built[k].forge_label_widget = label_cell
         label_cell.add_class("forge-out-label")
         cells.append(label_cell)
 

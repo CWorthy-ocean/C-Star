@@ -428,15 +428,23 @@ class RunCard:
         # release, compiled into a roms-tools CDRForcing kwargs dict at gather
         # time (see _simple_cdr_forcing_dict). Laid out as field rows (labels and
         # units from the glossary) in cdr_simple_box below. ---
-        self.cdr_simple_name = W.Text(value="my_cdr", layout=W.Layout(width="220px"))
-        self.cdr_simple_lat = W.FloatText(value=0.0)
-        self.cdr_simple_lon = W.FloatText(value=0.0)
-        self.cdr_simple_depth = W.FloatText(value=1.0)
-        self.cdr_simple_hsc = W.FloatText(value=10.0)
-        self.cdr_simple_vsc = W.FloatText(value=10.0)
-        self.cdr_simple_flux = W.FloatText(value=2 * 10**6)
-        self.cdr_simple_start = W.DatePicker()
-        self.cdr_simple_end = W.DatePicker()
+        self.cdr_simple_name = W.Text(
+            value="my_cdr",
+            layout=W.Layout(width="220px"),
+            tooltip=_tip("cdr", "simple_name"),
+        )
+        self.cdr_simple_lat = W.FloatText(value=0.0, tooltip=_tip("cdr", "simple_lat"))
+        self.cdr_simple_lon = W.FloatText(value=0.0, tooltip=_tip("cdr", "simple_lon"))
+        self.cdr_simple_depth = W.FloatText(
+            value=1.0, tooltip=_tip("cdr", "simple_depth")
+        )
+        self.cdr_simple_hsc = W.FloatText(value=10.0, tooltip=_tip("cdr", "simple_hsc"))
+        self.cdr_simple_vsc = W.FloatText(value=10.0, tooltip=_tip("cdr", "simple_vsc"))
+        self.cdr_simple_flux = W.FloatText(
+            value=2 * 10**6, tooltip=_tip("cdr", "simple_flux")
+        )
+        self.cdr_simple_start = W.DatePicker(tooltip=_tip("cdr", "simple_start"))
+        self.cdr_simple_end = W.DatePicker(tooltip=_tip("cdr", "simple_end"))
         self.cdr_simple_fields = (
             self.cdr_simple_name,
             self.cdr_simple_lat,

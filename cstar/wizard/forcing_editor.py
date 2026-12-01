@@ -542,6 +542,7 @@ def _options_editor(
         value=_dump_options(value),
         description=description,
         placeholder=_OPTIONS_PLACEHOLDER,
+        tooltip=_tip("forcing", "options"),
         style={"description_width": "initial"},
         layout=W.Layout(width="420px", height=height),
     )
@@ -1057,6 +1058,7 @@ class _ForcingEditor:
         self.co2_mode = W.RadioButtons(
             options=_CO2_MODE_OPTS,
             value=_CO2_TIME_VARYING if item is not None else _CO2_STATIC,
+            tooltip=_tip("surface", "co2_mode"),
             layout=W.Layout(width="auto"),
         )
         self._co2_static_box = W.VBox(
