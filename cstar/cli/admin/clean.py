@@ -30,6 +30,7 @@ from cstar.entrypoint.utils import (
     ARG_YES,
 )
 from cstar.execution.file_system import DirectoryManager, StateDirectoryManager
+from cstar.orchestration.manifest import RUN_MANIFEST_NAME
 from cstar.orchestration.tracking import (
     TrackingRepository,
     WorkplanRun,
@@ -254,17 +255,22 @@ def _removable(path: Path, keeps: Sequence[Path]) -> Iterator[Path]:
             yield from _removable(child, keeps)
 
 
-def _data_keep_paths() -> list[Path]:
-    """Return the durable paths that must survive a clean of the data directory."""
+def _named_keep_paths() -> list[tuple[str, Path]]:
+    """Return the durable paths that must survive a clean of the data directory, each with its name."""
     # imported lazily: the catalog package pulls in fsspec, which the CLI otherwise avoids
     from cstar.catalog.domain_catalog import user_catalog_root
 
-    keeps = [DirectoryManager.source_data_home()]
+    keeps = [("the source-data cache", DirectoryManager.source_data_home())]
     try:
-        keeps.append(user_catalog_root())
+        keeps.append(("your catalog", user_catalog_root()))
     except ValueError:  # first CSTAR_CATALOG entry is `local` or a URL
         pass
     return keeps
+
+
+def _data_keep_paths() -> list[Path]:
+    """Return the durable paths that must survive a clean of the data directory."""
+    return [path for _, path in _named_keep_paths()]
 
 
 def get_default_cleanup_actions() -> list[CleanupAction]:
@@ -456,7 +462,80 @@ def _keep_data_reason(run: WorkplanRun) -> str:
             f"The run directory {run.output_path} is in the project runs area, "
             "which `admin clean` leaves alone; remove it by hand."
         )
-    return ""
+    return _not_own_reason(run.output_path, run.run_id)
+
+
+def _protected_dirs() -> list[tuple[str, Path]]:
+    """Return the directories no run's data may be, or hold, each with its name."""
+    project_home = DirectoryManager.project_home()
+    project_runs = DirectoryManager.project_runs_home()
+    named: list[tuple[str, Path | None]] = [
+        ("your home directory", Path.home()),
+        ("the C-Star data home", DirectoryManager.data_home()),
+        ("the C-Star state home", DirectoryManager.state_home()),
+        ("the C-Star config home", DirectoryManager.config_home()),
+        ("the C-Star cache home", DirectoryManager.cache_home()),
+        ("the project home", project_home),
+        ("the project runs area", project_runs),
+        ("the workplan runs directory", StateDirectoryManager.workplan_runs_dir()),
+        ("the blueprint runs directory", StateDirectoryManager.blueprint_runs_dir()),
+        *_named_keep_paths(),
+    ]
+    return [(name, path) for name, path in named if path is not None]
+
+
+def _not_own_reason(path: Path, run_id: str) -> str:
+    """Say why `path` must not be removed as the data of run `run_id`, when it must not.
+
+    A run's data is removed whole, so the directory must be the run's alone.
+    It must not be, or hold, a directory C-Star keeps or another tracked run's
+    directory, and it must be named for the run or hold a run manifest. A
+    record written by an older release can name the output root its runs
+    shared (the data home, or a directory such as ``~/cstar``) instead.
+
+    Parameters
+    ----------
+    path : Path
+        The directory that would be removed as the run's data.
+    run_id : str
+        The run-id the directory is removed for.
+
+    Returns
+    -------
+    str
+        The reason, or an empty string when the directory is the run's own.
+    """
+    target = path.resolve()
+    why = ""
+    for name, protected in _protected_dirs():
+        kept = protected.resolve()
+        if kept.is_relative_to(target):
+            why = f"is {name}" if kept == target else f"holds {name} ({kept})"
+            break
+
+    if not why:
+        for other in TrackingRepository().list_latest_runs_sync():
+            other_dir = other.output_path.resolve()
+            if other.run_id == run_id or not other_dir.is_relative_to(target):
+                continue
+            if other_dir == target:
+                why = f"is also recorded for run {other.run_id!r}"
+            else:
+                why = f"holds run {other.run_id!r} ({other_dir})"
+            break
+
+    if not why and path.name != run_id and not (path / RUN_MANIFEST_NAME).is_file():
+        why = "is not named for the run and holds no run manifest"
+
+    if not why:
+        return ""
+    return (
+        f"The data directory of run {run_id!r}, {path}, {why}, so "
+        "`admin clean` leaves it alone and removes only the run's state. Older "
+        "releases recorded the output root their runs shared rather than each "
+        f"run's directory: look for this run's files in {path / run_id} and "
+        f"{path / 'tasks'}, and remove what you no longer need by hand."
+    )
 
 
 def get_run_actions(run_id: str) -> list[CleanupAction]:
@@ -483,10 +562,12 @@ def get_run_actions(run_id: str) -> list[CleanupAction]:
     else:
         # if we can't load a run, check the default data path.
         data_dir = StateDirectoryManager.data_dir(run_id=run_id)
-        if data_dir.exists():
-            rundata_paths.append(data_dir)
-        else:
+        if not data_dir.exists():
             log.debug(f"Run {run_id!r} not found")
+        elif reason := _not_own_reason(data_dir, run_id):
+            console.print(reason, markup=False, soft_wrap=True)
+        else:
+            rundata_paths.append(data_dir)
 
     runstate_paths = run_repo.removal_paths(run_id)
 

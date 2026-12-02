@@ -30,7 +30,8 @@ from cstar.cli.admin.clean import (
 )
 from cstar.cli.cli import app as root_app
 from cstar.entrypoint.utils import ARG_ALL, ARG_DRY_RUN
-from cstar.execution.file_system import DirectoryManager
+from cstar.execution.file_system import DirectoryManager, StateDirectoryManager
+from cstar.orchestration.manifest import RUN_MANIFEST_NAME
 from cstar.orchestration.models import Workplan
 from cstar.orchestration.orchestration import ProcessHandle
 from cstar.orchestration.serialization import serialize
@@ -855,3 +856,234 @@ def test_cli_admin_clean_run_actions_of_an_untracked_run_include_its_step_state(
     assert _names(actions) == ["State"]
     state = t.cast("FileSystemCleanupAction", actions[0])
     assert state.asset_paths == [state_dir]
+
+
+def _track_old(root: Path, run_id: str) -> Path:
+    """Track `run_id` as an older release did: `root` is the output root.
+
+    The record names `root` itself, as runs recorded before each run had a
+    directory of its own do. The run's transformed workplan is in
+    `<root>/<run_id>` and its step output in `<root>/tasks`, which the runs
+    under `root` shared. Return the run's folder.
+    """
+    run_dir = root / run_id
+    run_dir.mkdir(parents=True)
+    trx = run_dir / "workplan_transformed.yaml"
+    trx.write_text("name: old")
+    step_dir = root / "tasks" / "step"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    (step_dir / "output.nc").write_text("data")
+    record = WorkplanRun.model_validate(
+        {
+            "output_path": str(root),
+            "run_id": run_id,
+            "workplan_path": str(root.parent / "workplan.yaml"),
+            "trx_workplan_path": str(trx),
+        }
+    )
+    TrackingRepository().put_workplan_run_sync(record)
+    return run_dir
+
+
+def _refusal(capsys: pytest.CaptureFixture[str]) -> str:
+    """The console output, with the line wrapping removed."""
+    return " ".join(capsys.readouterr().out.split())
+
+
+def test_cli_admin_clean_keeps_the_data_home_an_old_record_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify a record naming the data home as its run's directory removes only
+    the run's state, and says where the run's files are.
+    """
+    data = _isolate_env(monkeypatch, tmp_path.resolve(), catalog=None)
+    run_dir = _track_old(data, "old")
+
+    actions = get_run_actions("old")
+
+    assert _names(actions) == ["State"]
+    out = _refusal(capsys)
+    assert f"The data directory of run 'old', {data}, is the C-Star data home" in out
+    assert str(run_dir) in out
+    assert str(data / "tasks") in out
+
+
+def test_cli_admin_clean_keeps_an_output_root_holding_the_source_data_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify an old record naming `~/cstar`, which holds the source-data
+    cache, keeps its data when the data home is elsewhere.
+    """
+    home = tmp_path.resolve()
+    _isolate_env(monkeypatch, home, catalog=None)
+    monkeypatch.setenv("CSTAR_DATA_HOME", str(home / "data-home"))
+    root = home / "cstar"
+    (root / "source-data").mkdir(parents=True)
+    _track_old(root, "old")
+
+    actions = get_run_actions("old")
+
+    assert _names(actions) == ["State"]
+    assert f"holds the source-data cache ({root / 'source-data'})" in _refusal(capsys)
+
+
+def test_cli_admin_clean_keeps_an_output_root_two_old_records_share(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify an output root that two records name is neither run's to remove."""
+    root = (tmp_path / "outputs").resolve()
+    _track_old(root, "first")
+    _track_old(root, "second")
+
+    actions = get_run_actions("first")
+
+    assert _names(actions) == ["State"]
+    assert "is also recorded for run 'second'" in _refusal(capsys)
+
+
+def test_cli_admin_clean_keeps_an_output_root_one_old_record_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify a directory not named for the run and holding no run manifest is
+    left alone, even when nothing else C-Star tracks is in it.
+    """
+    root = (tmp_path / "outputs").resolve()
+    _track_old(root, "lone")
+
+    actions = get_run_actions("lone")
+
+    assert _names(actions) == ["State"]
+    assert "is not named for the run and holds no run manifest" in _refusal(capsys)
+
+
+def test_cli_admin_clean_removes_an_old_run_directory_named_for_the_run(
+    tmp_path: Path,
+) -> None:
+    """Verify an old record naming `<data home>/<run-id>`, which holds the run's
+    tasks and a folder of the same name, has that directory removed whole.
+    """
+    run_dir = DirectoryManager.data_home() / "named"
+    _track_old(run_dir, "named")
+
+    actions = get_run_actions("named")
+
+    assert _names(actions) == ["State", "Data"]
+    data = t.cast("FileSystemCleanupAction", actions[1])
+    assert data.asset_paths == [run_dir]
+
+
+def test_cli_admin_clean_run_actions_of_a_run_holding_its_manifest_include_its_data(
+    tmp_path: Path,
+) -> None:
+    """Verify a run directory named otherwise is the run's own when it holds the
+    run manifest, as an attached run's directory does.
+    """
+    run = _track(tmp_path / "colleague" / "pacific-2009", "pac", attached=True)
+    (run.output_path / RUN_MANIFEST_NAME).write_text("id: x")
+
+    actions = get_run_actions("pac")
+
+    assert _names(actions) == ["State", "Data"]
+    data = t.cast("FileSystemCleanupAction", actions[1])
+    assert data.asset_paths == [run.output_path]
+
+
+@pytest.mark.parametrize(
+    ("protected", "named"),
+    [
+        (lambda: DirectoryManager.data_home(), "is the C-Star data home"),
+        (lambda: DirectoryManager.state_home(), "is the C-Star state home"),
+        (lambda: DirectoryManager.cache_home(), "is the C-Star cache home"),
+        (lambda: DirectoryManager.state_home().parent, "holds the C-Star"),
+        (
+            lambda: StateDirectoryManager.workplan_runs_dir(),
+            "is the workplan runs directory",
+        ),
+        (lambda: Path.home(), "is your home directory"),
+    ],
+)
+def test_cli_admin_clean_never_removes_a_directory_c_star_keeps(
+    protected: t.Callable[[], Path],
+    named: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify a record naming a directory C-Star keeps, or one holding it, never
+    has it removed, even when the run-id matches the directory's name.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path.resolve() / "home"))
+    path = protected()
+    path.mkdir(parents=True, exist_ok=True)
+    run_id = path.name.lower()
+    TrackingRepository().put_workplan_run_sync(
+        WorkplanRun(output_path=path, run_id=run_id)
+    )
+
+    actions = get_run_actions(run_id)
+
+    assert _names(actions) == ["State"]
+    assert named in _refusal(capsys)
+
+
+def test_cli_admin_clean_never_removes_a_directory_holding_another_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify a run directory holding another tracked run's directory is kept."""
+    outer = _track(tmp_path / "outer", "outer")
+    inner = _track(outer.output_path / "inner", "inner")
+
+    actions = get_run_actions("outer")
+
+    assert _names(actions) == ["State"]
+    assert f"holds run 'inner' ({inner.output_path.resolve()})" in _refusal(capsys)
+    assert _names(get_run_actions("inner")) == ["State", "Data"]
+
+
+def test_cli_admin_clean_of_an_old_record_leaves_the_data_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify cleaning an old record removes its state and nothing in the data
+    home: not the run's files, the shared tasks, another run or the cache.
+    """
+    data = _isolate_env(monkeypatch, tmp_path.resolve(), catalog=None)
+    run_dir = _track_old(data, "old")
+    other = data / "workplan_runs" / "other" / "data.nc"
+    other.parent.mkdir(parents=True)
+    other.write_text("data")
+    cached = data / "source-data" / "glorys.nc"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("data")
+
+    result = CliRunner().invoke(
+        app, ["--run-id", "old", ARG_YES], color=False, catch_exceptions=False
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not [p for p in _tracking_paths("old") if os.path.lexists(p)]
+    assert TrackingRepository().get_workplan_run_sync("old") is None
+    for kept in (run_dir / "workplan_transformed.yaml", other, cached):
+        assert kept.read_text()
+    assert (data / "tasks" / "step" / "output.nc").read_text() == "data"
+
+
+def test_cli_admin_clean_dry_run_of_an_old_record_lists_no_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `--dry-run` says why the data is kept and lists only the state."""
+    data = _isolate_env(monkeypatch, tmp_path.resolve(), catalog=None)
+    _track_old(data, "old")
+
+    result = CliRunner().invoke(
+        app, ["--run-id", "old", ARG_DRY_RUN], color=False, catch_exceptions=False
+    )
+
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "is the C-Star data home" in out
+    assert "'old' State" in out
+    assert "'old' Data" not in out

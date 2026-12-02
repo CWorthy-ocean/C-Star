@@ -1,0 +1,1 @@
+``cstar admin clean --run-id`` could delete the whole data home, or another directory runs shared, for a run recorded by an older release; it now leaves such a directory alone, says why, and removes only the run's state.
