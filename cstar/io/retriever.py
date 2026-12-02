@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, override
 import requests
 
 from cstar.base.exceptions import CstarError
-from cstar.base.gitutils import _checkout, _clone, _pull
+from cstar.base.gitutils import _checkout, _clone, _pull, require_git
 from cstar.base.log import LoggingMixin
 from cstar.io.constants import SourceClassification
 
@@ -293,9 +293,12 @@ class RemoteRepositoryRetriever(Retriever):
             If `save` is called with a non-empty directory as `target_dir`
         CStarError
             If the clone operation cannot be completed due to remote repo issues
+        RuntimeError
+            If git is not on ``PATH``
         """
         if any(target_dir.iterdir()):
             raise ValueError(f"cannot clone repository to {target_dir} - dir not empty")
+        require_git()
 
         error: Exception | None = None
         for attempt in range(1, CLONE_ATTEMPTS + 1):

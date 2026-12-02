@@ -2065,6 +2065,9 @@ class ROMSSimulation(Simulation):
             are missing or incomplete (see `_validate_carbonate_sensitivity_inputs`).
         RuntimeError
             If there is an issue configuring the external codebases.
+        OSError
+            If ParallelIO is enabled and NETCDFHOME or PNETCDFHOME is not set
+            (see `PIOExternalCodeBase.check_dependencies`).
 
         Notes
         -----
@@ -2081,8 +2084,11 @@ class ROMSSimulation(Simulation):
         input_datasets_dir = self.fs_manager.input_datasets_dir
         run_dir = self.fs_manager.run_dir
 
-        # Before the clobber, so a refusal deletes nothing.
+        # Before the clobber and the codebase builds, so a refusal deletes and
+        # builds nothing.
         staging_names = self._input_staging_names()
+        if self.pio_codebase is not None:
+            self.pio_codebase.check_dependencies()
 
         if clobber:
             self.fs_manager.clear()

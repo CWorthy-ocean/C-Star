@@ -1,0 +1,2 @@
+On a cluster whose toolchain comes from modules, the ROMS build now refuses a prefix variable such as ``PNETCDFHOME`` that points inside the active conda environment, which used to fail mid-compile with a Fortran ``.mod`` version error.
+- The check covers ``MPIHOME``, ``NETCDFHOME``, ``NETCDFFHOME`` and ``PNETCDFHOME``, set in the system file or in your shell; ``CSTAR_DISABLE_BUILD_VERIFICATION=1`` skips it.

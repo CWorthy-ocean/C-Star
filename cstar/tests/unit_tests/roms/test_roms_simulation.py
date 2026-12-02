@@ -2404,6 +2404,34 @@ class TestProcessingAndExecution:
 
         assert mock_clear.call_count == int(clobber)
 
+    @mock.patch.object(ExternalCodeBase, "setup")
+    def test_setup_refuses_missing_pio_dependencies_before_clobbering(
+        self,
+        mock_externalcodebase_setup: mock.Mock,
+        stub_romssimulation: ROMSSimulation,
+        pioexternalcodebase,
+    ) -> None:
+        """Tests that a PIO simulation without PNETCDFHOME is refused before the
+        working directory is cleared or any codebase is set up.
+        """
+        sim = stub_romssimulation
+        sim.use_pio = True
+        sim.pio_codebase = pioexternalcodebase
+
+        with (
+            mock.patch.object(sim.fs_manager, "clear") as mock_clear,
+            mock.patch.object(
+                pioexternalcodebase,
+                "_get_dependency_root",
+                side_effect=lambda var: None if var == "PNETCDFHOME" else "/netcdf",
+            ),
+            pytest.raises(OSError, match="PNETCDFHOME"),
+        ):
+            sim.setup(clobber=True)
+
+        mock_clear.assert_not_called()
+        mock_externalcodebase_setup.assert_not_called()
+
     @mock.patch.object(ROMSInputDataset, "get")
     @mock.patch.object(AdditionalCode, "get")
     @mock.patch.object(ExternalCodeBase, "setup")

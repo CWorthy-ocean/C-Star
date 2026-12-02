@@ -1,0 +1,1 @@
+``cstar system check`` now reports whether ``git`` is on ``PATH`` and inside the conda environment, notes a toolchain that sets no ``PNETCDFHOME``, and fails a module toolchain's prefix that points inside the conda environment.
