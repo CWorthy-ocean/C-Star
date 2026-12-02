@@ -37,6 +37,7 @@ from cstar.wizard.fields import (
     _stage_uploaded_netcdf,
     _tip,
     _user_file_status_html,
+    _valid_spec_name,
 )
 from cstar.wizard.ui import components
 from cstar.wizard.ui.labels import label_for, section_for
@@ -199,6 +200,35 @@ def _child_name_problem(name: str, names: list[str]) -> str:
     return "; ".join(child_name_problems(name))
 
 
+# The most a nested grid's cells may be refined from its parent's, in x or y,
+# before the nesting previews warn.
+_MAX_NEST_REFINEMENT: Final = 4
+
+
+def _refinement_warning(parent_w: dict[str, Any], child_w: dict[str, Any]) -> str:
+    """A warning when the child's typed cell size (``size_x/nx``, ``size_y/ny``)
+    is more than ``_MAX_NEST_REFINEMENT`` times finer than the parent's; ``""``
+    otherwise.
+    """
+    over = []
+    for axis, size, n in (("x", "size_x", "nx"), ("y", "size_y", "ny")):
+        try:
+            ratio = (parent_w[size].value / parent_w[n].value) / (
+                child_w[size].value / child_w[n].value
+            )
+        except ZeroDivisionError:
+            continue
+        if ratio > _MAX_NEST_REFINEMENT:
+            over.append(f"{ratio:.1f}:1 in {axis}")
+    if not over:
+        return ""
+    return components.status_span(
+        "warn",
+        f" ⚠ Parent:child resolution is {' and '.join(over)}; We recommend to keep "
+        f"it at most {_MAX_NEST_REFINEMENT}:1.",
+    )
+
+
 def _zoom_to_grid(ax: Any, grid: Any, pad: float = 0.05) -> None:
     import cartopy.crs as ccrs
 
@@ -284,6 +314,20 @@ class _ChildRow:
         self.remove_btn = W.Button(
             description="Remove", icon="trash", tooltip="Remove this child grid"
         )
+        self.save_name = W.Text(
+            value="",
+            description="Name:",
+            placeholder="(new DomainSpec name)",
+            style={"description_width": "60px"},
+            layout=W.Layout(width="260px"),
+        )
+        self.save_btn = W.Button(
+            description="Save domain spec",
+            icon="save",
+            tooltip="Save this child grid as a DomainSpec with this grid as its "
+            "parent: picking it later loads the child as the main grid.",
+        )
+        self.save_status = W.HTML("")
         grid_rows = [
             components.field_row(W, f"grid.{k}", self.w[k], width="110px")
             for k in (_GRID_INT + _GRID_FLOAT + _SCOORD)
@@ -313,6 +357,8 @@ class _ChildRow:
                                     "nesting.nest_pressure_fluxes",
                                     self.pressure_fluxes,
                                 ),
+                                W.HBox([self.save_name, self.save_btn]),
+                                self.save_status,
                                 self.remove_btn,
                             ]
                         ),
@@ -336,6 +382,7 @@ class _ChildRow:
         self.plot_btn.on_click(lambda _b: card._on_nest_plot(self))
         self.zoom_btn.observe(lambda _c: card._on_nest_zoom(self), names="value")
         self.remove_btn.on_click(lambda _b: card._remove_child_row(self))
+        self.save_btn.on_click(lambda _b: card._on_save_child(self))
         for w in (
             *self.w.values(),
             self.topo_source,
@@ -363,8 +410,10 @@ class DomainCard:
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
-    whether one is open, and ``show_summary`` sets the Save card's summary line
-    (for a child spec the card refuses). Construction builds the widgets and sets
+    whether one is open, ``show_summary`` sets the Save card's summary line
+    (for a child spec the card refuses), and ``spec_fields`` returns the other
+    cards' DomainSpec fields (description, model name, run dates, partitioning)
+    for a child row's saved spec. Construction builds the widgets and sets
     their defaults but registers no observers: the wizard calls `wire` once it is
     built.
     """
@@ -378,9 +427,11 @@ class DomainCard:
         suspend: Callable[[], AbstractContextManager[Any]],
         is_suspended: Callable[[], bool],
         show_summary: Callable[[str], None],
+        spec_fields: Callable[[], dict[str, Any]],
     ) -> None:
         self.W = W
         self.catalog = catalog
+        self._spec_fields = spec_fields
         self._rebuild = rebuild
         self._suspend = suspend
         self._is_suspended = is_suspended
@@ -1202,6 +1253,63 @@ class DomainCard:
             if k in kw:
                 data[k] = kw[k]
         return data
+
+    def child_spec_data(self, row: _ChildRow, name: str) -> dict[str, Any]:
+        """A DomainSpec-shaped dict of child ``row`` as a grid of its own named
+        ``name``, with this grid as its parent (``grid_kwargs_parent``).
+        """
+        fields = self._spec_fields()
+        source, path = _effective_nested_topo(
+            row.topo_source.value,
+            row.topo_path.value,
+            self.topo_source.value,
+            self.topo_path.value,
+        )
+        data: dict[str, Any] = {
+            "description": fields["description"],
+            "model_name": fields["model_name"],
+            "grid_name": name,
+            "start_time": fields["start_time"],
+            "end_time": fields["end_time"],
+            "grid_kwargs": {
+                k: v for k, v in row.grid_kwargs().items() if k not in _NESTED_TOPO_KEYS
+            },
+            "partitioning": fields["partitioning"],
+            "topography_source": source,
+            "grid_kwargs_parent": {
+                **self._base_grid_kwargs(),
+                **_nested_topo_kwargs(self.topo_source.value, self.topo_path.value),
+            },
+        }
+        if path:
+            data["topography_path"] = path
+        return data
+
+    def _on_save_child(self, row: _ChildRow) -> None:
+        name = row.save_name.value.strip()
+        if not _valid_spec_name(name):
+            row.save_status.value = components.status_span("err", "Invalid name.")
+            return
+        if self._grid_file is not None:
+            row.save_status.value = components.status_span(
+                "err", "Detach the grid file first — DomainSpec has no grid_file field."
+            )
+            return
+        try:
+            self.catalog.register_domain_from_dict(
+                name, self.child_spec_data(row, name)
+            )
+        except FileExistsError as exc:
+            row.save_status.value = components.status_span("err", f"{exc}")
+            return
+        except Exception as exc:
+            row.save_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        with self._suspend():
+            self.reselect(None)
+        row.save_status.value = components.status_span("ok", f"Saved '{name}' ✓.")
 
     def reselect(self, name: str | None) -> None:
         """Re-read the catalog's DomainSpecs into ``domain_dd`` after "Save as new
@@ -2029,6 +2137,7 @@ class DomainCard:
             row.plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
+        row.plot_status.value += _refinement_warning(self.grid_w, row.w)
 
     def _on_nest_zoom(self, row: _ChildRow) -> None:
         if row.grids is None:
@@ -2136,3 +2245,4 @@ class DomainCard:
             self.parent_plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
+        self.parent_plot_status.value += _refinement_warning(self.parent_w, self.grid_w)

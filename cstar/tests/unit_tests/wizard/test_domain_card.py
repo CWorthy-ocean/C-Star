@@ -4,11 +4,13 @@ the lock a pre-made grid file puts on the grid fields.
 """
 
 import copy
+import shutil
 from typing import ClassVar
 
 import pytest
 
 from cstar.base.env import BUNDLED_CATALOG_ROOT
+from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
 from cstar.roms.outputs import EXTRACT_CHILDREN_MAX
 from cstar.tests.unit_tests.wizard.helpers import (
     _nested_config_at_1800,
@@ -594,3 +596,188 @@ class TestChildRows:
         assert cfg.domain.children["inner"].grid_kwargs["nx"] == 30
         assert "metadata" not in cfg.domain.children["inner"].grid_kwargs
         assert "metadata" not in row.grid_kwargs()
+
+
+class _FakeGrid:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
+def _set_cells(widgets, size_x, size_y, n=10):
+    widgets["nx"].value = n
+    widgets["ny"].value = n
+    widgets["size_x"].value = size_x
+    widgets["size_y"].value = size_y
+
+
+@pytest.mark.parametrize(
+    ("child_size", "expected"),
+    [((10.0, 40.0), "5.0:1 in x"), ((40.0, 10.0), "5.0:1 in y"), ((12.5, 12.5), "")],
+)
+def test_child_plot_warns_past_4_to_1(monkeypatch, child_size, expected):
+    import roms_tools
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    _set_cells(card.grid_w, 50.0, 50.0)  # 5 km cells
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    _set_cells(row.w, *child_size)
+
+    card._on_nest_plot(row)
+
+    assert "✓" in row.plot_status.value
+    if expected:
+        assert expected in row.plot_status.value
+        assert row.plot_status.value.count(":1 in") == 1
+    else:
+        assert "⚠" not in row.plot_status.value
+
+
+def test_parent_preview_warns_when_this_grid_is_past_4_to_1(monkeypatch):
+    import roms_tools
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    _set_cells(card.grid_w, 50.0, 50.0)  # 5 km cells
+    card.parent_enable.value = True
+    _set_cells(card.parent_w, 100.0, 300.0)  # 2:1 in x, 6:1 in y
+
+    card.on_parent_plot(None)
+
+    assert "6.0:1 in y" in card.parent_plot_status.value
+    assert "in x" not in card.parent_plot_status.value
+
+
+def test_a_child_row_saves_a_spec_that_loads_it_as_a_child(tmp_path):
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    card.grid_w["nx"].value = 30
+    card.topo_source.value = "SRTM15"
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.name.value = "inner"
+    row.w["nx"].value = 14
+    row.save_name.value = "my-child"
+
+    card._on_save_child(row)
+
+    assert "Saved 'my-child'" in row.save_status.value, row.save_status.value
+    data = catalog.domain_data("my-child")
+    assert data["grid_name"] == "my-child"
+    assert data["grid_kwargs"]["nx"] == 14
+    assert data["topography_source"] == "SRTM15"  # the child inherits this grid's
+    assert "children" not in data
+    assert data["grid_kwargs_parent"]["nx"] == 30
+    assert data["grid_kwargs_parent"]["topography_source"] == "SRTM15"
+
+    wiz2 = ForgeBlueprintWizard(catalog=catalog)
+    wiz2.domain_card.domain_dd.value = "my-child"
+    assert wiz2.domain_card.grid_w["nx"].value == 14
+    assert wiz2.domain_card.parent_enable.value is True
+    assert wiz2.domain_card.parent_w["nx"].value == 30
+    assert wiz2.domain_card.parent_topo_source.value == "SRTM15"
+
+
+def test_a_child_spec_save_refuses_a_bad_name():
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.save_name.value = "a/b"
+
+    card._on_save_child(row)
+
+    assert "Invalid name" in row.save_status.value
+
+
+def test_a_child_spec_save_keeps_the_edits_of_a_picked_domain(tmp_path):
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    picked = _dd_values(card.domain_dd)[1]
+    card.domain_dd.value = picked
+    card.grid_w["nx"].value += 7
+    nx = card.grid_w["nx"].value
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.name.value = "inner"
+    row.save_name.value = "my-child"
+
+    card._on_save_child(row)
+
+    assert "Saved 'my-child'" in row.save_status.value, row.save_status.value
+    assert card.domain_dd.value == picked
+    assert "my-child" in _dd_values(card.domain_dd)
+    assert card.grid_w["nx"].value == nx
+    assert card._child_rows == [row]
+    assert card.nest_enable.value is True
+
+
+def test_a_saved_child_builds_on_as_a_middle_grid(tmp_path):
+    """Outer -> middle -> inner: a child spec saved from the outer grid loads as a
+    child, with only its boundary boxes locked (the parent sets them); adding its
+    own child makes it a child and a parent at once.
+    """
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    outer = ForgeBlueprintWizard(catalog=catalog)
+    outer.domain_card.grid_w["nx"].value = 30
+    outer.domain_card.nest_enable.value = True
+    row = outer.domain_card._child_rows[0]
+    row.name.value = "middle"
+    row.w["nx"].value = 14
+    row.save_name.value = "middle"
+    outer.domain_card._on_save_child(row)
+    assert "Saved 'middle'" in row.save_status.value, row.save_status.value
+
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    card.domain_dd.value = "middle"
+
+    assert card.parent_enable.value is True
+    assert card.parent_w["nx"].value == 30
+    assert card.grid_w["nx"].value == 14
+    assert card.nest_enable.value is False
+    assert all(w.disabled for w in card.bnd.values())
+    editable = [
+        *card.grid_w.values(),
+        *card.parent_w.values(),
+        card.parent_enable,
+        card.nest_enable,
+    ]
+    assert not any(w.disabled for w in editable)
+
+    card.nest_enable.value = True
+    inner = card._child_rows[0]
+    inner.name.value = "inner"
+
+    assert all(w.disabled for w in card.bnd.values())
+    editable = [
+        *inner.w.values(),
+        inner.name,
+        inner.topo_source,
+        inner.topo_path,
+        inner.pressure_fluxes,
+        card.nest_period,
+        card.add_child_btn,
+        card.parent_enable,
+    ]
+    assert not any(w.disabled for w in editable)
+    cfg = wiz.config
+    assert cfg is not None, wiz.review_card.derived.value
+    assert cfg.domain.is_child and cfg.domain.is_parent
+    assert cfg.domain.grid_kwargs_parent["nx"] == 30
+    assert list(cfg.domain.children) == ["inner"]
+    assert cfg.forcing.boundary is None
+    assert "extract_data" in cfg.model_settings

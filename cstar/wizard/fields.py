@@ -923,6 +923,14 @@ def _dd_options(
     return options
 
 
+_SPEC_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _valid_spec_name(name: str) -> bool:
+    """A safe catalog entry name: non-empty, single path component."""
+    return bool(name) and _SPEC_NAME_RE.fullmatch(name) is not None
+
+
 def _dd_values(dd: Any) -> list:
     """Bare values of a dropdown's ``options``, whether badged
     ``(label, value)`` tuples (see ``_dd_options``) or plain strings

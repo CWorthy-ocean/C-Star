@@ -791,7 +791,7 @@ class RunCard:
         checks `has_run_dates` first.
         """
         kw: dict[str, Any] = dict(
-            partitioning=self._partitioning(),
+            partitioning=self.partitioning(),
             start_date=self.start_datetime(),
             end_date=self.end_datetime(),
             use_pio=self.use_pio,
@@ -810,7 +810,7 @@ class RunCard:
         ref = self._run_datetime("model_reference_date", self.model_ref_date.value)
         return ref if ref != datetime(2000, 1, 1) else None
 
-    def _partitioning(self) -> dict[str, Any]:
+    def partitioning(self) -> dict[str, Any]:
         """The resolver's ``partitioning``: the MPI rank count under auto tiling,
         otherwise the tiling itself.
         """

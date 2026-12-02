@@ -226,7 +226,9 @@ def test_run_card_stands_alone():
 def test_domain_card_stands_alone():
     """DomainCard marks dt touched and rebuilds on an edit, but not under suspend."""
     rebuild, kw, suspend = _common()
-    card = DomainCard(W, default_catalog, **kw, show_summary=lambda _msg: None)
+    card = DomainCard(
+        W, default_catalog, **kw, show_summary=lambda _msg: None, spec_fields=dict
+    )
     _check_layout(card)
     assert not card._dt_touched
     before = rebuild.calls
