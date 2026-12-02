@@ -91,6 +91,7 @@ from cstar.system.manager import (
 )
 from cstar.system.scheduler import SCHEDULER_PBS
 
+
 @pytest.mark.parametrize(
     ("duration", "dt", "expected"),
     [
@@ -7365,8 +7366,14 @@ class TestForcingCoverage:
         self._check(sim, self._nml())
 
     def test_end_uses_dt(self, stub_romssimulation, tmp_path):
-        """A 10.5-day run at dt of one day takes 10 steps and needs 10 days."""
+        """Reject 10.5 days at one-day dt instead of silently using 10 days."""
         sim = self._sim(stub_romssimulation, tmp_path, [(40, 50)], end_day=50.5)
+        with pytest.raises(ValueError, match="must be divisible"):
+            self._check(sim, self._nml())
+
+    def test_end_uses_dt_when_divisible(self, stub_romssimulation, tmp_path):
+        """An integral ten-day run passes with forcing ending at day ten."""
+        sim = self._sim(stub_romssimulation, tmp_path, [(40, 50)])
         self._check(sim, self._nml())
 
     def test_ntimes_override_extends_the_end(self, stub_romssimulation, tmp_path):
