@@ -188,6 +188,11 @@ class TestKnownDerivedValues:
         assert "np_xi" not in known["param"]
         assert "np_eta" not in known["param"]
 
+    def test_child_leaves_open_boundaries_open(self) -> None:
+        assert "obc_east" in known_derived_values(_build())["cppdefs"]
+        cfg = _build(grid_kwargs_parent=_GRID_KWARGS, grid_kwargs=_CHILD_GRID_KWARGS)
+        assert known_derived_values(cfg)["cppdefs"] == {}
+
 
 class _Refused(Exception):
     """Raised by the executor factory: processing got past the pre-generation check."""

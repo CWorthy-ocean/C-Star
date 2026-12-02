@@ -5176,6 +5176,18 @@ def _plot_topography_source(name: str, path: str) -> tuple[dict[str, str] | None
     )
 
 
+def _zoom_to_grid(ax: Any, grid: Any, pad: float = 0.05) -> None:
+    import cartopy.crs as ccrs
+
+    pts = ax.projection.transform_points(
+        ccrs.PlateCarree(), grid.ds["lon_rho"].values, grid.ds["lat_rho"].values
+    )
+    x, y = pts[..., 0], pts[..., 1]
+    dx, dy = pad * (x.max() - x.min()), pad * (y.max() - y.min())
+    ax.set_xlim(x.min() - dx, x.max() + dx)
+    ax.set_ylim(y.min() - dy, y.max() + dy)
+
+
 class _ChildRow:
     """One child grid of the Grid card's nesting section: its name, grid fields,
     topography, pressure-flux switch and plot.
@@ -5231,7 +5243,16 @@ class _ChildRow:
             icon="refresh",
             tooltip="Build the parent and this child grid from current settings and "
             "render both via plot_nesting (parent+child boundary overlay).",
+            layout=W.Layout(width="auto", flex="0 0 auto"),
         )
+        self.zoom_btn = W.ToggleButton(
+            value=False,
+            description="Zoom to child",
+            icon="search-plus",
+            tooltip="Show the full parent and child, or zoom to the child grid",
+            layout=W.Layout(width="auto", flex="0 0 auto"),
+        )
+        self.grids: tuple[Any, Any] | None = None
         self.plot_status = W.HTML("Click Refresh preview to draw the grids.")
         self.plot_img = W.Image(
             format="png",
@@ -5274,7 +5295,9 @@ class _ChildRow:
                         ),
                         W.VBox(
                             [
-                                W.HBox([self.plot_btn, self.plot_status]),
+                                W.HBox(
+                                    [self.plot_btn, self.zoom_btn, self.plot_status]
+                                ),
                                 self.plot_img,
                             ],
                             layout=W.Layout(padding="0 0 0 20px"),
@@ -5287,6 +5310,7 @@ class _ChildRow:
         self.name.observe(wiz._on_child_name, names="value")
         self.domain_dd.observe(lambda _c: wiz._on_nest_domain(self), names="value")
         self.plot_btn.on_click(lambda _b: wiz._on_nest_plot(self))
+        self.zoom_btn.observe(lambda _c: wiz._on_nest_zoom(self), names="value")
         self.remove_btn.on_click(lambda _b: wiz._remove_child_row(self))
         for w in (
             *self.w.values(),
@@ -6406,6 +6430,7 @@ class ForgeBlueprintWizard:
         self.parent_domain_dd.observe(self._on_parent_domain, names="value")
         self.parent_plot_btn.on_click(self._on_parent_plot)
         self.parent_enable.observe(self._on_parent_toggle, names="value")
+        self.parent_enable.observe(self._sync_child_boundaries, names="value")
         self.output_dd.observe(self._on_output_spec, names="value")
         self.derive_btn.on_click(self._on_derive_domain_properties)
         watched = [
@@ -7062,6 +7087,13 @@ class ForgeBlueprintWizard:
             self._clear_initial_conditions()
         else:
             self._restore_non_child_defaults()
+
+    def _sync_child_boundaries(self, change):
+        """Forge sets a child's open boundaries from its grid, so the boxes are
+        read-only while a parent is enabled.
+        """
+        for w in self.bnd.values():
+            w.disabled = change["new"]
 
     def _restore_non_child_defaults(self):
         """Undo what enabling a parent cleared, for a domain that no longer has
@@ -9863,10 +9895,7 @@ class ForgeBlueprintWizard:
         """
         row.plot_status.value = "<i>building grids…</i>"
         try:
-            import io
-
-            import matplotlib.pyplot as plt
-            from roms_tools import Grid, plot_nesting
+            from roms_tools import Grid
 
             # This grid as Derive and the grid plot build it: an attached grid
             # file, or the kwargs a save writes with its topography resolved for
@@ -9886,31 +9915,8 @@ class ForgeBlueprintWizard:
             if ck_topo is not None:
                 ck["topography_source"] = ck_topo
 
-            plt.ioff()
-            try:
-                parent = this_grid
-                child = Grid(**ck)
-                # plot_nesting calls plt.show() internally (no way to suppress it,
-                # no return value); under Jupyter's inline backend that renders-
-                # and-closes the figure immediately, so plt.gcf() right after
-                # would return a fresh blank figure instead of the one just
-                # drawn. Neutralize show() for the duration so we can grab and
-                # save the actual figure ourselves.
-                _real_show, plt.show = plt.show, lambda *a, **k: None
-                try:
-                    plot_nesting(parent, child)
-                finally:
-                    plt.show = _real_show
-                fig = plt.gcf()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
-                plt.close(fig)
-            finally:
-                plt.ion()
-
-            buf.seek(0)
-            row.plot_img.value = buf.read()
-            row.plot_img.layout.display = ""
+            row.grids = (this_grid, Grid(**ck))
+            self._render_nest_plot(row)
             row.plot_status.value = (
                 "<span style='color:#080'>✓</span>" + note_self + note_child
             )
@@ -9918,6 +9924,50 @@ class ForgeBlueprintWizard:
             row.plot_status.value = (
                 f"<span style='color:#b00'>{type(exc).__name__}: {exc}</span>"
             )
+
+    def _on_nest_zoom(self, row: _ChildRow) -> None:
+        if row.grids is None:
+            return
+        try:
+            self._render_nest_plot(row)
+        except Exception as exc:
+            row.plot_status.value = (
+                f"<span style='color:#b00'>{type(exc).__name__}: {exc}</span>"
+            )
+
+    def _render_nest_plot(self, row: _ChildRow) -> None:
+        import io
+
+        import matplotlib.pyplot as plt
+        from roms_tools import plot_nesting
+
+        assert row.grids is not None
+        parent, child = row.grids
+        plt.ioff()
+        try:
+            # plot_nesting calls plt.show() internally (no way to suppress it,
+            # no return value); under Jupyter's inline backend that renders-
+            # and-closes the figure immediately, so plt.gcf() right after
+            # would return a fresh blank figure instead of the one just
+            # drawn. Neutralize show() for the duration so we can grab and
+            # save the actual figure ourselves.
+            _real_show, plt.show = plt.show, lambda *a, **k: None
+            try:
+                plot_nesting(parent, child)
+            finally:
+                plt.show = _real_show
+            fig = plt.gcf()
+            if row.zoom_btn.value:
+                _zoom_to_grid(fig.axes[0], child)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
+            plt.close(fig)
+        finally:
+            plt.ion()
+
+        buf.seek(0)
+        row.plot_img.value = buf.read()
+        row.plot_img.layout.display = ""
 
     def _on_parent_plot(self, _):
         """Build the parent+this-grid roms_tools Grids and render ``plot_nesting``

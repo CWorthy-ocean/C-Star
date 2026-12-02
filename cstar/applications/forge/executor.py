@@ -27,6 +27,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
+from roms_tools.setup.utils import check_and_set_boundaries
 
 import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import input_generator, source_datasets
@@ -777,6 +778,19 @@ class ForgeExecutor(BaseModel):
                     self.grid = rt.align_grids(
                         self.grid_parent, self.grid, verbose=self.verbose
                     )
+                # The sides the parent's make_nesting_info extracts for this grid.
+                derived = check_and_set_boundaries(None, self.grid.ds["mask_rho"])
+                stated = self.open_boundaries.model_dump()
+                if derived != stated:
+                    log.warning(
+                        "open_boundaries of child domain %r set from its grid after "
+                        "alignment to the parent, to match what the parent "
+                        "extracts: %s (the blueprint had %s)",
+                        self.name,
+                        derived,
+                        stated,
+                    )
+                self.open_boundaries = OpenBoundaries(**derived)
             for name, grid_child in self.grid_children.items():
                 with mem_log(f"align_grids(self, child {name})", enabled=self.verbose):
                     self.grid_children[name] = rt.align_grids(
@@ -2075,9 +2089,10 @@ class ForgeExecutor(BaseModel):
                 "resolved_settings is required (the ForgeBlueprint ``model_settings``); "
                 "construct via ForgeExecutor.from_forge_blueprint."
             )
-        self._settings_compile_time = {
-            "cppdefs": copy.deepcopy(self.resolved_settings.get("cppdefs", {}))
-        }
+        cppdefs = copy.deepcopy(self.resolved_settings.get("cppdefs", {}))
+        for side, is_open in self.open_boundaries.model_dump().items():
+            cppdefs[f"obc_{side}"] = is_open
+        self._settings_compile_time = {"cppdefs": cppdefs}
 
     def _init_settings_run_time(self) -> None:
         """

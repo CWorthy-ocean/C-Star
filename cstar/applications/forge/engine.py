@@ -224,13 +224,16 @@ def known_derived_values(cfg: ForgeBlueprint) -> dict[str, dict[str, Any]]:
     that the blueprint alone already fixes, as ``{section: {leaf: value}}``.
 
     Left out: the grid sizes when a grid file supplies the grid, the tiles under
-    ``auto_tiling`` (ROMS picks them; the namelist carries placeholders), and
+    ``auto_tiling`` (ROMS picks them; the namelist carries placeholders),
     ``interp_frc`` when every surface item says ``coarse_grid_mode: auto``
-    (roms-tools decides from the source and grid resolution).
+    (roms-tools decides from the source and grid resolution), and a child's
+    ``obc_*`` (set from its grid after alignment to the parent).
     """
     domain = cfg.domain
     known: dict[str, dict[str, Any]] = {
-        "cppdefs": {
+        "cppdefs": {}
+        if domain.is_child
+        else {
             f"obc_{side}": bool(getattr(domain.open_boundaries, side))
             for side in ("west", "east", "north", "south")
         },

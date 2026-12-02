@@ -1344,6 +1344,66 @@ class TestGridKwargsVerbose:
         assert [c.kwargs["verbose"] for c in mock_grid.call_args_list] == [False] * 3
 
 
+class TestChildOpenBoundaries:
+    """A child's open sides follow its grid after alignment to the parent (what
+    the parent's make_nesting_info extracts), not the blueprint.
+    """
+
+    def _build(self, args, tmp_path, *, open_boundaries, grid_kwargs_parent=None):
+        cfg = build_forge_blueprint(
+            model_path=_MODEL_PATH,
+            grid_name=args["grid_name"],
+            grid_kwargs=args["grid_kwargs"],
+            grid_kwargs_parent=grid_kwargs_parent,
+            open_boundaries=open_boundaries,
+            partitioning=args["partitioning"].model_dump(),
+            start_date=args["start_date"],
+            end_date=args["end_date"],
+            dt=7200,
+            forcing_inputs=_FORCING_INPUTS,
+            output_settings=_OUTPUT_SETTINGS,
+        )
+        mask = np.ones((4, 4))
+        mask[:, -1] = 0
+        aligned = _create_grid_mock()
+        aligned.ds = {"mask_rho": xr.DataArray(mask, dims=("eta_rho", "xi_rho"))}
+        host = HostPaths(
+            working_dir=tmp_path, source_data_cache=tmp_path, system="test"
+        )
+        with patch(
+            "cstar.applications.forge.executor.rt.align_grids", return_value=aligned
+        ):
+            return ForgeExecutor.from_forge_blueprint(cfg, host=host)
+
+    def test_child_closes_an_all_land_side(
+        self, minimal_cstar_spec_builder_args, tmp_path, caplog
+    ):
+        all_open = dict.fromkeys(("north", "south", "east", "west"), True)
+        with caplog.at_level(logging.WARNING):
+            builder = self._build(
+                minimal_cstar_spec_builder_args,
+                tmp_path,
+                open_boundaries=all_open,
+                grid_kwargs_parent=TestGridKwargsVerbose._PARENT,
+            )
+        assert builder.open_boundaries.model_dump() == {**all_open, "east": False}
+        cppdefs = builder._settings_compile_time["cppdefs"]
+        assert cppdefs["obc_east"] is False
+        assert cppdefs["obc_west"] is True
+        assert "open_boundaries of child domain" in caplog.text
+
+    def test_non_child_keeps_the_blueprint(
+        self, minimal_cstar_spec_builder_args, tmp_path
+    ):
+        sides = {"north": True, "south": True, "east": False, "west": False}
+        builder = self._build(
+            minimal_cstar_spec_builder_args, tmp_path, open_boundaries=sides
+        )
+        assert builder.open_boundaries.model_dump() == sides
+        assert builder._settings_compile_time["cppdefs"]["obc_north"] is True
+        assert builder._settings_compile_time["cppdefs"]["obc_east"] is False
+
+
 class TestForgeExecutorGetDs:
     """Tests for the get_ds method."""
 

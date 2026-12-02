@@ -5349,6 +5349,55 @@ def test_nest_plot_button_renders_parent_and_child_via_plot_nesting(monkeypatch)
     assert wiz.plot_img.value == b""
 
 
+def test_nest_plot_zoom_toggle_redraws_without_rebuilding(monkeypatch):
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import roms_tools
+    import xarray as xr
+
+    built = []
+    lon, lat = np.meshgrid([10.0, 12.0], [40.0, 41.0])
+
+    class _FakeGrid:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+            dims = ("eta_rho", "xi_rho")
+            self.ds = xr.Dataset({"lon_rho": (dims, lon), "lat_rho": (dims, lat)})
+
+    def _fake_plot_nesting(parent, child, **kw):
+        _, ax = plt.subplots(subplot_kw={"projection": ccrs.PlateCarree()})
+        ax.set_xlim(0, 30)
+        ax.set_ylim(30, 50)
+
+    limits = []
+    real_savefig = plt.Figure.savefig
+
+    def _spy_savefig(self, *a, **kw):
+        limits.append((self.axes[0].get_xlim(), self.axes[0].get_ylim()))
+        return real_savefig(self, *a, **kw)
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", _fake_plot_nesting, raising=False)
+    monkeypatch.setattr(plt.Figure, "savefig", _spy_savefig)
+
+    wiz = ForgeBlueprintWizard()
+    wiz.nest_enable.value = True
+    row = wiz._child_rows[0]
+    row.zoom_btn.value = True
+    assert limits == []
+
+    wiz._on_nest_plot(row)
+    n_built = len(built)
+    xlim, ylim = limits[-1]
+    assert xlim == pytest.approx((9.9, 12.1))
+    assert ylim == pytest.approx((39.95, 41.05))
+
+    row.zoom_btn.value = False
+    assert limits[-1] == ((0, 30), (30, 50))
+    assert len(built) == n_built
+
+
 def test_nest_plot_figure_survives_inline_backend_show(monkeypatch):
     """Regression: plot_nesting calls plt.show() internally (no way to suppress it,
     no return value). Under Jupyter's inline backend, show() renders-and-closes the
@@ -7027,6 +7076,15 @@ def test_output_editor_follows_the_nesting_toggles():
     # the nesting toggles that do not change the role keep the same editor
     wiz._child_rows[0].pressure_fluxes.value = True
     assert wiz.editor is child
+
+
+def test_child_boundary_boxes_are_read_only():
+    wiz = _new_wizard()
+    assert not any(w.disabled for w in wiz.bnd.values())
+    wiz.parent_enable.value = True
+    assert all(w.disabled for w in wiz.bnd.values())
+    wiz.parent_enable.value = False
+    assert not any(w.disabled for w in wiz.bnd.values())
 
 
 def test_attached_grid_file_drops_the_nesting_streams(fake_grid, tmp_path):

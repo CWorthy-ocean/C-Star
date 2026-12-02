@@ -364,7 +364,7 @@ fields:
     hint: Path to a custom shapefile used to determine the land/sea mask instead of the default NaturalEarth 10 m coastlines.
   bnd:
     label: Open boundaries
-    hint: Sides that exchange water with the parent dataset.
+    hint: Sides that exchange water with the parent dataset. For a nested child, Forge sets them from the child's grid when it builds the inputs.
   topo_source:
     label: Topography source
     symbol: topography_source
