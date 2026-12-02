@@ -328,14 +328,19 @@ part of a step.
 
 **Clobber.** ``--clobber`` reaches Forge from ``cstar forge run``,
 ``cstar blueprint run``/``submit`` and ``cstar workplan run``/``submit``:
-``ForgeRunner.run`` passes ``RunnerRequest.clobber`` to ``process_forge_blueprint``,
-which calls ``ForgeFileSystemManager.clear()`` after its own refusals, so a
-blueprint that is refused deletes nothing. ``clear()`` applies the same rules as
+``ForgeRunner.run`` passes ``RunnerRequest.clobber`` to ``process_forge_blueprint``.
+After its blueprint refusals it calls ``ForgeFileSystemManager.refuse_clear()``,
+and it calls ``clear()`` only once the executor is built and the source data is
+staged, just before ``generate_inputs``: a refused blueprint, a missing grid file
+or a failed download leaves the step as it was. The refusals follow
 ``RomsFileSystemManager.clear()`` (``JobFileSystemManager._refuse_unclearable``):
-it refuses a directory that is a symbolic link or not a directory, and it also
-refuses when the source-data cache lies inside one of them. ``--clobber`` with
-``--only-inputs``, ``--no-generate`` or ``--no-configure`` is refused, since that
-run would not recreate what the clear deletes.
+a directory that is a symbolic link or not a directory. Forge also refuses when
+the source-data cache, or a user-provided file the blueprint names
+(``user_files.user_file_paths``), lies inside the step: a custom river, CDR or
+carbonate-sensitivity file may be authored directly into ``input_data/``, where
+it is the user's only copy. ``--clobber`` with ``--only-inputs``,
+``--no-generate`` or ``--no-configure`` is refused, since that run would not
+recreate what the clear deletes.
 
 **Reuse.** Without clobber, ``RomsInputGenerator.generate_all`` reuses a planned
 input only when ``input_data/.forge-inputs.json`` vouches for it
@@ -348,7 +353,8 @@ roms-tools version, plus, for every step but the grid, the step's entry in
 the BGC and CDR modes and the nesting settings. It never reads NetCDF contents.
 Before any step runs, a planned file is deleted, and so regenerated, when the
 record has no entry for it (an earlier attempt stopped while writing it), when
-its size changed, or when its fingerprint differs. Files that match no planned
+its size changed, or when its fingerprint differs. A user-provided file is never
+deleted this way. Files that match no planned
 output of the run are left alone and are not reported as products. A step
 directory written before the record existed has no record file: its planned
 inputs are adopted once, with a warning, and recorded.

@@ -252,7 +252,9 @@ def test_empty_record_is_saved_before_any_step_runs(
         p.resolve() for p in gen._planned_netcdf_outputs(steps)
     }
 
-    gen._vet_existing_inputs(steps, dict.fromkeys(range(len(steps)), "fp"), [])
+    gen._vet_existing_inputs(
+        steps, dict.fromkeys(range(len(steps)), "fp"), set(), set()
+    )
 
     assert record_files(tmp_path) == {}
 
@@ -326,3 +328,35 @@ def test_only_run_on_legacy_dir_does_not_orphan_other_files(
         nc(tmp_path, n).read_bytes() == b"old"
         for n in ("grid", "initial_conditions", "tidal")
     )
+
+
+def test_user_provided_file_at_its_planned_name_is_never_deleted(
+    tmp_path: Path, writer: Writer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        INPUT_REGISTRY,
+        "cdr_forcing",
+        InputStep("cdr_forcing", 9, "cdr", writer.handler("cdr_forcing")),
+    )
+    user_file = nc(tmp_path, "cdr")
+    (tmp_path / "input_data").mkdir()
+    user_file.write_bytes(b"mine")
+    custom = {"location": str(user_file), "content_hash": "h"}
+
+    def gen(**fields: Any) -> RomsInputGenerator:
+        g = make_generator(tmp_path, **fields)
+        g.input_list.append(("cdr_forcing", {"custom_file": custom}))
+        return g
+
+    gen().generate_all()
+    # Settings changed: the fingerprint no longer matches.
+    gen(start_date=datetime(2012, 1, 1, 6)).generate_all()
+    assert user_file.read_bytes() == b"mine"
+    # Unrecorded: the record is lost.
+    (tmp_path / "input_data" / INPUT_RECORD_NAME).write_text(
+        '{"version": 1, "files": {}}'
+    )
+    gen().generate_all()
+
+    assert user_file.read_bytes() == b"mine"
+    assert "cdr_forcing" not in writer.written

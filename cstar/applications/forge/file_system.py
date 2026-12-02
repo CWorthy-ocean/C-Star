@@ -1,5 +1,6 @@
 import shutil
 import typing as t
+from collections.abc import Iterable
 from pathlib import Path
 
 from cstar.base.exceptions import CstarExpectationFailed
@@ -62,34 +63,31 @@ class ForgeFileSystemManager(JobFileSystemManager):
         return self.root_dir / TEMPLATES_DIR_NAME
 
     @property
-    def input_record_path(self) -> Path:
-        """The record of the inputs a Forge run completed."""
-        return self.input_data_dir / INPUT_RECORD_NAME
-
-    def clear(self) -> None:
-        """Empty the Forge step, including `output`.
-
-        Removes the `input_data`, `blueprints`, `builds` and `templates`
-        directories and everything in `output`, which is left in place and
-        empty. `logs/`, `tasks/` and the files at the step root, such as
-        `cstar-step.yaml`, are kept.
-
-        Raises
-        ------
-        CstarExpectationFailed
-            If a directory to be removed is a symbolic link or not a directory,
-            or the shared source-data cache lies inside one. Nothing is deleted
-            in that case.
-        """
-        self.log.debug("Emptying Forge directories for step `%s`", self.root_dir.name)
-
-        removed = [
+    def _removed_dirs(self) -> list[Path]:
+        return [
             self.input_data_dir,
             self.blueprints_dir,
             self.builds_dir,
             self.templates_dir,
         ]
-        targets = [*removed, self.output_dir]
+
+    def refuse_clear(self, user_files: Iterable[Path] = ()) -> None:
+        """Refuse a `clear` that would be unsafe, before anything is deleted.
+
+        Parameters
+        ----------
+        user_files : Iterable[Path]
+            The user-provided files the blueprint names. One may be authored
+            directly into `input_data/`, where it is the user's only copy.
+
+        Raises
+        ------
+        CstarExpectationFailed
+            If a directory `clear` empties is a symbolic link or not a directory,
+            or the shared source-data cache or one of `user_files` lies inside
+            one.
+        """
+        targets = [*self._removed_dirs, self.output_dir]
         self._refuse_unclearable(targets)
 
         # the cache is shared by every domain, so a step must never contain it
@@ -101,6 +99,37 @@ class ForgeFileSystemManager(JobFileSystemManager):
                     "which would delete it. Move the cache or the step and run again."
                 )
                 raise CstarExpectationFailed(msg)
+        for path in user_files:
+            resolved = path.resolve()
+            inside = [d for d in targets if resolved.is_relative_to(d.resolve())]
+            if inside:
+                msg = (
+                    f"The user-provided file {path} is inside {inside[0]}, which "
+                    "--clobber empties. Move it out of the step directory, point "
+                    "the blueprint at the new location, and run again."
+                )
+                raise CstarExpectationFailed(msg)
+
+    def clear(self, user_files: Iterable[Path] = ()) -> None:
+        """Empty the Forge step, including `output`.
+
+        Removes the `input_data`, `blueprints`, `builds` and `templates`
+        directories and everything in `output`, which is left in place and
+        empty. `logs/`, `tasks/` and the files at the step root, such as
+        `cstar-step.yaml`, are kept.
+
+        Parameters
+        ----------
+        user_files : Iterable[Path]
+            The user-provided files the blueprint names (see `refuse_clear`).
+
+        Raises
+        ------
+        CstarExpectationFailed
+            When `refuse_clear` refuses. Nothing is deleted in that case.
+        """
+        self.log.debug("Emptying Forge directories for step `%s`", self.root_dir.name)
+        self.refuse_clear(user_files)
 
         for directory in (self.input_data_dir, self.output_dir):
             if directory.is_dir():
@@ -111,7 +140,7 @@ class ForgeFileSystemManager(JobFileSystemManager):
                         "earlier attempt"
                     )
 
-        for directory in removed:
+        for directory in self._removed_dirs:
             if directory.exists():
                 shutil.rmtree(directory)
         if self.output_dir.exists():

@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from cstar.applications.forge.file_system import (
-    INPUT_RECORD_NAME,
     ForgeFileSystemManager,
 )
 from cstar.base.exceptions import CstarExpectationFailed
@@ -52,7 +51,6 @@ def test_layout(step: Path) -> None:
     assert fs.compile_time_dir == root / "builds" / "compile-time"
     assert fs.run_time_dir == root / "builds" / "run-time"
     assert fs.templates_dir == root / "templates"
-    assert fs.input_record_path == root / "input_data" / INPUT_RECORD_NAME
     assert fs.output_dir == root / "output"
 
 
@@ -148,3 +146,43 @@ def test_clear_refuses_when_the_source_data_cache_is_a_target(
         fs.clear()
 
     assert (fs.input_data_dir / "f.txt").exists()
+
+
+def test_clear_refuses_a_user_file_inside_the_step(step: Path, tmp_path: Path) -> None:
+    fs = ForgeFileSystemManager(step)
+    _populate(fs)
+    own = fs.input_data_dir / "rivers.nc"
+    own.write_text("the only copy")
+    outside = tmp_path / "elsewhere.nc"
+
+    with pytest.raises(CstarExpectationFailed, match="rivers.nc"):
+        fs.clear(user_files=[outside, own])
+
+    assert own.read_text() == "the only copy"
+    assert any(fs.output_dir.iterdir())
+
+
+def test_clear_allows_user_files_outside_the_step(step: Path, tmp_path: Path) -> None:
+    fs = ForgeFileSystemManager(step)
+    _populate(fs)
+
+    fs.clear(user_files=[tmp_path / "elsewhere.nc", step / "logs" / "kept.nc"])
+
+    assert not fs.input_data_dir.exists()
+
+
+def test_user_file_paths_walks_models_mappings_and_lists(tmp_path: Path) -> None:
+    from cstar.applications.forge.blueprint import UserProvidedFile
+    from cstar.applications.forge.user_files import user_file_paths
+
+    model = UserProvidedFile(location=str(tmp_path / "a.nc"), content_hash="h")
+    settings = [
+        {"custom_file": {"location": str(tmp_path / "b.nc"), "content_hash": "h"}},
+        {"files": [model]},
+        {"name": "GLORYS", "path": str(tmp_path / "not-a-user-file.nc")},
+    ]
+
+    assert user_file_paths(settings) == {
+        (tmp_path / "a.nc").resolve(),
+        (tmp_path / "b.nc").resolve(),
+    }

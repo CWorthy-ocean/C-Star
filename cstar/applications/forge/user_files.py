@@ -111,6 +111,46 @@ def verify_user_file(f: UserProvidedFile, label: str) -> Path:
     return resolved
 
 
+def user_file_paths(value: object) -> set[Path]:
+    """Collect the resolved locations of the user-provided files in ``value``.
+
+    Walks pydantic models, mappings and sequences, so it finds the files of a whole
+    ``ForgeBlueprint`` or of one input step's settings, where a file may still be
+    the plain ``{"location": ..., "content_hash": ...}`` mapping. Only paths are
+    resolved; no file is opened.
+
+    Parameters
+    ----------
+    value : object
+        A blueprint, a section of one, or an input step's settings.
+
+    Returns
+    -------
+    set[Path]
+        The resolved location of every user-provided file found.
+    """
+    from pydantic import BaseModel
+
+    from cstar.applications.forge.blueprint import UserProvidedFile
+
+    found: set[Path] = set()
+    stack: list[object] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, UserProvidedFile):
+            found.add(Path(item.location).expanduser().resolve())
+        elif isinstance(item, BaseModel):
+            stack.extend(getattr(item, name) for name in type(item).model_fields)
+        elif isinstance(item, dict):
+            if {"location", "content_hash"} <= item.keys():
+                found.add(Path(str(item["location"])).expanduser().resolve())
+            else:
+                stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return found
+
+
 def stage_user_netcdf(src: Path, dest: Path, *, use_pio: bool, label: str) -> Path:
     """Place a verified user file at its executor working-tree destination.
 

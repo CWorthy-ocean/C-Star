@@ -277,25 +277,36 @@ def test_plain_items_have_no_blend_key_in_the_override():
 
 
 class _Recorder:
-    """An executor stand-in that records what the step held when it was built."""
+    """An executor stand-in that records what the step held at each stage."""
 
-    held: list[str]
-
-    def __init__(self, working_dir: Path) -> None:
+    def __init__(self, working_dir: Path, fail_at: str = "") -> None:
         self.working_dir = working_dir
-        self.held = []
+        self.fail_at = fail_at
+        self.held: dict[str, list[str]] = {}
+
+    def _note(self, stage: str) -> None:
+        self.held[stage] = sorted(p.name for p in self.working_dir.iterdir())
+        if stage == self.fail_at:
+            raise RuntimeError(f"{stage} failed")
 
     def factory(self, cfg, host, verbose):
-        self.held = sorted(p.name for p in self.working_dir.iterdir())
-        return _NoopExecutor()
+        self._note("build")
+        return _NoopExecutor(self)
 
 
 class _NoopExecutor:
+    def __init__(self, recorder: _Recorder | None = None) -> None:
+        self.recorder = recorder
+
+    def _note(self, stage: str) -> None:
+        if self.recorder is not None:
+            self.recorder._note(stage)
+
     def ensure_source_data(self, **_k):
-        pass
+        self._note("data")
 
     def generate_inputs(self, **_k):
-        pass
+        self._note("generate")
 
     def configure_build(self, **_k):
         pass
@@ -317,7 +328,7 @@ def clobber_step(tmp_path, monkeypatch):
 
 
 class TestClobber:
-    def test_clears_before_the_executor_is_built(self, clobber_step):
+    def test_clears_after_staging_and_before_generating(self, clobber_step):
         root, host = clobber_step
         recorder = _Recorder(root.resolve())
 
@@ -329,10 +340,48 @@ class TestClobber:
             executor_factory=recorder.factory,
         )
 
-        assert recorder.held == ["logs", "output"]
-        assert not (root / "input_data").exists()
+        assert "input_data" in recorder.held["build"]
+        assert "input_data" in recorder.held["data"]
+        assert recorder.held["generate"] == ["logs", "output"]
         assert list((root / "output").iterdir()) == []
         assert (root / "logs" / "f.txt").exists()
+
+    @pytest.mark.parametrize("stage", ["build", "data"])
+    def test_a_failure_before_generating_deletes_nothing(self, clobber_step, stage):
+        root, host = clobber_step
+        recorder = _Recorder(root.resolve(), fail_at=stage)
+
+        with pytest.raises(RuntimeError, match=f"{stage} failed"):
+            process_forge_blueprint(
+                _build(),
+                host=host,
+                clobber=True,
+                use_dask=False,
+                executor_factory=recorder.factory,
+            )
+
+        assert (root / "input_data" / "f.txt").exists()
+        assert (root / "output" / "f.txt").exists()
+
+    def test_refuses_a_user_file_inside_the_step(self, clobber_step, monkeypatch):
+        root, host = clobber_step
+        own = root / "input_data" / "rivers.nc"
+        monkeypatch.setattr(
+            "cstar.applications.forge.engine.user_file_paths", lambda cfg: {own}
+        )
+        recorder = _Recorder(root.resolve())
+
+        with pytest.raises(CstarExpectationFailed, match="rivers.nc"):
+            process_forge_blueprint(
+                _build(),
+                host=host,
+                clobber=True,
+                use_dask=False,
+                executor_factory=recorder.factory,
+            )
+
+        assert recorder.held == {}
+        assert (root / "input_data" / "f.txt").exists()
 
     @pytest.mark.parametrize(
         "flags",
@@ -377,7 +426,7 @@ class TestClobber:
             _build(), host=host, use_dask=False, executor_factory=recorder.factory
         )
 
-        assert "input_data" in recorder.held
+        assert "input_data" in recorder.held["generate"]
 
 
 @pytest.mark.parametrize("clobber", [True, False])

@@ -54,6 +54,7 @@ from cstar.applications.forge.namelist_model import (
     check_marbl_bgc_inputs,
     validate_run_time_sections,
 )
+from cstar.applications.forge.user_files import user_file_paths
 from cstar.base.env import ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarExpectationFailed, InvalidForgeBlueprintError
 from cstar.roms.namelist import release_ref_for_remote
@@ -673,9 +674,15 @@ def process_forge_blueprint(
             "which would not recreate what it deletes."
         )
     # Without a host there is no step directory to empty; the executor's own
-    # clobber still disables reuse.
+    # clobber still disables reuse. The clear is refused here, before any work,
+    # but only done once the executor is built and the source data is staged, so
+    # a failure in either leaves the step as it was.
+    step_dir = None
+    user_files: set[Path] = set()
     if clobber and host is not None:
-        ForgeFileSystemManager(host.working_dir).clear()
+        step_dir = ForgeFileSystemManager(host.working_dir)
+        user_files = user_file_paths(cfg)
+        step_dir.refuse_clear(user_files)
 
     resolved_only = None
     if only_inputs is not None:
@@ -706,6 +713,8 @@ def process_forge_blueprint(
 
     if ensure_data:
         executor.ensure_source_data()
+    if step_dir is not None:
+        step_dir.clear(user_files)
     if generate:
         executor.generate_inputs(
             clobber=clobber,
