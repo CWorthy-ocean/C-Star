@@ -162,8 +162,14 @@ The options you are most likely to want:
    configuration. Useful for a slow input you want to check by hand before
    generating the rest.
 ``--clobber``
-   Regenerate inputs that already exist. Without it, existing files are
-   reused. To run the emitted UCLA-ROMS blueprint again in the same
+   Empty the working directory (generated inputs, build configuration,
+   blueprints and ``output/``; ``logs/`` is kept) and generate everything
+   again. Without it, Forge reuses an input only if an earlier run finished
+   writing it with the same settings, and regenerates the others. It cannot
+   be combined with ``--only-inputs``, ``--no-generate`` or
+   ``--no-configure``. ``cstar blueprint run --clobber`` and
+   ``cstar workplan submit --clobber <step-name>`` do the same for a Forge
+   step. To run the emitted UCLA-ROMS blueprint again in the same
    directory, pass ``--clobber`` to ``cstar blueprint run``, as for any
    application.
 ``--no-data``, ``--no-generate``, ``--no-configure``
@@ -189,9 +195,11 @@ Everything goes under the blueprint's working directory: by default
 .. code-block:: text
 
    <working directory>/
-     input_data/              grid, initial conditions, forcing netCDF files
+     input_data/              grid, initial conditions, forcing netCDF files,
+                              and .forge-inputs.json, the record of which are complete
      builds/compile-time/     cppdefs.opt
      builds/run-time/         namelist.nml, marbl_in
+     templates/               the templates those were rendered from
      blueprints/
        B_<name>.yaml          the UCLA-ROMS blueprint
        settings_B_<name>.yaml the resolved model settings, for reference
