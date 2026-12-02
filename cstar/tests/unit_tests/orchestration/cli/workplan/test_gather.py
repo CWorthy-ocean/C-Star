@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from cstar.cli.workplan.gather import app, collect_links
 from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
+from cstar.orchestration.manifest import RUN_MANIFEST_NAME
 from cstar.orchestration.models import Step, Workplan
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.tracking import (
@@ -388,8 +389,10 @@ def _attach(
     """
     recorded = TrackingRepository().get_workplan_run_sync(run_id)
     assert recorded is not None
-    # the attached directory holds the run's transformed workplan, as a copy would
+    # the attached directory holds the run's transformed workplan and manifest,
+    # as a copy would
     shutil.copy(recorded.trx_workplan_path, where / recorded.trx_workplan_path.name)
+    shutil.copy(recorded.output_path / RUN_MANIFEST_NAME, where / RUN_MANIFEST_NAME)
     update: dict[str, t.Any] = {"output_path": where, "attached": True}
     if access is not None:
         update["access"] = access

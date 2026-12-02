@@ -3,6 +3,7 @@ import typing as t
 
 import typer
 
+from cstar.base.exceptions import CstarError
 from cstar.cli.common import get_from_ctxmap
 from cstar.cli.workplan.shared import (
     RunHandleArgument,
@@ -12,6 +13,7 @@ from cstar.cli.workplan.shared import (
     preload_workplan,
 )
 from cstar.orchestration.orchestration import LiveStep
+from cstar.orchestration.tracking import require_own_directory
 
 if t.TYPE_CHECKING:
     from pathlib import Path
@@ -111,7 +113,8 @@ def _target_directory(context: typer.Context, step_name: str) -> "Path":
     Raises
     ------
     typer.Exit
-        With code 1 if the directory does not exist.
+        With code 1 if the directory does not exist, or is not the run's own
+        (an older release recorded the output root its runs shared).
     """
     run = get_run_record(context)
 
@@ -122,6 +125,11 @@ def _target_directory(context: typer.Context, step_name: str) -> "Path":
             f"step {step_name!r} of run {run.run_id!r}",
         )
     else:
+        try:
+            require_own_directory(run.output_path, run.run_id)
+        except CstarError as ex:
+            typer.echo(str(ex), err=True)
+            raise typer.Exit(1) from ex
         directory, subject = run.output_path, f"run {run.run_id!r}"
 
     if not directory.is_dir():

@@ -22,7 +22,6 @@ from cstar.cli.admin.clean import (
     ARG_YES,
     CleanupStatus,
     FileSystemCleanupAction,
-    _protected_dirs,
     app,
     get_default_cleanup_actions,
     get_run_actions,
@@ -41,6 +40,7 @@ from cstar.orchestration.tracking import (
     Access,
     TrackingRepository,
     WorkplanRun,
+    _protected_dirs,
 )
 
 
@@ -906,7 +906,10 @@ def test_cli_admin_clean_keeps_the_data_home_an_old_record_names(
 
     assert _names(actions) == ["State"]
     out = _refusal(capsys)
-    assert f"The data directory of run 'old', {data}, is the C-Star data home" in out
+    assert (
+        f"Run 'old' records {data} as its directory, which is the C-Star data home"
+        in out
+    )
     assert str(run_dir) in out
     assert str(data / "tasks") in out
 

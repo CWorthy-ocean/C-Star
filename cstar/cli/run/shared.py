@@ -14,7 +14,11 @@ from cstar.orchestration.dag_runner import (
     refresh_run_manifest,
 )
 from cstar.orchestration.index import HandleKind
-from cstar.orchestration.tracking import TrackingRepository, WorkplanRun
+from cstar.orchestration.tracking import (
+    TrackingRepository,
+    WorkplanRun,
+    require_own_directory,
+)
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,7 +52,9 @@ def resolve_by_handle(
     builder finds the run's record with `tracked_record_of`, and it builds a run
     found only by its manifest with `indexed`, to tell the two apart. Whether a
     command may write into an attached run is its own question, asked through
-    `require_writable`.
+    `require_writable`. A run whose recorded directory is not its own (an older
+    release recorded the output root its runs shared) is refused for every
+    command, before anything reads it.
 
     Parameters
     ----------
@@ -77,8 +83,8 @@ def resolve_by_handle(
     Raises
     ------
     typer.BadParameter
-        Raised when the target is no run handle or names no run, and by the
-        builders.
+        Raised when the target is no run handle or names no run, when the run's
+        directory is not its own, and by the builders.
     """
     handle = parse_handle(context, target)
     if handle.kind is HandleKind.path:
@@ -91,6 +97,11 @@ def resolve_by_handle(
         hint = f"To {verb} the directory ./{typed}, pass it as a path."
 
     record = lookup_run(handle, hint=hint)
+    try:
+        require_own_directory(record.output_path, record.run_id)
+    except CstarError as ex:
+        raise typer.BadParameter(str(ex)) from ex
+
     if isinstance(record, WorkplanRun):
         set_ctxmap(context, KEY_RUN, record)
         if record.live:

@@ -35,6 +35,7 @@ from cstar.base.log import LoggingMixin, get_logger
 from cstar.base.utils import MAX_CONCURRENCY, slugify, utc_now
 from cstar.execution.file_system import (
     UNKNOWN_SIZE,
+    DirectoryManager,
     LockTimeoutError,
     StateDirectoryManager,
     local_copy,
@@ -44,6 +45,7 @@ from cstar.execution.file_system import (
 )
 from cstar.orchestration.manifest import (
     DOCUMENT_READ_ERRORS,
+    RUN_MANIFEST_NAME,
     RunManifest,
     find_transformed_workplan,
     read_run_manifest,
@@ -625,8 +627,130 @@ class WorkplanRun(VersionedDocument):
         return StateDirectoryManager.run_state_dir(run_id=self.run_id)
 
 
+def kept_data_dirs() -> list[tuple[str, Path]]:
+    """The durable directories a clean of the data home keeps, each with its name.
+
+    Returns
+    -------
+    list[tuple[str, Path]]
+        The source-data cache, and the user's catalog when the first catalog
+        entry is a directory.
+    """
+    # imported lazily: the catalog package pulls in fsspec, which the CLI otherwise avoids
+    from cstar.catalog.domain_catalog import user_catalog_root
+
+    kept = [("the source-data cache", DirectoryManager.source_data_home())]
+    try:
+        kept.append(("your catalog", user_catalog_root()))
+    except ValueError:  # first CSTAR_CATALOG entry is `local` or a URL
+        pass
+    return kept
+
+
+def _protected_dirs() -> list[tuple[str, Path]]:
+    """The directories no run's directory may be, or hold, each with its name."""
+    named: list[tuple[str, Path | None]] = [
+        ("your home directory", Path.home()),
+        ("the C-Star data home", DirectoryManager.data_home()),
+        ("the C-Star state home", DirectoryManager.state_home()),
+        ("the C-Star config home", DirectoryManager.config_home()),
+        ("the C-Star cache home", DirectoryManager.cache_home()),
+        ("the project home", DirectoryManager.project_home()),
+        ("the project runs area", DirectoryManager.project_runs_home()),
+        ("the workplan runs directory", StateDirectoryManager.workplan_runs_dir()),
+        ("the blueprint runs directory", StateDirectoryManager.blueprint_runs_dir()),
+        *kept_data_dirs(),
+    ]
+    return [(name, path) for name, path in named if path is not None]
+
+
+def not_own_reason(path: Path, run_id: str) -> str:
+    """Say why `path` is not the directory of run `run_id` alone, when it is not.
+
+    A verb that reads, writes, moves or removes a run's directory takes all of
+    it as the run's, so the directory must not be, or hold, a directory C-Star
+    keeps or another tracked run's directory, and it must be named for the run
+    or hold a run manifest. A record written by an older release can name the
+    output root its runs shared (the data home, or a directory such as
+    ``~/cstar``) instead.
+
+    Parameters
+    ----------
+    path : Path
+        The directory recorded or found for the run.
+    run_id : str
+        The run-id of the run.
+
+    Returns
+    -------
+    str
+        What the directory is or holds, worded to follow "which" ("is the
+        C-Star data home"), or an empty string when it is the run's own or does
+        not exist: a verb says itself that a directory is gone.
+    """
+    if not path.exists():
+        return ""
+
+    target = path.resolve()
+    for name, protected in _protected_dirs():
+        kept = protected.resolve()
+        if kept.is_relative_to(target):
+            return f"is {name}" if kept == target else f"holds {name} ({kept})"
+
+    for other in TrackingRepository().list_latest_runs_sync():
+        other_dir = other.output_path.resolve()
+        if other.run_id == run_id or not other_dir.is_relative_to(target):
+            continue
+        if other_dir == target:
+            return f"is also recorded for run {other.run_id!r}"
+        return f"holds run {other.run_id!r} ({other_dir})"
+
+    if path.name != run_id and not (path / RUN_MANIFEST_NAME).is_file():
+        return "is not named for the run and holds no run manifest"
+    return ""
+
+
+def require_own_directory(path: Path, run_id: str) -> None:
+    """Refuse a run whose directory is not its own.
+
+    The one chokepoint for every verb that takes a run's directory as the run's:
+    the resolution of a run handle for the verbs that read or copy a run, and
+    `require_writable` for the verbs that write into it or remove it.
+
+    Parameters
+    ----------
+    path : Path
+        The directory recorded or found for the run.
+    run_id : str
+        The run-id of the run.
+
+    Raises
+    ------
+    CstarError
+        If the directory is not the run's own (see `not_own_reason`).
+    """
+    if not (why := not_own_reason(path, run_id)):
+        return
+
+    msg = (
+        f"Run {run_id!r} records {path} as its directory, which {why}, so "
+        "C-Star does not take it as the run's."
+    )
+    if (path / run_id).is_dir():
+        msg += (
+            " An older release recorded the output root its runs shared: this "
+            f"run's transformed workplan is in {path / run_id} and its step "
+            f"output under {path / 'tasks'}, which those runs shared."
+        )
+    msg += (
+        f" `cstar admin clean --run-id {run_id}` removes the run's record and "
+        "leaves the directory alone."
+    )
+    raise CstarError(msg)
+
+
 def require_writable(run: WorkplanRun, *, action: str) -> None:
-    """Refuse a write into the directory of a run recorded as read-only.
+    """Refuse a write into the directory of a run recorded as read-only, or not its own.
 
     The one chokepoint every verb that writes into a tracked run's directory
     calls before it writes anything.
@@ -641,7 +765,8 @@ def require_writable(run: WorkplanRun, *, action: str) -> None:
     Raises
     ------
     CstarError
-        If the run is recorded as read-only.
+        If the run is recorded as read-only, or its recorded directory is not
+        its own (see `require_own_directory`).
     """
     if run.access is Access.read_only:
         msg = (
@@ -650,6 +775,7 @@ def require_writable(run: WorkplanRun, *, action: str) -> None:
             "ownership of it."
         )
         raise CstarError(msg)
+    require_own_directory(run.output_path, run.run_id)
 
 
 def require_relaunchable(run: WorkplanRun) -> None:
