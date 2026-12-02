@@ -9,14 +9,28 @@ ForcingSpec, which has exactly one bgc source on both initial_conditions and
 forcing.boundary) rather than duplicating it here.
 """
 
+import asyncio
+from pathlib import Path
+
+import pytest
 from test_forge_blueprint import _build
 
+from cstar.applications.core import RunnerRequest
+from cstar.applications.forge.app import ForgeRunner
 from cstar.applications.forge.blueprint import (
     BgcInterpMethod,
     BgcSourceItem,
+    ForgeBlueprint,
     SourceSpec,
 )
-from cstar.applications.forge.engine import sources_to_forcing_override
+from cstar.applications.forge.engine import (
+    process_forge_blueprint,
+    sources_to_forcing_override,
+)
+from cstar.applications.forge.host import HostPaths
+from cstar.base.exceptions import CstarExpectationFailed
+from cstar.entrypoint.config import get_service_config
+from cstar.execution.file_system import DirectoryManager
 
 
 def test_bgc_source_item_fields_reach_forcing_override():
@@ -260,3 +274,126 @@ def test_plain_items_have_no_blend_key_in_the_override():
         *ov["forcing"]["river"],
     ]
     assert all("blend" not in item for item in items)
+
+
+class _Recorder:
+    """An executor stand-in that records what the step held when it was built."""
+
+    held: list[str]
+
+    def __init__(self, working_dir: Path) -> None:
+        self.working_dir = working_dir
+        self.held = []
+
+    def factory(self, cfg, host, verbose):
+        self.held = sorted(p.name for p in self.working_dir.iterdir())
+        return _NoopExecutor()
+
+
+class _NoopExecutor:
+    def ensure_source_data(self, **_k):
+        pass
+
+    def generate_inputs(self, **_k):
+        pass
+
+    def configure_build(self, **_k):
+        pass
+
+    def path_ucla_roms_blueprint(self):
+        return "/bp.yaml"
+
+
+@pytest.fixture
+def clobber_step(tmp_path, monkeypatch):
+    """A populated Forge step with a host, and a source-data cache outside it."""
+    monkeypatch.setattr(DirectoryManager, "source_data_home", lambda: tmp_path / "c")
+    root = tmp_path / "step"
+    for name in ("input_data", "blueprints", "builds", "templates", "output", "logs"):
+        (root / name).mkdir(parents=True)
+        (root / name / "f.txt").write_text("x")
+    host = HostPaths(working_dir=root, source_data_cache=tmp_path / "c", system="t")
+    return root, host
+
+
+class TestClobber:
+    def test_clears_before_the_executor_is_built(self, clobber_step):
+        root, host = clobber_step
+        recorder = _Recorder(root.resolve())
+
+        process_forge_blueprint(
+            _build(),
+            host=host,
+            clobber=True,
+            use_dask=False,
+            executor_factory=recorder.factory,
+        )
+
+        assert recorder.held == ["logs", "output"]
+        assert not (root / "input_data").exists()
+        assert list((root / "output").iterdir()) == []
+        assert (root / "logs" / "f.txt").exists()
+
+    @pytest.mark.parametrize(
+        "flags",
+        [{"only_inputs": ["grid"]}, {"generate": False}, {"configure": False}],
+    )
+    def test_refuses_a_subset_run_before_deleting(self, clobber_step, flags):
+        root, host = clobber_step
+
+        with pytest.raises(CstarExpectationFailed, match="--clobber"):
+            process_forge_blueprint(
+                _build(),
+                host=host,
+                clobber=True,
+                executor_factory=_NoopExecutor,
+                **flags,
+            )
+
+        assert (root / "input_data" / "f.txt").exists()
+        assert (root / "output" / "f.txt").exists()
+
+    def test_a_refused_blueprint_deletes_nothing(self, clobber_step, monkeypatch):
+        root, host = clobber_step
+        monkeypatch.setattr(
+            "cstar.applications.forge.engine.blueprint_problems", lambda cfg: ["bad"]
+        )
+
+        with pytest.raises(Exception, match="bad"):
+            process_forge_blueprint(
+                _build(),
+                host=host,
+                clobber=True,
+                executor_factory=_NoopExecutor,
+            )
+
+        assert (root / "input_data" / "f.txt").exists()
+
+    def test_without_clobber_nothing_is_deleted(self, clobber_step):
+        root, host = clobber_step
+        recorder = _Recorder(root.resolve())
+
+        process_forge_blueprint(
+            _build(), host=host, use_dask=False, executor_factory=recorder.factory
+        )
+
+        assert "input_data" in recorder.held
+
+
+@pytest.mark.parametrize("clobber", [True, False])
+def test_runner_passes_the_request_clobber_to_process(tmp_path, monkeypatch, clobber):
+    seen: dict = {}
+
+    def fake_process(spec, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr("cstar.applications.forge.runtime.process", fake_process)
+    bp_path = tmp_path / "forge_blueprint.yaml"
+    _build().to_yaml(bp_path)
+    request = RunnerRequest(str(bp_path), ForgeBlueprint, clobber=clobber)
+    runner = ForgeRunner(request, get_service_config("INFO", name="ForgeRunnerTest"))
+
+    asyncio.run(runner.execute())
+
+    assert seen == {"clobber": clobber}

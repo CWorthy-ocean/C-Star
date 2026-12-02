@@ -309,9 +309,10 @@ class InputGenerator:
         return self.input_data_dir / netcdf_basename(self.domain_name, input_name)
 
     def _ensure_empty_or_clobber(self, clobber: bool) -> bool:
-        """
-        Ensure the input_data_dir is either empty or, if clobber=True,
-        remove existing .nc files.
+        """Report the files already in the input directory.
+
+        With ``clobber`` there is nothing to report or remove: ``--clobber`` has
+        already emptied the step directory before generation starts.
         """
         existing = list(self.input_data_dir.glob("*.nc"))
 
@@ -323,15 +324,6 @@ class InputGenerator:
                 f"ℹ️  Input directory contains {len(existing)} .nc file(s): {self.input_data_dir}\n"
                 "   (Continuing without clobber; per-step reuse follows the planned output list.)"
             )
-            return True
-
-        if existing and clobber:
-            print(
-                f"⚠️  Clobber=True: removing {len(existing)} existing .nc files in "
-                f"{self.input_data_dir}..."
-            )
-            for f in existing:
-                f.unlink()
 
         return True
 

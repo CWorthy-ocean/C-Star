@@ -371,7 +371,7 @@ class TestInputData:
         assert nc_path.exists()
 
     def test_inputdata_ensure_empty_or_clobber_with_files_clobber(self, tmp_path):
-        """Test _ensure_empty_or_clobber when files exist and clobber=True."""
+        """With clobber the method leaves removal to the step-level clear."""
         data = InputGenerator(
             domain_name="test_grid",
             start_date=datetime(2012, 1, 1),
@@ -385,7 +385,7 @@ class TestInputData:
 
         result = data._ensure_empty_or_clobber(clobber=True)
         assert result is True
-        assert len(list(data.input_data_dir.glob("*.nc"))) == 0
+        assert len(list(data.input_data_dir.glob("*.nc"))) == 2
 
     def test_inputdata_generate_all_not_implemented(self, tmp_path):
         """Test that InputGenerator.generate_all raises NotImplementedError."""

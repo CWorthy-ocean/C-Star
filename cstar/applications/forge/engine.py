@@ -46,6 +46,7 @@ from cstar.applications.forge.blueprint import (
     SurfaceType,
     emitted_provenance,
 )
+from cstar.applications.forge.file_system import ForgeFileSystemManager
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
     check_cdr_releases,
@@ -54,7 +55,7 @@ from cstar.applications.forge.namelist_model import (
     validate_run_time_sections,
 )
 from cstar.base.env import ENV_CSTAR_RUNID
-from cstar.base.exceptions import InvalidForgeBlueprintError
+from cstar.base.exceptions import CstarExpectationFailed, InvalidForgeBlueprintError
 from cstar.roms.namelist import release_ref_for_remote
 
 if TYPE_CHECKING:
@@ -664,6 +665,17 @@ def process_forge_blueprint(
 
     if validate and (problems := blueprint_problems(cfg)):
         raise InvalidForgeBlueprintError(problems)
+
+    if clobber and (only_inputs is not None or not generate or not configure):
+        raise CstarExpectationFailed(
+            "--clobber empties the whole Forge step directory and cannot be "
+            "combined with --only-inputs, --no-generate or --no-configure, "
+            "which would not recreate what it deletes."
+        )
+    # Without a host there is no step directory to empty; the executor's own
+    # clobber still disables reuse.
+    if clobber and host is not None:
+        ForgeFileSystemManager(host.working_dir).clear()
 
     resolved_only = None
     if only_inputs is not None:

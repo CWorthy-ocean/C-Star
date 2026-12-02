@@ -47,6 +47,14 @@ from cstar.applications.forge.blueprint import (
     vert_kwargs_from_grid_kwargs,
 )
 from cstar.applications.forge.engine import check_derived_overrides
+from cstar.applications.forge.file_system import (
+    BLUEPRINTS_DIR_NAME,
+    BUILDS_DIR_NAME,
+    COMPILE_TIME_DIR_NAME,
+    INPUT_DATA_DIR_NAME,
+    RUN_TIME_DIR_NAME,
+    TEMPLATES_DIR_NAME,
+)
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
     bgc_mode_from_cppdefs,
@@ -100,21 +108,6 @@ from cstar.orchestration.serialization import (
 from cstar.roms.namelist import is_commit_hash, release_ref_for_remote
 
 log = logging.getLogger(__name__)
-
-INPUT_DATA_DIR_NAME = "input_data"
-"""The directory under the working directory that holds the generated input NetCDF files."""
-
-BLUEPRINTS_DIR_NAME = "blueprints"
-"""The directory under the working directory that holds the emitted blueprint and its sidecars."""
-
-BUILDS_DIR_NAME = "builds"
-"""The directory under the working directory that holds the rendered build templates."""
-
-COMPILE_TIME_DIR_NAME = "compile-time"
-"""The directory under the builds directory that holds the rendered compile-time templates."""
-
-RUN_TIME_DIR_NAME = "run-time"
-"""The directory under the builds directory that holds the rendered run-time templates."""
 
 
 def _schedule_coroutine(coro):
@@ -1482,7 +1475,7 @@ class ForgeExecutor(BaseModel):
         hash bump until a commit is pinned. Tracked in docs/dev-notes/executor-portability-plan.md.
         """
         repo = getattr(self.code_spec, f"templates_{stage}")
-        dest = self._require_host().working_dir / "templates" / stage
+        dest = self._require_host().working_dir / TEMPLATES_DIR_NAME / stage
         if dest.exists():
             shutil.rmtree(dest)
 

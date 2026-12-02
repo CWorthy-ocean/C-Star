@@ -59,7 +59,12 @@ def run(
         bool, typer.Option("--no-configure", help="skip configure_build")
     ] = False,
     clobber: Annotated[
-        bool, typer.Option("--clobber", help="overwrite existing input files")
+        bool,
+        typer.Option(
+            "--clobber",
+            help="empty the Forge step directory (inputs, blueprints, builds, "
+            "templates, output/) and start over; logs/ are kept",
+        ),
     ] = False,
     no_dask: Annotated[
         bool,
@@ -190,7 +195,10 @@ def run(
 ) -> None:
     """Process a forge blueprint with the full executor option set."""
     from cstar.applications.forge.runtime import run_blueprint
-    from cstar.base.exceptions import InvalidForgeBlueprintError
+    from cstar.base.exceptions import (
+        CstarExpectationFailed,
+        InvalidForgeBlueprintError,
+    )
     from cstar.catalog.domain_catalog import user_catalog_root
     from cstar.cli.common import exit_on_failure
     from cstar.system.manager import selected_system_name
@@ -224,7 +232,7 @@ def run(
             dask_processes=dask_processes,
             dask_dashboard_address=dask_dashboard_address,
         )
-    except InvalidForgeBlueprintError as ex:
+    except (InvalidForgeBlueprintError, CstarExpectationFailed) as ex:
         typer.echo(f"Error: {ex}", err=True)
         raise typer.Exit(1) from ex
     raise typer.Exit(code)
