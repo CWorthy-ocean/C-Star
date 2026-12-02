@@ -4129,6 +4129,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.save.side_effect = grid_save
         mock_grid_instance.to_yaml = MagicMock()
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_ic_instance = MagicMock()
 
@@ -4310,6 +4312,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.theta_b = 2.0
         mock_grid_instance.theta_s = 5.0
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_boundary_instance = MagicMock()
 
@@ -4377,6 +4381,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.save.side_effect = grid_save
         mock_grid_instance.to_yaml = MagicMock()
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_ic_instance = MagicMock()
 
