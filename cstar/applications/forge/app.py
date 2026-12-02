@@ -50,6 +50,7 @@ from cstar.applications.forge.file_system import (
     COMPILE_TIME_DIR_NAME,
     INPUT_DATA_DIR_NAME,
     RUN_TIME_DIR_NAME,
+    ForgeFileSystemManager,
 )
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.execution.file_system import JobFileSystemManager
@@ -198,6 +199,24 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
     runner = ForgeRunner
     blueprint = ForgeBlueprint
     migrations = ()
+    clobber_after_failure = False
+
+    @t.override
+    def clobbered_dirs(self, root: Path) -> Sequence[Path]:
+        """Name the directories a clobbered forge step empties.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The step's `input_data/` and `output/` directories.
+        """
+        fsm = ForgeFileSystemManager(root)
+        return (fsm.input_data_dir, fsm.output_dir)
 
     @t.override
     def emitted_blueprint(self, blueprint: ForgeBlueprint) -> EmittedBlueprint:

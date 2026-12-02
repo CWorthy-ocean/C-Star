@@ -159,6 +159,13 @@ state, launches nothing and skips post-run. Only then does ``--pre-run`` on
 the CLI rejects the flag for a blueprint run, and a workplan pre-run skips the
 application's steps and reports why.
 
+A step whose prior attempt failed is clobbered, emptied, when it runs again, unless it
+is resumed. An application whose runner reuses only work it can vouch for sets
+``clobber_after_failure = False``, so a retry keeps that work; an explicit
+``--clobber`` still empties the step. When a clobber deletes files, the launcher warns
+at submit about the directories the application's ``clobbered_dirs(root)`` returns;
+the default returns none, so no warning.
+
 An application whose runner refuses some schema-valid blueprints before it starts
 work overrides ``blueprint_problems`` to return one message per problem, so that
 ``cstar blueprint check`` reports them too; the default returns none. Check only what

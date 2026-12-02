@@ -67,6 +67,22 @@ class UclaRomsGpuApplication(
     toolchain = TOOLCHAIN
 
     @override
+    def clobbered_dirs(self, root: Path) -> "Sequence[Path]":
+        """Name the directory a clobbered GPU ROMS step empties.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The step's `output/` directory.
+        """
+        return (RomsFileSystemManager(root).output_dir,)
+
+    @override
     def artifacts(self, blueprint: UclaRomsGpuBlueprint) -> "Sequence[ArtifactSpec]":
         """Declare the files a GPU UCLA-ROMS run leaves in its step root.
 
