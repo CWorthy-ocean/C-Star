@@ -300,13 +300,12 @@ class PioSettingsV0_16_0(PioSettings):
 
 class PioSettingsV0_17_0(PioSettingsV0_16_0):
     """``&PIO_SETTINGS`` for ucla-roms >= 0.17.0: adds ``parallel_io``, the former
-    cpp key PARALLEL_IO. Its default is the Fortran initializer (``.true.``,
-    ``src/pio_roms.F90``), which differs from the template namelist (``.false.``):
-    a build made without ``make PIO=yes`` stops on ``.true.``.
+    cpp key PARALLEL_IO. ucla-roms defaults it to the build's value
+    (``src/pio_roms.F90``), and its template namelist leaves it out.
     """
 
-    parallel_io: bool = Field(default=True)
-    """Files: .true. (the default) reads and writes joined files with the ParallelIO library and needs a build made with make PIO=yes (was the cpp key PARALLEL_IO); .false. uses files with one piece per rank, in a build without PIO. ROMS stops when it does not match the build."""
+    parallel_io: bool | None = Field(default=None)
+    """Files: .true. reads and writes joined files with the ParallelIO library and needs a build made with make PIO=yes (was the cpp key PARALLEL_IO); .false. uses files with one piece per rank, in a build without PIO. Unset, it follows the build: C-Star writes partitioning.use_pio's value. ROMS stops when a value set here does not match the build."""
 
 
 FsMode = Literal["split", "implicit"]

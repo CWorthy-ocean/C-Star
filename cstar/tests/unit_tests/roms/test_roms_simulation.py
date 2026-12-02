@@ -7,11 +7,13 @@ import tempfile
 import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from unittest import mock
 
+import f90nml
 import numpy as np
 import pytest
 import xarray as xr
@@ -7519,16 +7521,23 @@ class TestReleaseWithoutCppdefs:
     OLD_REF = "0.16.0"
 
     @staticmethod
-    def _namelist_text(**settings: str) -> str:
+    def _namelist_text(**settings: str | None) -> str:
         """The 0.17.0 example namelist with ParallelIO off and CDR forcing on
-        (what the stub's build flags agree with), and `settings` replaced.
+        (what the stub's build flags agree with), and `settings` replaced; a
+        setting given as None is left out.
         """
         values = {"parallel_io": ".false.", "cdr_source": ".true.", **settings}
         text = EXAMPLE_NAMELIST_V0_17_0.read_text()
         for key, value in values.items():
-            text, n = re.subn(
-                rf"^(\s*{key}\s*=\s*)\S+", rf"\g<1>{value}", text, flags=re.MULTILINE
-            )
+            if value is None:
+                text, n = re.subn(rf"^\s*{key}\s*=.*\n", "", text, flags=re.MULTILINE)
+            else:
+                text, n = re.subn(
+                    rf"^(\s*{key}\s*=\s*)\S+",
+                    rf"\g<1>{value}",
+                    text,
+                    flags=re.MULTILINE,
+                )
             assert n == 1, key
         return text
 
@@ -7553,7 +7562,7 @@ class TestReleaseWithoutCppdefs:
         self._write_namelist(sim)
         return sim
 
-    def _write_namelist(self, sim: ROMSSimulation, **settings: str) -> None:
+    def _write_namelist(self, sim: ROMSSimulation, **settings: str | None) -> None:
         (sim.fs_manager.runtime_code_dir / sim._namelist_file).write_text(
             self._namelist_text(**settings)
         )
@@ -7814,10 +7823,16 @@ class TestReleaseWithoutCppdefs:
             ),
             # a MARBL codebase with use_marbl off
             ({}, {"use_marbl": ".false."}),
+            # parallel_io left out follows the build, as in ucla-roms
+            ({}, {"parallel_io": None}),
+            ({"use_pio": True}, {"parallel_io": None}),
         ],
     )
     def test_namelist_flags_that_agree_pass(
-        self, new_sim: ROMSSimulation, changes: dict[str, Any], settings: dict[str, str]
+        self,
+        new_sim: ROMSSimulation,
+        changes: dict[str, Any],
+        settings: dict[str, str | None],
     ) -> None:
         """Flags that agree with the namelist, and the one-directional rules'
         other direction, pass.
@@ -7828,6 +7843,101 @@ class TestReleaseWithoutCppdefs:
         self._write_namelist(sim, **settings)
 
         sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
+
+    @pytest.mark.parametrize(
+        ("use_pio", "setting", "written"),
+        [
+            # left out: the build's value, which ucla-roms would take
+            (False, None, False),
+            (True, None, True),
+            # set: kept (a value that disagrees is refused before the build)
+            (True, ".true.", True),
+            (False, ".true.", True),
+        ],
+    )
+    def test_parallel_io_written_is_use_pio_when_left_out(
+        self,
+        new_sim: ROMSSimulation,
+        use_pio: bool,
+        setting: str | None,
+        written: bool,
+    ) -> None:
+        """The namelist C-Star writes always sets `parallel_io`: an unset one
+        takes `use_pio`'s value, the build's.
+        """
+        sim = new_sim
+        sim.use_pio = use_pio
+        self._write_namelist(sim, parallel_io=setting)
+        nml = sim._composed_namelist()
+        assert isinstance(nml, RomsNamelistV0_17_0)
+        assert nml.pio_settings.parallel_io == (None if setting is None else True)
+
+        sim._fill_parallel_io(nml)
+
+        assert nml.pio_settings.parallel_io is written
+
+    def test_fill_parallel_io_leaves_a_cppdefs_release_alone(
+        self, new_sim: ROMSSimulation
+    ) -> None:
+        """A release that reads `cppdefs.opt` has no `parallel_io` to fill."""
+        nml = RomsNamelistV0_16_0.read(EXAMPLE_NAMELIST_V0_16_0)
+        before = nml.model_dump()
+
+        new_sim._fill_parallel_io(nml)
+
+        assert nml.model_dump() == before
+
+    @pytest.mark.parametrize("use_pio", [False, True])
+    @pytest.mark.parametrize(
+        "overrides",
+        [{}, {"pio_settings": {"parallel_io": None}}],
+        ids=["left-out", "null-override"],
+    )
+    def test_runtime_settings_fill_parallel_io(
+        self,
+        new_sim: ROMSSimulation,
+        use_pio: bool,
+        overrides: dict[str, dict[str, Any]],
+        tmp_path: Path,
+    ) -> None:
+        """The namelist C-Star writes for the run sets a left-out `parallel_io`,
+        never as an empty value.
+        """
+        sim = new_sim
+        sim.use_pio = use_pio
+        sim.namelist_overrides = overrides
+        self._write_namelist(sim, parallel_io=None if not overrides else ".true.")
+
+        with ExitStack() as stack:
+            # the per-rank paths, and the joined ones a ParallelIO run reads
+            for cls, name in (
+                (ROMSModelGrid, "grid.nc"),
+                (ROMSInitialConditions, "ini.nc"),
+            ):
+                for prop in ("path_for_roms", "path_for_roms_unpartitioned"):
+                    stack.enter_context(
+                        mock.patch.object(
+                            cls,
+                            prop,
+                            new_callable=mock.PropertyMock,
+                            return_value=[Path(name)],
+                        )
+                    )
+            stack.enter_context(
+                mock.patch.object(
+                    ROMSSimulation,
+                    "_forcing_paths",
+                    new_callable=mock.PropertyMock,
+                    return_value=[Path("forcing.nc")],
+                )
+            )
+            nml = sim.roms_runtime_settings
+
+        assert isinstance(nml, RomsNamelistV0_17_0)
+        assert nml.pio_settings.parallel_io is use_pio
+        written = tmp_path / "namelist.nml"
+        nml.write(written)
+        assert f90nml.read(str(written))["pio_settings"]["parallel_io"] is use_pio
 
     def test_namelist_flags_read_the_overrides(self, new_sim: ROMSSimulation) -> None:
         """The namelist is read as ROMS will: with `namelist_overrides` applied."""

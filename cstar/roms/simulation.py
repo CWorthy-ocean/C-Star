@@ -456,9 +456,9 @@ class ROMSSimulation(Simulation):
             If True, ROMS uses the ParallelIO library for input/output, reading and
             writing joined files directly: input datasets are not partitioned and
             outputs are not joined. Requires `#define PARALLEL_IO` in the
-            compile-time `cppdefs.opt`, or from ucla-roms 0.17.0
-            `pio_settings.parallel_io = .true.` in the namelist (the build is
-            then made with `make PIO=yes`).
+            compile-time `cppdefs.opt`; from ucla-roms 0.17.0 the build is made
+            with `make PIO=yes`, and `pio_settings.parallel_io`, if the namelist
+            sets it, must be `.true.`.
         pio_codebase : PIOExternalCodeBase, optional
             External codebase for the ParallelIO library. Only valid alongside
             `use_pio=True`; if `use_pio` is True and no codebase is provided, a
@@ -1176,6 +1176,20 @@ class ROMSSimulation(Simulation):
             repo_path=codebase_copy.path if codebase_copy is not None else None,
         )
 
+    def _fill_parallel_io(self, nml: "RomsNamelistBase") -> None:
+        """Replace an unset `pio_settings.parallel_io` with `use_pio`.
+
+        Applies only to a release without `cppdefs.opt`, whose namelist has the
+        key. ucla-roms defaults an absent key to the build's value, and the build
+        is `make PIO=yes` exactly when `use_pio` is set, so this writes the value
+        ROMS would take, and the namelist in the run directory records it.
+        """
+        if self._reads_cppdefs_opt(nml):
+            return
+        pio = cast("RomsNamelistV0_17_0", nml).pio_settings
+        if pio.parallel_io is None:
+            pio.parallel_io = self.use_pio
+
     def _fill_pio_stride(self, nml: "RomsNamelistBase") -> None:
         """Replace an unset `pio_settings.pio_stride` with the ranks per node.
 
@@ -1416,6 +1430,7 @@ class ROMSSimulation(Simulation):
                 )
             setattr(nml.param_settings, key, n_procs)
 
+        self._fill_parallel_io(nml)
         self._fill_pio_stride(nml)
 
         dt = nml.time_stepping.dt
@@ -2838,8 +2853,9 @@ class ROMSSimulation(Simulation):
         The namelist is read with `namelist_overrides` applied: what ROMS will
         read. A MARBL or ParallelIO build is made by `make MARBL=... PIO=...`
         from `marbl_codebase` and `use_pio`, so those two must agree with the
-        namelist's `use_marbl` and `parallel_io` (a non-PIO build also needs
-        `parallel_io = .false.`: its Fortran default is `.true.`).
+        namelist's `use_marbl` and `parallel_io`. An unset `parallel_io` follows
+        the build, in ucla-roms and in the namelist C-Star writes
+        (`_fill_parallel_io`), so only a value the namelist sets is checked.
         """
         if (build_dir / CPPDEFS_FILE_NAME).exists():
             raise ValueError(
@@ -2852,7 +2868,7 @@ class ROMSSimulation(Simulation):
 
         nml = cast("RomsNamelistV0_17_0", self._composed_namelist())
         parallel_io = nml.pio_settings.parallel_io
-        if self.use_pio and not parallel_io:
+        if self.use_pio and parallel_io is False:
             raise ValueError(
                 "use_pio is True but pio_settings.parallel_io is .false. in the "
                 "namelist, so ROMS would run without ParallelIO and produce "
@@ -2861,9 +2877,9 @@ class ROMSSimulation(Simulation):
             )
         if parallel_io and not self.use_pio:
             raise ValueError(
-                "pio_settings.parallel_io is .true. in the namelist (its default) "
-                "but use_pio is False, so ParallelIO is not built and ROMS stops "
-                "at start-up. Set pio_settings.parallel_io to .false. or "
+                "pio_settings.parallel_io is .true. in the namelist but use_pio "
+                "is False, so ParallelIO is not built and ROMS stops at start-up. "
+                "Set pio_settings.parallel_io to .false. (or leave it out) or "
                 "partitioning.use_pio to true."
             )
         if self.auto_tiling and not nml.param_settings.mpi_masking:

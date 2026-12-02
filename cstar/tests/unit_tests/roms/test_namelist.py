@@ -1044,10 +1044,12 @@ def test_pio_settings_v0_16_0_rejects_values_ucla_roms_stops_on(value):
 # ---------------------------------------------------------------------------
 #: Each key the 0.17.0 tier adds to an existing group, with the Fortran
 #: initializer in ucla-roms origin/main (not the template namelist's value).
+#: `parallel_io` defaults to the build's value there, so the model leaves it
+#: unset and `ROMSSimulation` writes `use_pio`'s value (test_roms_simulation).
 V0_17_0_ADDED_KEYS: dict[str, dict[str, object]] = {
     "grid_settings": {"ana_grid": False, "spherical": True, "curvgrid": True},
     "param_settings": {"salinity": True, "mpi_masking": False},
-    "pio_settings": {"parallel_io": True},
+    "pio_settings": {"parallel_io": None},
     "initial_conditions": {"ana_initial": False},
     "surf_frc_settings": {
         "surf_frc_type": "bulk",
