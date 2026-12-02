@@ -27,6 +27,7 @@ from cstar.orchestration.launch.common import (
     prior_of_this_run,
     resolve_prior_attempt,
     waits_on_replaced_dependency,
+    warn_of_clobbered_output,
 )
 from cstar.orchestration.models import KeyValueStore
 from cstar.orchestration.orchestration import (
@@ -666,6 +667,7 @@ class SlurmLauncher(Launcher[SlurmHandle]):
                     prior_handle and prior_handle.pre_run and not step.pre_run
                 ),
             )
+            warn_of_clobbered_output(step, handle, f"scancel {handle.pid}")
         else:
             handle = prior_handle
             handle.status = last_status

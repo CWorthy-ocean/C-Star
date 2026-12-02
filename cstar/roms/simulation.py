@@ -2382,12 +2382,18 @@ class ROMSSimulation(Simulation):
                 f"components:\n{problem_list}\n"
                 "Re-run the step with --clobber to start over."
             )
+            msg += (
+                f" Note that --clobber deletes {self.fs_manager.output_dir}, "
+                "which holds the interrupted attempt's outputs"
+            )
             if self.io_layout is IOLayout.PARTITIONED:
                 msg += (
-                    f" Note that --clobber deletes {self.fs_manager.temp_output_dir}, "
-                    "which holds the interrupted attempt's unjoined outputs, "
-                    "including its restart pieces; move it aside first to keep them."
+                    f", and {self.fs_manager.temp_output_dir}, which holds its "
+                    "unjoined outputs, including its restart pieces; "
                 )
+            else:
+                msg += ", including its restarts; "
+            msg += "move them aside first to keep them."
             raise CstarExpectationFailed(msg)
 
         # Not a "missing component" problem: its message must reach the user as is

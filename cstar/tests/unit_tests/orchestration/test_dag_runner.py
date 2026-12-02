@@ -2613,6 +2613,33 @@ async def test_drop_spent_clobbers_leaves_steps_without_clobber_alone(
 
 
 @pytest.mark.asyncio
+async def test_resume_after_cancelling_a_clobbered_job_does_not_clobber(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify the way out the clobber warning gives keeps the output: a step whose
+    clobbered job was cancelled before it started is resumed, not cleared again,
+    when the run is submitted again with `--resume`.
+    """
+    authored, wp = _clobber_plans(hello_world_bp_path, selected=["B"])
+    wp_run = await _clobbered_run(
+        tmp_path / "run", mock_run_id, authored, [(T1, ["B"])], {"B": T2}
+    )
+
+    # the order of the `--resume` reload in `cstar workplan submit`
+    assert await drop_spent_clobbers(wp, wp_run) == ["B"]
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        resumed = await apply_resume_overrides(wp, DagStatus({"B": Status.Cancelled}))
+
+    step = next(step for step in wp.steps if step.name == "B")
+    assert resumed == ["B"]
+    assert step.resume
+    assert not step.clobber
+
+
+@pytest.mark.asyncio
 async def test_drop_spent_clobbers_drops_only_the_spent_steps(
     tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
 ) -> None:

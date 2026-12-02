@@ -153,7 +153,11 @@ workplan path, does the same for a run started under an explicit ID. Each
 step is handled according to its recorded state:
 
 - A step that is **done** is reused as it is. Nothing is recomputed.
-- A step that **failed** is run again from scratch.
+- A step that **failed** is run again from scratch. For a UCLA-ROMS step
+  this deletes the failed attempt's output when the new job starts; the
+  submit command warns first and names the job. To keep the output, cancel
+  that job before it starts and submit again with ``--resume``, which
+  continues the step instead.
 - A step that is **still queued or running** is left to finish as it was
   submitted. A queued step whose dependency is run again is queued again
   behind it.
@@ -167,6 +171,7 @@ there is to it. Two options change the default handling:
    Clear the named step (or every step) and run it again from scratch, even
    if it is done. A step that is still queued or running is cancelled first,
    then run again. This is how you rerun a step after changing its inputs.
+   For a UCLA-ROMS step this deletes its output.
    The ``--clobber`` flag is repeatable if you need to clear multiple steps at once.
 ``--resume``
    Continue every failed step in place, from its last usable restart,
