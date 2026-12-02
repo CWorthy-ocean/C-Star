@@ -1,1 +1,0 @@
-The blueprint wizard has new hover help for the CDR mode and release fields, the topography source, the air CO2 mode, the roms-tools options boxes, and the ``sponge_tune``, ``nhy_forcing`` and ``nox_forcing`` flags.

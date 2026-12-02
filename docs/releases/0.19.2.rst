@@ -1,0 +1,44 @@
+.. _0.19.2:
+
+0.19.2
+------
+
+Bug Fixes
+~~~~~~~~~
+
+- ``--resume`` on a workplan also resumed steps that never started because a step they depend on failed, which stopped with "missing previously staged components"; they now run from scratch. (`#981 <https://github.com/CWorthy-ocean/C-Star/pull/981>`_)
+- A SLURM job that ended in a node failure, boot failure, preemption or deadline, or was requeued or suspended, made every status check of its run fail with "unknown status". (`#981 <https://github.com/CWorthy-ocean/C-Star/pull/981>`_)
+- ``--clobber`` on a UCLA-ROMS step now deletes the earlier run's files in ``output/``, which were left behind, recorded as the new run's products and read by ``continue-from`` and ``nest-from``. (`#982 <https://github.com/CWorthy-ocean/C-Star/pull/982>`_)
+
+  - This includes a failed workplan step that is rerun when the workplan is submitted again; pass ``--resume`` to continue it instead.
+  - ``cstar workplan submit`` and ``cstar blueprint submit`` warn first, naming the directory, the number of files and the job; cancel that job and submit again with ``--resume`` to keep them.
+  - ``--clobber`` refuses, before deleting anything, when a directory it would clear is a symbolic link or not a directory.
+
+- Hover help in the blueprint wizard now shows on most fields, which carried help text the browser never displayed; hover a field's label to read it. (`#983 <https://github.com/CWorthy-ocean/C-Star/pull/983>`_)
+- A failed ``git ls-remote`` (no network, or no ``git`` on ``PATH``) was reported as an invalid ``checkout_target``; C-Star now says that git failed, with its return code and error output. (`#984 <https://github.com/CWorthy-ocean/C-Star/pull/984>`_)
+
+  - When ``git`` is missing, the message says so and gives the fix, ``conda install -c conda-forge git``.
+  - ``environment-hpc.yml`` and ``environment-laptop.yml`` now install ``git``.
+
+- The blueprint wizard's run log no longer freezes the page, or jumps it up on each update in Firefox, while **Run Forge here** or a workplan run streams progress into it. (`#985 <https://github.com/CWorthy-ocean/C-Star/pull/985>`_)
+- Typing in a blueprint wizard field no longer makes the page jump with each keystroke. (`#985 <https://github.com/CWorthy-ocean/C-Star/pull/985>`_)
+
+Improvements
+~~~~~~~~~~~~
+
+- The blueprint wizard has new hover help for the CDR mode and release fields, the topography source, the air CO2 mode, the roms-tools options boxes, and the ``sponge_tune``, ``nhy_forcing`` and ``nox_forcing`` flags. (`#983 <https://github.com/CWorthy-ocean/C-Star/pull/983>`_)
+- ``cstar system check`` now reports whether ``git`` is on ``PATH`` and inside the conda environment, notes a toolchain that sets no ``PNETCDFHOME``, and fails a module toolchain's prefix that points inside the conda environment. (`#984 <https://github.com/CWorthy-ocean/C-Star/pull/984>`_)
+- On a cluster whose toolchain comes from modules, the ROMS build now refuses a prefix variable such as ``PNETCDFHOME`` that points inside the active conda environment, which used to fail mid-compile with a Fortran ``.mod`` version error. (`#984 <https://github.com/CWorthy-ocean/C-Star/pull/984>`_)
+
+  - The check covers ``MPIHOME``, ``NETCDFHOME``, ``NETCDFFHOME`` and ``PNETCDFHOME``, set in the system file or in your shell; ``CSTAR_DISABLE_BUILD_VERIFICATION=1`` skips it.
+
+- With ``partitioning.use_pio: true``, a missing ``PNETCDFHOME`` or ``NETCDFHOME`` now stops a run before anything is cloned, built or cleared, instead of after ROMS and MARBL are built. (`#984 <https://github.com/CWorthy-ocean/C-Star/pull/984>`_)
+- Forge writes a progress bar as one line about every 10 seconds plus its final state, instead of every redraw, in the wizard's log, a step's ``forge.out`` and SLURM logs. (`#985 <https://github.com/CWorthy-ocean/C-Star/pull/985>`_)
+
+  - A terminal still shows the live bar.
+  - Forge's ``forge_<timestamp>.log`` records the same lines, including where a bar stopped if the run fails.
+
+Miscellaneous
+~~~~~~~~~~~~~
+
+- The installation guide now recommends Miniforge, ``mamba`` or ``--solver=libmamba`` with conda older than 23.10, whose classic solver can take more than half an hour to solve ``cstar-ocean``. (`#984 <https://github.com/CWorthy-ocean/C-Star/pull/984>`_)
