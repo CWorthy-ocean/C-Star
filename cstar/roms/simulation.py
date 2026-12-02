@@ -150,7 +150,9 @@ def _whole_steps_for_duration(duration: timedelta, dt: float) -> int:
     if not step.is_finite() or step <= 0:
         raise ValueError(f"time_stepping.dt must be finite and positive, got {dt}")
 
-    duration_us = (duration.days * 86400 + duration.seconds) * 1_000_000 + duration.microseconds
+    duration_us = (
+        duration.days * 86400 + duration.seconds
+    ) * 1_000_000 + duration.microseconds
     if duration_us <= 0:
         raise ValueError("Simulation end_date must be after start_date")
 
