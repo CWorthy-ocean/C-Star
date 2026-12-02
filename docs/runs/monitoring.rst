@@ -174,11 +174,12 @@ there is to it. Two options change the default handling:
    For a UCLA-ROMS step this deletes its output.
    The ``--clobber`` flag is repeatable if you need to clear multiple steps at once.
 ``--resume``
-   Continue every failed step in place, from its last usable restart,
-   instead of clearing it. Only applications that declare themselves
-   resumable support this (today, ``ucla_roms``); other failed steps are run
-   again from scratch with a warning, and completed steps are left
-   untouched. See :doc:`pre_run_resume`.
+   Continue every failed step that started in place, from its last usable
+   restart, instead of clearing it. Only applications that declare
+   themselves resumable support this (today, ``ucla_roms``). Other failed
+   steps, and steps that never started because a step they depend on
+   failed, are run again from scratch with a warning; completed steps are
+   left untouched. See :doc:`pre_run_resume`.
 
 Two things stop a re-entry
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

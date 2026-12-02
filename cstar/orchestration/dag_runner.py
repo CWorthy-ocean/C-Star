@@ -62,6 +62,7 @@ from cstar.orchestration.models import (
     KEY_PRE_RUN,
     KEY_RESUME,
     Step,
+    StepRef,
     UserDefinedVariables,
     Workplan,
 )
@@ -1338,6 +1339,38 @@ def build_planner(
     return Planner(workplan=wp, external=external)
 
 
+def unfinished_dependencies(step: Step, status: DagStatus) -> list[str]:
+    """Return the steps of this run that `step` depends on and that are not `Done`.
+
+    A step starts only once every step of its run it depends on is `Done` (a
+    SLURM `afterok` dependency, the local launcher's proxy), so a step with an
+    unfinished dependency in `status` has not started since that dependency
+    last ran. A dependency on a step of another run is not listed: it must be
+    `Done` before this run is scheduled. Nor is one with no recorded state,
+    which cannot be told.
+
+    Parameters
+    ----------
+    step : Step
+        The step whose dependencies are checked.
+    status : DagStatus
+        The state of the run the step belongs to.
+
+    Returns
+    -------
+    list[str]
+        The names of the unfinished dependencies, in `depends_on` order.
+    """
+    refs = (StepRef.parse(entry) for entry in step.depends_on)
+    return [
+        ref.step
+        for ref in refs
+        if not ref.is_external
+        and ref.step in status.details
+        and status.details[ref.step] is not Status.Done
+    ]
+
+
 async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
     """Mark every resumable, failed step of a prior run for resume.
 
@@ -1346,6 +1379,12 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
     (`ApplicationDefinition.resumable`); a failed step whose application does
     not support resume is left untouched and reported instead, so it re-runs
     from scratch on this reload.
+
+    A failed step with an unfinished dependency (see `unfinished_dependencies`)
+    never started: the scheduler cancelled it, or the local proxy failed it,
+    when that dependency failed. It has nothing to resume, so it is left
+    untouched and reported too, and runs from scratch like any failed step
+    that is not resumed (see `resolve_prior_attempt`).
 
     Like `apply_clobber_overrides`, this mutates the in-memory workplan only:
     the caller must not persist `resume: true` on the step, or a later plain
@@ -1367,16 +1406,19 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
 
     resumed: list[str] = []
     unsupported: list[str] = []
+    unstarted: list[str] = []
     for name, step_status in status.details.items():
         if not Status.is_failure(step_status) or name not in by_name:
             continue
 
         step = by_name[name]
-        if get_application(step.application).resumable:
+        if not get_application(step.application).resumable:
+            unsupported.append(f"{name!r} ({step.application})")
+        elif waiting := unfinished_dependencies(step, status):
+            unstarted.append(f"{name!r} (after {', '.join(map(repr, waiting))})")
+        else:
             step.workflow_overrides[KEY_RESUME] = True
             resumed.append(name)
-        else:
-            unsupported.append(f"{name!r} ({step.application})")
 
     if unsupported:
         msg = (
@@ -1385,10 +1427,17 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         )
         log.warning(msg)
 
+    if unstarted:
+        msg = (
+            f"Failed step(s) {', '.join(unstarted)} never started, because a "
+            "step they depend on did not finish; they will be run from scratch."
+        )
+        log.warning(msg)
+
     if resumed:
         msg = f"Resuming failed step(s): {', '.join(resumed)}"
         log.info(msg)
-    elif not unsupported:
+    elif not unsupported and not unstarted:
         log.info("No failed steps to resume.")
 
     return resumed
