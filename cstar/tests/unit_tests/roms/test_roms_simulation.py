@@ -75,7 +75,12 @@ from cstar.roms.precheck import (
     MAX_OUTPUT_ROOT_NAME_LENGTH,
     NamelistConsistencyError,
 )
-from cstar.roms.simulation import IOLayout, ROMSSimulation, _join_workers
+from cstar.roms.simulation import (
+    IOLayout,
+    ROMSSimulation,
+    _join_workers,
+    _whole_steps_for_duration,
+)
 from cstar.system.manager import (
     DOCS_MACHINES_URL,
     SystemContext,
@@ -85,6 +90,44 @@ from cstar.system.manager import (
     registered_context,
 )
 from cstar.system.scheduler import SCHEDULER_PBS
+
+@pytest.mark.parametrize(
+    ("duration", "dt", "expected"),
+    [
+        (timedelta(seconds=3600), 60.0, 60),
+        (timedelta(seconds=1, microseconds=500_000), 0.5, 3),
+        (timedelta(seconds=1), 0.1, 10),
+        (timedelta(seconds=1), 1 / 3, 3),
+        (timedelta(days=1000), 0.125, 691_200_000),
+    ],
+)
+def test_derived_ntimes_exact_duration(duration, dt, expected):
+    assert _whole_steps_for_duration(duration, dt) == expected
+
+
+@pytest.mark.parametrize(
+    ("duration", "dt"),
+    [
+        (timedelta(seconds=3650), 60.0),
+        (timedelta(seconds=30), 60.0),
+        (timedelta(seconds=1, microseconds=500_000), 1.0),
+        (timedelta(microseconds=1), 0.000003),
+        (timedelta(seconds=1), 0.3),
+        (timedelta(0), 60.0),
+        (-timedelta(seconds=1), 60.0),
+        (timedelta(seconds=1), float("nan")),
+        (timedelta(seconds=1), float("inf")),
+    ],
+)
+def test_derived_ntimes_rejects_inexact_duration(duration, dt):
+    with pytest.raises(ValueError):
+        _whole_steps_for_duration(duration, dt)
+
+
+def test_derived_ntimes_accepts_sub_microsecond_decimal_roundoff():
+    # Three float thirds differ from a second by far less than a microsecond.
+    assert _whole_steps_for_duration(timedelta(seconds=1), 1 / 3) == 3
+
 
 # A complete, forge-produced runtime namelist used to back the
 # roms_runtime_settings tests (RomsNamelist is a strict 40-group schema).
