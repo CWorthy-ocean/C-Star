@@ -30,6 +30,7 @@ import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import source_datasets
 from cstar.applications.forge.blueprint import (
     BLEND_FALLBACK_INHERITED_FIELDS,
+    NESTING_PERIOD_DEFAULT,
     CarbonateSensitivitySpec,
     NestedChild,
     OpenBoundaries,
@@ -550,7 +551,7 @@ class RomsInputGenerator(InputGenerator):
     grid_parent: rt.Grid | None = None
     grid_children: dict[str, rt.Grid] = field(default_factory=dict)
     children: dict[str, NestedChild] = field(default_factory=dict)
-    nest_period: float = 3600.0
+    nest_period: float = NESTING_PERIOD_DEFAULT
     settings_compile_time: dict[str, Any] | None = None
     """Executor-owned live compile-time settings dict (``ForgeExecutor._settings_compile_time``),
     bound by reference -- not copied. Generation steps read and mutate it directly;
@@ -1896,9 +1897,6 @@ class RomsInputGenerator(InputGenerator):
             if self._should_reuse_existing_output(out_path_nesting):
                 print(f"   ↪ Reusing existing file: {out_path_nesting}")
             else:
-                # This section of code is needed when doing nesting with BGC.  ROMS_Tools has a flag called "include_bgc" which
-                # defaults to false when we are making child boundary conditions, but it needs to be set to true in order to
-                # save the BGC variables.
                 out_path_nesting_mangled = self._pio_mangle(out_path_nesting)
                 with mem_log(f"make_nesting_info-{name}", enabled=self.verbose):
                     rt.make_nesting_info(
@@ -1907,6 +1905,7 @@ class RomsInputGenerator(InputGenerator):
                         str(out_path_nesting_mangled),
                         prefix=name,
                         period=self.nest_period,
+                        # include_bgc follows the parent's BGC (roms-tools defaults it off)
                         include_bgc=self.has_bgc,
                         include_pressure_fluxes=self.children[
                             name

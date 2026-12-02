@@ -91,7 +91,16 @@ Directory map
     |   |                                        # user saves go to the user catalog layer instead)
     |   +-- domain_catalog.py          # DomainCatalog / LayeredCatalog
     +-- wizard/                        # Wizard presentation layer (shared UI kit + Voila front-end)
-    |   +-- wizard.py                      # ForgeBlueprintWizard (ipywidgets UI)
+    |   +-- wizard.py                      # ForgeBlueprintWizard (ipywidgets UI): the cards, _rebuild, save
+    |   +-- model_card.py                  # ModelCard: the Model card's widgets, gather/populate share and chip
+    |   +-- domain_card.py                 # DomainCard: the Grid card (Domain pick, grid, grid file, derived values, nesting)
+    |   +-- run_card.py                    # RunCard: the Run card's run window, processor layout and CDR section
+    |   +-- review_card.py                 # ReviewCard: the Save and Next steps cards (name, Save, workplan, Run Forge)
+    |   +-- forcing_editor.py              # _ForcingEditor: the Forcing card's rows, sources and options
+    |   +-- settings_editor.py             # _SettingsEditor: namelist/cppdefs widgets and where each card shows them
+    |   +-- fields.py                      # Help text, field widgets, catalog dropdowns and attached-file helpers shared by both pages
+    |   +-- streaming.py                   # Run a command from a widget handler and stream its output (Run Forge here, Workplan runs)
+    |   +-- app.py                         # ForgeBlueprintWizardApp: the catalog-location bar above the wizard
     |   +-- _voila_app.ipynb               # Voila app notebook -- internal; served via 'cstar forge wizard'
     |   +-- forge-blueprint-wizard.ipynb   # user-facing wizard notebook (copied out via 'cstar forge copy-notebook')
     |   +-- ui/
@@ -306,17 +315,41 @@ The call chain end to end
    code still hides the whole row) and independently collapsible panes
    (``open_accordion``). Every visible label, symbol, unit and hint comes
    from ``cstar/wizard/ui/labels/blueprint-wizard.yaml`` via
-   ``label_for(key)`` (key namespaces: bare widget attr, ``grid.<k>``,
+   ``label_for(key)`` (key namespaces: bare widget attr of the wizard or
+   one of its cards, ``grid.<k>``,
    ``forcing.row.<key>``, ``ic.<attr>``, ``boundary.<attr>``,
    ``settings.<section>[.<field>]``, ``buttons.<name>``); a missing key
    falls back to the raw name, and the wizard's UI-label tests check every
    key names a real widget or namelist field. ``_rebuild()`` also refreshes
    the sticky status bar, per-card chips and accordion titles
-   (``_update_status``). The CSS travels inside the widget tree so the
+   (``_update_status``). A card with a module of its own (the Model card's
+   ``ModelCard``, ``wiz.model_card``, the Grid card's ``DomainCard``,
+   ``wiz.domain_card``, the Run card's ``RunCard``, ``wiz.run_card``, and
+   ``ReviewCard``, ``wiz.review_card``, which holds both the Save and the Next
+   steps cards) owns its widgets and their observers, its resolver kwargs
+   (``gather()``), loading a blueprint back (``populate()``), and its chip.
+   ``_gather`` and ``_populate_from`` call each card's once, in page order,
+   and a comment beside each call says which orders matter. It gets the
+   wizard's callables (``rebuild``, ``suspend``, ``is_suspended`` and the
+   card's own), never the
+   wizard, and imports neither the wizard nor another card. A callable may read
+   another card or post a message to it; an action that changes another card's
+   state is a wizard method, such as ``save_blueprint``, which derives the Grid
+   card's open boundaries before it writes. The wizard places
+   its rows, observes its widgets for the reactions that span cards, registers
+   ``_rebuild`` last on the widgets its ``rebuild_on`` lists, and otherwise
+   uses its properties and methods. The CSS travels inside the widget tree so the
    plain-notebook path is styled too; only the Voila page column
-   (``body[data-voila] .forge-shell``) is shell-specific.
-2. User picks a domain -> ``_on_domain()`` prefills
-   grid/boundaries/partitioning/dates from ``catalog.domain_data(name)``.
+   (``body[data-voila] .forge-shell``) is shell-specific. Every colour is a
+   ``--forge-*`` token from ``branding.PALETTE``, which holds a light and a
+   dark value; ``branding.themed_rule`` applies the dark one in a dark
+   JupyterLab theme and in Voila when the browser prefers dark. HTML built in
+   Python names a class (``components.status_span`` for status text) and never
+   writes a colour itself, or it would stay light in the dark theme; a unit
+   test enforces this.
+2. User picks a domain -> ``_on_domain()`` prefills the grid and boundaries
+   (``DomainCard.load_picked_domain``), then the partitioning and dates
+   (``RunCard.populate_from_domain``), from ``catalog.domain_data(name)``.
 3. Every edit -> ``_rebuild()`` -> ``build_forge_blueprint(**self._gather())``
    (``cstar/applications/forge/resolve.py``) -- reads the single
    consolidated ModelSpec file directly as a dict (no Pydantic here;
@@ -324,8 +357,10 @@ The call chain end to end
    -- a ForcingSpec and OutputSpec must always be supplied explicitly),
    resolves dataset keys via ``source_registry``, computes pure-derived
    settings (CFL ``dt``, ``v_sponge``, etc.), returns a ``ForgeBlueprint``.
-4. Save (``wiz._save_config(path)``) stamps the provenance and writes the portable
-   ``forge_blueprint.yaml`` (``stamp_provenance`` then ``to_yaml``).
+4. Save (``wiz.save_blueprint(path)``) derives the open boundaries from the grid
+   while they are still the provisional defaults, then stamps the provenance and
+   writes the portable ``forge_blueprint.yaml`` (``_save_config``:
+   ``stamp_provenance`` then ``to_yaml``).
 
 **Execution (blueprint -> engine -> executor), same machine or a different one:**
 

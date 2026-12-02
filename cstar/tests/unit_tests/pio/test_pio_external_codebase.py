@@ -234,6 +234,39 @@ class TestPIOExternalCodeBaseConfigure:
 
         mock_run_cmd.assert_not_called()
 
+    def test_check_dependencies_reads_process_environment(
+        self, pioexternalcodebase_staged
+    ):
+        """`check_dependencies` accepts variables exported only in the shell."""
+        shell_env = {"NETCDFHOME": "/netcdf/home", "PNETCDFHOME": "/pnetcdf/home"}
+        with (
+            mock.patch(
+                "cstar.system.environment.CStarEnvironment.environment_variables",
+                new_callable=mock.PropertyMock,
+                return_value={},
+            ),
+            mock.patch.dict(os.environ, shell_env, clear=True),
+        ):
+            pioexternalcodebase_staged.check_dependencies()
+
+    def test_check_dependencies_missing_names_use_pio_hint(
+        self, pioexternalcodebase_staged
+    ):
+        """The refusal says how to fix it or to turn ParallelIO off."""
+        with (
+            mock.patch(
+                "cstar.system.environment.CStarEnvironment.environment_variables",
+                new_callable=mock.PropertyMock,
+                return_value={"NETCDFHOME": "/netcdf/home"},
+            ),
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(OSError, match="PNETCDFHOME not set") as excinfo,
+        ):
+            pioexternalcodebase_staged.check_dependencies()
+
+        assert "partitioning.use_pio: false" in str(excinfo.value)
+        assert "export it in the shell" in str(excinfo.value)
+
     @mock.patch("cstar.base.utils.subprocess.run")
     def test_cmake_failure(
         self,

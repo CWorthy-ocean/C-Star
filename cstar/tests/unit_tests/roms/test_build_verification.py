@@ -8,7 +8,9 @@ import pytest
 
 from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_VERIFICATION, FLAG_OFF, FLAG_ON
 from cstar.roms.build_verification import (
+    DECLARED_PREFIX_VARS,
     assert_single_toolchain_stack,
+    conda_env_prefix_problem,
     explicit_mpi_wrapper,
     rpath_link_flags,
     verify_roms_linkage,
@@ -24,6 +26,15 @@ def _build_verification_enabled():
     """
     with mock.patch.dict(os.environ, {ENV_CSTAR_DISABLE_BUILD_VERIFICATION: FLAG_OFF}):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_prefix_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear the prefix variables a bundled conda system may have exported into
+    `os.environ`, which the Lmod prefix check also reads.
+    """
+    for var in DECLARED_PREFIX_VARS:
+        monkeypatch.delenv(var, raising=False)
 
 
 def _fake_sysmgr(
@@ -281,6 +292,131 @@ class TestAssertSingleToolchainStack:
             mock.patch(
                 "cstar.roms.build_verification.shutil.which",
                 side_effect=which_side_effect,
+            ),
+        ):
+            assert_single_toolchain_stack(None)
+
+
+def _which_in_modules(name: str) -> str:
+    return f"/opt/modules/bin/{name}"
+
+
+class TestCondaEnvPrefixProblem:
+    """Tests for `conda_env_prefix_problem`."""
+
+    def test_empty_without_conda_prefix(self, monkeypatch):
+        monkeypatch.delenv("CONDA_PREFIX", raising=False)
+        assert conda_env_prefix_problem({"PNETCDFHOME": "/some/conda/env"}) == ""
+
+    def test_unset_and_blank_values_ignored(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        assert conda_env_prefix_problem({"NETCDFHOME": "  ", "PNETCDFHOME": ""}) == ""
+
+    def test_names_every_offender(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        problem = conda_env_prefix_problem(
+            {
+                "MPIHOME": str(tmp_path),
+                "NETCDFHOME": "/opt/modules/netcdf",
+                "PNETCDFHOME": str(tmp_path / "lib"),
+            }
+        )
+        assert f"MPIHOME={tmp_path}" in problem
+        assert "PNETCDFHOME=" in problem
+        assert "NETCDFHOME=/opt" not in problem
+        assert "mpi_f08.mod" in problem
+        assert " point inside" in problem
+
+    def test_only_offenders_from_the_shell_are_named_as_such(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A shell-set variable that is not inside the env is not blamed, even when
+        its name is part of an offender's (NETCDFHOME in PNETCDFHOME).
+        """
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        monkeypatch.setenv("NETCDFHOME", "/opt/modules/netcdf")
+        problem = conda_env_prefix_problem({"PNETCDFHOME": str(tmp_path)})
+        assert f"PNETCDFHOME={tmp_path} points inside" in problem
+        assert "came from your shell" not in problem
+
+    def test_toolchain_value_wins_over_the_shell(self, tmp_path: Path, monkeypatch):
+        """The toolchain's value is the one the build uses; the shell's only fills
+        in a variable the toolchain does not set.
+        """
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        monkeypatch.setenv("PNETCDFHOME", str(tmp_path))
+        assert conda_env_prefix_problem({"PNETCDFHOME": "/opt/modules/pnetcdf"}) == ""
+        problem = conda_env_prefix_problem({})
+        assert "PNETCDFHOME came from your shell" in problem
+
+
+class TestPrefixVarsInsideConda:
+    """Tests for the `assert_single_toolchain_stack` prefix-in-conda refusal."""
+
+    def _run(self, sysmgr: mock.MagicMock) -> None:
+        with (
+            mock.patch("cstar.roms.build_verification.get_sysmgr", return_value=sysmgr),
+            mock.patch(
+                "cstar.roms.build_verification.shutil.which",
+                side_effect=_which_in_modules,
+            ),
+        ):
+            assert_single_toolchain_stack(None)
+
+    def test_lmod_system_env_prefix_inside_conda_raises(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        sysmgr = _fake_sysmgr(
+            environment_variables={"PNETCDFHOME": str(tmp_path)}, uses_lmod=True
+        )
+        with pytest.raises(OSError, match="PNETCDFHOME") as excinfo:
+            self._run(sysmgr)
+        assert "mpi_f08.mod" in str(excinfo.value)
+        assert "conda" in str(excinfo.value)
+        assert "from your shell" not in str(excinfo.value)
+
+    def test_lmod_shell_prefix_inside_conda_raises(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        monkeypatch.setenv("PNETCDFHOME", str(tmp_path))
+        sysmgr = _fake_sysmgr(uses_lmod=True)
+        with pytest.raises(OSError, match="PNETCDFHOME") as excinfo:
+            self._run(sysmgr)
+        assert "PNETCDFHOME came from your shell" in str(excinfo.value)
+
+    def test_lmod_symlink_into_conda_raises(self, tmp_path: Path, monkeypatch):
+        conda = tmp_path / "conda"
+        conda.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(conda)
+        monkeypatch.setenv("CONDA_PREFIX", str(conda))
+        sysmgr = _fake_sysmgr(
+            environment_variables={"NETCDFHOME": str(link)}, uses_lmod=True
+        )
+        with pytest.raises(OSError, match="NETCDFHOME"):
+            self._run(sysmgr)
+
+    def test_lmod_prefixes_outside_conda_pass(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "conda"))
+        sysmgr = _fake_sysmgr(
+            environment_variables={
+                var: f"/opt/modules/{var.lower()}" for var in DECLARED_PREFIX_VARS
+            },
+            uses_lmod=True,
+        )
+        self._run(sysmgr)
+
+    def test_conda_system_prefixes_inside_conda_pass(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+        sysmgr = _fake_sysmgr(
+            environment_variables={var: str(tmp_path) for var in DECLARED_PREFIX_VARS},
+            uses_lmod=False,
+        )
+        with (
+            mock.patch("cstar.roms.build_verification.get_sysmgr", return_value=sysmgr),
+            mock.patch(
+                "cstar.roms.build_verification.shutil.which",
+                side_effect=lambda name: str(tmp_path / "bin" / name),
             ),
         ):
             assert_single_toolchain_stack(None)

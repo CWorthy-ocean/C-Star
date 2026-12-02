@@ -35,6 +35,7 @@ from cstar.orchestration.launch.common import (
     prior_of_this_run,
     resolve_prior_attempt,
     waits_on_replaced_dependency,
+    warn_of_clobbered_output,
 )
 from cstar.orchestration.models import KeyValueStore
 from cstar.orchestration.orchestration import (
@@ -871,6 +872,7 @@ class LocalLauncher(Launcher[LocalHandle]):
                     prior_handle and prior_handle.pre_run and not live_step.pre_run
                 ),
             )
+            warn_of_clobbered_output(live_step, handle, f"kill {handle.pid}")
 
         return Task[LocalHandle](
             step=live_step,

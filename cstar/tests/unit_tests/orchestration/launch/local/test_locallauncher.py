@@ -435,10 +435,16 @@ async def test_locallauncher_launch_reuses_done_prior_handle(
     )
     await StateRepository().put_sentinel(prior_handle)
 
-    with mock.patch.object(LocalLauncher, "_submit", mock.AsyncMock()) as mock_submit:
+    with (
+        mock.patch.object(LocalLauncher, "_submit", mock.AsyncMock()) as mock_submit,
+        mock.patch(
+            "cstar.orchestration.launch.local.warn_of_clobbered_output"
+        ) as mock_warn,
+    ):
         task = await LocalLauncher.launch(live_step, [], run_uuid="")
 
     mock_submit.assert_not_awaited()
+    mock_warn.assert_not_called()
     assert task.handle.pid == prior_handle.pid
     assert task.handle.status == Status.Done
 
@@ -523,15 +529,21 @@ async def test_locallauncher_launch_resubmits_failed_prior_handle_with_clobber(
         start_at=datetime.datetime.now(tz=datetime.UTC),
         status=Status.Submitted,
     )
-    with mock.patch.object(
-        LocalLauncher, "_submit", mock.AsyncMock(return_value=fake_new_handle)
-    ) as mock_submit:
+    with (
+        mock.patch.object(
+            LocalLauncher, "_submit", mock.AsyncMock(return_value=fake_new_handle)
+        ) as mock_submit,
+        mock.patch(
+            "cstar.orchestration.launch.local.warn_of_clobbered_output"
+        ) as mock_warn,
+    ):
         task = await LocalLauncher.launch(live_step, [], run_uuid="")
 
     mock_submit.assert_awaited_once()
     assert mock_submit.await_args is not None
     submitted_step = mock_submit.await_args.args[0]
     assert submitted_step.workflow_overrides.get(KEY_CLOBBER, False) is True
+    mock_warn.assert_called_once_with(submitted_step, fake_new_handle, "kill 999")
     assert task.handle is fake_new_handle
 
 

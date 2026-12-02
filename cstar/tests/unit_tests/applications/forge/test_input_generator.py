@@ -6094,29 +6094,44 @@ class TestExecutorOwnedSettings:
         assert "obc_west" in compile_time["cppdefs"]
         assert "grid" in run_time
 
-    def test_has_bgc_defaults_include_bgc_on_nesting(
-        self, make_input_data, sample_grid_kwargs
+    @pytest.mark.parametrize("has_bgc", [True, False])
+    def test_include_bgc_on_nesting_follows_has_bgc(
+        self, make_input_data, sample_grid_kwargs, has_bgc
     ):
         data = make_input_data(
             grid_children={"child": rt.Grid(**sample_grid_kwargs)},
             children={"child": NestedChild(grid_kwargs={})},
-            has_bgc=True,
+            has_bgc=has_bgc,
         )
         mock_nesting = self._run_grid_step(data)
         mock_nesting.assert_called_once()
-        assert mock_nesting.call_args.kwargs["include_bgc"] is True
+        assert mock_nesting.call_args.kwargs["include_bgc"] is has_bgc
         assert mock_nesting.call_args.kwargs["prefix"] == "child"
 
-    def test_no_bgc_sets_include_bgc_false_on_nesting(
+    def test_nesting_period_reaches_nesting_file_and_namelist(
         self, make_input_data, sample_grid_kwargs
     ):
         data = make_input_data(
             grid_children={"child": rt.Grid(**sample_grid_kwargs)},
             children={"child": NestedChild(grid_kwargs={})},
+            nest_period=1800.0,
         )
         mock_nesting = self._run_grid_step(data)
-        mock_nesting.assert_called_once()
-        assert mock_nesting.call_args.kwargs["include_bgc"] is False
+        assert mock_nesting.call_args.kwargs["period"] == 1800.0
+        assert data._settings_run_time["extract_data"]["extract_period"] == 1800.0
+
+    @pytest.mark.parametrize("fluxes", [True, False])
+    def test_nesting_pressure_fluxes_are_passed(
+        self, make_input_data, sample_grid_kwargs, fluxes
+    ):
+        data = make_input_data(
+            grid_children={"child": rt.Grid(**sample_grid_kwargs)},
+            children={
+                "child": NestedChild(grid_kwargs={}, include_pressure_fluxes=fluxes)
+            },
+        )
+        mock_nesting = self._run_grid_step(data)
+        assert mock_nesting.call_args.kwargs["include_pressure_fluxes"] is fluxes
 
     @patch("cstar.applications.forge.input_generator.rt.SurfaceForcing")
     def test_has_bgc_populates_bgc_interp_frc(

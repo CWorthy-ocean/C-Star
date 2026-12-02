@@ -2110,6 +2110,9 @@ class ROMSSimulation(Simulation):
             are missing or incomplete (see `_validate_carbonate_sensitivity_inputs`).
         RuntimeError
             If there is an issue configuring the external codebases.
+        OSError
+            If ParallelIO is enabled and NETCDFHOME or PNETCDFHOME is not set
+            (see `PIOExternalCodeBase.check_dependencies`).
 
         Notes
         -----
@@ -2126,8 +2129,11 @@ class ROMSSimulation(Simulation):
         input_datasets_dir = self.fs_manager.input_datasets_dir
         run_dir = self.fs_manager.run_dir
 
-        # Before the clobber, so a refusal deletes nothing.
+        # Before the clobber and the codebase builds, so a refusal deletes and
+        # builds nothing.
         staging_names = self._input_staging_names()
+        if self.pio_codebase is not None:
+            self.pio_codebase.check_dependencies()
 
         if clobber:
             self.fs_manager.clear()
@@ -2427,12 +2433,18 @@ class ROMSSimulation(Simulation):
                 f"components:\n{problem_list}\n"
                 "Re-run the step with --clobber to start over."
             )
+            msg += (
+                f" Note that --clobber deletes {self.fs_manager.output_dir}, "
+                "which holds the interrupted attempt's outputs"
+            )
             if self.io_layout is IOLayout.PARTITIONED:
                 msg += (
-                    f" Note that --clobber deletes {self.fs_manager.temp_output_dir}, "
-                    "which holds the interrupted attempt's unjoined outputs, "
-                    "including its restart pieces; move it aside first to keep them."
+                    f", and {self.fs_manager.temp_output_dir}, which holds its "
+                    "unjoined outputs, including its restart pieces; "
                 )
+            else:
+                msg += ", including its restarts; "
+            msg += "move them aside first to keep them."
             raise CstarExpectationFailed(msg)
 
         # Not a "missing component" problem: its message must reach the user as is

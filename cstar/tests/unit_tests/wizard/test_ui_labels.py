@@ -8,11 +8,12 @@ pytest.importorskip("ipywidgets")
 
 import ipywidgets as W
 
+from cstar.wizard.forcing_editor import _ForcingEditor
 from cstar.wizard.ui import labels
-from cstar.wizard.wizard import ForgeBlueprintWizard, _ForcingEditor
+from cstar.wizard.wizard import ForgeBlueprintWizard
 
 # The 11 grid kwargs shared by the main/child/parent grids (see
-# cstar.wizard.wizard._GRID_INT/_GRID_FLOAT/_SCOORD).
+# cstar.wizard.domain_card._GRID_INT/_GRID_FLOAT/_SCOORD).
 _GRID_KWARGS = (
     "nx",
     "ny",
@@ -66,6 +67,7 @@ _REQUIRED_SECTION_IDS = (
     "output",
     "advanced",
     "review",
+    "next",
     "grid.geometry",
     "grid.vertical",
     "grid.bathymetry",
@@ -75,8 +77,9 @@ _REQUIRED_SECTION_IDS = (
     "run.window",
     "run.partitioning",
     "run.cdr",
-    "review.save_specs",
-    "review.run",
+    "next.workplan",
+    "next.run_forge",
+    "next.save_specs",
 )
 
 
@@ -98,6 +101,21 @@ def test_glossary_loads():
     g = labels.glossary()
     assert "sections" in g
     assert "fields" in g
+
+
+def test_no_hint_stops_mid_sentence():
+    """A YAML plain scalar ends at an unquoted quote mark on its next line, so a
+    hint like "... e.g. 'GLORYS'. ..." once loaded as "... e.g." (153f042f).
+    """
+    hints = {
+        key: entry.hint
+        for key, entry in labels.glossary()["fields"].items()
+        if entry.hint
+    }
+    assert hints
+    assert [k for k, h in hints.items() if h.rstrip().endswith(("e.g.", "i.e."))] == []
+    assert "GLORYS" in hints["ic.ic_name"]
+    assert "GLORYS" in hints["boundary.boundary_name"]
 
 
 def test_known_keys_non_empty():
@@ -171,8 +189,12 @@ def test_every_bare_field_key_is_a_wizard_attribute(wizard):
     fields = labels.glossary()["fields"]
     bare_keys = [k for k in fields if "." not in k]
     assert bare_keys, "expected at least one bare (non-namespaced) field key"
+    # A card component (``wizard.model_card``, ...) owns its widgets.
+    owners = [wizard, *(v for k, v in vars(wizard).items() if k.endswith("_card"))]
     for key in bare_keys:
-        assert hasattr(wizard, key), f"ForgeBlueprintWizard has no attribute {key!r}"
+        assert any(hasattr(o, key) for o in owners), (
+            f"neither ForgeBlueprintWizard nor a card has an attribute {key!r}"
+        )
 
 
 def test_every_grid_key_is_one_of_the_11_grid_kwargs():
@@ -212,7 +234,7 @@ def test_all_required_section_ids_present():
 def test_required_top_level_sections_flagged_required():
     for key in ("model", "grid", "forcing", "run"):
         assert labels.section_for(key).required is True
-    for key in ("start", "advanced", "review"):
+    for key in ("start", "advanced", "review", "next"):
         assert labels.section_for(key).required is False
 
 
@@ -221,7 +243,7 @@ def test_required_top_level_sections_flagged_required():
 # ---------------------------------------------------------------------------
 
 # The row categories _ForcingEditor._make_row's generic add/remove machinery
-# manages (see cstar.wizard.wizard._ROW_CATEGORIES). "boundary"
+# manages (see cstar.wizard.forcing_editor._ROW_CATEGORIES). "boundary"
 # itself is excluded -- boundary's physics source is a required scalar (the
 # boundary.* pane), not a row list; only "boundary_bgc" is row-based.
 _ROW_CATEGORY_SEEDS: dict[str, dict] = {
@@ -296,7 +318,7 @@ def _all_settings_section_field_names() -> dict[str, set[str]]:
     from cstar.applications.forge.namelist_model import (
         _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA,
     )
-    from cstar.wizard.wizard import _unwrap_type
+    from cstar.wizard.fields import _unwrap_type
 
     sections: dict[str, set[str]] = {}
     for cls in _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA.values():
@@ -339,13 +361,13 @@ def test_every_settings_field_key_names_a_real_namelist_field():
 
 
 def test_namelist_label_uses_glossary_override():
-    from cstar.wizard.wizard import _namelist_label
+    from cstar.wizard.settings_editor import _namelist_label
 
     assert _namelist_label("lateral_visc", "visc2") == "Horizontal viscosity"
 
 
 def test_namelist_label_falls_back_to_field_name_when_unknown():
-    from cstar.wizard.wizard import _namelist_label
+    from cstar.wizard.settings_editor import _namelist_label
 
     assert _namelist_label("lateral_visc", "not_a_real_field") == "not_a_real_field"
 
@@ -360,7 +382,7 @@ def test_output_table_and_variable_grid_fields_exist():
     Mirrors ``test_every_settings_field_key_names_a_real_namelist_field``'s glossary
     check, but for the table/grid definitions rather than the label glossary.
     """
-    from cstar.wizard.wizard import _OUTPUT_TABLES, _VARIABLE_GRIDS
+    from cstar.wizard.settings_editor import _OUTPUT_TABLES, _VARIABLE_GRIDS
 
     section_fields = _all_settings_section_field_names()
 

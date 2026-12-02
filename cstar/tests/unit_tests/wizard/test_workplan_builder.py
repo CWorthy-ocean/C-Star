@@ -40,8 +40,9 @@ from cstar.orchestration.models import (
 from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.tracking import KEY_RUN_UUID, TrackingRepository, WorkplanRun
 from cstar.wizard import workplan_builder as wb
-from cstar.wizard.ui import labels
-from cstar.wizard.wizard import WIZARD_TOOL, ForgeBlueprintWizardApp
+from cstar.wizard.app import ForgeBlueprintWizardApp
+from cstar.wizard.review_card import WIZARD_TOOL
+from cstar.wizard.ui import components, labels
 from cstar.wizard.workplan_builder import WorkplanBuilderPage, _StepPane
 
 _BP_TEMPLATE = (
@@ -68,8 +69,18 @@ def _no_live_system(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def page(bp_app: ForgeBlueprintWizardApp) -> WorkplanBuilderPage:
-    """A fresh Workplan page per test, so no state leaks between tests."""
+def page(
+    bp_app: ForgeBlueprintWizardApp,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> WorkplanBuilderPage:
+    """A fresh Workplan page per test, so no state leaks between tests.
+
+    Without a writable catalog the page saves to the current directory, so
+    each test runs from its ``tmp_path``: such a save lands there, not in the
+    checkout.
+    """
+    monkeypatch.chdir(tmp_path)
     return WorkplanBuilderPage(bp_app)
 
 
@@ -653,12 +664,14 @@ def test_forge_step_offers_no_override_form(page):
 def test_current_blueprint_page_config_saves_and_uses_that_file(
     page, bp_app, monkeypatch
 ):
-    monkeypatch.setattr(bp_app.inner, "_ensure_boundaries_derived", lambda: True)
+    monkeypatch.setattr(
+        bp_app.inner.domain_card, "ensure_boundaries_derived", lambda: True
+    )
     pane = page.panes[0]
     assert bp_app.inner.config is not None  # the default blueprint is valid
     pane.source.value = wb.SOURCE_CURRENT
     path = Path(pane._current_path)
-    assert path == Path(bp_app.inner.save_path.value)
+    assert path == Path(bp_app.inner.review_card.save_path.value)
     assert path.exists()
     assert pane.application.value == "forge"
 
@@ -669,7 +682,9 @@ def test_current_blueprint_page_config_is_stamped_by_the_wizard(
     """The page writes the Blueprint page's config through the wizard's own save,
     so the file carries its provenance stamp and the wizard carries it on.
     """
-    monkeypatch.setattr(bp_app.inner, "_ensure_boundaries_derived", lambda: True)
+    monkeypatch.setattr(
+        bp_app.inner.domain_card, "ensure_boundaries_derived", lambda: True
+    )
     pane = page.panes[0]
     pane.source.value = wb.SOURCE_CURRENT
 
@@ -1313,6 +1328,8 @@ def test_saved_workplans_are_listed_and_loadable(page, roms_bp):
     _path_step(page.panes[0], "run", roms_bp)
     target = Path(page.save_path.value)
     assert target.name == "listed.yaml"
+    # the default lands in the test catalog, never the current directory
+    assert target.parent == Path(page.catalog.workplans_dir)
     page._on_save()
     assert str(target) in _values(page.load_dd)
     page._new()
@@ -1599,6 +1616,99 @@ def test_forge_then_run_recipe_adds_forge_and_deferred_steps(page, tmp_path):
     page.forge_path.value = str(tmp_path / "missing.yaml")
     page.forge_btn.click()
     assert "cannot read a forge blueprint" in page.forge_status.value
+
+
+def _forge_bp_path(page: WorkplanBuilderPage) -> Path:
+    return Path(page.catalog.blueprint_path(wb.FORGE, _FORGE_BP))
+
+
+def test_forge_then_run_workplan_is_named_after_the_blueprint(page, tmp_path):
+    """The Blueprint page's Save workplan: the recipe's two steps, as a workplan
+    whose name (its run-id) is the blueprint name as a slug.
+    """
+    path = _forge_bp_path(page)
+    workplan = wb.forge_then_run_workplan(path, "WIO toy.v2")
+    assert workplan.name == "wio-toy-v2"
+    assert workplan.description
+    forge, run = workplan.steps
+    assert (forge.name, run.name) == ("forge", "ucla_roms")
+    assert forge.application == "forge"
+    assert forge.blueprint_path == str(path.resolve())
+    # the forge step is sized from the forge blueprint at submit time
+    assert forge.compute_overrides == {}
+    assert run.is_deferred and run.blueprint_path.from_step == "forge"
+    assert run.blueprint_path.filename == f"B_{_FORGE_BP}.yaml"
+    assert run.depends_on == ["forge"]
+    assert run.compute_overrides == {"slurm": {"num_cpus": 10}}
+    target = tmp_path / "wp.yaml"
+    target.write_text(wb.yaml_text(workplan))
+    assert deserialize(target, Workplan) == workplan
+
+
+def test_forge_then_run_workplan_refuses_what_it_cannot_build(page, tmp_path):
+    with pytest.raises(ValueError, match="cannot read a forge blueprint"):
+        wb.forge_then_run_workplan(tmp_path / "missing.yaml", "demo")
+    with pytest.raises(ValueError):
+        wb.forge_then_run_workplan(_forge_bp_path(page), "!!!")
+
+
+def test_default_workplan_path_prefers_a_writable_catalog(tmp_path):
+    fallback = tmp_path / "beside"
+    writable = _StubCatalog(tmp_path)
+    assert wb.default_workplan_path(writable, "My Run", fallback) == (
+        tmp_path / "workplans" / "my-run.yaml"
+    )
+    read_only = _StubCatalog(tmp_path, read_only=True)
+    assert wb.default_workplan_path(read_only, "My Run", fallback) == (
+        fallback / "my-run.yaml"
+    )
+    assert wb.default_workplan_path(None, "!!!", fallback) == fallback / "workplan.yaml"
+
+
+def test_add_forge_then_run_fills_an_untouched_page(page):
+    path = _forge_bp_path(page)
+    page.add_forge_then_run(path, "WIO toy")
+    assert [p.name.value for p in page.panes] == ["forge", "ucla_roms"]
+    assert page.name.value == "wio-toy"
+    assert page.draft is not None
+    assert [s.name for s in page.draft.steps] == ["forge", "ucla_roms"]
+    assert "forge, ucla_roms" in page.load_status.value
+    # New returns the page to its starting state, which is replaced again
+    page._new()
+    page.add_forge_then_run(path, "other")
+    assert [p.name.value for p in page.panes] == ["forge", "ucla_roms"]
+    assert page.name.value == "other"
+
+
+def test_add_forge_then_run_appends_to_an_edited_page(page):
+    path = _forge_bp_path(page)
+    _name_page(page, "mine")
+    first = page.panes[0].name.value
+    page.add_forge_then_run(path, "WIO toy")
+    assert [p.name.value for p in page.panes] == [first, "forge", "ucla_roms"]
+    assert page.name.value == "mine"
+
+
+def test_add_forge_then_run_adds_a_blueprint_once(page):
+    """A second hand-over of the same blueprint adds nothing, on a page it filled
+    or one it appended to.
+    """
+    path = _forge_bp_path(page)
+    page.add_forge_then_run(path, "WIO toy")
+    page.add_forge_then_run(path, "WIO toy")
+    assert [p.name.value for p in page.panes] == ["forge", "ucla_roms"]
+    assert "already forges" in page.load_status.value
+    page.panes[0].name.value = "make-inputs"
+    page.add_forge_then_run(path, "WIO toy")
+    assert len(page.panes) == 2
+
+
+def test_add_forge_then_run_refuses_an_unreadable_blueprint(page, tmp_path):
+    before = [p.name.value for p in page.panes]
+    with pytest.raises(ValueError, match="cannot read a forge blueprint"):
+        page.add_forge_then_run(tmp_path / "missing.yaml", "demo")
+    assert [p.name.value for p in page.panes] == before
+    assert page.name.value == ""
 
 
 def test_upscale_recipe_refuses_as_not_yet_supported(page, roms_bp):
@@ -1933,16 +2043,48 @@ def test_sticky_bar_links_every_card(page):
 def test_current_config_is_not_saved_when_boundaries_cannot_be_derived(
     page, bp_app, monkeypatch
 ):
-    saved = Path(bp_app.inner.save_path.value)
+    saved = Path(bp_app.inner.review_card.save_path.value)
     saved.unlink(missing_ok=True)
-    monkeypatch.setattr(bp_app.inner, "_ensure_boundaries_derived", lambda: False)
+    monkeypatch.setattr(
+        bp_app.inner.domain_card, "ensure_boundaries_derived", lambda: False
+    )
     pane = page.panes[0]
     pane.source.value = wb.SOURCE_CURRENT
     assert pane._current_path == ""
-    assert "boundaries could not be derived" in pane.current_note.value
-    assert "forge-banner err" in pane.current_note.value
+    assert pane.current_note.value == components.banner(
+        "err",
+        "Open boundaries could not be derived from the Blueprint page's grid (see "
+        "its Domain-derived properties status). Derive or set them manually "
+        "there, then choose this source again.",
+    )
     assert not saved.exists()
     assert any("choose a blueprint" in p for p in page.problems)
+
+
+def test_current_config_is_not_saved_when_the_derivation_leaves_it_invalid(
+    page, bp_app, monkeypatch
+):
+    """Deriving the boundaries rebuilds the Blueprint page's config; when that
+    leaves it invalid, nothing is saved.
+    """
+    wiz = bp_app.inner
+    saved = Path(wiz.review_card.save_path.value)
+    saved.unlink(missing_ok=True)
+
+    def _derive_into_an_invalid_config():
+        wiz.config = None
+        return True
+
+    monkeypatch.setattr(
+        wiz.domain_card, "ensure_boundaries_derived", _derive_into_an_invalid_config
+    )
+    pane = page.panes[0]
+    pane.source.value = wb.SOURCE_CURRENT
+    assert pane._current_path == ""
+    assert pane.current_note.value == components.banner(
+        "warn", "The Blueprint page has no valid configuration to use."
+    )
+    assert not saved.exists()
 
 
 @pytest.mark.parametrize(
@@ -2273,7 +2415,7 @@ def _nodes(svg: str) -> dict[str, dict[str, str]]:
     found = {}
     for match in re.finditer(
         r"<g class='node' data-node='([^']*)' data-layer='(\d+)' data-kind='([^']*)'>"
-        r".*?<rect x='([\d.]+)' y='([\d.]+)'",
+        r".*?<rect(?: class='[^']*')? x='([\d.]+)' y='([\d.]+)'",
         svg,
     ):
         name, layer, kind, x, y = match.groups()
@@ -2338,6 +2480,46 @@ def test_dag_svg_layers_labels_and_escaping(roms_bp):
     assert labels == ["blueprint, boundary", "restart"]
     # every name is escaped, so no markup of ours can be injected
     assert "make<ic>" not in svg and "make&lt;ic&gt;" in svg
+
+
+def test_dag_svg_names_classes_and_writes_no_colour(roms_bp):
+    from cstar.orchestration.models import RunRef, Step
+
+    steps = [
+        Step(
+            name="make",
+            application="nest_ic",
+            blueprint="inline",
+            depends_on=["spin@old"],
+        ),
+        Step(name="forge", application="forge", blueprint=str(roms_bp)),
+        Step(
+            name="run",
+            application="ucla_roms",
+            blueprint=str(roms_bp),
+            depends_on=["forge", "make"],
+            directives={"continue-from": {"step": "make"}},
+        ),
+        Step(name="odd", application="something_else", blueprint=str(roms_bp)),
+    ]
+    svg = wb.dag_svg(steps, {"old": RunRef(run_id="the-old-run")})
+
+    assert not re.search(r"#[0-9a-fA-F]{3,6}\b|fill='#|stroke='#|stroke:#", svg)
+    rects = {
+        name: re.search(
+            rf"data-node='{name}'[^>]*>.*?<rect( class='[^']*')?", svg
+        ).group(1)
+        for name in ("spin@old", "make", "forge", "run", "odd")
+    }
+    assert rects == {
+        "spin@old": " class='dag-external'",
+        "make": " class='dag-nest-ic'",
+        "forge": " class='dag-forge'",
+        "run": " class='dag-ucla-roms'",
+        "odd": None,
+    }
+    assert "class='dag-title'" in svg and "class='dag-subtitle'" in svg
+    assert "class='dag-arrow'" in svg
 
 
 def test_dag_svg_labels_carbonate_sensitivity_edges(roms_bp):

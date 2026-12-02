@@ -15,7 +15,7 @@ import copy
 import logging
 import typing as t
 import warnings
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +32,10 @@ from cstar.applications.forge.blueprint import (
     _COMPOSITION_SPEC_KINDS,
     BLEND_FALLBACK_INHERITED_FIELDS,
     FORGE_BLUEPRINT_VERSION,
+    NESTING_PERIOD_DEFAULT,
+    PLACEHOLDER_DESCRIPTION,
     CarbonateSensitivitySpec,
+    CdrSpec,
     Code,
     Composition,
     ForgeBlueprint,
@@ -55,9 +58,10 @@ from cstar.applications.forge.namelist_model import (
 from cstar.applications.forge.resolve import (
     _warn_user_files_need_pio_conversion,
     build_forge_blueprint,
+    default_blueprint_description,
 )
 from cstar.applications.forge.settings import render_roms_settings
-from cstar.base.env import ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
+from cstar.base.env import BUNDLED_CATALOG_ROOT, ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
 from cstar.base.utils import slugify
 from cstar.catalog.domain_catalog import default_catalog as _CATALOG
 from cstar.orchestration.models import (
@@ -72,6 +76,7 @@ from cstar.orchestration.orchestration import LiveStep
 from cstar.orchestration.transforms import OverrideTransform
 from cstar.roms.precheck import NamelistConsistencyError
 from cstar.system.migration import TOLERATE_UNKNOWN, CstarSchemaTooNewError
+from cstar.wizard.fields import _dd_values
 
 _BUNDLED_CATALOG = Path(cstar.catalog.__file__).parent / "bundled"
 _MODEL_PATH = _BUNDLED_CATALOG / "specs" / "ModelSpec" / "cson_roms-marbl_v0.1.yaml"
@@ -209,6 +214,197 @@ def test_naming_is_derived_not_stored():
     assert cfg.casename == "cson_roms-marbl_v0.1_test-tiny_1procs_20120101-20120102"
     # output_root_name is host-derived from the scratch path
     assert cfg.output_root_name("/scratch").startswith("/scratch/cson_roms-marbl")
+
+
+def test_description_defaults_to_a_summary_of_the_resolved_blueprint():
+    """Omitted or empty, the description is derived like the name; a caller's own
+    description is kept as given.
+    """
+    cfg = _build(description=None)
+    assert cfg.description == default_blueprint_description(cfg)
+    assert cfg.description == (
+        "test-tiny, 6x2x3 grid at ~83x500 km, 2012-01-01 to 2012-01-02, "
+        "cson_roms-marbl_v0.1, MARBL"
+    )
+    assert _build(description="").description == cfg.description
+    assert _build(description="Test tiny").description == "Test tiny"
+    assert (
+        _build(description=PLACEHOLDER_DESCRIPTION).description
+        == PLACEHOLDER_DESCRIPTION
+    )
+
+
+def _describe(cfg: ForgeBlueprint, **update: t.Any) -> str:
+    """The derived description of ``cfg`` with top-level fields replaced."""
+    return default_blueprint_description(cfg.model_copy(update=update))
+
+
+@pytest.mark.parametrize(
+    ("grid_kwargs", "phrase"),
+    [
+        (
+            {"nx": 20, "ny": 20, "N": 10, "size_x": 8000, "size_y": 8000},
+            "20x20x10 grid at ~400 km",
+        ),
+        (
+            {"nx": 100, "ny": 100, "N": 50, "size_x": 250, "size_y": 260},
+            "100x100x50 grid at ~2.5 km",
+        ),
+        (
+            {"nx": 400, "ny": 400, "size_x": 200, "size_y": 200},
+            "400x400 grid at ~500 m",
+        ),
+        ({"nx": 6, "ny": 2, "N": 3}, "6x2x3 grid"),
+        # A user-provided grid file: no generation geometry to describe.
+        ({"N": 3}, None),
+    ],
+)
+def test_description_names_the_grid_size_and_spacing(grid_kwargs, phrase):
+    cfg = _build(description=None)
+    text = _describe(
+        cfg, domain=cfg.domain.model_copy(update={"grid_kwargs": grid_kwargs})
+    )
+    parts = text.split(", ")
+    assert parts[0] == "test-tiny"
+    if phrase is None:
+        assert parts[1] == "2012-01-01 to 2012-01-02"
+    else:
+        assert parts[1] == phrase
+
+
+@pytest.mark.parametrize(
+    ("cdr", "phrase"),
+    [
+        (CdrSpec(), None),
+        (
+            CdrSpec(
+                mode="simple",
+                cdr_forcing={"releases": [{"tracer_fluxes": {"ALK": [1.0]}}]},
+            ),
+            "one alkalinity release",
+        ),
+        (
+            CdrSpec(
+                mode="yaml",
+                cdr_forcing={
+                    "releases": [{"tracer_concentrations": {"ALK": 1.0, "DIC": 1.0}}]
+                    * 2
+                },
+            ),
+            "two alkalinity releases",
+        ),
+        (
+            CdrSpec(
+                mode="simple",
+                cdr_forcing={
+                    "releases": [
+                        {"tracer_set": "cdr_lite", "tracer_fluxes": {"DIC": [-1.0]}}
+                    ]
+                },
+            ),
+            "one DIC release",
+        ),
+        (
+            CdrSpec(
+                mode="simple",
+                cdr_forcing={
+                    "releases": [
+                        {
+                            "tracer_set": "passive",
+                            "tracer_concentrations": {"tracer": 1.0},
+                        }
+                    ]
+                },
+            ),
+            "one dye release",
+        ),
+        (
+            CdrSpec(
+                mode="simple",
+                cdr_forcing={
+                    "releases": [
+                        {"tracer_fluxes": {"ALK": [1.0]}},
+                        {"tracer_fluxes": {"DIC": [-1.0]}},
+                    ]
+                },
+            ),
+            "two CDR releases",
+        ),
+        (
+            CdrSpec(
+                mode="simple",
+                cdr_forcing={"releases": [{"tracer_fluxes": {"ALK": [1.0]}}] * 12},
+            ),
+            "12 alkalinity releases",
+        ),
+        (
+            CdrSpec(
+                mode="simple", cdr_forcing={"releases": [{"lon": 1.0, "lat": 2.0}]}
+            ),
+            "one CDR release",
+        ),
+        (CdrSpec(mode="simple", cdr_forcing={"releases": []}), "CDR forcing"),
+        (CdrSpec.model_construct(mode="netcdf"), "CDR forcing from a file"),
+        (CdrSpec(mode="upscaled"), "upscaled CDR"),
+    ],
+)
+def test_description_names_the_cdr_releases(cdr, phrase):
+    cfg = _build(description=None)
+    text = _describe(cfg, cdr=cdr)
+    if phrase is None:
+        assert text == cfg.description
+    else:
+        assert text == f"{cfg.description}, {phrase}"
+
+
+@pytest.mark.parametrize(
+    ("cppdefs", "phrase"),
+    [
+        ({"marbl": True}, "MARBL"),
+        # MARBL with the online CDR-lite sensitivities is still a MARBL build.
+        ({"marbl": True, "cdr_lite": True}, "MARBL"),
+        ({"marbl": False, "cdr_lite": True}, "CDR-lite"),
+        ({"marbl": False}, "no BGC"),
+    ],
+)
+def test_description_names_the_bgc_mode(cppdefs, phrase):
+    cfg = _build(description=None)
+    settings = {**cfg.model_settings, "cppdefs": cppdefs}
+    assert _describe(cfg, model_settings=settings).split(", ")[-1] == phrase
+
+
+def test_description_names_the_presets_and_drops_them_past_the_length():
+    """A preset's ``-default`` suffix says nothing; past about 120 characters the
+    forcing preset goes first, then the model preset, and no word is cut in two.
+    """
+    cfg = _build(description=None)
+    alk = CdrSpec(
+        mode="simple", cdr_forcing={"releases": [{"tracer_fluxes": {"ALK": [1.0]}}]}
+    )
+
+    def described(grid_name: str, cdr: CdrSpec) -> str:
+        return _describe(
+            cfg,
+            domain=cfg.domain.model_copy(update={"grid_name": grid_name}),
+            composition=Composition(
+                model=SpecRef(name="roms-marbl-0.16-default", origin="catalog"),
+                forcing=SpecRef(name="glorys-era5-esper", origin="catalog"),
+            ),
+            cdr=cdr,
+        )
+
+    window = "6x2x3 grid at ~83x500 km, 2012-01-01 to 2012-01-02"
+    assert described("wio", CdrSpec()) == (
+        f"wio, {window}, roms-marbl-0.16, MARBL, glorys-era5-esper"
+    )
+    # 122 characters with the forcing preset.
+    assert described("wio", alk) == (
+        f"wio, {window}, roms-marbl-0.16, MARBL, one alkalinity release"
+    )
+    long_name = "gulf-of-guinea-12th-degree"
+    assert described(long_name, alk) == (
+        f"{long_name}, {window}, MARBL, one alkalinity release"
+    )
 
 
 def test_partitioning_auto_tiling_with_n_cores_is_valid():
@@ -1113,6 +1309,39 @@ def test_domain_grid_file_allows_verbose():
         grid_file=UserProvidedFile(**_USER_FILE_KWARGS),
     )
     assert domain.grid_file is not None
+
+
+_BUNDLED_DOMAIN_SPECS = sorted(
+    (BUNDLED_CATALOG_ROOT / "specs" / "DomainSpec").glob("*.yaml")
+)
+assert _BUNDLED_DOMAIN_SPECS, "no bundled DomainSpec files: the glob is stale"
+
+
+def test_grid_build_kwargs_drops_forge_keys_only():
+    """``metadata`` and ``verbose`` are Forge's; every other key, a misspelt one
+    included, is passed on for ``rt.Grid`` to accept or refuse.
+    """
+    from cstar.applications.forge.blueprint import grid_build_kwargs
+
+    gk = {"nx": 2, "hmn": 1.0, "metadata": {"period": 3600.0}, "verbose": True}
+    assert grid_build_kwargs(gk) == {"nx": 2, "hmn": 1.0}
+    assert "metadata" in gk  # the caller's dict is left as it was
+
+
+@pytest.mark.parametrize("spec_path", _BUNDLED_DOMAIN_SPECS, ids=lambda p: p.stem)
+def test_bundled_domain_grid_build_kwargs_fit_rt_grid(spec_path):
+    """Every bundled DomainSpec's grid_kwargs, less Forge's own keys, are keywords
+    ``rt.Grid`` takes. GoA-10th_deg and NEP-4th_deg carry a ``metadata`` block,
+    which ``rt.Grid`` refuses.
+    """
+    import inspect
+
+    import roms_tools as rt
+
+    from cstar.applications.forge.blueprint import grid_build_kwargs
+
+    gk = yaml.safe_load(spec_path.read_text())["grid_kwargs"]
+    inspect.signature(rt.Grid).bind(**grid_build_kwargs(gk))
 
 
 def test_domain_grid_file_rejects_nesting():
@@ -3285,6 +3514,35 @@ def test_resolver_nesting_default_period():
     )
     assert cfg.model_settings["extract_data"]["extract_period"] == 3600.0
     assert cfg.model_settings["extract_data"]["n_chd"] == 15
+
+
+_NESTING_CHILD_KWARGS = dict(
+    nx=30,
+    ny=30,
+    size_x=300,
+    size_y=300,
+    center_lon=0,
+    center_lat=55,
+    rot=0,
+    N=20,
+    theta_s=6.0,
+    theta_b=3.0,
+    hc=250.0,
+)
+
+
+@pytest.mark.parametrize("period", [0, -5.0, float("nan"), float("inf")])
+def test_domain_refuses_a_bad_nest_period(period):
+    with pytest.raises(ValueError, match="nest_period"):
+        _build(
+            children={"child": {"grid_kwargs": _NESTING_CHILD_KWARGS}},
+            nest_period=period,
+        )
+
+
+def test_nest_period_default_constant():
+    cfg = _build(children={"child": {"grid_kwargs": _NESTING_CHILD_KWARGS}})
+    assert cfg.domain.nest_period == NESTING_PERIOD_DEFAULT
 
 
 def test_resolver_no_nesting_keeps_defaults():
@@ -7496,9 +7754,11 @@ class TestForgeBlueprintWizard:
 
     def test_selecting_catalog_domain_prefills_and_resolves(self):
         wiz = self._wizard()
-        if "gulf-guinea-toy" not in wiz._dd_values(wiz.domain_dd):
+        if "gulf-guinea-toy" not in _dd_values(wiz.domain_card.domain_dd):
             pytest.skip("gulf-guinea-toy domain not in catalog")
-        wiz.domain_dd.value = "gulf-guinea-toy"  # triggers prefill + rebuild
+        wiz.domain_card.domain_dd.value = (
+            "gulf-guinea-toy"  # triggers prefill + rebuild
+        )
         cfg = wiz.config
         assert cfg.domain.grid_name == "gulf-guinea-toy"
         assert cfg.domain.grid_kwargs["nx"] == 10 and cfg.domain.grid_kwargs["N"] == 5
@@ -7512,9 +7772,9 @@ class TestForgeBlueprintWizard:
 
     def test_editing_boundary_updates_cppdefs_live(self):
         wiz = self._wizard()
-        wiz.bnd["west"].value = True
+        wiz.domain_card.bnd["west"].value = True
         assert wiz.config.model_settings["cppdefs"]["obc_west"] is True
-        wiz.bnd["west"].value = False
+        wiz.domain_card.bnd["west"].value = False
         assert wiz.config.model_settings["cppdefs"]["obc_west"] is False
 
     @staticmethod
@@ -7550,20 +7810,20 @@ class TestForgeBlueprintWizard:
         """
         wiz = self._wizard()
         assert (
-            wiz.bnd["south"].value,
-            wiz.bnd["west"].value,
-            wiz.bnd["east"].value,
-            wiz.bnd["north"].value,
+            wiz.domain_card.bnd["south"].value,
+            wiz.domain_card.bnd["west"].value,
+            wiz.domain_card.bnd["east"].value,
+            wiz.domain_card.bnd["north"].value,
         ) == (False, False, True, True)  # widget defaults, pre-derive
 
-        wiz._build_grid_from_widgets = self._stub_grid_with_mask
-        wiz._on_derive_domain_properties(None)
+        wiz.domain_card.build_grid_from_widgets = self._stub_grid_with_mask
+        wiz.domain_card._on_derive_domain_properties(None)
 
-        assert wiz._boundaries_derived is True
-        assert wiz.bnd["south"].value is True
-        assert wiz.bnd["west"].value is True
-        assert wiz.bnd["east"].value is False
-        assert wiz.bnd["north"].value is False
+        assert wiz.domain_card._boundaries_derived is True
+        assert wiz.domain_card.bnd["south"].value is True
+        assert wiz.domain_card.bnd["west"].value is True
+        assert wiz.domain_card.bnd["east"].value is False
+        assert wiz.domain_card.bnd["north"].value is False
         ob = wiz.config.domain.open_boundaries
         assert (ob.south, ob.west, ob.east, ob.north) == (True, True, False, False)
 
@@ -7574,17 +7834,19 @@ class TestForgeBlueprintWizard:
         not just the one edited.
         """
         wiz = self._wizard()
-        wiz.bnd["south"].value = True  # a manual edit -> touches the whole set
-        assert wiz._boundaries_touched is True
-        pre = {d: w.value for d, w in wiz.bnd.items()}
+        wiz.domain_card.bnd[
+            "south"
+        ].value = True  # a manual edit -> touches the whole set
+        assert wiz.domain_card._boundaries_touched is True
+        pre = {d: w.value for d, w in wiz.domain_card.bnd.items()}
 
-        wiz._build_grid_from_widgets = self._stub_grid_with_mask
-        wiz._on_derive_domain_properties(None)
+        wiz.domain_card.build_grid_from_widgets = self._stub_grid_with_mask
+        wiz.domain_card._on_derive_domain_properties(None)
 
-        assert wiz._boundaries_derived is True  # the button still "ran"
+        assert wiz.domain_card._boundaries_derived is True  # the button still "ran"
         # nothing was overwritten by the mask, even though the stub's mask
         # would derive different values for every one of these edges
-        assert {d: w.value for d, w in wiz.bnd.items()} == pre
+        assert {d: w.value for d, w in wiz.domain_card.bnd.items()} == pre
 
     def test_save_derives_untouched_boundaries_from_mask_not_defaults(self, tmp_path):
         """The export-time safety net (_ensure_boundaries_derived, called from
@@ -7593,14 +7855,14 @@ class TestForgeBlueprintWizard:
         behind "a save must never silently ship provisional defaults."
         """
         wiz = self._wizard()
-        wiz._build_grid_from_widgets = self._stub_grid_with_mask
+        wiz.domain_card.build_grid_from_widgets = self._stub_grid_with_mask
         p = tmp_path / "forge_blueprint.yaml"
-        wiz.save_path.value = str(p)
-        assert wiz._boundaries_derived is False  # nothing derived yet
+        wiz.review_card.save_path.value = str(p)
+        assert wiz.domain_card._boundaries_derived is False  # nothing derived yet
 
-        wiz._on_save(None)
+        wiz.review_card._on_save(None)
 
-        assert wiz._boundaries_derived is True  # the safety net ran
+        assert wiz.domain_card._boundaries_derived is True  # the safety net ran
         saved = ForgeBlueprint.from_yaml(p)
         ob = saved.domain.open_boundaries
         assert (ob.south, ob.west, ob.east, ob.north) == (True, True, False, False)
@@ -7614,40 +7876,130 @@ class TestForgeBlueprintWizard:
         def _boom():
             raise RuntimeError("synthetic grid-build failure")
 
-        wiz._build_grid_from_widgets = _boom
+        wiz.domain_card.build_grid_from_widgets = _boom
         p = tmp_path / "forge_blueprint.yaml"
-        wiz.save_path.value = str(p)
+        wiz.review_card.save_path.value = str(p)
 
-        wiz._on_save(None)
+        wiz.review_card._on_save(None)
 
         assert not p.exists()  # nothing was written
-        assert "aborted" in wiz.save_status.value.lower()
+        assert "aborted" in wiz.review_card.save_status.value.lower()
 
     def test_blank_name_tracks_derived_default(self):
         wiz = self._wizard()
         default_name = wiz.config.name
-        assert wiz.name.value == default_name  # auto-backfilled
-        wiz.npx.value = wiz.npx.value + 1  # change an input the default depends on
+        assert wiz.review_card.name.value == default_name  # auto-backfilled
+        wiz.run_card.npx.value = (
+            wiz.run_card.npx.value + 1
+        )  # change an input the default depends on
         assert wiz.config.name != default_name
-        assert wiz.name.value == wiz.config.name  # still tracking the new default
+        assert (
+            wiz.review_card.name.value == wiz.config.name
+        )  # still tracking the new default
 
     def test_custom_name_overrides_default_and_stops_tracking(self):
         wiz = self._wizard()
         default_name = wiz.config.name
-        wiz.name.value = "my-custom-run"
+        wiz.review_card.name.value = "my-custom-run"
         assert wiz.config.name == "my-custom-run"
-        wiz.npx.value = wiz.npx.value + 1  # would change the derived default
+        wiz.run_card.npx.value = (
+            wiz.run_card.npx.value + 1
+        )  # would change the derived default
         assert wiz.config.name == "my-custom-run"  # but the override sticks
         assert wiz.config.name != default_name
 
+    def test_blank_description_tracks_derived_default(self):
+        wiz = self._wizard()
+        derived = wiz.config.description
+        assert derived == default_blueprint_description(wiz.config)
+        assert wiz.review_card.description.value == derived  # auto-backfilled
+        assert wiz.review_card._description_touched is False
+        wiz.run_card.end.value = wiz.run_card.end.value + timedelta(days=3)
+        assert wiz.config.description != derived
+        assert (
+            wiz.review_card.description.value == wiz.config.description
+        )  # still tracking
+
+    def test_typed_description_overrides_default_and_stops_tracking(self):
+        """A real edit (not under ``_suspend()``) sets the flag before the rebuild
+        it triggers, so the backfill never writes over the user's first keystroke.
+        """
+        wiz = self._wizard()
+        wiz.review_card.description.value = "Gulf of Guinea spin-up"
+        assert wiz.review_card.description.value == "Gulf of Guinea spin-up"
+        assert wiz.config.description == "Gulf of Guinea spin-up"
+        wiz.run_card.end.value = wiz.run_card.end.value + timedelta(days=3)
+        wiz.run_card.npx.value = wiz.run_card.npx.value + 1
+        assert wiz.review_card.description.value == "Gulf of Guinea spin-up"
+        assert wiz.config.description == "Gulf of Guinea spin-up"
+
+    def test_cleared_description_resolves_to_the_derived_default(self):
+        wiz = self._wizard()
+        wiz.review_card.description.value = "temporary"
+        wiz.review_card.description.value = ""
+        assert (
+            wiz.review_card.description.value == ""
+        )  # not refilled under the user's cursor
+        assert wiz.config.description == default_blueprint_description(wiz.config)
+
+    def _load_with_description(self, tmp_path, description):
+        """Save the default blueprint, set its description (``None`` drops the
+        key), and load the file into a fresh wizard.
+        """
+        w1 = self._wizard()
+        p = tmp_path / "forge_blueprint.yaml"
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
+        if description != "as saved":
+            data = yaml.safe_load(p.read_text())
+            if description is None:
+                del data["description"]
+            else:
+                data["description"] = description
+            p.write_text(yaml.safe_dump(data, sort_keys=False))
+        w2 = self._wizard()
+        w2.load_path.value = str(p)
+        w2._on_load_path(None)
+        assert w2.config is not None, w2.review_card.derived.value
+        return w2
+
+    def test_loaded_description_is_kept(self, tmp_path):
+        wiz = self._load_with_description(tmp_path, "Toy run for the CDR tutorial")
+        assert wiz.review_card.description.value == "Toy run for the CDR tutorial"
+        assert wiz.config.description == "Toy run for the CDR tutorial"
+        wiz.run_card.end.value = wiz.run_card.end.value + timedelta(days=3)
+        assert wiz.config.description == "Toy run for the CDR tutorial"
+
+    @pytest.mark.parametrize(
+        "description",
+        [
+            pytest.param(PLACEHOLDER_DESCRIPTION, id="old-placeholder"),
+            pytest.param(None, id="no-description"),
+            # Saved while it still tracked the inputs: a derived text, not a choice.
+            pytest.param("as saved", id="derived-text"),
+        ],
+    )
+    def test_loaded_default_description_tracks_the_inputs(self, tmp_path, description):
+        wiz = self._load_with_description(tmp_path, description)
+        assert wiz.review_card._description_touched is False
+        assert wiz.config.description == default_blueprint_description(wiz.config)
+        assert wiz.review_card.description.value == wiz.config.description
+        before = wiz.config.description
+        wiz.run_card.end.value = wiz.run_card.end.value + timedelta(days=3)
+        assert wiz.config.description != before
+        assert wiz.review_card.description.value == wiz.config.description
+
     def test_save_writes_valid_yaml(self, tmp_path):
         wiz = self._wizard()
-        wiz.save_path.value = str(tmp_path / "forge_blueprint.yaml")
+        wiz.review_card.save_path.value = str(tmp_path / "forge_blueprint.yaml")
         # Not exercising boundary derivation here -- skip the real grid build
         # the export-time safety net would otherwise trigger (see the
         # dedicated test_derive_from_grid_*/test_save_*_boundary_* tests).
-        wiz._boundaries_touched = True
-        wiz._on_save(None)
+        wiz.domain_card._boundaries_touched = True
+        wiz.review_card._on_save(None)
         cfg = ForgeBlueprint.from_yaml(tmp_path / "forge_blueprint.yaml")
         assert cfg.casename == wiz.config.casename
 
@@ -7656,21 +8008,25 @@ class TestForgeBlueprintWizard:
         resolved config round-trip (the #7 load affordance).
         """
         w1 = self._wizard()
-        if "gulf-guinea-toy" in w1._dd_values(w1.domain_dd):
-            w1.domain_dd.value = "gulf-guinea-toy"
-        w1.name.value = "my-custom-run"
+        if "gulf-guinea-toy" in _dd_values(w1.domain_card.domain_dd):
+            w1.domain_card.domain_dd.value = "gulf-guinea-toy"
+        w1.review_card.name.value = "my-custom-run"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         saved = ForgeBlueprint.from_yaml(p)
 
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.grid_name.value == saved.domain.grid_name
-        assert w2.domain_dd.value == "<custom>"  # file authoritative, no prefill
-        assert w2.name.value == "my-custom-run"
+        assert w2.domain_card.grid_name.value == saved.domain.grid_name
+        assert (
+            w2.domain_card.domain_dd.value == "<custom>"
+        )  # file authoritative, no prefill
+        assert w2.review_card.name.value == "my-custom-run"
         assert w2.config is not None
         assert w2.config.casename == saved.casename
         assert (
@@ -7681,16 +8037,18 @@ class TestForgeBlueprintWizard:
     def test_load_from_upload_bytes(self, tmp_path):
         w1 = self._wizard()
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2._load_bytes(p.read_bytes())
         assert w2.config is not None and w2.config.casename == w1.config.casename
 
     def test_validation_indicator_valid_by_default(self):
         w = self._wizard()
-        assert "Blueprint is valid" in w.validation.value
+        assert "Blueprint is valid" in w.review_card.validation.value
 
     def test_advanced_editor_groups_sections_into_modeler_categories(self):
         w = self._wizard()
@@ -7737,7 +8095,7 @@ class TestForgeBlueprintWizard:
         """bgc/marbl_bgc straddle physics and output: the write-controls appear in the
         Output card, the rest under Biogeochemistry (the PARTIAL_OUTPUT_SECTIONS seam).
         """
-        from cstar.wizard.wizard import _OUTPUT_CARD
+        from cstar.wizard.settings_editor import _OUTPUT_CARD
 
         w = self._wizard()
         group_fields = w.editor._group_fields
@@ -7840,9 +8198,11 @@ class TestForgeBlueprintWizard:
         w1 = self._wizard()
         w1.editor._widgets[("cdr_output", "do_avg")][0].value = "instantaneous"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
@@ -7853,7 +8213,7 @@ class TestForgeBlueprintWizard:
         w = self._wizard()
         # nrpf_rst exists only pre ucla-roms 0.5.0; pin a legacy ref so the
         # editor generates the widget (the default model pins "main" -> latest).
-        w.roms_ref.value = "0.2.0"
+        w.model_card.roms_ref.value = "0.2.0"
         w._rebuild()
         wrt = w.editor._widgets[("ocean_vars", "wrt_file_rst")][0]
         monthly = w.editor._widgets[("ocean_vars", "monthly_restarts")][0]
@@ -7905,9 +8265,11 @@ class TestForgeBlueprintWizard:
         monthly1.value = True  # user edit -> forcing rule flips wrt_file_rst back on
         assert wrt1.value is True
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
 
         w2 = self._wizard()
         w2.load_path.value = str(p)
@@ -7955,7 +8317,7 @@ class TestForgeBlueprintWizard:
         w = self._wizard()
         # nrpf_rst exists only pre ucla-roms 0.5.0; pin a legacy ref so the
         # editor generates the widget (the default model pins "main" -> latest).
-        w.roms_ref.value = "0.2.0"
+        w.model_card.roms_ref.value = "0.2.0"
         w._rebuild()
         w._syncing = True
         try:
@@ -7996,7 +8358,7 @@ class TestForgeBlueprintWizard:
     def test_advanced_edit_persists_across_atomic_change(self):
         w = self._wizard()
         w.editor._widgets[("lateral_visc", "visc2")][0].value = 12.5
-        w.grid_w["nx"].value = 8  # atomic change -> re-derive
+        w.domain_card.grid_w["nx"].value = 8  # atomic change -> re-derive
         assert w.config.model_settings["lateral_visc"]["visc2"] == 12.5  # edit kept
         assert w.config.model_settings["param"]["llm"] == 8  # derived refreshed
 
@@ -8011,13 +8373,13 @@ class TestForgeBlueprintWizard:
         """
         w = self._wizard()
         assert ("v_sponge", "v_sponge") not in w.editor._widgets
-        w.v_sponge.value = 999.0
-        assert w._v_sponge_touched is True
+        w.domain_card.v_sponge.value = 999.0
+        assert w.domain_card._v_sponge_touched is True
         assert w.config.model_settings["v_sponge"]["v_sponge"] == 999.0
         assert w.config.domain.v_sponge == 999.0
         assert "v_sponge" not in w.config.composition.overrides
         # touched value persists and wins over the re-derived value across a rebuild
-        w.dt.value = 3600.0
+        w.domain_card.dt.value = 3600.0
         assert w.config.model_settings["v_sponge"]["v_sponge"] == 999.0
         assert (
             w.config.model_settings["lateral_visc"]["visc2"] == 0.0
@@ -8025,18 +8387,20 @@ class TestForgeBlueprintWizard:
 
     def test_v_sponge_persists_through_load(self, tmp_path):
         w1 = self._wizard()
-        w1.v_sponge.value = 999.0
+        w1.domain_card.v_sponge.value = 999.0
         w1.editor._widgets[("lateral_visc", "visc2")][0].value = 3.3
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
         assert w2.config.model_settings["v_sponge"]["v_sponge"] == 999.0
         assert w2.config.domain.v_sponge == 999.0
-        assert w2._v_sponge_touched is True
+        assert w2.domain_card._v_sponge_touched is True
         assert "v_sponge" not in w2.config.composition.overrides
         assert w2.config.model_settings["lateral_visc"]["visc2"] == 3.3
 
@@ -8050,15 +8414,17 @@ class TestForgeBlueprintWizard:
         # Must stay an integer multiple of the default output_period_rst (86400)
         # -- see check_rst_period_divisible -- so this exercises round-tripping
         # a non-default dt without tripping the restart-period validator.
-        w1.dt.value = 1200.0
+        w1.domain_card.dt.value = 1200.0
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.dt.value == 1200.0
+        assert w2.domain_card.dt.value == 1200.0
         assert w2.config.model_settings["time_stepping"]["dt"] == 1200.0
         assert "time_stepping" not in w2.config.composition.overrides
 
@@ -8071,16 +8437,18 @@ class TestForgeBlueprintWizard:
         accepting the value (see project memory for the load-back bug pattern).
         """
         w1 = self._wizard()
-        w1.model_ref_date.value = date(2015, 6, 15)
+        w1.run_card.model_ref_date.value = date(2015, 6, 15)
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert w1.config.run.model_reference_date == datetime(2015, 6, 15)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.model_ref_date.value == date(2015, 6, 15)
+        assert w2.run_card.model_ref_date.value == date(2015, 6, 15)
 
     def test_grid_extended_options_persist_through_load(self, tmp_path):
         """hmin/close_narrow_channels/mask_shapefile are grid_kwargs entries with
@@ -8090,22 +8458,24 @@ class TestForgeBlueprintWizard:
         class as allow_flex_time; see project memory).
         """
         w1 = self._wizard()
-        w1.hmin.value = 3.3
-        w1.close_narrow_chk.value = True
-        w1.mask_shapefile.value = "/tmp/mask.shp"
+        w1.domain_card.hmin.value = 3.3
+        w1.domain_card.close_narrow_chk.value = True
+        w1.domain_card.mask_shapefile.value = "/tmp/mask.shp"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert w1.config.domain.grid_kwargs["hmin"] == 3.3
         assert w1.config.domain.grid_kwargs["close_narrow_channels"] is True
         assert w1.config.domain.grid_kwargs["mask_shapefile"] == "/tmp/mask.shp"
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.hmin.value == 3.3
-        assert w2.close_narrow_chk.value is True
-        assert w2.mask_shapefile.value == "/tmp/mask.shp"
+        assert w2.domain_card.hmin.value == 3.3
+        assert w2.domain_card.close_narrow_chk.value is True
+        assert w2.domain_card.mask_shapefile.value == "/tmp/mask.shp"
 
     def test_default_forcing_spec_is_pinned_not_first_alphabetically(self, tmp_path):
         """A newly bundled ForcingSpec that sorts first must not steal the default.
@@ -8145,7 +8515,7 @@ class TestForgeBlueprintWizard:
         # ForcingSpec must always be an explicit catalog selection now -- no more
         # "<model default>" fallback -- so the default-selected entry is already
         # origin="catalog" from construction.
-        if "glorys-era5-unified" not in w._dd_values(w.forcing_dd):
+        if "glorys-era5-unified" not in _dd_values(w.forcing_dd):
             pytest.skip("example ForcingSpec not in catalog")
         assert w.forcing_dd.value == "glorys-era5-unified"
         assert w.config.composition.forcing.origin == "catalog"
@@ -8173,7 +8543,7 @@ class TestForgeBlueprintWizard:
         w = self._wizard()
         # OutputSpec must always be an explicit catalog selection now -- no more
         # "<model default>" fallback.
-        if "standard" not in w._dd_values(w.output_dd):
+        if "standard" not in _dd_values(w.output_dd):
             pytest.skip("example OutputSpec not in catalog")
         # 'daily-restarts' is the preselected default (_DEFAULT_OUTPUT_SPEC);
         # 'standard' remains selectable for back-compat.
@@ -8192,13 +8562,15 @@ class TestForgeBlueprintWizard:
 
     def test_output_spec_round_trips_through_load(self, tmp_path):
         w1 = self._wizard()
-        if "standard" not in w1._dd_values(w1.output_dd):
+        if "standard" not in _dd_values(w1.output_dd):
             pytest.skip("example OutputSpec not in catalog")
         w1.output_dd.value = "standard"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
@@ -8223,9 +8595,11 @@ class TestForgeBlueprintWizard:
         row["name"].value = "WOA"
         row["restoring_forces"].value = "sss"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
@@ -8256,9 +8630,11 @@ class TestForgeBlueprintWizard:
         row2["use_vars"].value = "PO4, NO3"
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert [
             bs.source.name for bs in w1.config.forcing.initial_conditions.bgc_sources
         ] == [
@@ -8296,9 +8672,11 @@ class TestForgeBlueprintWizard:
         bgc_rows[0]["use_vars"].value = "ALK, DIC, NO3, CHL, Fe"
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
 
         w2 = self._wizard()
         w2.load_path.value = str(p)
@@ -8320,9 +8698,11 @@ class TestForgeBlueprintWizard:
         row["constants"].value = "Fe=3.0e-3, ALK=2300, CHL=0.3"
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert w1.config.forcing.initial_conditions.bgc_sources[0].source.constants == {
             "Fe": 3.0e-3,
             "ALK": 2300.0,
@@ -8339,7 +8719,7 @@ class TestForgeBlueprintWizard:
             "ALK": 2300.0,
             "CHL": 0.3,
         }
-        from cstar.wizard.wizard import _parse_constants
+        from cstar.wizard.forcing_editor import _parse_constants
 
         fe2 = w2._forcing_editor
         assert _parse_constants(fe2._rows["ic_bgc"][0]["constants"].value) == {
@@ -8374,9 +8754,11 @@ class TestForgeBlueprintWizard:
         companion["use_vars"].value = "CHL, Fe"
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         esper_src = w1.config.forcing.initial_conditions.bgc_sources[0].source
         assert esper_src.esper_method == "mixed"
         assert esper_src.esper_equation == 16
@@ -8397,22 +8779,22 @@ class TestForgeBlueprintWizard:
 
     def test_nest_from_domain_dropdown_prefills_child(self):
         w = self._wizard()
-        w._add_child_row()
-        row = w._child_rows[0]
-        if "gulf-guinea-toy" not in w._dd_values(row.domain_dd):
+        w.domain_card._add_child_row()
+        row = w.domain_card._child_rows[0]
+        if "gulf-guinea-toy" not in _dd_values(row.domain_dd):
             pytest.skip("gulf-guinea-toy domain not in catalog")
         row.domain_dd.value = "gulf-guinea-toy"  # prefills child + enables nesting
         row.name.value = "gulf"
-        assert w.nest_enable.value is True
+        assert w.domain_card.nest_enable.value is True
         assert row.w["nx"].value == 10 and row.w["N"].value == 5
         assert w.config.model_settings["extract_data"]["do_extract"] is True
         assert w.config.model_settings["extract_data"]["n_chd"] == 5
 
     def test_nesting_ui_enables_extract_data(self):
         w = self._wizard()
-        w.nest_enable.value = True
-        w._child_rows[0].name.value = "inner"
-        w._child_rows[0].w["N"].value = 25
+        w.domain_card.nest_enable.value = True
+        w.domain_card._child_rows[0].name.value = "inner"
+        w.domain_card._child_rows[0].w["N"].value = 25
         assert w.config.model_settings["extract_data"]["do_extract"] is True
         assert w.config.model_settings["extract_data"]["n_chd"] == 25
         assert list(w.config.domain.children) == ["inner"]
@@ -8420,18 +8802,20 @@ class TestForgeBlueprintWizard:
     def test_load_preserves_advanced_edits_and_nesting(self, tmp_path):
         w1 = self._wizard()
         w1.editor._widgets[("lateral_visc", "visc2")][0].value = 7.25
-        w1.nest_enable.value = True
-        w1._child_rows[0].name.value = "inner"
-        w1._child_rows[0].w["N"].value = 18
+        w1.domain_card.nest_enable.value = True
+        w1.domain_card._child_rows[0].name.value = "inner"
+        w1.domain_card._child_rows[0].w["N"].value = 18
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
         assert w2.config.model_settings["lateral_visc"]["visc2"] == 7.25
-        assert w2.nest_enable.value is True
+        assert w2.domain_card.nest_enable.value is True
         assert w2.config.model_settings["extract_data"]["n_chd"] == 18
 
     def test_nesting_pressure_fluxes_persists_through_load(self, tmp_path):
@@ -8439,35 +8823,42 @@ class TestForgeBlueprintWizard:
         _populate_nesting restores it on load.
         """
         w1 = self._wizard()
-        w1.nest_enable.value = True
-        w1._child_rows[0].name.value = "inner"
-        w1._child_rows[0].pressure_fluxes.value = True
+        w1.domain_card.nest_enable.value = True
+        w1.domain_card._child_rows[0].name.value = "inner"
+        w1.domain_card._child_rows[0].pressure_fluxes.value = True
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert w1.config.domain.children["inner"].include_pressure_fluxes is True
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.nest_enable.value is True
-        assert w2._child_rows[0].pressure_fluxes.value is True
+        assert w2.domain_card.nest_enable.value is True
+        assert w2.domain_card._child_rows[0].pressure_fluxes.value is True
 
     def test_parent_from_domain_dropdown_prefills_parent(self):
         w = self._wizard()
-        if "gulf-guinea-toy" not in w._dd_values(w.parent_domain_dd):
+        if "gulf-guinea-toy" not in _dd_values(w.domain_card.parent_domain_dd):
             pytest.skip("gulf-guinea-toy domain not in catalog")
-        w.parent_domain_dd.value = "gulf-guinea-toy"  # prefills parent + enables it
-        assert w.parent_enable.value is True
-        assert w.parent_w["nx"].value == 10 and w.parent_w["N"].value == 5
+        w.domain_card.parent_domain_dd.value = (
+            "gulf-guinea-toy"  # prefills parent + enables it
+        )
+        assert w.domain_card.parent_enable.value is True
+        assert (
+            w.domain_card.parent_w["nx"].value == 10
+            and w.domain_card.parent_w["N"].value == 5
+        )
         assert w.config.domain.grid_kwargs_parent is not None
         assert w.config.domain.is_child is True
 
     def test_parent_ui_stores_grid_kwargs_parent_and_clears_boundary_forcing(self):
         w = self._wizard()
         assert w.config.forcing.boundary is not None  # sanity: default forcing has one
-        w.parent_enable.value = True
-        w.parent_w["N"].value = 25
+        w.domain_card.parent_enable.value = True
+        w.domain_card.parent_w["N"].value = 25
         cfg = w.config
         assert cfg.domain.grid_kwargs_parent is not None
         assert cfg.domain.grid_kwargs_parent["N"] == 25
@@ -8477,22 +8868,24 @@ class TestForgeBlueprintWizard:
         # open-boundary edge flags (obc_*) are untouched -- edges stay open, fed
         # by the parent's nesting.nc extraction instead of reanalysis forcing.
         assert cfg.domain.open_boundaries.model_dump() == {
-            d: w_.value for d, w_ in w.bnd.items()
+            d: w_.value for d, w_ in w.domain_card.bnd.items()
         }
 
     def test_load_preserves_parent(self, tmp_path):
         w1 = self._wizard()
-        w1.parent_enable.value = True
-        w1.parent_w["N"].value = 30
+        w1.domain_card.parent_enable.value = True
+        w1.domain_card.parent_w["N"].value = 30
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.parent_enable.value is True
-        assert w2.parent_w["N"].value == 30
+        assert w2.domain_card.parent_enable.value is True
+        assert w2.domain_card.parent_w["N"].value == 30
         assert w2.config.domain.is_child is True
         assert w2.config.forcing.boundary is None
 
@@ -8503,7 +8896,7 @@ class TestForgeBlueprintWizard:
         """
         w = self._wizard()
         assert w.config.forcing.initial_conditions is not None  # sanity
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         cfg = w.config
         assert cfg.domain.is_child is True
         assert cfg.forcing.initial_conditions is None
@@ -8523,15 +8916,15 @@ class TestForgeBlueprintWizard:
         w = self._wizard()
         boundary_bgc = w.config.forcing.boundary.bgc_sources
         assert boundary_bgc  # sanity: the default MARBL forcing carries some
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         assert w._forcing_editor.ic_name.value == "(none)"
         assert w._forcing_editor._rows["boundary_bgc"] == []
         assert w.config.forcing.initial_conditions is None
 
-        w.parent_enable.value = False
+        w.domain_card.parent_enable.value = False
         assert w._forcing_editor.ic_name.value == "GLORYS"
         cfg = w.config
-        assert cfg is not None, w.derived.value
+        assert cfg is not None, w.review_card.derived.value
         assert cfg.domain.is_child is False
         assert cfg.forcing.initial_conditions is not None
         assert cfg.forcing.boundary.bgc_sources == boundary_bgc
@@ -8543,12 +8936,12 @@ class TestForgeBlueprintWizard:
         the parent off; the ForcingSpec's rows are not put back over it.
         """
         w = self._wizard()
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         w._forcing_editor._add("boundary_bgc")
         row = w._forcing_editor._rows["boundary_bgc"][0]
         row["name"].value = "GLODAP"
 
-        w.parent_enable.value = False
+        w.domain_card.parent_enable.value = False
         rows = w._forcing_editor._rows["boundary_bgc"]
         assert len(rows) == 1 and rows[0] is row
         assert row["name"].value == "GLODAP"
@@ -8558,19 +8951,19 @@ class TestForgeBlueprintWizard:
         which a pick made while parented takes after the boundary rows are cleared.
         """
         w = self._wizard()
-        if "glorys-era5-glodap-woa" not in w._dd_values(w.forcing_dd):
+        if "glorys-era5-glodap-woa" not in _dd_values(w.forcing_dd):
             pytest.skip("glorys-era5-glodap-woa ForcingSpec not in catalog")
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         w.forcing_dd.value = "glorys-era5-glodap-woa"
         assert w._forcing_editor._rows["boundary_bgc"] == []
 
-        w.parent_enable.value = False
+        w.domain_card.parent_enable.value = False
         spec = w.catalog.forcing_data("glorys-era5-glodap-woa")
         names = [
             s["source"]["name"] for s in spec["forcing"]["boundary"]["bgc_sources"]
         ]
         cfg = w.config
-        assert cfg is not None, w.derived.value
+        assert cfg is not None, w.review_card.derived.value
         assert [s.source.name for s in cfg.forcing.boundary.bgc_sources] == names
 
     def test_picking_a_parentless_domain_restores_non_child_defaults(self):
@@ -8579,16 +8972,18 @@ class TestForgeBlueprintWizard:
         the IC default and boundary BGC rows itself.
         """
         w = self._wizard()
-        if "gulf-guinea-toy" not in w._dd_values(w.domain_dd):
+        if "gulf-guinea-toy" not in _dd_values(w.domain_card.domain_dd):
             pytest.skip("gulf-guinea-toy domain not in catalog")
         boundary_bgc = w.config.forcing.boundary.bgc_sources
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         assert w.config.forcing.initial_conditions is None
 
-        w.domain_dd.value = "gulf-guinea-toy"  # carries no grid_kwargs_parent
-        assert w.parent_enable.value is False
+        w.domain_card.domain_dd.value = (
+            "gulf-guinea-toy"  # carries no grid_kwargs_parent
+        )
+        assert w.domain_card.parent_enable.value is False
         cfg = w.config
-        assert cfg is not None, w.derived.value
+        assert cfg is not None, w.review_card.derived.value
         assert cfg.domain.is_child is False
         assert cfg.forcing.initial_conditions is not None
         assert cfg.forcing.boundary.bgc_sources == boundary_bgc
@@ -8603,9 +8998,9 @@ class TestForgeBlueprintWizard:
         assert w.config is not None
         w.forcing_dd.value = "glorys-era5-physics"
         assert w.config is None
-        assert "no BGC sources" in w.derived.value
-        assert "ucla-roms &gt;= 0.14.0" in w.derived.value or (
-            "ucla-roms >= 0.14.0" in w.derived.value
+        assert "no BGC sources" in w.review_card.derived.value
+        assert "ucla-roms &gt;= 0.14.0" in w.review_card.derived.value or (
+            "ucla-roms >= 0.14.0" in w.review_card.derived.value
         )
 
     def test_reselecting_forcing_spec_keeps_ic_cleared_for_child(self):
@@ -8615,42 +9010,46 @@ class TestForgeBlueprintWizard:
         strip that already happens in ``_on_forcing_spec``.
         """
         w = self._wizard()
-        if "simple-bgc-demo" not in w._dd_values(w.forcing_dd):
+        if "simple-bgc-demo" not in _dd_values(w.forcing_dd):
             pytest.skip("simple-bgc-demo ForcingSpec not in catalog")
-        w.parent_enable.value = True
+        w.domain_card.parent_enable.value = True
         assert w.config.forcing.initial_conditions is None
-        other = next(v for v in w._dd_values(w.forcing_dd) if v != w.forcing_dd.value)
+        other = next(v for v in _dd_values(w.forcing_dd) if v != w.forcing_dd.value)
         w.forcing_dd.value = other
         assert w._forcing_editor.ic_name.value == "(none)"
         assert w.config.forcing.initial_conditions is None
 
     def test_load_preserves_child_no_ic(self, tmp_path):
         w1 = self._wizard()
-        w1.parent_enable.value = True
+        w1.domain_card.parent_enable.value = True
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         assert w1.config.forcing.initial_conditions is None
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.parent_enable.value is True
+        assert w2.domain_card.parent_enable.value is True
         assert w2.config.forcing.initial_conditions is None
         assert w2._forcing_editor.ic_name.value == "(none)"
 
     def test_roms_ref_gather_and_default_round_trip(self, tmp_path):
         w1 = self._wizard()
-        w1.roms_ref.value = "pio-refdate"
+        w1.model_card.roms_ref.value = "pio-refdate"
         assert w1.config.code.roms.commit == "pio-refdate"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.roms_ref.value == "pio-refdate"
+        assert w2.model_card.roms_ref.value == "pio-refdate"
         assert w2.config.code.roms.commit == "pio-refdate"
 
     def test_roms_ref_prefilled_with_model_default_and_editable(self, tmp_path):
@@ -8660,40 +9059,44 @@ class TestForgeBlueprintWizard:
         (not blank); an actual edit/override round-trips through save/reload too.
         """
         w1 = self._wizard()
-        default_ref = w1._model_default_roms_ref()
+        default_ref = w1.model_card.default_roms_ref()
         assert default_ref  # this model.yaml pins a commit
-        assert w1.roms_ref.value == default_ref
+        assert w1.model_card.roms_ref.value == default_ref
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
-        w2.roms_ref.value = "stale-value-from-a-prior-load"
+        w2.model_card.roms_ref.value = "stale-value-from-a-prior-load"
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.roms_ref.value == default_ref
+        assert w2.model_card.roms_ref.value == default_ref
 
         # An actual override round-trips through save/reload unchanged.
-        w1.roms_ref.value = "my-custom-branch"
-        w1._on_save(None)
+        w1.model_card.roms_ref.value = "my-custom-branch"
+        w1.review_card._on_save(None)
         w3 = self._wizard()
         w3.load_path.value = str(p)
         w3._on_load_path(None)
-        assert w3.roms_ref.value == "my-custom-branch"
+        assert w3.model_card.roms_ref.value == "my-custom-branch"
 
     def test_marbl_ref_gather_and_default_round_trip(self, tmp_path):
         w1 = self._wizard()
-        w1.marbl_ref.value = "marbl0.99.0"
+        w1.model_card.marbl_ref.value = "marbl0.99.0"
         assert w1.config.code.marbl.commit == "marbl0.99.0"
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.marbl_ref.value == "marbl0.99.0"
+        assert w2.model_card.marbl_ref.value == "marbl0.99.0"
         assert w2.config.code.marbl.commit == "marbl0.99.0"
 
     def test_marbl_ref_prefilled_with_model_default_and_editable(self, tmp_path):
@@ -8702,36 +9105,40 @@ class TestForgeBlueprintWizard:
         same default (not blank), and an override round-trips through save/reload.
         """
         w1 = self._wizard()
-        default_ref = w1._model_default_marbl_ref()
+        default_ref = w1.model_card.default_marbl_ref()
         assert default_ref  # this model.yaml pins a MARBL tag
-        assert w1.marbl_ref.value == default_ref
+        assert w1.model_card.marbl_ref.value == default_ref
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
         w2 = self._wizard()
-        w2.marbl_ref.value = "stale-value-from-a-prior-load"
+        w2.model_card.marbl_ref.value = "stale-value-from-a-prior-load"
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.marbl_ref.value == default_ref
+        assert w2.model_card.marbl_ref.value == default_ref
 
         # An actual override round-trips through save/reload unchanged.
-        w1.marbl_ref.value = "my-custom-marbl-branch"
-        w1._on_save(None)
+        w1.model_card.marbl_ref.value = "my-custom-marbl-branch"
+        w1.review_card._on_save(None)
         w3 = self._wizard()
         w3.load_path.value = str(p)
         w3._on_load_path(None)
-        assert w3.marbl_ref.value == "my-custom-marbl-branch"
+        assert w3.model_card.marbl_ref.value == "my-custom-marbl-branch"
 
     def test_loading_file_with_bad_settings_is_flagged(self, tmp_path):
         import yaml
 
         w = self._wizard()
         p = tmp_path / "forge_blueprint.yaml"
-        w.save_path.value = str(p)
-        w._boundaries_touched = True  # not exercising boundary derivation here
-        w._on_save(None)
+        w.review_card.save_path.value = str(p)
+        w.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w.review_card._on_save(None)
         data = yaml.safe_load(p.read_text())
         data["model_settings"]["param"]["np_xi"] = "not-an-int"  # corrupt a value
         bad = tmp_path / "bad.yaml"
@@ -8741,15 +9148,15 @@ class TestForgeBlueprintWizard:
         w2._on_load_path(None)
         assert "invalid settings value" in w2.load_status.value
         # the wizard re-derives valid settings from the inputs, so it ends valid
-        assert "Blueprint is valid" in w2.validation.value
+        assert "Blueprint is valid" in w2.review_card.validation.value
 
     def test_load_bad_input_shows_error_not_crash(self):
         w = self._wizard()
         w.load_path.value = "/nonexistent/forge_blueprint.yaml"
         w._on_load_path(None)
-        assert "color:#b00" in w.load_status.value
+        assert "forge-st-err" in w.load_status.value
         w._load_bytes(b"not: [valid spec config")
-        assert "color:#b00" in w.load_status.value
+        assert "forge-st-err" in w.load_status.value
 
     def test_cdr_clear_button_resets_upload_value_without_error(self):
         """Regression: clicking the CDR 'clear' button used to do
@@ -8760,15 +9167,15 @@ class TestForgeBlueprintWizard:
         ipywidgets version's own read-only-ness (see class docstring).
         """
         wiz = self._wizard()
-        real_upload = wiz.cdr_upload
-        wiz.cdr_upload = _ReadOnlyValueGuard(real_upload)
+        real_upload = wiz.run_card.cdr_upload
+        wiz.run_card.cdr_upload = _ReadOnlyValueGuard(real_upload)
         try:
-            wiz._cdr_forcing = {"releases": [{"lon": 1.0, "lat": 2.0}]}
-            wiz._on_cdr_clear(None)  # must not raise TraitError
+            wiz.run_card._cdr_forcing = {"releases": [{"lon": 1.0, "lat": 2.0}]}
+            wiz.run_card._on_cdr_clear(None)  # must not raise TraitError
         finally:
-            wiz.cdr_upload = real_upload
-        assert wiz._cdr_forcing is None
-        assert wiz.cdr_status.value == ""
+            wiz.run_card.cdr_upload = real_upload
+        assert wiz.run_card._cdr_forcing is None
+        assert wiz.run_card.cdr_status.value == ""
 
     def test_loading_blueprint_with_cdr_forcing_does_not_raise(self, tmp_path):
         """Regression: loading a saved blueprint that has `cdr_forcing` set used to
@@ -8778,26 +9185,28 @@ class TestForgeBlueprintWizard:
         `_populate_from`, loading `.../ccs-4km_64procs.forge_blueprint.yaml`).
         """
         w1 = self._wizard()
-        w1.cdr_mode_dd.value = "yaml"
-        w1._cdr_forcing = {"releases": [{"lon": 1.0, "lat": 2.0}]}
+        w1.run_card.cdr_mode_dd.value = "yaml"
+        w1.run_card._cdr_forcing = {"releases": [{"lon": 1.0, "lat": 2.0}]}
         w1._rebuild()
-        assert w1.config.cdr.cdr_forcing == w1._cdr_forcing
+        assert w1.config.cdr.cdr_forcing == w1.run_card._cdr_forcing
 
         p = tmp_path / "forge_blueprint.yaml"
-        w1.save_path.value = str(p)
-        w1._boundaries_touched = True  # not exercising boundary derivation here
-        w1._on_save(None)
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        w1.review_card._on_save(None)
 
         w2 = self._wizard()
-        real_upload = w2.cdr_upload
-        w2.cdr_upload = _ReadOnlyValueGuard(real_upload)
+        real_upload = w2.run_card.cdr_upload
+        w2.run_card.cdr_upload = _ReadOnlyValueGuard(real_upload)
         try:
             w2.load_path.value = str(p)
             w2._on_load_path(None)  # must not raise TraitError
         finally:
-            w2.cdr_upload = real_upload
-        assert "color:#b00" not in w2.load_status.value
-        assert w2._cdr_forcing == w1._cdr_forcing
+            w2.run_card.cdr_upload = real_upload
+        assert "forge-st-err" not in w2.load_status.value
+        assert w2.run_card._cdr_forcing == w1.run_card._cdr_forcing
 
     def test_download_link_encodes_the_config(self):
         """The browser-download link (used by Voilà) carries the resolved YAML."""
@@ -8805,9 +9214,9 @@ class TestForgeBlueprintWizard:
         import re
 
         wiz = self._wizard()
-        wiz._boundaries_touched = True  # the link waits for real boundaries
+        wiz.domain_card._boundaries_touched = True  # the link waits for real boundaries
         wiz._rebuild()
-        html = wiz.download_link.value
+        html = wiz.review_card.download_link.value
         assert 'download="' in html and "data:text/yaml;base64," in html
         b64 = re.search(r"base64,([A-Za-z0-9+/=]+)", html).group(1)
         text = base64.b64decode(b64).decode("utf-8")
@@ -8822,7 +9231,7 @@ class TestForgeBlueprintWizardApp:
 
     def _app(self, **kwargs):
         pytest.importorskip("ipywidgets")
-        from cstar.wizard.wizard import ForgeBlueprintWizardApp
+        from cstar.wizard.app import ForgeBlueprintWizardApp
 
         return ForgeBlueprintWizardApp(**kwargs)
 
@@ -8850,7 +9259,7 @@ class TestForgeBlueprintWizardApp:
         # writable layer over bundled, matching CSTAR_CATALOG semantics),
         # so a malformed GitHub URL is the failure case now. Calls `_load`
         # directly -- the catalog bar's own reload button now requires a
-        # two-step confirm (see `cstar.wizard.wizard.CatalogBar`),
+        # two-step confirm (see `cstar.wizard.ui.catalog_bar.CatalogBar`),
         # which isn't this test's concern.
         app = self._app()
         original_inner = app.inner
@@ -8885,7 +9294,7 @@ class TestForgeBlueprintWizardApp:
         assert not isinstance(cat, LayeredCatalog)
         assert cat.read_only is True
         assert "read-only catalog" in app._bar._cat_status.value
-        assert app.inner._default_blueprint_path("x") == "x.yaml"
+        assert app.inner.review_card._default_blueprint_path("x") == "x.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -9352,6 +9761,58 @@ class TestSaveModifiedSpecsToCatalog:
 
         return ForgeBlueprintWizard(catalog=catalog)
 
+    def _save_every_spec(self, wiz):
+        """Save each of the five specs under a ``my-<kind>`` name."""
+        wiz.domain_card._boundaries_touched = (
+            True  # not exercising boundary derivation here
+        )
+        wiz.run_card.cdr_mode_dd.value = "yaml"
+        wiz.run_card._cdr_forcing = {"releases": [{"lon": 1.0, "lat": 2.0}]}
+        wiz._rebuild()
+        for kind in ("model", "domain", "forcing", "output", "cdr"):
+            getattr(wiz, f"save_{kind}_name").value = f"my-{kind}"
+            getattr(wiz, f"_on_save_{kind}")(None)
+            status = getattr(wiz, f"save_{kind}_status").value
+            assert "✓" in status, (kind, status)
+
+    def _spec_descriptions(self, catalog):
+        return {
+            kind: catalog._spec_data(f"{kind.capitalize()}Spec", f"my-{kind}")[
+                "description"
+            ]
+            for kind in ("model", "domain", "forcing", "output", "cdr")
+        }
+
+    def test_saved_specs_never_take_the_derived_description(self, isolated_catalog):
+        """The derived description sums up the whole run, so it describes no one
+        spec: a spec saved while the field holds it gets an empty description, and
+        a ModelSpec keeps the description of the spec it was saved from.
+        """
+        wiz = self._wizard(isolated_catalog)
+        base_model = wiz.model_card.model_dd.value
+        base_description = isolated_catalog.model_data(base_model)["description"]
+        assert wiz.review_card.description.value == wiz.config.description  # derived
+
+        self._save_every_spec(wiz)
+
+        assert self._spec_descriptions(isolated_catalog) == {
+            "model": base_description,
+            "domain": "",
+            "forcing": "",
+            "output": "",
+            "cdr": "",
+        }
+
+    def test_saved_specs_take_a_typed_description(self, isolated_catalog):
+        wiz = self._wizard(isolated_catalog)
+        wiz.review_card.description.value = "Toy run for the CDR tutorial"
+
+        self._save_every_spec(wiz)
+
+        assert set(self._spec_descriptions(isolated_catalog).values()) == {
+            "Toy run for the CDR tutorial"
+        }
+
     def test_save_output_spec_marks_unmodified_and_clears_overrides(
         self, isolated_catalog
     ):
@@ -9379,8 +9840,8 @@ class TestSaveModifiedSpecsToCatalog:
         wiz = self._wizard(isolated_catalog)
         wiz._overrides[("ocean_vars", "wrt_file_his")] = True
         wiz._overrides[("bgc", "wrt_his")] = False
-        wiz.bgc_dd.value = "none"
-        assert wiz.config is not None, wiz.derived.value
+        wiz.model_card.bgc_dd.value = "none"
+        assert wiz.config is not None, wiz.review_card.derived.value
         assert wiz.config.composition.output.modified is True
 
         wiz.save_output_name.value = "my-output"
@@ -9400,7 +9861,7 @@ class TestSaveModifiedSpecsToCatalog:
         wiz._on_save_model(None)
 
         assert "my-model" in isolated_catalog.model_names
-        assert wiz.model_dd.value == "my-model"
+        assert wiz.model_card.model_dd.value == "my-model"
         assert wiz.config.composition.model.modified is False
 
     def test_save_model_spec_without_marbl_keeps_base_bgc_tracer_count(
@@ -9421,9 +9882,9 @@ class TestSaveModifiedSpecsToCatalog:
         for ws in list(fe._rows["river"]):
             if "include_bgc" in ws:
                 ws["include_bgc"].value = False
-        wiz.bgc_dd.value = "none"
+        wiz.model_card.bgc_dd.value = "none"
         wiz._rebuild()
-        assert wiz.config is not None, wiz.derived.value
+        assert wiz.config is not None, wiz.review_card.derived.value
         assert wiz.config.model_settings["param"]["ntrc_bio"] == 0
 
         wiz.save_model_name.value = "my-nobgc-model"
@@ -9440,7 +9901,7 @@ class TestSaveModifiedSpecsToCatalog:
         # A blank roms_ref means "clone the base pin" -- must not itself count
         # as a deviation.
         wiz = self._wizard(isolated_catalog)
-        wiz.roms_ref.value = ""
+        wiz.model_card.roms_ref.value = ""
 
         wiz.save_model_name.value = "my-model-blank-ref"
         wiz._on_save_model(None)
@@ -9456,10 +9917,10 @@ class TestSaveModifiedSpecsToCatalog:
         wiz = self._wizard(isolated_catalog)
         # Pin a spec where use_pio=True / roms_ref="main" are genuine
         # deviations (the default pio-dev spec already declares both).
-        wiz.show_archived_models.value = True
-        wiz.model_dd.value = "cson_roms-marbl_v0.1"
-        wiz.use_pio_chk.value = True
-        wiz.roms_ref.value = "main"
+        wiz.model_card.show_archived_models.value = True
+        wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
+        wiz.run_card.use_pio_chk.value = True
+        wiz.model_card.roms_ref.value = "main"
         assert wiz.config.composition.model.modified is True  # spec deviation
 
         wiz.save_model_name.value = spec_name
@@ -9471,16 +9932,16 @@ class TestSaveModifiedSpecsToCatalog:
         assert "branch" not in data["code"]["roms"]
         assert data["code"]["pio"] is not None
 
-        assert wiz.model_dd.value == spec_name
+        assert wiz.model_card.model_dd.value == spec_name
         assert wiz.config.composition.model.modified is False
         assert "✓" in wiz.save_model_status.value
 
         # A fresh wizard picking this ModelSpec must reload the same toggles --
         # this is the part that actually failed for the reported bug.
         wiz2 = self._wizard(isolated_catalog)
-        wiz2.model_dd.value = spec_name
-        assert wiz2.use_pio_chk.value is True
-        assert wiz2.roms_ref.value == "main"
+        wiz2.model_card.model_dd.value = spec_name
+        assert wiz2.run_card.use_pio_chk.value is True
+        assert wiz2.model_card.roms_ref.value == "main"
         assert wiz2.config.model_settings["cppdefs"]["use_pio"] is True
         assert wiz2.config.code.pio is not None
         assert wiz2.config.code.roms.commit == "main"
@@ -9492,14 +9953,14 @@ class TestSaveModifiedSpecsToCatalog:
         from cstar.wizard.wizard import _model_owned_settings
 
         wiz = self._wizard(isolated_catalog)
-        wiz.use_pio_chk.value = True
+        wiz.run_card.use_pio_chk.value = True
         # Simulate the pre-fix writer: a spec saved without the live use_pio.
         isolated_catalog.register_model_from_settings(
             "no-pio",
             _model_owned_settings(wiz.config.model_settings),
-            isolated_catalog.model_path(wiz.model_dd.value),
+            isolated_catalog.model_path(wiz.model_card.model_dd.value),
             use_pio=False,
-            roms_ref=wiz.roms_ref.value.strip() or None,
+            roms_ref=wiz.model_card.roms_ref.value.strip() or None,
         )
         assert wiz._verify_spec_roundtrip("model", "no-pio") is False
 
@@ -9513,15 +9974,15 @@ class TestSaveModifiedSpecsToCatalog:
         # Pin a spec whose base pin is NOT "main", so a spec that drops the
         # live roms_ref actually loses information (pio-dev's base pin is
         # already "main", which would make the roundtrip spuriously succeed).
-        wiz.show_archived_models.value = True
-        wiz.model_dd.value = "cson_roms-marbl_v0.1"
-        wiz.roms_ref.value = "main"
+        wiz.model_card.show_archived_models.value = True
+        wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
+        wiz.model_card.roms_ref.value = "main"
         # Simulate the pre-fix writer: a spec saved without the live roms_ref.
         isolated_catalog.register_model_from_settings(
             "stale-ref",
             _model_owned_settings(wiz.config.model_settings),
-            isolated_catalog.model_path(wiz.model_dd.value),
-            use_pio=wiz.use_pio_chk.value,
+            isolated_catalog.model_path(wiz.model_card.model_dd.value),
+            use_pio=wiz.run_card.use_pio_chk.value,
             roms_ref=None,
         )
         assert wiz._verify_spec_roundtrip("model", "stale-ref") is False
@@ -9537,34 +9998,38 @@ class TestSaveModifiedSpecsToCatalog:
         wiz = self._wizard(isolated_catalog)
         # Pin a spec whose base pin is NOT "main", so roms_ref="main" below is
         # a real deviation (pio-dev, the default, already pins "main").
-        wiz.show_archived_models.value = True
-        wiz.model_dd.value = "cson_roms-marbl_v0.1"
+        wiz.model_card.show_archived_models.value = True
+        wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         assert wiz.config.composition.model.modified is False
 
-        wiz.use_pio_chk.value = not wiz.use_pio_chk.value
+        wiz.run_card.use_pio_chk.value = not wiz.run_card.use_pio_chk.value
         assert wiz.config.composition.model.modified is True
 
-        wiz.use_pio_chk.value = not wiz.use_pio_chk.value  # flip back
+        wiz.run_card.use_pio_chk.value = not wiz.run_card.use_pio_chk.value  # flip back
         assert wiz.config.composition.model.modified is False
 
-        wiz.roms_ref.value = "main"
+        wiz.model_card.roms_ref.value = "main"
         assert wiz.config.composition.model.modified is True
 
-        wiz.roms_ref.value = ""  # blank => clone the base pin, not a deviation
+        wiz.model_card.roms_ref.value = (
+            ""  # blank => clone the base pin, not a deviation
+        )
         assert wiz.config.composition.model.modified is False
 
-        wiz.marbl_ref.value = "some-marbl-branch"
+        wiz.model_card.marbl_ref.value = "some-marbl-branch"
         assert wiz.config.composition.model.modified is True
 
-        wiz.marbl_ref.value = ""  # blank => clone the base pin, not a deviation
+        wiz.model_card.marbl_ref.value = (
+            ""  # blank => clone the base pin, not a deviation
+        )
         assert wiz.config.composition.model.modified is False
 
     def test_save_model_spec_persists_marbl_ref(self, isolated_catalog):
         spec_name = "marbl-ref-test"
         wiz = self._wizard(isolated_catalog)
-        wiz.show_archived_models.value = True
-        wiz.model_dd.value = "cson_roms-marbl_v0.1"
-        wiz.marbl_ref.value = "my-marbl-tag"
+        wiz.model_card.show_archived_models.value = True
+        wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
+        wiz.model_card.marbl_ref.value = "my-marbl-tag"
         assert wiz.config.composition.model.modified is True  # spec deviation
 
         wiz.save_model_name.value = spec_name
@@ -9578,14 +10043,14 @@ class TestSaveModifiedSpecsToCatalog:
             == "https://github.com/CWorthy-ocean/MARBL.git"
         )
 
-        assert wiz.model_dd.value == spec_name
+        assert wiz.model_card.model_dd.value == spec_name
         assert wiz.config.composition.model.modified is False
         assert "✓" in wiz.save_model_status.value
 
         # A fresh wizard picking this ModelSpec must reload the same ref.
         wiz2 = self._wizard(isolated_catalog)
-        wiz2.model_dd.value = spec_name
-        assert wiz2.marbl_ref.value == "my-marbl-tag"
+        wiz2.model_card.model_dd.value = spec_name
+        assert wiz2.model_card.marbl_ref.value == "my-marbl-tag"
         assert wiz2.config.code.marbl.commit == "my-marbl-tag"
 
     def test_verify_model_roundtrip_false_when_spec_loses_marbl_ref(
@@ -9595,16 +10060,16 @@ class TestSaveModifiedSpecsToCatalog:
         from cstar.wizard.wizard import _model_owned_settings
 
         wiz = self._wizard(isolated_catalog)
-        wiz.show_archived_models.value = True
-        wiz.model_dd.value = "cson_roms-marbl_v0.1"
-        wiz.marbl_ref.value = "some-other-marbl-tag"
+        wiz.model_card.show_archived_models.value = True
+        wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
+        wiz.model_card.marbl_ref.value = "some-other-marbl-tag"
         # Simulate a pre-fix writer: a spec saved without the live marbl_ref.
         isolated_catalog.register_model_from_settings(
             "stale-marbl-ref",
             _model_owned_settings(wiz.config.model_settings),
-            isolated_catalog.model_path(wiz.model_dd.value),
-            use_pio=wiz.use_pio_chk.value,
-            roms_ref=wiz.roms_ref.value.strip() or None,
+            isolated_catalog.model_path(wiz.model_card.model_dd.value),
+            use_pio=wiz.run_card.use_pio_chk.value,
+            roms_ref=wiz.model_card.roms_ref.value.strip() or None,
             marbl_ref=None,
         )
         assert wiz._verify_spec_roundtrip("model", "stale-marbl-ref") is False
@@ -9635,7 +10100,7 @@ class TestSaveModifiedSpecsToCatalog:
         file must still reproduce content_hash-equal to the live config.
         """
         wiz = self._wizard(isolated_catalog)
-        wiz.parent_enable.value = True
+        wiz.domain_card.parent_enable.value = True
         assert wiz.config.forcing.initial_conditions is None
 
         wiz.save_forcing_name.value = "child-no-ic-forcing"
@@ -9697,9 +10162,9 @@ class TestSaveModifiedSpecsToCatalog:
         pattern as output/model/domain/forcing (see class docstring).
         """
         wiz = self._wizard(isolated_catalog)
-        wiz.cdr_mode_dd.value = "yaml"
+        wiz.run_card.cdr_mode_dd.value = "yaml"
         fake_cdr = {"releases": [{"lon": 1.0, "lat": 2.0}]}
-        wiz._cdr_forcing = fake_cdr
+        wiz.run_card._cdr_forcing = fake_cdr
         wiz._rebuild()
         assert wiz.config.cdr.cdr_forcing == fake_cdr
         assert wiz.config.composition.cdr.modified is False  # <custom>: moot
@@ -9709,18 +10174,18 @@ class TestSaveModifiedSpecsToCatalog:
 
         assert "my-cdr-spec" in isolated_catalog.cdr_names
         assert isolated_catalog.cdr_data("my-cdr-spec") == {
-            "description": wiz.description.value,
+            "description": "",  # not the blueprint's derived description
             "mode": "yaml",
             "cdr_forcing": fake_cdr,
             "cdr_forcing_file": None,
         }
-        assert wiz.cdr_dd.value == "my-cdr-spec"
+        assert wiz.run_card.cdr_dd.value == "my-cdr-spec"
         assert wiz.config.composition.cdr.modified is False
         assert "✓" in wiz.save_cdr_status.value
 
     def test_save_cdr_spec_refuses_mode_none(self, isolated_catalog):
         wiz = self._wizard(isolated_catalog)
-        assert wiz.cdr_mode_dd.value == "none"
+        assert wiz.run_card.cdr_mode_dd.value == "none"
 
         wiz.save_cdr_name.value = "should-not-be-saved"
         wiz._on_save_cdr(None)
@@ -9756,15 +10221,15 @@ class TestSaveModifiedSpecsToCatalog:
         )
         wiz = self._wizard(isolated_catalog)
 
-        wiz.cdr_dd.value = "my-simple-cdr"
+        wiz.run_card.cdr_dd.value = "my-simple-cdr"
 
-        assert wiz.cdr_mode_dd.value == "simple"
-        assert wiz.cdr_simple_name.value == "test_release"
-        assert wiz.cdr_simple_lat.value == 12.0
-        assert wiz.cdr_simple_lon.value == 34.0
+        assert wiz.run_card.cdr_mode_dd.value == "simple"
+        assert wiz.run_card.cdr_simple_name.value == "test_release"
+        assert wiz.run_card.cdr_simple_lat.value == 12.0
+        assert wiz.run_card.cdr_simple_lon.value == 34.0
         assert wiz.config.composition.cdr.modified is False
 
-        wiz.cdr_simple_lat.value = 99.0
+        wiz.run_card.cdr_simple_lat.value = 99.0
 
         assert wiz.config.composition.cdr.modified is True
 
@@ -9772,26 +10237,26 @@ class TestSaveModifiedSpecsToCatalog:
         self, isolated_catalog
     ):
         wiz = self._wizard(isolated_catalog)
-        if "gulf-guinea-toy" in wiz._dd_values(wiz.domain_dd):
-            wiz.domain_dd.value = "gulf-guinea-toy"
-        wiz.npx.value = wiz.npx.value + 1
+        if "gulf-guinea-toy" in _dd_values(wiz.domain_card.domain_dd):
+            wiz.domain_card.domain_dd.value = "gulf-guinea-toy"
+        wiz.run_card.npx.value = wiz.run_card.npx.value + 1
         assert wiz.config.composition.domain.modified is True
 
         before_overrides = dict(wiz._overrides)
         before_forcing_seed = wiz._forcing_seed
-        before_model_dd = wiz.model_dd.value
+        before_model_dd = wiz.model_card.model_dd.value
         before_output_dd = wiz.output_dd.value
 
         wiz.save_domain_name.value = "my-domain"
         wiz._on_save_domain(None)
 
         assert "my-domain" in isolated_catalog.domain_names
-        assert wiz.domain_dd.value == "my-domain"
+        assert wiz.domain_card.domain_dd.value == "my-domain"
         assert wiz.config.composition.domain.modified is False
         # no-clobber: every OTHER spec's state is untouched by the domain save.
         assert wiz._overrides == before_overrides
         assert wiz._forcing_seed == before_forcing_seed
-        assert wiz.model_dd.value == before_model_dd
+        assert wiz.model_card.model_dd.value == before_model_dd
         assert wiz.output_dd.value == before_output_dd
 
     def test_save_domain_spec_persists_v_sponge_when_touched(self, isolated_catalog):
@@ -9802,8 +10267,8 @@ class TestSaveModifiedSpecsToCatalog:
         silently re-derive and drift on the next grid edit.
         """
         wiz = self._wizard(isolated_catalog)
-        wiz.v_sponge.value = 4242.0
-        assert wiz._v_sponge_touched is True
+        wiz.domain_card.v_sponge.value = 4242.0
+        assert wiz.domain_card._v_sponge_touched is True
 
         wiz.save_domain_name.value = "my-domain-vsponge"
         wiz._on_save_domain(None)
@@ -9813,9 +10278,9 @@ class TestSaveModifiedSpecsToCatalog:
         assert saved.get("v_sponge") == 4242.0
 
         wiz2 = self._wizard(isolated_catalog)
-        wiz2.domain_dd.value = "my-domain-vsponge"
-        assert wiz2.v_sponge.value == 4242.0
-        assert wiz2._v_sponge_touched is True
+        wiz2.domain_card.domain_dd.value = "my-domain-vsponge"
+        assert wiz2.domain_card.v_sponge.value == 4242.0
+        assert wiz2.domain_card._v_sponge_touched is True
         assert wiz2.config.domain.v_sponge == 4242.0
 
     def test_save_domain_spec_omits_v_sponge_when_untouched(self, isolated_catalog):
@@ -9824,7 +10289,7 @@ class TestSaveModifiedSpecsToCatalog:
         of freezing a resolver default that was never a real user choice.
         """
         wiz = self._wizard(isolated_catalog)
-        assert wiz._v_sponge_touched is False
+        assert wiz.domain_card._v_sponge_touched is False
 
         wiz.save_domain_name.value = "my-domain-no-vsponge"
         wiz._on_save_domain(None)
@@ -9833,11 +10298,11 @@ class TestSaveModifiedSpecsToCatalog:
         assert "v_sponge" not in saved
 
         wiz2 = self._wizard(isolated_catalog)
-        wiz2.domain_dd.value = "my-domain-no-vsponge"
-        assert wiz2._v_sponge_touched is False
+        wiz2.domain_card.domain_dd.value = "my-domain-no-vsponge"
+        assert wiz2.domain_card._v_sponge_touched is False
         # re-derives live from the (identical) grid -- same value, but arrived
         # at by fresh derivation, not a frozen saved number.
-        assert wiz2.v_sponge.value == wiz.v_sponge.value
+        assert wiz2.domain_card.v_sponge.value == wiz.domain_card.v_sponge.value
 
     def test_save_domain_spec_persists_dt(self, isolated_catalog):
         """``dt`` is a first-class domain property (Domain-derived properties),
@@ -9847,8 +10312,8 @@ class TestSaveModifiedSpecsToCatalog:
         wiz = self._wizard(isolated_catalog)
         # Must stay an integer multiple of the default output_period_rst (86400)
         # -- see check_rst_period_divisible -- and differ from the derived dt.
-        assert wiz.dt.value != 1800.0
-        wiz.dt.value = 1800.0
+        assert wiz.domain_card.dt.value != 1800.0
+        wiz.domain_card.dt.value = 1800.0
 
         wiz.save_domain_name.value = "my-domain-dt"
         wiz._on_save_domain(None)
@@ -9858,8 +10323,8 @@ class TestSaveModifiedSpecsToCatalog:
         assert saved.get("dt") == 1800.0
 
         wiz2 = self._wizard(isolated_catalog)
-        wiz2.domain_dd.value = "my-domain-dt"
-        assert wiz2.dt.value == 1800.0
+        wiz2.domain_card.domain_dd.value = "my-domain-dt"
+        assert wiz2.domain_card.dt.value == 1800.0
         assert wiz2.config.domain.dt == 1800.0
         # domain.dt and the model_settings leaf must never diverge.
         assert (
@@ -9873,14 +10338,14 @@ class TestSaveModifiedSpecsToCatalog:
         wiz = self._wizard(isolated_catalog)
         wiz.save_domain_name.value = "my-domain-dt-seed"
         wiz._on_save_domain(None)
-        wiz.domain_dd.value = "my-domain-dt-seed"
+        wiz.domain_card.domain_dd.value = "my-domain-dt-seed"
         assert wiz.config.composition.domain.modified is False
 
         # +100 would no longer divide the default output_period_rst (86400) --
         # see check_rst_period_divisible -- so double instead (the derived
         # 3600 -> 7200, still divisible) to isolate the "editing dt flags domain
         # modified" behavior under test.
-        wiz.dt.value = wiz.dt.value * 2
+        wiz.domain_card.dt.value = wiz.domain_card.dt.value * 2
         assert wiz.config.composition.domain.modified is True
 
     def test_invalid_name_refuses_without_writing(self, isolated_catalog):
@@ -9888,7 +10353,7 @@ class TestSaveModifiedSpecsToCatalog:
         before = list(isolated_catalog.output_names)
         wiz.save_output_name.value = "bad name!!"
         wiz._on_save_output(None)
-        assert "color:#b00" in wiz.save_output_status.value
+        assert "forge-st-err" in wiz.save_output_status.value
         assert isolated_catalog.output_names == before
 
     def test_name_collision_refuses(self, isolated_catalog):
@@ -9899,7 +10364,7 @@ class TestSaveModifiedSpecsToCatalog:
 
     def test_config_invalid_refuses(self, isolated_catalog):
         wiz = self._wizard(isolated_catalog)
-        wiz.start.value = None
+        wiz.run_card.start.value = None
         wiz._rebuild()
         assert wiz.config is None
         wiz.save_output_name.value = "whatever"

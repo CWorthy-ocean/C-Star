@@ -2,7 +2,7 @@
 
 This is a pure extraction of the widgets and status-message formatting that
 ``ForgeBlueprintWizardApp.__init__``/``_load``/``_reload`` (see
-:mod:`cstar.wizard.wizard`) build for choosing/reloading the
+:mod:`cstar.wizard.app`) build for choosing/reloading the
 domain catalog. It does not change catalog-loading behavior -- wiring
 :class:`CatalogBar` up to the App's actual ``_load`` is left to a later work
 package; ``on_reload`` here is simply invoked with the current input text.
@@ -16,7 +16,7 @@ import re
 import threading
 from typing import TYPE_CHECKING, Any
 
-from cstar.wizard.ui import branding
+from cstar.wizard.ui import components
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -24,8 +24,27 @@ if TYPE_CHECKING:
 #: Strips HTML tags from a status string to build its ``title=`` plain-text.
 _TAG_RE = re.compile(r"<[^>]+>")
 
-#: Seconds the "Confirm reload" state stays armed before resetting.
+#: Seconds a two-click confirm (reload, overwrite) stays armed before resetting.
 CONFIRM_TIMEOUT = 5.0
+
+
+def schedule_confirm_reset(reset: Callable[[], None]) -> Any:
+    """Arrange for ``reset`` to run after :data:`CONFIRM_TIMEOUT` seconds.
+
+    Widget state must be mutated on the kernel's event-loop thread for the
+    update to reach the frontend reliably, so when a loop is running (the
+    normal ipykernel case) the reset is scheduled with ``call_later`` on it.
+    Only when no loop is running (plain Python, tests) does this fall back to
+    a daemon ``threading.Timer``. Both returned handles expose ``cancel()``.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        timer = threading.Timer(CONFIRM_TIMEOUT, reset)
+        timer.daemon = True
+        timer.start()
+        return timer
+    return loop.call_later(CONFIRM_TIMEOUT, reset)
 
 
 class CatalogBar:
@@ -100,29 +119,41 @@ class CatalogBar:
                 for store in cat.stores
             )
             self._set_status_html(
-                f"<span style='color:{branding.GREEN}'>Loaded {layers} -- "
-                f"{len(cat.model_names)} models, "
-                f"{n_blueprints} blueprints</span>"
+                components.status_span(
+                    "ok",
+                    f"Loaded {layers} -- "
+                    f"{len(cat.model_names)} models, "
+                    f"{n_blueprints} blueprints",
+                )
             )
             return
 
         ro_note = (
-            f" <span style='color:{branding.AMBER}'>(read-only catalog -- saves "
-            "default to the current directory)</span>"
+            " "
+            + components.status_span(
+                "warn",
+                "(read-only catalog -- saves default to the current directory)",
+            )
             if getattr(cat, "read_only", False)
             else ""
         )
         self._set_status_html(
-            f"<span style='color:{branding.GREEN}'>Loaded {cat.catalog_root} -- "
-            f"{len(cat.model_names)} models, "
-            f"{n_blueprints} blueprints</span>{ro_note}"
+            components.status_span(
+                "ok",
+                f"Loaded {cat.catalog_root} -- "
+                f"{len(cat.model_names)} models, "
+                f"{n_blueprints} blueprints",
+            )
+            + ro_note
         )
 
     def set_error(self, val: str, exc: Exception) -> None:
         """Set the status line to a load failure for input ``val``."""
         self._set_status_html(
-            f"<span style='color:{branding.BRAND_RED}'>Failed to load catalog "
-            f"{val or '(default)'!r}: {exc}</span>"
+            components.status_span(
+                "err",
+                f"Failed to load catalog {val or '(default)'!r}: {exc}",
+            )
         )
 
     def _reset_confirm(self) -> None:
@@ -133,23 +164,8 @@ class CatalogBar:
         self._confirm_timer = None
 
     def _schedule_reset(self) -> Any:
-        """Arrange for `_reset_confirm` to run after ``CONFIRM_TIMEOUT`` seconds.
-
-        Widget state must be mutated on the kernel's event-loop thread for the
-        update to reach the frontend reliably, so when a loop is running (the
-        normal ipykernel case) the reset is scheduled with ``call_later`` on
-        it. Only when no loop is running (plain Python, tests) does this fall
-        back to a daemon ``threading.Timer``. Both returned handles expose
-        ``cancel()``.
-        """
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            timer = threading.Timer(CONFIRM_TIMEOUT, self._reset_confirm)
-            timer.daemon = True
-            timer.start()
-            return timer
-        return loop.call_later(CONFIRM_TIMEOUT, self._reset_confirm)
+        """Arrange for `_reset_confirm` to run after ``CONFIRM_TIMEOUT`` seconds."""
+        return schedule_confirm_reset(self._reset_confirm)
 
     def _on_reload_click(self, _btn: Any) -> None:
         """Handle a reload-button click: arm on the first click, confirm on the second."""

@@ -13,6 +13,7 @@ import time
 import typing as t
 from pathlib import Path
 
+from cstar.applications.core import get_application
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_RESUME
@@ -392,4 +393,56 @@ def build_attempt_log_header(
     return (
         f"re-running step {step_name!r} for run {run_id!r}; "
         f"prior log: {rotated_log.name}\n"
+    )
+
+
+def warn_of_clobbered_output(
+    step: "LiveStep", handle: "ProcessHandle", cancel: str
+) -> None:
+    """Warn that a freshly submitted attempt will delete an earlier attempt's output.
+
+    A clobbered step of a resumable application empties its `output/` directory
+    when its job starts, which can be well after submission. The warning names
+    what will go and how to stop the job first. It is a diagnostic and never
+    raises, so it cannot fail a submission.
+
+    Parameters
+    ----------
+    step : LiveStep
+        The step that was just submitted.
+    handle : ProcessHandle
+        The handle of the new attempt.
+    cancel : str
+        The command that stops the new attempt before it starts.
+    """
+    if not step.clobber:
+        return
+
+    output_dir = step.fsm.output_dir
+    # the job is already submitted: a failure here must not lose its handle
+    try:
+        # stands in for "its clobber empties output/": true of the resumable
+        # applications today, which all clear through RomsFileSystemManager
+        if not get_application(step.application).resumable:
+            return
+        count = sum(1 for _ in output_dir.iterdir())
+    except (OSError, ValueError) as ex:
+        log.debug("Cannot count the output of step %r: %s", step.name, ex)
+        return
+    if not count:
+        return
+
+    # a plain submit after the cancel clobbers the cancelled step again
+    log.warning(
+        "Step '%s' runs again from scratch: when its job (%s) starts, the %d "
+        "files in %s from an earlier attempt are deleted. To keep them, cancel "
+        "the job first (%s) and submit again with %s; submitting again without "
+        "%s runs the step from scratch again.",
+        step.name,
+        handle.pid,
+        count,
+        output_dir,
+        cancel,
+        ARG_RESUME,
+        ARG_RESUME,
     )

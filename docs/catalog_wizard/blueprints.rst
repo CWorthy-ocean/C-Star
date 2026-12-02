@@ -22,8 +22,8 @@ can be left at their defaults.
    :width: 100%
 
 Start from an existing blueprint
-   Load a blueprint saved in your catalog, or paste YAML, to edit it. Skip
-   this section to build one from scratch.
+   Load a blueprint saved in your catalog, or one from a file (type its path
+   or upload it), to edit it. Skip this section to build one from scratch.
 
 Model
    The model preset (a **ModelSpec** from the catalog), which pins the ROMS,
@@ -65,7 +65,7 @@ Domain and grid
    ``<name>_bry.*.nc`` boundary files and its ``child_name`` in ``nest-from``.
 
 .. figure:: ../images/wizard-domain.png
-   :alt: The Domain and grid section: grid geometry, vertical coordinate, bathymetry, derived values and nesting
+   :alt: The Domain and grid section: grid geometry beside a drawn grid preview, vertical coordinate, bathymetry, derived values and nesting
    :width: 100%
 
 Boundaries and forcing
@@ -75,6 +75,11 @@ Boundaries and forcing
    biogeochemical sources and the interpolation method for each. Sources
    that you must download yourself (TPXO tides, for example) are noted here;
    see :doc:`../getting_started/data_access`.
+
+   The **Initial conditions** and **Boundary forcing** panels each have a
+   *Physics* part and, with MARBL, a *Biogeochemistry* part for the BGC
+   sources. **Regridding & roms-tools options** at the bottom of each holds
+   the settings that apply to both parts.
 
    With MARBL, the **Surface forcing** panel starts with **Atmospheric CO2**.
    *Static* holds the air CO2 at **Constant atmospheric xCO2** for the whole
@@ -138,24 +143,53 @@ Advanced settings
    :width: 100%
 
 Review and export
-   The resolved blueprint as YAML, with validation messages. From here you
-   can **Download** the file, **Save** it to your catalog, save any spec you
-   modified as a new named catalog entry, or run the blueprint through the
-   C-Star command line. To run this blueprint as part of a workplan, build
-   one on the Workplan page. **Run** executes ``cstar blueprint run`` on the
-   machine the wizard is running on, so on a cluster's login node use it only
-   for toy domains; for real domains save the blueprint and submit it with
-   ``cstar blueprint submit`` (see :doc:`../applications/blueprints`).
+   The resolved blueprint as YAML, with validation messages. Check its
+   name and description, then **Download** the file or **Save** it to your
+   catalog.
 
 .. figure:: ../images/wizard-review.png
-   :alt: The Review and export section: validation result, resolved YAML, download, save and run
+   :alt: The Review and export section: validation result, resolved YAML, name, description, download and save
+   :width: 100%
+
+Next steps
+   What to do with the saved blueprint. The workplan and Run Forge buttons
+   stay disabled until the blueprint is saved, and again whenever you change
+   it after saving.
+
+   **Run it as a workplan.** Most runs need two steps: Forge builds the input
+   files and a UCLA-ROMS blueprint, then UCLA-ROMS runs it. **Save workplan**
+   writes a workplan with those two steps to your catalog, named after the
+   blueprint, and offers it as a download. Submit it with:
+
+   .. code-block:: console
+
+      cstar workplan submit ~/cstar/catalog/workplans/<name>.yaml
+
+   **Open in the Workplan builder** adds the same two steps to the
+   :doc:`Workplan page <workplans>`, where you can add steps and compute
+   settings and submit it.
+
+   **Run Forge here** runs ``cstar blueprint run`` on the saved blueprint in
+   the wizard's own session. It builds the input files and the UCLA-ROMS
+   blueprint but does not run UCLA-ROMS. On a cluster's login node use it
+   only for toy domains; for real domains submit a workplan, or submit the
+   blueprint with ``cstar blueprint submit`` (see
+   :doc:`../applications/blueprints`).
+
+   **Save specs to the catalog** saves any spec you modified as a new named
+   catalog entry, to reuse in other blueprints.
+
+.. figure:: ../images/wizard-next-steps.png
+   :alt: The Next steps section after saving: the saved path, the Save workplan and Open in the Workplan builder buttons, and the collapsed Run Forge here and Save specs to the catalog panels
    :width: 100%
 
 What happens next
 -----------------
 
-Blueprints you save, and specs you register, land in your own writable
+Blueprints, workplans and specs you save land in your own writable
 catalog layer, ``~/cstar/catalog`` by default (see :doc:`catalog`).
-Process the blueprint with ``cstar blueprint run`` as described in
-:doc:`../applications/forge/blueprint`, or add it to a workplan on the
+Submit the workplan from **Next steps** as described in
+:doc:`../workplans/index`, process the blueprint on its own with
+``cstar blueprint run`` as described in
+:doc:`../applications/forge/blueprint`, or build a larger workplan on the
 :doc:`Workplan page <workplans>`.

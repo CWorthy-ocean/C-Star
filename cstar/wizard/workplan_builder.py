@@ -23,7 +23,6 @@ import html
 import json
 import sys
 import tempfile
-import threading
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -91,17 +90,16 @@ from cstar.roms.namelist import namelist_schema_for_ref
 from cstar.roms.outputs import child_name_problems
 from cstar.system.manager import get_registered_sys_contexts, get_sysmgr
 from cstar.system.scheduler import SlurmScheduler
-from cstar.wizard.ui import components
-from cstar.wizard.ui.catalog_bar import CONFIRM_TIMEOUT
-from cstar.wizard.ui.labels import label_for, section_for
-from cstar.wizard.wizard import (
-    _STREAM_READ_SIZE,
+from cstar.wizard.fields import (
     _base_type,
-    _drain_stream_buffer,
     _make_field_widget,
     _read_field_widget,
-    _schedule_coroutine,
 )
+from cstar.wizard.review_card import SaveRefused
+from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
+from cstar.wizard.ui import components
+from cstar.wizard.ui.catalog_bar import schedule_confirm_reset
+from cstar.wizard.ui.labels import label_for, section_for
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -501,15 +499,16 @@ def unsupported_machines() -> list[str]:
 # ---------------------------------------------------------------------------
 # dependency graph
 # ---------------------------------------------------------------------------
-_DAG_FILLS = {
-    UCLA_ROMS: "#cfe3f7",
-    FORGE: "#d5ecd0",
-    NEST_IC: "#f6e3c4",
-    UPSCALER: "#e6d4f2",
-    HELLO_WORLD: "#f4d6d6",
+# colours live in the stylesheet (branding.PALETTE's --forge-dag-* tokens); the
+# SVG only names a class, so the graph follows the light or dark theme
+_DAG_NODE_CLASSES = {
+    UCLA_ROMS: "dag-ucla-roms",
+    FORGE: "dag-forge",
+    NEST_IC: "dag-nest-ic",
+    UPSCALER: "dag-upscaler",
+    HELLO_WORLD: "dag-hello-world",
 }
-_DAG_OTHER_FILL = "#e4e7ea"
-_DAG_EXTERNAL_FILL = "#f1f1f1"
+_DAG_EXTERNAL_CLASS = "dag-external"
 _DAG_NODE_W, _DAG_NODE_H, _DAG_GAP_X, _DAG_GAP_Y, _DAG_PAD = 176, 46, 96, 18, 14
 _DAG_EDGE_LABELS = (
     (ContinuanceDirective, "restart"),
@@ -615,7 +614,7 @@ def dag_svg(steps: Sequence[Step], runs: Mapping[str, RunRef]) -> str:
     if not ordered:
         return (
             "<svg xmlns='http://www.w3.org/2000/svg' width='260' height='40' "
-            "viewBox='0 0 260 40'><text x='8' y='24' font-size='13' fill='#777'>"
+            "viewBox='0 0 260 40'><text x='8' y='24' font-size='13' class='dag-empty'>"
             "No steps yet.</text></svg>"
         )
     layer = _dag_layers(parents)
@@ -640,7 +639,7 @@ def dag_svg(steps: Sequence[Step], runs: Mapping[str, RunRef]) -> str:
         f"viewBox='0 0 {width} {height}' font-family='sans-serif'>",
         "<defs><marker id='forge-arrow' viewBox='0 0 10 10' refX='9' refY='5' "
         "markerWidth='7' markerHeight='7' orient='auto-start-reverse'>"
-        "<path d='M0,0 L10,5 L0,10 z' fill='#555'/></marker></defs>",
+        "<path d='M0,0 L10,5 L0,10 z' class='dag-arrow'/></marker></defs>",
     ]
     for (source, target), why in labels.items():
         x1 = where[source][0] + _DAG_NODE_W
@@ -650,14 +649,14 @@ def dag_svg(steps: Sequence[Step], runs: Mapping[str, RunRef]) -> str:
         parts.append(
             f"<path class='edge' data-from='{html.escape(source, quote=True)}' "
             f"data-to='{html.escape(target, quote=True)}' "
-            f"d='M{x1},{y1} H{xm} V{y2} H{x2}' fill='none' stroke='#555' "
+            f"d='M{x1},{y1} H{xm} V{y2} H{x2}' fill='none' "
             "stroke-width='1.4' marker-end='url(#forge-arrow)'/>"
         )
         if why:
             parts.append(
                 f"<text class='edge-label' x='{xm}' y='{(y1 + y2) / 2 - 4}' "
-                "text-anchor='middle' font-size='10' fill='#444' "
-                "style='paint-order:stroke;stroke:#fff;stroke-width:3px'>"
+                "text-anchor='middle' font-size='10' "
+                "style='paint-order:stroke;stroke-width:3px'>"
                 f"{html.escape(', '.join(why))}</text>"
             )
     applications = {step.name: step.application for step in steps}
@@ -667,23 +666,25 @@ def dag_svg(steps: Sequence[Step], runs: Mapping[str, RunRef]) -> str:
         if external:
             alias = StepRef.parse(node).run
             subtitle = f"run {runs[alias].run_id}" if alias in runs else "another run"
-            fill, dash = _DAG_EXTERNAL_FILL, " stroke-dasharray='5 3'"
+            rect_class, dash = _DAG_EXTERNAL_CLASS, " stroke-dasharray='5 3'"
             kind = "external"
         else:
             subtitle = applications[node]
-            fill = _DAG_FILLS.get(subtitle, _DAG_OTHER_FILL)
+            rect_class = _DAG_NODE_CLASSES.get(subtitle, "")
             dash, kind = "", subtitle
+        class_attr = f" class='{rect_class}'" if rect_class else ""
         title = html.escape(f"{node} ({subtitle})")
         parts.append(
             f"<g class='node' data-node='{html.escape(node, quote=True)}' "
             f"data-layer='{layer[node]}' data-kind='{html.escape(kind, quote=True)}'>"
             f"<title>{title}</title>"
-            f"<rect x='{x}' y='{y}' width='{_DAG_NODE_W}' height='{_DAG_NODE_H}' "
-            f"rx='8' fill='{fill}' stroke='#667'{dash}/>"
+            f"<rect{class_attr} x='{x}' y='{y}' width='{_DAG_NODE_W}' "
+            f"height='{_DAG_NODE_H}' rx='8'{dash}/>"
             f"<text x='{x + _DAG_NODE_W / 2}' y='{y + 20}' text-anchor='middle' "
-            f"font-size='12' font-weight='600' fill='#222'>{_dag_text(node)}</text>"
+            f"font-size='12' font-weight='600' class='dag-title'>"
+            f"{_dag_text(node)}</text>"
             f"<text x='{x + _DAG_NODE_W / 2}' y='{y + 36}' text-anchor='middle' "
-            f"font-size='10' fill='#555'>{_dag_text(subtitle, 30)}</text></g>"
+            f"font-size='10' class='dag-subtitle'>{_dag_text(subtitle, 30)}</text></g>"
         )
     parts.append("</svg>")
     return "".join(parts)
@@ -1127,9 +1128,10 @@ class _StepPane:
                 "warn", "The Blueprint page has no valid configuration to use."
             )
             return
-        # the Blueprint page's own Save/Run guard: never persist the provisional
-        # open-boundary defaults of a grid whose boundaries were never derived
-        if not wizard._ensure_boundaries_derived():
+        # the Blueprint page's own save, as its Save and Run make it: it derives
+        # the open boundaries first, so it never writes the provisional defaults
+        saved = wizard.save_blueprint(wizard.save_target)
+        if saved is SaveRefused.BOUNDARIES:
             self.current_note.value = components.banner(
                 "err",
                 "Open boundaries could not be derived from the Blueprint page's "
@@ -1137,15 +1139,12 @@ class _StepPane:
                 "them manually there, then choose this source again.",
             )
             return
-        config = wizard.config  # the derivation rebuilds the configuration
-        if config is None:
+        if saved is SaveRefused.INVALID:  # the derivation rebuilds the config
             self.current_note.value = components.banner(
                 "warn", "The Blueprint page has no valid configuration to use."
             )
             return
-        target = Path(wizard.save_path.value)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        self._current_path = str(wizard._save_config(target))
+        self._current_path = str(saved)
         self.current_note.value = (
             f"Saved the Blueprint page's configuration to "
             f"<code>{_esc(self._current_path)}</code>"
@@ -1738,8 +1737,8 @@ class _StepPane:
         return lines
 
     # ---- titles ----------------------------------------------------------
-    def title(self) -> str:
-        """``<name> · <application> · <window>`` for the accordion header."""
+    def title(self) -> components.PaneTitle:
+        """The pane header: the step name, its application and window as pills."""
         window = ""
         if self.app == UCLA_ROMS:
             facts = self.facts()
@@ -1951,6 +1950,61 @@ class _StepPane:
         self._passthrough_compute = rest
 
 
+def forge_then_run_steps(
+    path: str | Path, names: tuple[str, str] = (FORGE, UCLA_ROMS)
+) -> Generated:
+    """The "forge, then run" steps for the forge blueprint at ``path``.
+
+    A forge step, then a run of the blueprint it emits, sized from that
+    blueprint's partitioning (see :func:`~cstar.orchestration.patterns.forge_then_run`).
+
+    Raises
+    ------
+    ValueError
+        When ``path`` is not a readable forge blueprint.
+    """
+    emitted = emitted_for(path, FORGE)
+    if emitted is None:
+        raise ValueError(f"cannot read a forge blueprint at {str(path)!r}")
+    return forge_then_run(Path(path), emitted, names=names)
+
+
+def forge_then_run_workplan(path: str | Path, name: str) -> Workplan:
+    """A workplan that forges the blueprint at ``path``, then runs what it emits.
+
+    The workplan is named after the blueprint (``name``, as a slug): the
+    workplan name is its run-id.
+
+    Raises
+    ------
+    ValueError
+        When ``path`` is not a readable forge blueprint, or ``name`` has nothing
+        to make a slug of.
+    """
+    generated = forge_then_run_steps(path)
+    return Workplan(
+        name=slugify(name),
+        description=f"Build the inputs of {name} with Forge, then run UCLA-ROMS.",
+        runs=generated.runs,
+        steps=generated.steps,
+    )
+
+
+def default_workplan_path(catalog: Any, name: str, fallback_dir: Path) -> Path:
+    """Where a workplan called ``name`` is saved by default.
+
+    The catalog's ``workplans/<slug>.yaml``, so the Workplan page lists it, or
+    ``fallback_dir/<slug>.yaml`` when there is no writable catalog.
+    """
+    try:
+        slug = slugify(name)
+    except ValueError:
+        slug = "workplan"
+    if catalog is not None and not getattr(catalog, "read_only", False):
+        return Path(catalog.workplans_dir) / f"{slug}.yaml"
+    return fallback_dir / f"{slug}.yaml"
+
+
 # ---------------------------------------------------------------------------
 # the page
 # ---------------------------------------------------------------------------
@@ -2129,13 +2183,8 @@ class _BaseChooser:
         if not path:
             raise ValueError("choose the base blueprint")
         if app == FORGE:
-            emitted = emitted_for(path, FORGE)
-            if emitted is None:
-                raise ValueError(f"cannot read a forge blueprint at {path!r}")
             names = page.unique_names(FORGE, UCLA_ROMS)
-            forge, run = forge_then_run(
-                Path(path), emitted, names=(names[0], names[1])
-            ).steps
+            forge, run = forge_then_run_steps(path, (names[0], names[1])).steps
             return run, [forge]
         if app != UCLA_ROMS:
             raise ValueError(
@@ -2359,11 +2408,13 @@ class WorkplanBuilderPage:
         self._build_run()
         self._build_layout()
         with self.suspended():
-            self._refresh_saved()
+            self.refresh_saved()
             self._sync_compute()
             self.add_step()
             self._refresh_recipes()
         self._rebuild()
+        # every later rebuild follows a user action (see add_forge_then_run)
+        self._changed_since_start = False
 
     # ---- state access ----------------------------------------------------
     @property
@@ -2496,12 +2547,15 @@ class WorkplanBuilderPage:
         )
         self.upload = W.FileUpload(accept=".yml,.yaml", multiple=False)
         self.upload_btn = W.Button(description=_caption("load", "Load"), icon="upload")
+        # flex none: a long load status beside it squeezed its caption to "N…"
         self.new_btn = W.Button(
-            description=_caption("new", "New workplan"), icon="file"
+            description=_caption("new", "New workplan"),
+            icon="file",
+            layout=W.Layout(flex="none"),
         )
         self.load_status = W.HTML("")
         self.load_btn.on_click(lambda _b: self._load_saved())
-        self.refresh_saved_btn.on_click(lambda _b: self._refresh_saved())
+        self.refresh_saved_btn.on_click(lambda _b: self.refresh_saved())
         self.load_path_btn.on_click(
             lambda _b: self._load_from_path(self.load_path.value)
         )
@@ -2515,7 +2569,8 @@ class WorkplanBuilderPage:
             return {}
         return {p.stem: p for p in sorted(Path(directory).glob("*.yaml"))}
 
-    def _refresh_saved(self) -> None:
+    def refresh_saved(self) -> None:
+        """Reload the Load list from the catalog's saved workplans."""
         saved = self.saved_workplans()
         with self.suspended():
             self.load_dd.options = [(n, str(p)) for n, p in saved.items()]
@@ -2525,7 +2580,7 @@ class WorkplanBuilderPage:
         self.load_status.value = f"<span class='{kind}'>{_esc(message)}</span>"
 
     def _load_saved(self) -> None:
-        self._refresh_saved()
+        self.refresh_saved()
         if self.load_dd.value:
             self._load_from_path(self.load_dd.value)
 
@@ -2598,6 +2653,7 @@ class WorkplanBuilderPage:
             self._populate(None)
         self._set_load_status("Started a new workplan.")
         self._rebuild()
+        self._changed_since_start = False
 
     def _populate(self, workplan: Workplan | None, *, fresh: bool = True) -> None:
         """Fill every widget from ``workplan`` (``None`` = a blank one step plan).
@@ -2921,7 +2977,7 @@ class WorkplanBuilderPage:
                 value = ""
             fallbacks.append(f"{label} <code>{_esc(value) or 'unset'}</code>")
         self.env_note.value = (
-            "<span class='forge-hint' style='color:#888'>Blank fields fall back "
+            "<span class='forge-hint quiet'>Blank fields fall back "
             f"to the environment: {', '.join(fallbacks)}</span>"
         )
         notes = []
@@ -3201,15 +3257,8 @@ class WorkplanBuilderPage:
 
     def default_save_path(self) -> Path:
         """Where Save writes by default: the catalog's ``workplans/<slug>.yaml``."""
-        try:
-            slug = slugify(self.name.value)
-        except ValueError:
-            slug = "workplan"
-        catalog = self.catalog
-        if catalog is not None and not getattr(catalog, "read_only", False):
-            return Path(catalog.workplans_dir) / f"{slug}.yaml"
         base = self.loaded_from.parent if self.loaded_from else Path.cwd()
-        return base / f"{slug}.yaml"
+        return default_workplan_path(self.catalog, self.name.value, base)
 
     def _sync_save_path(self) -> None:
         if self._save_touched:
@@ -3225,17 +3274,7 @@ class WorkplanBuilderPage:
 
     def _schedule_reset(self) -> Any:
         """Reset the confirm state after the timeout (on the loop when one runs)."""
-        import asyncio
-
-        try:
-            return asyncio.get_running_loop().call_later(
-                CONFIRM_TIMEOUT, self._reset_confirm
-            )
-        except RuntimeError:
-            timer = threading.Timer(CONFIRM_TIMEOUT, self._reset_confirm)
-            timer.daemon = True
-            timer.start()
-            return timer
+        return schedule_confirm_reset(self._reset_confirm)
 
     def _is_loaded_file(self, target: Path) -> bool:
         try:
@@ -3279,7 +3318,7 @@ class WorkplanBuilderPage:
         self.save_status.value = (
             f"<span class='forge-msg-ok'>Saved {_esc(target)}</span>"
         )
-        self._refresh_saved()
+        self.refresh_saved()
         return target
 
     # ---- recipes card ----------------------------------------------------
@@ -3547,11 +3586,60 @@ class WorkplanBuilderPage:
         )
         if not path:
             raise ValueError("choose a forge blueprint")
-        emitted = emitted_for(path, FORGE)
-        if emitted is None:
-            raise ValueError(f"cannot read a forge blueprint at {path!r}")
         forge_name, run_name = self.unique_names(FORGE, UCLA_ROMS)
-        return forge_then_run(Path(path), emitted, names=(forge_name, run_name))
+        return forge_then_run_steps(path, (forge_name, run_name))
+
+    def add_forge_then_run(self, blueprint_path: str | Path, name: str) -> None:
+        """Add the "forge, then run" steps for the forge blueprint at ``blueprint_path``.
+
+        The Blueprint page calls this to hand its saved blueprint over. A page
+        not edited since it opened (or since New) becomes the workplan the
+        Blueprint page's Save workplan writes, named after the blueprint
+        (``name``); otherwise the two steps are appended under unique names, as
+        the "forge, then run" recipe adds them, and the draft keeps its name. A
+        draft that already forges ``blueprint_path`` is left as it is.
+
+        Raises
+        ------
+        ValueError
+            When ``blueprint_path`` is not a readable forge blueprint.
+        """
+        if self._forges(blueprint_path):
+            self._set_load_status(
+                f"This workplan already forges {blueprint_path}; nothing added."
+            )
+            return
+        if not self._changed_since_start:
+            workplan = forge_then_run_workplan(blueprint_path, name)
+            with self.suspended():
+                self.loaded_from, self.original, self.changes, self.dropped = (
+                    None,
+                    None,
+                    [],
+                    [],
+                )
+                self._populate(workplan)
+            self._rebuild()
+            steps = workplan.steps
+        else:
+            forge_name, run_name = self.unique_names(FORGE, UCLA_ROMS)
+            generated = forge_then_run_steps(blueprint_path, (forge_name, run_name))
+            self._append_generated(generated)
+            steps = generated.steps
+        self._set_load_status(
+            f"Added steps {', '.join(s.name for s in steps)} for {blueprint_path}."
+        )
+
+    def _forges(self, blueprint_path: str | Path) -> bool:
+        """Whether a step of the draft already runs Forge on ``blueprint_path``."""
+        target = Path(blueprint_path).expanduser().resolve()
+        for pane in self.panes:
+            if pane.app != FORGE:
+                continue
+            path, _problems = pane.resolve()
+            if path and Path(path).expanduser().resolve() == target:
+                return True
+        return False
 
     def _upscale(self) -> Generated:
         raise ValueError(
@@ -3694,22 +3782,7 @@ class WorkplanBuilderPage:
         )
         self.run_status = W.HTML("")
         self._run_id_touched = False
-        # same log styling and bottom-pinned scrolling as the Blueprint page's Run
-        self.run_output = W.Output(
-            layout=W.Layout(
-                border="1px solid #ccc",
-                padding="6px",
-                max_height="380px",
-                overflow="auto",
-                display="flex",
-                flex_flow="column-reverse",
-            )
-        )
-        self.run_output.add_class("forge-run-log")
-        self._run_log_style = W.HTML(
-            "<style>.forge-run-log > .jp-OutputArea "
-            "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
-        )
+        self._run_log_style, self.run_output = components.run_log(W)
         self.run_id.observe(self._on_run_id, names="value")
         self.check_btn.on_click(lambda _b: self._start_run(CHECK))
         self.run_btn.on_click(lambda _b: self._start_run(SUBMIT))
@@ -3795,14 +3868,7 @@ class WorkplanBuilderPage:
             )
             stream = proc.stdout
             assert stream is not None  # PIPE was requested
-            buf = b""
-            while chunk := await stream.read(_STREAM_READ_SIZE):
-                lines, buf = _drain_stream_buffer(buf + chunk)
-                for line in lines:
-                    self.run_output.append_stdout(line)
-            lines, buf = _drain_stream_buffer(buf, at_eof=True)
-            for line in lines:
-                self.run_output.append_stdout(line)
+            await pump_stream(stream, functools.partial(show_log_text, self.run_output))
             code = await proc.wait()
             self.run_status.value = self._finished_html(action, path, code)
         except Exception as ex:
@@ -4222,6 +4288,7 @@ class WorkplanBuilderPage:
         """Regather the draft and refresh every derived display."""
         if self.is_suspended:
             return
+        self._changed_since_start = True
         with self.suspended():
             for pane in self.panes:
                 pane.refresh_choices()
@@ -4234,8 +4301,10 @@ class WorkplanBuilderPage:
         problems, draft = self.problems, self.draft
         valid = draft is not None and not problems
         for i, pane in enumerate(self.panes):
-            flag = "  ⚠" if pane.error or pane.problem_lines else ""
-            self._accordion.set_title(i, pane.title() + flag)
+            title = pane.title()
+            if pane.error or pane.problem_lines:
+                title = title.with_pill(components.Pill("⚠ problem", "warn"))
+            self._accordion.set_title(i, title)
             pane.status.value = (
                 components.chip("● problem", "warn")
                 if pane.error or pane.problem_lines
@@ -4282,7 +4351,7 @@ class WorkplanBuilderPage:
             f"{len(self.panes)} step(s)"
         )
         self.sticky_bar.value = (
-            f"{links}<span class='summary'>{summary}</span><span class='sp'></span>"
+            f"{links}<span class='summary'>{summary}</span>"
             + components.chip(
                 "● Valid" if valid else "● Invalid", "ok" if valid else "warn"
             )

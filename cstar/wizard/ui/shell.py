@@ -9,9 +9,29 @@ may be raw ipywidgets widgets or any object exposing a ``.widget`` property
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cstar.wizard.ui import branding, components
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+#: A 1x1 transparent GIF: an image that loads at once, for :data:`_SCROLL_TOP_JS`.
+_BLANK_GIF = (
+    "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
+)
+
+#: Scrolls the shell's top into view once the image has loaded, by which time the
+#: page just brought to the front has replaced the old one. ``scrollIntoView``
+#: moves whichever box scrolls: Voila's ``#rendered_cells``, JupyterLab's notebook
+#: panel. A timeout rather than ``requestAnimationFrame``, which a background tab
+#: never runs. Neither host runs ``<script>``, so this rides an ``<img onload=...>``
+#: like the favicon script (see :func:`cstar.wizard.ui.branding._favicon_js`).
+_SCROLL_TOP_JS = (
+    "var s=this.closest('.forge-shell');"
+    "if(s)setTimeout(function(){s.scrollIntoView({block:'start'});},0);"
+)
 
 
 def _carries_style(widgets: list[Any]) -> bool:
@@ -69,9 +89,33 @@ class AppShell:
         self.stack.add_class("forge-stack")
         self._link = W.jslink((self.nav, "index"), (self.stack, "selected_index"))
 
-        self.root = W.VBox([*style_children, header, self.nav, self.stack])
+        # Holds the scroll-to-top image `show` sets; never displayed.
+        self._scroll_top = W.HTML("", layout=W.Layout(display="none"))
+        self._scroll_count = 0
+
+        self.root = W.VBox(
+            [*style_children, header, self.nav, self.stack, self._scroll_top]
+        )
         self.root.add_class("forge-app")
         self.root.add_class("forge-shell")
+
+    def show(self, title: str) -> None:
+        """Bring the page called ``title`` to the front, scrolled to its top.
+
+        Sets the nav and the stack both: ``jslink`` only syncs them in a
+        browser, and a kernel with no frontend attached must switch too. The
+        page left behind may be much longer, so the browser would otherwise keep
+        its scroll position, below the end of the new page.
+        """
+        index = [t for t, _ in self.pages].index(title)
+        self.nav.index = index
+        self.stack.selected_index = index
+        # A new value each time, or the widget would not sync and re-run it.
+        self._scroll_count += 1
+        self._scroll_top.value = (
+            f"<img src='{_BLANK_GIF}' alt='' data-n='{self._scroll_count}' "
+            f'onload="{_SCROLL_TOP_JS}"/>'
+        )
 
     def display(self) -> None:
         """Display the shell's root widget."""
@@ -94,12 +138,24 @@ def queue_iopub_instead_of_dropping() -> None:
     The option is set on ipykernel's IOPub thread, which owns the socket (zmq
     sockets are not thread-safe), through ``IOPubThread.schedule``. That queue
     runs in order with the queued sends, so the limit is lifted before any
-    widget message goes out. libzmq applies a changed high-water mark to
-    pipes that are already connected (checked on libzmq 4.3.5), so voila's
-    existing subscription is covered.
+    widget message goes out.
+
+    A changed limit reaches the subscribers already connected, such as voila's
+    own, but a subscriber that connects later starts from the limit the socket
+    had when it was bound (both checked on libzmq 4.3.5). The page's
+    subscription is a later one: the server opens it when the browser connects,
+    after this call. With the first lift alone, a burst such as a settings-editor
+    rebuild (about 1,600 new widget models, layouts and styles included,
+    measured) dropped a run of messages on the way to the page, which then
+    showed "widget model not found" for each widget that referred to a dropped
+    one. So the limit is lifted again whenever a
+    subscriber connects, from ipykernel's handler for the subscription messages
+    its XPUB socket receives, made verbose so that each subscriber's message
+    reaches it.
 
     A no-op outside an ipykernel kernel (tests, plain Python). It never raises:
-    the wizard must still build if ipykernel's internals change.
+    the wizard must still build if ipykernel's internals change. An ipykernel
+    without that handler keeps the first lift only.
     """
     try:
         import zmq
@@ -119,7 +175,36 @@ def queue_iopub_instead_of_dropping() -> None:
             except Exception:
                 pass
 
-        iopub_thread.schedule(lift_limit)
+        def lift_limit_now_and_on_subscribe() -> None:
+            lift_limit()
+            # ipykernel reads subscriptions off its XPUB socket with this stream
+            # and handler (it answers each with an ``iopub_welcome``). Both are
+            # private, hence the guards.
+            try:
+                stream = getattr(iopub_thread, "_xpub_stream", None)
+                handle_subscription = getattr(
+                    iopub_thread, "_handle_subscription", None
+                )
+                if stream is None or handle_subscription is None:
+                    return
+
+                def on_subscription(frames: list) -> None:
+                    # The new subscriber's connection exists by now, so the
+                    # lift reaches it.
+                    lift_limit()
+                    handle_subscription(frames)
+
+                stream.on_recv(on_subscription)
+                # By default XPUB passes on only the first subscription to a
+                # topic, and every client subscribes to all of them, so the
+                # page's would not reach the handler while voila's own is still
+                # connected. Verbose passes on each one (and ipykernel then
+                # sends an iopub_welcome for each, as it does for the first).
+                iopub_thread.socket.setsockopt(zmq.XPUB_VERBOSE, 1)
+            except Exception:
+                pass
+
+        iopub_thread.schedule(lift_limit_now_and_on_subscribe)
     except Exception:
         return
 
@@ -130,7 +215,7 @@ def blueprint_app(catalog_root: str | None = None) -> AppShell:
     Imports ``ForgeBlueprintWizardApp`` lazily (it, in turn, lazily imports
     ipywidgets).
     """
-    from cstar.wizard.wizard import ForgeBlueprintWizardApp
+    from cstar.wizard.app import ForgeBlueprintWizardApp
 
     queue_iopub_instead_of_dropping()
     app = ForgeBlueprintWizardApp(catalog_root)
@@ -143,14 +228,20 @@ def app(catalog_root: str | None = None) -> AppShell:
     The Workplan page shares the Blueprint page's app (and so its catalog).
     Imports are lazy (both pages, in turn, lazily import ipywidgets).
     """
-    from cstar.wizard.wizard import ForgeBlueprintWizardApp
+    from cstar.wizard.app import ForgeBlueprintWizardApp
+    from cstar.wizard.review_card import WorkplanHooks
     from cstar.wizard.workplan_builder import WorkplanBuilderPage
 
     queue_iopub_instead_of_dropping()
     blueprint_page = ForgeBlueprintWizardApp(catalog_root)
-    return AppShell(
-        [
-            ("Blueprint", blueprint_page),
-            ("Workplan", WorkplanBuilderPage(blueprint_page)),
-        ]
+    workplan_page = WorkplanBuilderPage(blueprint_page)
+    shell = AppShell([("Blueprint", blueprint_page), ("Workplan", workplan_page)])
+
+    def open_steps(blueprint_path: Path, name: str) -> None:
+        workplan_page.add_forge_then_run(blueprint_path, name)
+        shell.show("Workplan")
+
+    blueprint_page.set_workplan_hooks(
+        WorkplanHooks(open_steps=open_steps, saved=workplan_page.refresh_saved)
     )
+    return shell

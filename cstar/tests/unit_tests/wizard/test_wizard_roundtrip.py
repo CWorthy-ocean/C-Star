@@ -19,12 +19,10 @@ import xarray as xr
 import yaml
 
 from cstar.applications.forge.blueprint import ForgeBlueprint
-from cstar.wizard.wizard import (
-    ForgeBlueprintWizard,
-    _merge_loaded_kwargs,
-    _parse_constants,
-    _parse_options,
-)
+from cstar.wizard.domain_card import _merge_loaded_kwargs
+from cstar.wizard.fields import _dd_values
+from cstar.wizard.forcing_editor import _parse_constants, _parse_options
+from cstar.wizard.wizard import ForgeBlueprintWizard
 
 _REPO = Path(__file__).resolve().parents[4]
 _WIO_RELEASE = _REPO / "docs/tutorials/forge_blueprint_wio_release.yaml"
@@ -95,15 +93,17 @@ def _load(path: Path) -> ForgeBlueprintWizard:
     wiz.load_path.value = str(path)
     wiz._on_load_path(None)
     assert "Loaded" in wiz.load_status.value, wiz.load_status.value
-    assert wiz.config is not None, wiz.derived.value
+    assert wiz.config is not None, wiz.review_card.derived.value
     return wiz
 
 
 def _save(wiz: ForgeBlueprintWizard, path: Path) -> dict:
     """Press Save, writing ``path``; return the file it wrote."""
-    wiz.save_path.value = str(path)
-    wiz._on_save(None)
-    assert "Saved" in wiz.save_status.value, wiz.save_status.value
+    wiz.review_card.save_path.value = str(path)
+    wiz.review_card._on_save(None)
+    assert "Saved" in wiz.review_card.save_status.value, (
+        wiz.review_card.save_status.value
+    )
     return yaml.safe_load(path.read_text())
 
 
@@ -153,7 +153,7 @@ class TestLoadSaveKeepsTheData:
     def test_a_new_date_starts_at_midnight(self):
         wiz = _load(_NEST_TINY_CHILD)
 
-        wiz.start.value = date(2012, 1, 1)
+        wiz.run_card.start.value = date(2012, 1, 1)
 
         gathered = wiz._gather()
         assert gathered["start_date"] == datetime(2012, 1, 1)
@@ -161,16 +161,18 @@ class TestLoadSaveKeepsTheData:
 
     def test_a_parent_keeps_the_grid_kwargs_it_has_no_box_for(self, monkeypatch):
         wiz = _load(_CCS_CHILD)
-        monkeypatch.setattr(wiz, "_on_parent_plot", lambda _: None)  # no grid build
+        monkeypatch.setattr(
+            wiz.domain_card, "on_parent_plot", lambda _: None
+        )  # no grid build
 
         assert wiz.config.domain.grid_kwargs_parent["close_narrow_channels"] is True
         # ... but a parent picked from the catalog replaces the loaded one whole.
         preset = next(
-            v for v in wiz._dd_values(wiz.parent_domain_dd) if v != "<custom>"
+            v for v in _dd_values(wiz.domain_card.parent_domain_dd) if v != "<custom>"
         )
-        wiz.parent_domain_dd.value = preset
+        wiz.domain_card.parent_domain_dd.value = preset
         spec_gk = wiz.catalog.domain_data(preset).get("grid_kwargs") or {}
-        assert wiz._nested_grid_kwargs("parent").get(
+        assert wiz.domain_card._nested_grid_kwargs().get(
             "close_narrow_channels"
         ) == spec_gk.get("close_narrow_channels")
 
@@ -178,11 +180,11 @@ class TestLoadSaveKeepsTheData:
         wiz = _load(_NEST_TINY_CHILD)
         assert wiz.config.domain.grid_kwargs["hmin"] == 5.0  # written explicitly
 
-        wiz.hmin.value = 7.5
+        wiz.domain_card.hmin.value = 7.5
         assert wiz.config.domain.grid_kwargs["hmin"] == 7.5
-        wiz.close_narrow_chk.value = True
+        wiz.domain_card.close_narrow_chk.value = True
         assert wiz.config.domain.grid_kwargs["close_narrow_channels"] is True
-        wiz.close_narrow_chk.value = False
+        wiz.domain_card.close_narrow_chk.value = False
         assert "close_narrow_channels" not in wiz.config.domain.grid_kwargs
 
     def test_prefill_and_extrap_kwargs_are_kept(self, tmp_path):
@@ -264,80 +266,80 @@ class TestSimpleCdrTheFieldsCannotShow:
 
         wiz = _load(path)
 
-        assert wiz.cdr_mode_dd.value == "simple"
-        assert reason in wiz.cdr_simple_note.value
-        assert all(w.disabled for w in wiz._cdr_simple_fields)
+        assert wiz.run_card.cdr_mode_dd.value == "simple"
+        assert reason in wiz.run_card.cdr_simple_note.value
+        assert all(w.disabled for w in wiz.run_card.cdr_simple_fields)
         saved = _save(wiz, tmp_path / "saved.yaml")
         assert _data_diff(_as_written(path), saved) == []
 
     def test_a_release_the_fields_can_show_stays_editable(self):
         wiz = _load(_WIO_RELEASE)
 
-        assert wiz._cdr_simple_loaded is None
-        assert wiz.cdr_simple_note.value == ""
-        assert not any(w.disabled for w in wiz._cdr_simple_fields)
+        assert wiz.run_card._cdr_simple_loaded is None
+        assert wiz.run_card.cdr_simple_note.value == ""
+        assert not any(w.disabled for w in wiz.run_card.cdr_simple_fields)
 
     def test_a_cdr_lite_release_the_wizard_saved_stays_editable(self, tmp_path):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
-        wiz._boundaries_touched = True  # not exercising boundary derivation
-        wiz.bgc_dd.value = "cdr_lite"
-        wiz.cdr_mode_dd.value = "simple"
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
+        wiz.domain_card._boundaries_touched = True  # not exercising boundary derivation
+        wiz.model_card.bgc_dd.value = "cdr_lite"
+        wiz.run_card.cdr_mode_dd.value = "simple"
         saved = _save(wiz, tmp_path / "lite.yaml")
         # the resolver names the release's tracer set in the saved file
         assert saved["cdr"]["cdr_forcing"]["releases"][0]["tracer_set"] == "cdr_lite"
 
         loaded = _load(tmp_path / "lite.yaml")
 
-        assert loaded._cdr_simple_loaded is None
-        assert not any(w.disabled for w in loaded._cdr_simple_fields)
+        assert loaded.run_card._cdr_simple_loaded is None
+        assert not any(w.disabled for w in loaded.run_card.cdr_simple_fields)
 
     def test_edit_as_one_release_replaces_it(self, tmp_path):
         wiz = _load(_variant(tmp_path, _WIO_RELEASE, _two_releases))
 
-        wiz.cdr_simple_replace_btn.click()
+        wiz.run_card.cdr_simple_replace_btn.click()
 
         cdr = wiz.config.cdr.cdr_forcing
         assert [r["tracer_fluxes"] for r in cdr["releases"]] == [
             {"ALK": [1.0e6, 1.0e6]}
         ]
-        assert not any(w.disabled for w in wiz._cdr_simple_fields)
+        assert not any(w.disabled for w in wiz.run_card.cdr_simple_fields)
 
     def test_leaving_simple_mode_drops_it(self, tmp_path):
         wiz = _load(_variant(tmp_path, _WIO_RELEASE, _two_releases))
 
-        wiz.cdr_mode_dd.value = "none"
-        wiz.cdr_mode_dd.value = "simple"
+        wiz.run_card.cdr_mode_dd.value = "none"
+        wiz.run_card.cdr_mode_dd.value = "simple"
 
-        assert wiz._cdr_simple_loaded is None
+        assert wiz.run_card._cdr_simple_loaded is None
         assert len(wiz.config.cdr.cdr_forcing["releases"]) == 1
 
 
 class TestSimpleCdrFollowsTheRun:
     def test_untouched_fields_follow_the_run_window_and_grid(self):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
-        wiz.cdr_mode_dd.value = "simple"
-        wiz.cdr_simple_lon.value = 61.25  # the user's own choice
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
+        wiz.run_card.cdr_mode_dd.value = "simple"
+        wiz.run_card.cdr_simple_lon.value = 61.25  # the user's own choice
 
-        wiz.end.value = date(2012, 1, 5)
-        wiz.grid_w["center_lat"].value = -3.0
-        wiz.grid_w["center_lon"].value = 62.0
+        wiz.run_card.end.value = date(2012, 1, 5)
+        wiz.domain_card.grid_w["center_lat"].value = -3.0
+        wiz.domain_card.grid_w["center_lon"].value = 62.0
 
-        assert wiz.cdr_simple_end.value == date(2012, 1, 5)
-        assert wiz.cdr_simple_lat.value == -3.0
-        assert wiz.cdr_simple_lon.value == 61.25
+        assert wiz.run_card.cdr_simple_end.value == date(2012, 1, 5)
+        assert wiz.run_card.cdr_simple_lat.value == -3.0
+        assert wiz.run_card.cdr_simple_lon.value == 61.25
         release = wiz.config.cdr.cdr_forcing["releases"][0]
         assert release["times"][-1] == "2012-01-05T00:00:00"
 
     def test_a_loaded_release_stays_put(self):
         wiz = _load(_WIO_RELEASE)
 
-        wiz.end.value = date(2012, 1, 9)
+        wiz.run_card.end.value = date(2012, 1, 9)
 
-        assert wiz.cdr_simple_end.value == date(2012, 1, 6)
+        assert wiz.run_card.cdr_simple_end.value == date(2012, 1, 6)
 
 
 def _open_ocean_grid(nx: int = 20, ny: int = 20):
@@ -351,42 +353,46 @@ def _open_ocean_grid(nx: int = 20, ny: int = 20):
 class TestDownloadWaitsForDerivedBoundaries:
     def test_a_fresh_custom_grid_offers_no_download(self):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
 
-        assert wiz.config is not None, wiz.derived.value
-        assert _downloaded(wiz.download_link.value) is None
-        assert _downloaded(wiz.download_link_review.value) is None
-        assert "Derive" in wiz.download_link.value
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert _downloaded(wiz.review_card.download_link.value) is None
+        assert _downloaded(wiz.review_card.download_link_review.value) is None
+        assert "Derive" in wiz.review_card.download_link.value
 
     def test_the_download_never_differs_from_what_save_writes(
         self, tmp_path, monkeypatch
     ):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
-        monkeypatch.setattr(wiz, "_build_grid_from_widgets", _open_ocean_grid)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
+        monkeypatch.setattr(
+            wiz.domain_card, "build_grid_from_widgets", _open_ocean_grid
+        )
 
-        before = _downloaded(wiz.download_link.value)
+        before = _downloaded(wiz.review_card.download_link.value)
         saved = _save(wiz, tmp_path / "saved.yaml")
 
         assert all(saved["domain"]["open_boundaries"].values())  # derived on Save
         if before is not None:
             before.pop("provenance")
         assert before in (None, {k: v for k, v in saved.items() if k != "provenance"})
-        assert _downloaded(wiz.download_link.value) == saved
+        assert _downloaded(wiz.review_card.download_link.value) == saved
 
     def test_the_download_after_deriving_is_what_save_writes(
         self, tmp_path, monkeypatch
     ):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
-        provisional = {d: w.value for d, w in wiz.bnd.items()}
-        monkeypatch.setattr(wiz, "_build_grid_from_widgets", _open_ocean_grid)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
+        provisional = {d: w.value for d, w in wiz.domain_card.bnd.items()}
+        monkeypatch.setattr(
+            wiz.domain_card, "build_grid_from_widgets", _open_ocean_grid
+        )
 
-        wiz.derive_btn.click()
-        downloaded = _downloaded(wiz.download_link.value)
+        wiz.domain_card.derive_btn.click()
+        downloaded = _downloaded(wiz.review_card.download_link.value)
         saved = _save(wiz, tmp_path / "saved.yaml")
 
         derived = dict.fromkeys(("north", "south", "east", "west"), True)
@@ -423,23 +429,26 @@ class TestFreeTextIsReadOrRefused:
 
     def test_a_bad_constant_stops_the_blueprint(self, tmp_path):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
         row = wiz._forcing_editor._rows["ic_bgc"][0]
         row["name"].value = "constants"
         row["constants"].value = "ALK=2300, DIC=2100x"
 
         assert wiz.config is None
-        assert "BGC initial conditions, row 1, Constant values" in wiz.derived.value
-        assert "DIC=2100x" in wiz.derived.value
-        wiz.save_path.value = str(tmp_path / "bp.yaml")
-        wiz._on_save(None)
+        assert (
+            "BGC initial conditions, row 1, Constant values"
+            in wiz.review_card.derived.value
+        )
+        assert "DIC=2100x" in wiz.review_card.derived.value
+        wiz.review_card.save_path.value = str(tmp_path / "bp.yaml")
+        wiz.review_card._on_save(None)
         assert not (tmp_path / "bp.yaml").exists()
 
     def test_a_bad_box_does_not_break_copying_rows_or_switching_bgc(self):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
         editor = wiz._forcing_editor
         before = list(editor._rows["boundary_bgc"])
         row = editor._rows["ic_bgc"][0]
@@ -447,21 +456,21 @@ class TestFreeTextIsReadOrRefused:
         row["constants"].value = "ALK=oops"
 
         editor._sync_bgc("ic_bgc", "boundary_bgc")  # "Copy IC BGC" button
-        wiz.bgc_dd.value = "none"
+        wiz.model_card.bgc_dd.value = "none"
 
         assert editor._rows["boundary_bgc"] == before  # nothing copied
-        assert "ALK=oops" in wiz.derived.value
+        assert "ALK=oops" in wiz.review_card.derived.value
 
     def test_bad_options_json_stops_the_blueprint(self):
         wiz = ForgeBlueprintWizard()
-        wiz.start.value = date(2012, 1, 1)
-        wiz.end.value = date(2012, 1, 2)
+        wiz.run_card.start.value = date(2012, 1, 1)
+        wiz.run_card.end.value = date(2012, 1, 2)
 
         wiz._forcing_editor.ic_options.value = '{"chunks": '
 
         assert wiz.config is None
         assert "Initial conditions, Additional options: invalid JSON" in (
-            wiz.derived.value
+            wiz.review_card.derived.value
         )
 
 

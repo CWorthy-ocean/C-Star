@@ -1,3 +1,4 @@
+import os
 import shutil
 import threading
 import typing as t
@@ -9,10 +10,13 @@ import typer
 
 from cstar.base.env import ENV_CSTAR_SYSTEM, load_user_config_for_repair
 from cstar.base.exceptions import CstarError
+from cstar.base.gitutils import GIT_INSTALL_COMMAND, require_git
 from cstar.cli.system.add import looks_like_path, read_draft
 from cstar.orchestration.utils import ENV_CSTAR_SLURM_MAX_WALLTIME
 from cstar.roms.build_verification import (
     DECLARED_PREFIX_VARS,
+    _resolved_conda_prefix,
+    conda_env_prefix_problem,
     empty_prefix_vars,
     mpifort_under,
 )
@@ -217,6 +221,26 @@ def check_installation(file: SystemFile) -> list[CheckResult]:
     return results
 
 
+def check_git() -> CheckResult:
+    """Say whether git is on PATH, and whether it lives in the conda environment."""
+    step = "git"
+    try:
+        found = require_git()
+    except RuntimeError as ex:
+        return CheckResult(step, STATUS_FAIL, str(ex))
+    conda_prefix = _resolved_conda_prefix()
+    if conda_prefix is not None and not Path(found).resolve().is_relative_to(
+        conda_prefix
+    ):
+        return CheckResult(
+            step,
+            STATUS_NOT_CHECKED,
+            f"{found}, outside the conda environment: compute nodes may not "
+            f"have it; `{GIT_INSTALL_COMMAND}` puts it in the environment",
+        )
+    return CheckResult(step, STATUS_PASS, found)
+
+
 def check_prefixes(
     label: str, toolchain: "ToolchainSpec", env: CStarEnvironment
 ) -> list[CheckResult]:
@@ -234,8 +258,8 @@ def check_prefixes(
     Returns
     -------
     list[CheckResult]
-        The prefix variables, the MPI wrapper (for the `gnu` compiler) and
-        `nf-config`.
+        The prefix variables, a NOT CHECKED note when the toolchain sets no
+        `PNETCDFHOME`, the MPI wrapper (for the `gnu` compiler) and `nf-config`.
     """
     env_vars = env.environment_variables
     problems = [f"{var} is empty" for var in empty_prefix_vars(env_vars)]
@@ -245,6 +269,8 @@ def check_prefixes(
         if (value := env_vars.get(var, "").strip())
         and not (Path(value) / "lib").is_dir()
     ]
+    if env.uses_lmod and (problem := conda_env_prefix_problem(env_vars)):
+        problems.append(problem.rstrip("."))
     results = [
         CheckResult(
             f"prefixes ({label})",
@@ -252,6 +278,19 @@ def check_prefixes(
             "; ".join(problems) or "every declared prefix holds a lib/ directory",
         )
     ]
+    if not env_vars.get("PNETCDFHOME", "").strip():
+        if shell_value := os.environ.get("PNETCDFHOME"):
+            detail = (
+                "the toolchain sets no PNETCDFHOME; runs with "
+                f"`partitioning.use_pio: true` will use the shell's PNETCDFHOME={shell_value}"
+            )
+        else:
+            detail = (
+                "the toolchain sets no PNETCDFHOME, which runs with "
+                "`partitioning.use_pio: true` need: set it in the toolchain's env "
+                "to a PnetCDF built with this toolchain's compiler and MPI"
+            )
+        results.append(CheckResult(f"pnetcdf ({label})", STATUS_NOT_CHECKED, detail))
     if toolchain.compiler == "gnu" and (
         mpi_home := env_vars.get("MPIHOME", "").strip()
     ):
@@ -459,6 +498,7 @@ def check_system(argument: str | None) -> list[CheckResult]:
         return results
     spec = file.spec
     results += check_installation(file)
+    results += _guarded("git", lambda: [check_git()])
     for label in TOOLCHAIN_ORDER:
         if label in spec.toolchains:
             results += check_toolchain(label, spec.toolchains[label], spec, file.path)
@@ -489,7 +529,7 @@ def check(
 ) -> None:
     """Test a system file the way a cluster run would use it.
 
-    Loads each toolchain's modules, checks the prefixes, tools, scheduler,
+    Loads each toolchain's modules, checks git, the prefixes, tools, scheduler,
     queues and scratch directory it names, and says whether detection selects the
     system here. Run it on the cluster's login node. Each step is PASS, FAIL, or
     NOT CHECKED with the reason; the command exits 1 if any step fails.

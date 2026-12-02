@@ -457,6 +457,13 @@ FORGE_BLUEPRINT_VERSION = 12
 DEFAULT_APPLICATION = "forge"
 
 
+# The description a ForgeBlueprint file without one gets, and the one every
+# wizard-authored blueprint carried before the resolver derived a description
+# (``cstar.applications.forge.resolve.default_blueprint_description``). The wizard
+# reads a loaded file that carries it as having no description of its own.
+PLACEHOLDER_DESCRIPTION = "Generated blueprint"
+
+
 def emitted_blueprint_filename(name: str) -> str:
     """Return the file name of the ``ucla_roms`` blueprint a forge run named
     ``name`` emits.
@@ -591,6 +598,25 @@ _GRID_FILE_VERT_KEYS = ("theta_s", "theta_b", "hc", "N")
 # --verbose``), not part of the grid.
 RUNTIME_GRID_KWARGS: frozenset[str] = frozenset({"verbose"})
 
+CHILD_METADATA_KEY = "metadata"
+"""The grid_kwargs key of a DomainSpec's ``metadata`` block (``prefix``,
+``period``, ``include_bgc``): the domain's settings as somebody's nesting child, not
+an ``rt.Grid`` keyword. A blueprint holds those settings in ``Domain.nest_period``
+and each child's ``include_pressure_fluxes``, so the block is inert."""
+
+# grid_kwargs keys that are not rt.Grid keywords at all.
+_NESTING_GRID_KWARGS: frozenset[str] = frozenset({CHILD_METADATA_KEY})
+
+
+def grid_build_kwargs(grid_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``grid_kwargs`` less the keys that are Forge's rather than ``rt.Grid``'s
+    (:data:`RUNTIME_GRID_KWARGS` and a nesting ``metadata`` block): the keywords
+    for ``rt.Grid(**...)``. Every other key is kept, so a misspelt one still fails
+    in ``rt.Grid``.
+    """
+    dropped = RUNTIME_GRID_KWARGS | _NESTING_GRID_KWARGS
+    return {k: v for k, v in grid_kwargs.items() if k not in dropped}
+
 
 def vert_kwargs_from_grid_kwargs(grid_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Extract the ``theta_s``/``theta_b``/``hc``/``N`` subset of ``grid_kwargs``
@@ -709,6 +735,11 @@ class Partitioning(_Section):
         return self
 
 
+NESTING_PERIOD_DEFAULT: float = 3600.0
+"""roms-tools' ``make_nesting_info`` default ``period`` (seconds): the default
+``Domain.nest_period``."""
+
+
 class NestedChild(_Section):
     grid_kwargs: dict[str, Any]
     """roms-tools ``Grid`` kwargs of the child grid. Accepts the same optional
@@ -757,9 +788,13 @@ class Domain(_Section):
     domain-level *path* is then deliberately not inherited); give only
     ``topography_path`` to read the domain-level dataset from another file.
     See ``ForgeExecutor._nested_topography_pair``."""
-    nest_period: float = Field(default=3600.0)
+    nest_period: float = Field(
+        default=NESTING_PERIOD_DEFAULT, gt=0, allow_inf_nan=False
+    )
     """Seconds between the boundary records written for the children (ROMS
-    ``output_period_extract``), shared by all of them."""
+    ``output_period_extract``), shared by all of them. The one source for both the
+    namelist's ``extract_data.extract_period`` and the period written to each
+    nesting file."""
     children: NestedChildren = Field(default_factory=dict)
     """The finer grids this domain extracts nesting data for, in the order ROMS
     reads them, by child name (the name ROMS gives the child's boundary files)."""
@@ -1839,7 +1874,7 @@ class ForgeBlueprint(Blueprint):
     # ``composition.model.name``/``domain.grid_name`` (they are provenance/functional
     # inputs, not naming inputs, once ``name`` is stored directly).
     name: str
-    description: str = "Generated blueprint"
+    description: str = PLACEHOLDER_DESCRIPTION
     run: RunWindow
     domain: Domain
     forcing: Forcing

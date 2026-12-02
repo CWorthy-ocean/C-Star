@@ -140,10 +140,10 @@ PROCESSING_FILLED_SECTIONS = (
 # ``bgc_mode: cdr_lite``.
 #
 # The grid step also writes values read off the grids and the partitioning it built
-# (``param`` sizes and tiles, the child's vertical coordinates in ``extract_data``,
-# the ``cppdefs.obc_*`` switches), and each surface step writes ``interp_frc`` from
-# whether roms-tools put that file on the coarse grid. Those leaves carry, in place
-# of ``None``, the blueprint field that controls them. Their stored values are
+# (``param`` sizes and tiles, the child's vertical coordinates and extraction period
+# in ``extract_data``, the ``cppdefs.obc_*`` switches), and each surface step writes
+# ``interp_frc`` from whether roms-tools put that file on the coarse grid. Those
+# leaves carry, in place of ``None``, the blueprint field that controls them. Their stored values are
 # replaced like the rest, and an explicit override (``build_forge_blueprint``'s
 # ``run_time_overrides``/``compile_time_overrides``, recorded with the wizard's in
 # ``composition.overrides``) that contradicts the value is refused by
@@ -211,6 +211,7 @@ GENERATION_DERIVED_LEAF_KEYS: dict[str, dict[str, str | None]] = {
         },
         "extract_file": "domain.children",
         "extract_root_name": "domain.children",
+        "extract_period": "domain.nest_period",
     },
     "cppdefs": {
         f"obc_{side}": f"domain.open_boundaries.{side}"
@@ -255,6 +256,8 @@ def known_derived_values(cfg: ForgeBlueprint) -> dict[str, dict[str, Any]]:
         if children and all(kwarg in child.grid_kwargs for child in children):
             values = [child.grid_kwargs[kwarg] for child in children]
             known["extract_data"][leaf] = per_child_value(values)
+    if domain.is_parent:
+        known["extract_data"]["extract_period"] = domain.nest_period
     # Every surface step must agree on interp_frc (the generator refuses a mix), so
     # one item with an explicit mode fixes the value for all of them: "always"
     # writes the file on the coarse grid, "never" on the model grid. A BGC item

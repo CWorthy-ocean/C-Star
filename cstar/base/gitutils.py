@@ -1,6 +1,7 @@
 import os
 import re
 import shlex
+import shutil
 import tempfile
 import warnings
 from pathlib import Path
@@ -17,6 +18,33 @@ CODEBASE_URL_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https", "ssh",
 (ROMS, MARBL, ParallelIO): the git transports that reach a remote server.
 `cstar.execution.file_system.is_remote_resource` is a different list, of data
 schemes such as ``s3`` that git cannot clone."""
+
+GIT_INSTALL_COMMAND: Final[str] = "conda install -c conda-forge git"
+"""The command that installs git into the active conda environment."""
+
+
+def require_git() -> str:
+    """Return the path of the ``git`` executable, or fail with how to install it.
+
+    Returns
+    -------
+    str
+        The path of ``git`` on ``PATH``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``git`` is not on ``PATH``.
+    """
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError(
+            "git is not on PATH. C-Star uses git to fetch ROMS, MARBL and "
+            "ParallelIO and to resolve their checkout targets. Install it into "
+            f"the active conda environment with `{GIT_INSTALL_COMMAND}` (on a "
+            "cluster, git must also be on PATH inside the job)."
+        )
+    return git
 
 
 def require_codebase_url(location: str) -> str:
@@ -420,14 +448,32 @@ def _get_hash_from_checkout_target(repo_url: str, checkout_target: str) -> str:
     --------
     git_hash: str
         A git commit hash associated with the checkout target
+
+    Raises
+    ------
+    RuntimeError
+        If git is missing, or `git ls-remote` fails and the target is not a
+        commit hash.
+    ValueError
+        If the target is not a branch, tag or commit of the repository.
     """
-    # Get list of targets from git ls-remote
-    ls_remote = _run_cmd(
-        f"git ls-remote {repo_url}",
-        msg_pre=f"Retrieving remote refs for repository `{repo_url}`.",
-        msg_post=f"Retrieved remote refs for repository `{repo_url}`.",
-        msg_err=f"Error retrieving remote refs for repository {repo_url}.",
-    )
+    require_git()
+
+    ls_remote_error: RuntimeError | None = None
+    ls_remote = ""
+    try:
+        ls_remote = _run_cmd(
+            f"git ls-remote {repo_url}",
+            msg_pre=f"Retrieving remote refs for repository `{repo_url}`.",
+            msg_post=f"Retrieved remote refs for repository `{repo_url}`.",
+            msg_err=(
+                f"`git ls-remote {repo_url}` failed; check the network "
+                "connection and the repository URL."
+            ),
+            raise_on_error=True,
+        )
+    except RuntimeError as ex:
+        ls_remote_error = ex
 
     # Process the output into a `reference: hash` dictionary
     ref_dict = {
@@ -453,12 +499,20 @@ def _get_hash_from_checkout_target(repo_url: str, checkout_target: str) -> str:
         re.fullmatch(r"^[0-9a-f]{40}$", checkout_target)
     )
     if is_potential_hash:
+        detail = f": {ls_remote_error}" if ls_remote_error is not None else ""
         warnings.warn(
             f"C-STAR: The checkout target {checkout_target} appears to be a commit hash, "
             f"but it is not possible to verify that this hash is a valid checkout target of {repo_url}"
+            f"{detail}"
         )
 
         return checkout_target
+
+    if ls_remote_error is not None:
+        raise RuntimeError(
+            f"Cannot resolve checkout_target {checkout_target!r} in {repo_url}: "
+            f"{ls_remote_error}"
+        ) from ls_remote_error
 
     # If the target is still not found, raise an error listing branches and tags
     branches = [

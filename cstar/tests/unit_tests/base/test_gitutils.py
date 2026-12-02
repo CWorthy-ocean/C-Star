@@ -19,6 +19,7 @@ from cstar.base.gitutils import (
     _local_repo_mismatch,
     git_location_to_raw,
     require_codebase_url,
+    require_git,
 )
 
 
@@ -706,6 +707,65 @@ class TestGetHashFromCheckoutTarget:
                 ) in str(warning.message)
             else:
                 assert len(warning_list) == 0
+
+    def test_missing_git_raises_before_running(self):
+        """A missing git is reported as such, and nothing is run."""
+        with mock.patch("cstar.base.gitutils.shutil.which", return_value=None):
+            with pytest.raises(RuntimeError, match="git is not on PATH") as exc_info:
+                _get_hash_from_checkout_target(self.repo_url, "0.16.0")
+
+        assert "conda install -c conda-forge git" in str(exc_info.value)
+        self.mock_run.assert_not_called()
+
+    def test_failed_ls_remote_raises_runtime_error_for_a_ref(self):
+        """A failed `git ls-remote` is not reported as an invalid reference."""
+        self.mock_run.return_value = mock.Mock(
+            returncode=128, stdout="", stderr="fatal: unable to access the remote"
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            _get_hash_from_checkout_target(self.repo_url, "0.16.0")
+
+        message = str(exc_info.value)
+        assert "'0.16.0'" in message
+        assert self.repo_url in message
+        assert "128" in message
+        assert "fatal: unable to access the remote" in message
+
+    def test_failed_ls_remote_warns_for_a_hash(self):
+        """A hash target is kept when `git ls-remote` fails, with the git error."""
+        target = "246c11fa537145ba5868f2256dfb4964aeb09a25"
+        self.mock_run.return_value = mock.Mock(
+            returncode=128, stdout="", stderr="fatal: unable to access the remote"
+        )
+        with warnings.catch_warnings(record=True) as warning_list:
+            warnings.simplefilter("always")
+            result = _get_hash_from_checkout_target(self.repo_url, target)
+
+        assert result == target
+        assert len(warning_list) == 1
+        message = str(warning_list[0].message)
+        assert (
+            f"C-STAR: The checkout target {target} appears to be a commit hash, "
+            f"but it is not possible to verify that this hash is a valid checkout "
+            f"target of {self.repo_url}"
+        ) in message
+        assert "fatal: unable to access the remote" in message
+
+
+class TestRequireGit:
+    """Test class for `require_git`."""
+
+    def test_returns_path(self):
+        with mock.patch(
+            "cstar.base.gitutils.shutil.which", return_value="/usr/bin/git"
+        ):
+            assert require_git() == "/usr/bin/git"
+
+    def test_raises_when_missing(self):
+        with mock.patch("cstar.base.gitutils.shutil.which", return_value=None):
+            with pytest.raises(RuntimeError, match="git is not on PATH") as exc_info:
+                require_git()
+        assert "conda install -c conda-forge git" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(

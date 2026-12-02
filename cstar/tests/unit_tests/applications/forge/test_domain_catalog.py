@@ -30,6 +30,7 @@ from cstar.catalog.domain_catalog import (
     spec_entry_name,
     user_catalog_root,
 )
+from cstar.wizard.fields import _dd_options, _dd_values
 
 
 @pytest.mark.parametrize(
@@ -630,7 +631,7 @@ class TestLayeredCatalog:
         from cstar.wizard.wizard import ForgeBlueprintWizard
 
         wiz = ForgeBlueprintWizard()
-        result = wiz._default_blueprint_path("some-name")
+        result = wiz.review_card._default_blueprint_path("some-name")
         expected_dir = Path(os.environ["CSTAR_CATALOG"]).expanduser().resolve()
         assert Path(result) == expected_dir / "blueprints" / "forge" / "some-name.yaml"
 
@@ -653,7 +654,7 @@ class TestLayeredCatalog:
         layered = LayeredCatalog([top, bottom])
 
         wiz = ForgeBlueprintWizard(catalog=layered)
-        options = wiz._dd_options(layered.domain_names, "domain")
+        options = _dd_options(wiz.catalog, layered.domain_names, "domain")
         # Some entries need a badge (bottom-sourced), so ipywidgets homogeneity
         # requires every entry -- including the un-badged top-only one -- to be
         # emitted as an explicit (label, value) tuple.
@@ -662,7 +663,7 @@ class TestLayeredCatalog:
         assert label_by_value["top-only-domain"] == "top-only-domain"  # no badge
         assert label_by_value["gulf-guinea-toy"] == "gulf-guinea-toy (bundled)"
         # dd_values recovers the bare names regardless of the tuple-badging.
-        assert set(ForgeBlueprintWizard._dd_values(wiz.domain_dd)) >= {
+        assert set(_dd_values(wiz.domain_card.domain_dd)) >= {
             "top-only-domain",
             "gulf-guinea-toy",
         }
@@ -673,10 +674,10 @@ class TestLayeredCatalog:
         # would make ipywidgets silently store dd.value as a raw tuple -- so
         # confirm the sentinel is folded into the same homogeneous tuple list
         # and that setting dd.value to it still assigns the bare sentinel.
-        assert all(isinstance(o, tuple) for o in wiz.domain_dd.options)
-        assert ("<custom>", "<custom>") in wiz.domain_dd.options
-        wiz.domain_dd.value = "<custom>"
-        assert wiz.domain_dd.value == "<custom>"
+        assert all(isinstance(o, tuple) for o in wiz.domain_card.domain_dd.options)
+        assert ("<custom>", "<custom>") in wiz.domain_card.domain_dd.options
+        wiz.domain_card.domain_dd.value = "<custom>"
+        assert wiz.domain_card.domain_dd.value == "<custom>"
 
     def test_wizard_dd_options_no_badges_are_plain_strings(self, tmp_path):
         """A single (non-layered) DomainCatalog has no ``entry_source`` -- every
@@ -693,9 +694,9 @@ class TestLayeredCatalog:
         assert not hasattr(cat, "entry_source")
 
         wiz = ForgeBlueprintWizard(catalog=cat)
-        options = wiz._dd_options(cat.domain_names, "domain")
+        options = _dd_options(wiz.catalog, cat.domain_names, "domain")
         assert all(isinstance(o, str) for o in options)
-        assert all(isinstance(o, str) for o in wiz.domain_dd.options)
+        assert all(isinstance(o, str) for o in wiz.domain_card.domain_dd.options)
 
 
 class TestReviewFixes:

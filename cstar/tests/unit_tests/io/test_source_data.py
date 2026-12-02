@@ -119,6 +119,53 @@ class TestSourceInspector:
                 "git ls-remote http://example.com/repo.git", raise_on_error=True
             )
 
+    def test_source_type_html_url_without_git_names_git(self):
+        """Tests that an unclassifiable URL says git is missing, since without git a
+        repository URL cannot be recognised.
+        """
+        inspector = _SourceInspector("https://example.com/org/repo")
+        with (
+            mock.patch("cstar.base.gitutils.shutil.which", return_value=None),
+            mock.patch(
+                "cstar.io.source_data._run_cmd",
+                side_effect=RuntimeError("git: command not found"),
+            ),
+            mock.patch.object(
+                _SourceInspector,
+                "_http_is_html",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            pytest.raises(ValueError, match="git is not on PATH"),
+        ):
+            _ = inspector.source_type
+
+    def test_source_type_file_url_without_git(self):
+        """Tests that a suffix-less file URL (e.g. a download link) is still
+        classified as a file when git is missing.
+        """
+        inspector = _SourceInspector("https://drive.google.com/uc?id=abc")
+        with (
+            mock.patch("cstar.base.gitutils.shutil.which", return_value=None),
+            mock.patch(
+                "cstar.io.source_data._run_cmd",
+                side_effect=RuntimeError("git: command not found"),
+            ),
+            mock.patch.object(
+                _SourceInspector,
+                "_http_is_html",
+                new_callable=mock.PropertyMock,
+                return_value=False,
+            ),
+        ):
+            assert inspector.source_type is SourceType.FILE
+
+    def test_is_repository_local_path_without_git(self, tmp_path: Path):
+        """Tests that a local directory is not a repository when git is missing."""
+        inspector = _SourceInspector(str(tmp_path))
+        with mock.patch("cstar.base.gitutils.shutil.which", return_value=None):
+            assert inspector._is_repository is False
+
     def test_is_repository_false(self):
         """Tests that is_repository returns False if git ls-remote exits with an error."""
         inspector = _SourceInspector("http://example.com/not_a_repo")
