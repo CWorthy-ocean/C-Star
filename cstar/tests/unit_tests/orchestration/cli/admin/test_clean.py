@@ -22,6 +22,7 @@ from cstar.cli.admin.clean import (
     ARG_YES,
     CleanupStatus,
     FileSystemCleanupAction,
+    _protected_dirs,
     app,
     get_default_cleanup_actions,
     get_run_actions,
@@ -1087,3 +1088,38 @@ def test_cli_admin_clean_dry_run_of_an_old_record_lists_no_data(
     assert "is the C-Star data home" in out
     assert "'old' State" in out
     assert "'old' Data" not in out
+
+
+def test_cli_admin_clean_protects_every_directory_all_cleans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify each directory `--all` empties or keeps is one a run's data may
+    never be, so the two lists cannot drift apart.
+    """
+    _isolate_env(monkeypatch, tmp_path.resolve(), catalog=None)
+    protected = {path.resolve() for _, path in _protected_dirs()}
+
+    for action in t.cast(
+        "list[FileSystemCleanupAction]", get_default_cleanup_actions()
+    ):
+        for path in [*action.asset_paths, *action.keep_paths]:
+            assert path.resolve() in protected, action.name
+
+
+def test_cli_admin_clean_keeps_the_directory_of_an_untracked_run_c_star_keeps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify the directory found for a run-id with no record is refused too
+    when C-Star keeps it: the source-data cache, holding a `tasks` folder as a
+    run directory of the older `<data home>/<run-id>` layout does.
+    """
+    data = _isolate_env(monkeypatch, tmp_path.resolve(), catalog=None)
+    (data / "source-data" / "tasks").mkdir(parents=True)
+
+    actions = get_run_actions("source-data")
+
+    assert actions == []
+    assert "is the source-data cache" in _refusal(capsys)
+    assert (data / "source-data" / "tasks").is_dir()

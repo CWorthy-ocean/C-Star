@@ -268,11 +268,6 @@ def _named_keep_paths() -> list[tuple[str, Path]]:
     return keeps
 
 
-def _data_keep_paths() -> list[Path]:
-    """Return the durable paths that must survive a clean of the data directory."""
-    return [path for _, path in _named_keep_paths()]
-
-
 def get_default_cleanup_actions() -> list[CleanupAction]:
     """Return a list of all available clean-up actions.
 
@@ -302,7 +297,7 @@ def get_default_cleanup_actions() -> list[CleanupAction]:
                     name="C-Star Data",
                     description="All datasets and assets created during a run.",
                     asset_paths=[DirectoryManager.data_home()],
-                    keep_paths=_data_keep_paths(),
+                    keep_paths=[path for _, path in _named_keep_paths()],
                 ),
                 FileSystemCleanupAction(
                     name="C-Star configuration",
@@ -462,7 +457,14 @@ def _keep_data_reason(run: WorkplanRun) -> str:
             f"The run directory {run.output_path} is in the project runs area, "
             "which `admin clean` leaves alone; remove it by hand."
         )
-    return _not_own_reason(run.output_path, run.run_id)
+    if reason := _not_own_reason(run.output_path, run.run_id):
+        return (
+            f"{reason} Older releases recorded the output root their runs shared "
+            "rather than each run's directory: look for this run's files in "
+            f"{run.output_path / run.run_id} and {run.output_path / 'tasks'}, and "
+            "remove what you no longer need by hand."
+        )
+    return ""
 
 
 def _protected_dirs() -> list[tuple[str, Path]]:
@@ -531,10 +533,7 @@ def _not_own_reason(path: Path, run_id: str) -> str:
         return ""
     return (
         f"The data directory of run {run_id!r}, {path}, {why}, so "
-        "`admin clean` leaves it alone and removes only the run's state. Older "
-        "releases recorded the output root their runs shared rather than each "
-        f"run's directory: look for this run's files in {path / run_id} and "
-        f"{path / 'tasks'}, and remove what you no longer need by hand."
+        "`admin clean` leaves it alone and removes only the run's state."
     )
 
 
