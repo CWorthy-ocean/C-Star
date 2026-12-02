@@ -686,28 +686,46 @@ def not_own_reason(path: Path, run_id: str) -> str:
     str
         What the directory is or holds, worded to follow "which" ("is the
         C-Star data home"), or an empty string when it is the run's own or does
-        not exist: a verb says itself that a directory is gone.
+        not exist: a verb says itself that a directory is gone. A directory
+        that cannot be inspected is not taken as the run's.
     """
-    if not path.exists():
-        return ""
+    try:
+        if not path.exists():
+            return ""
 
-    target = path.resolve()
-    for name, protected in _protected_dirs():
-        kept = protected.resolve()
-        if kept.is_relative_to(target):
-            return f"is {name}" if kept == target else f"holds {name} ({kept})"
+        target = path.resolve()
+        for name, protected in _protected_dirs():
+            kept = _resolved(protected)
+            if kept.is_relative_to(target):
+                return f"is {name}" if kept == target else f"holds {name} ({kept})"
 
-    for other in TrackingRepository().list_latest_runs_sync():
-        other_dir = other.output_path.resolve()
-        if other.run_id == run_id or not other_dir.is_relative_to(target):
-            continue
-        if other_dir == target:
-            return f"is also recorded for run {other.run_id!r}"
-        return f"holds run {other.run_id!r} ({other_dir})"
+        for other in TrackingRepository().list_latest_runs_sync():
+            if other.run_id == run_id:
+                continue
+            other_dir = _resolved(other.output_path)
+            if other_dir == target:
+                return f"is also recorded for run {other.run_id!r}"
+            if other_dir.is_relative_to(target):
+                return f"holds run {other.run_id!r} ({other_dir})"
 
-    if path.name != run_id and not (path / RUN_MANIFEST_NAME).is_file():
-        return "is not named for the run and holds no run manifest"
+        if path.name != run_id and not (path / RUN_MANIFEST_NAME).is_file():
+            return "is not named for the run and holds no run manifest"
+    except (OSError, RuntimeError) as ex:  # unreadable, or a symlink loop
+        return f"cannot be inspected ({ex})"
     return ""
+
+
+def _resolved(path: Path) -> Path:
+    """The path with its links resolved, or made absolute as it is when it cannot be.
+
+    For the directories `not_own_reason` compares with the run's: one that
+    cannot be resolved (unreadable, or a symlink loop) is still compared, so it
+    neither stops the check nor drops out of it.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(path))
 
 
 def require_own_directory(path: Path, run_id: str) -> None:

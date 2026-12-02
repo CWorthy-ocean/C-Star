@@ -113,10 +113,16 @@ def _target_directory(context: typer.Context, step_name: str) -> "Path":
     Raises
     ------
     typer.Exit
-        With code 1 if the directory does not exist, or is not the run's own
-        (an older release recorded the output root its runs shared).
+        With code 1 if the directory does not exist, or the run's directory is
+        not its own (an older release recorded the output root its runs shared,
+        whose step directories those runs shared too).
     """
     run = get_run_record(context)
+    try:
+        require_own_directory(run.output_path, run.run_id)
+    except CstarError as ex:
+        typer.echo(str(ex), err=True)
+        raise typer.Exit(1) from ex
 
     if step_name:
         step = get_from_ctxmap(context, "live_step", LiveStep)
@@ -125,11 +131,6 @@ def _target_directory(context: typer.Context, step_name: str) -> "Path":
             f"step {step_name!r} of run {run.run_id!r}",
         )
     else:
-        try:
-            require_own_directory(run.output_path, run.run_id)
-        except CstarError as ex:
-            typer.echo(str(ex), err=True)
-            raise typer.Exit(1) from ex
         directory, subject = run.output_path, f"run {run.run_id!r}"
 
     if not directory.is_dir():

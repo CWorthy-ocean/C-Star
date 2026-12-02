@@ -56,6 +56,7 @@ from cstar.orchestration.tracking import (
     TrackingRepository,
     WorkplanRun,
     _replacing,
+    _resolved,
     measure_step_sizes,
     not_own_reason,
     read_run_record,
@@ -2262,3 +2263,27 @@ def test_not_own_reason_refuses_a_directory_that_is_not_the_runs(
     }[directory]
 
     assert why in not_own_reason(chosen, "run-1")
+
+
+def test_not_own_reason_refuses_a_directory_it_cannot_inspect(tmp_path: Path) -> None:
+    """Verify a check that fails on the file system refuses with the reason,
+    rather than raising out of every command that reads a run.
+    """
+    directory = tmp_path / "run-1"
+    directory.mkdir()
+    stale = OSError(errno.ESTALE, "Stale file handle")
+
+    with mock.patch.object(
+        TrackingRepository, "list_latest_runs_sync", side_effect=stale
+    ):
+        why = not_own_reason(directory, "run-1")
+
+    assert why == f"cannot be inspected ({stale})"
+
+
+def test_resolved_keeps_a_path_that_cannot_be_resolved() -> None:
+    """Verify a directory whose links cannot be resolved is still compared, as
+    an absolute path.
+    """
+    with mock.patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
+        assert _resolved(Path("relative/run")) == Path.cwd() / "relative" / "run"

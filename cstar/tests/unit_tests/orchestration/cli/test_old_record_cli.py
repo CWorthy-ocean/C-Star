@@ -94,27 +94,27 @@ def test_old_record_is_refused_and_nothing_changes(
     assert Path(os.readlink(earlier)).is_absolute()
 
 
+@pytest.mark.parametrize(
+    "args",
+    [["path", "old"], ["path", "old", "s-00"]],
+    ids=lambda args: " ".join(args),
+)
 def test_run_path_refuses_an_output_root(
     old_run: OldRun,
+    args: list[str],
     squash_cli_output: t.Callable[[str], str],
     flatten_cli_output: t.Callable[[str], str],
 ) -> None:
-    """Verify `run path` prints nothing to stdout and the refusal to stderr."""
-    result = CliRunner().invoke(app, ["run", "path", "old"], color=False)
+    """Verify `run path` of the run or of a step, whose directory the runs of
+    that release shared too, prints nothing to stdout and the refusal to stderr.
+    """
+    result = invoke("run", *args)
 
     assert_refused(result, old_run, squash_cli_output, flatten_cli_output, exit_code=1)
     assert result.stdout == ""
     assert "so C-Star does not take it as the run's" in flatten_cli_output(
         result.stderr
     )
-
-
-def test_run_path_of_a_step_still_works(old_run: OldRun) -> None:
-    """Verify the step-level `run path` still prints the step's directory."""
-    result = invoke("run", "path", "old", "s-00")
-
-    assert result.exit_code == 0, result.output
-    assert result.stdout == f"{old_run.root / 'tasks' / 's-00'}\n"
 
 
 @pytest.fixture
