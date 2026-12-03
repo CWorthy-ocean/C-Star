@@ -103,8 +103,9 @@ A ModelSpec file has this shape:
    Build modes rather than settings. They prepopulate the wizard, and Forge
    derives the matching compile-time switches from them and decides whether
    the MARBL and PIO code are pulled in, so PIO needs a ``code.pio`` pin.
-   ``bgc_mode: cdr_lite`` builds ucla-roms' dedicated CDR-lite tracers
-   without MARBL: it needs ucla-roms 0.10.0 or later and a CDR forcing, and
+   ``bgc_mode: cdr_lite`` builds ucla-roms' dedicated
+   :ref:`CDR-LiTE <cdr-lite>` tracers without MARBL: it needs ucla-roms 0.10.0
+   or later and a CDR forcing, and
    takes no biogeochemical forcing.
 
 ``archived``

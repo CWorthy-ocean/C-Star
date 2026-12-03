@@ -133,7 +133,7 @@ _AVG_SETTING: t.Final[str] = (
 )
 _MARBL_SETTING: t.Final[str] = (
     "`cdr_output.do_cdr_output` on a MARBL build with CDR forcing "
-    "(a CDR-lite parent writes `_cdrtrc`, not `_cdr`, output)"
+    "(a CDR-LiTE parent writes `_cdrtrc`, not `_cdr`, output)"
 )
 _SOURCE_SETTING: t.Final[str] = (
     "`cdr_output.do_cdr_output` with an active CDR forcing (`cdr_frc.cdr_source`)"

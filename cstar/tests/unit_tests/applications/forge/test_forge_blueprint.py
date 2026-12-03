@@ -364,7 +364,7 @@ def test_description_names_the_cdr_releases(cdr, phrase):
         ({"marbl": True}, "MARBL"),
         # MARBL with the online CDR-lite sensitivities is still a MARBL build.
         ({"marbl": True, "cdr_lite": True}, "MARBL"),
-        ({"marbl": False, "cdr_lite": True}, "CDR-lite"),
+        ({"marbl": False, "cdr_lite": True}, "CDR-LiTE"),
         ({"marbl": False}, "no BGC"),
     ],
 )
@@ -5646,7 +5646,7 @@ def test_resolver_bgc_mode_cdr_lite_upscaled_needs_tracer_counts(param):
     """
     with pytest.raises(
         ValueError,
-        match=r'cdr\.mode "upscaled" needs the CDR-lite tracer counts.*'
+        match=r'cdr\.mode "upscaled" needs the CDR-LiTE tracer counts.*'
         r"run_time_overrides=\{\"param\"",
     ):
         _build_cdr_lite(

@@ -11,6 +11,16 @@ CDR-LiTE, ucla-roms' lightweight set of carbon dioxide removal tracers. One
 blueprint describes one simulation, and running it does everything from
 fetching the model code to joining the output files.
 
+.. _cdr-lite:
+
+CDR-LiTE (CDR Linearized Tracer Estimation) is our implementation of the CDR
+tracer method of `Loose et al. (2026) <https://cdrxiv.org/preprint/567>`__. It
+estimates the CO2 uptake that an intervention causes from a few passive
+tracers and a linearized air-sea CO2 flux, without running MARBL. The
+`ucla-roms documentation
+<https://cworthy-ucla-roms.readthedocs.io/en/latest/model_settings/cdr_lite.html>`__
+explains how it works and how accurate it is.
+
 .. toctree::
    :maxdepth: 1
    :hidden:
