@@ -834,6 +834,7 @@ class TestROMSSimulationInitialization:
             theta_s_chd=[5.0, 6.0],
             theta_b_chd=[2.0, 3.0],
             hc_chd=[250.0, 300.0],
+            extract_root_name=["north", "south"],
         )
         return nml
 
@@ -867,6 +868,22 @@ class TestROMSSimulationInitialization:
             "north",
             "south",
         ]
+
+    def test_runtime_settings_refuse_children_out_of_namelist_order(
+        self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
+    ):
+        sim = self._prepare_sim_for_runtime_settings_with_schema(
+            stub_romssimulation,
+            stageddatacollection_remote_files,
+            *namelist_mocks,
+            RomsNamelistV0_12_0,
+            EXAMPLE_NAMELIST_V0_12_0,
+        )
+        namelist_mocks[3].return_value.read.side_effect = self._two_child_namelist
+        self._stage_children(sim, ["south", "north"])
+
+        with pytest.raises(ValueError, match="south, north.*north, south"):
+            sim.roms_runtime_settings
 
     def test_runtime_settings_write_one_child_as_scalars(
         self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks

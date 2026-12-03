@@ -474,6 +474,15 @@ class TestChildRows:
         assert len(card._child_rows) == 1
         assert card.child_rows_box.children == (card._child_rows[0].widget,)
 
+    def test_ticking_the_checkbox_names_the_first_child(self):
+        wiz = _new_wizard()
+
+        wiz.domain_card.nest_enable.value = True
+
+        assert wiz.domain_card._child_rows[0].name.value == "child"
+        assert wiz.config is not None
+        assert list(wiz.config.domain.children) == ["child"]
+
     def test_children_are_gathered_in_row_order(self):
         wiz = self._two_children()
 

@@ -1281,6 +1281,8 @@ class ROMSSimulation(Simulation):
             `pydantic.ValidationError` is chained as `__cause__`.
             If the effective `time_stepping.dt` (after overrides) is not
             positive.
+            If `nesting_info` lists the child grids in a different order from
+            the namelist's `extract_root_name`.
             If a file name in the namelist is too long for ROMS to read (a
             :class:`~cstar.roms.precheck.NamelistConsistencyError`, naming each
             offending key with its value and length): a name longer than
@@ -1333,6 +1335,17 @@ class ROMSSimulation(Simulation):
                 f"{len(children)} child grids ({', '.join(children)}) need a ucla-roms "
                 f">= 0.12.0 namelist, but the namelist ({chosen_by}) takes one child"
             )
+
+        named = nml.extract_data_settings.extract_root_name
+        if children and isinstance(named, list):
+            names = [str(r).rsplit("/", 1)[-1] for r in named]
+            if names != children:
+                raise ValueError(
+                    f"nesting_info lists the child grids as {', '.join(children)}, "
+                    f"but the namelist ({chosen_by}) lists {', '.join(names)} in "
+                    "extract_root_name, the order of n_chd, theta_s_chd, theta_b_chd "
+                    "and hc_chd; list nesting_info in the namelist's order"
+                )
 
         if children and all(ds.working_copy for ds in self.nesting_info.values()):
             files = [

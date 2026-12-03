@@ -127,8 +127,8 @@
 
 &extract_data_settings
     do_extract = .true.
-    extract_file = 'roms-marbl-0_12-default_test-tiny_1procs_nesting_monterey.nc',
-                   'roms-marbl-0_12-default_test-tiny_1procs_nesting_salish-sea.nc'
+    extract_file = 'roms-marbl-0_12-default_test-tiny_1procs_nesting-monterey.nc',
+                   'roms-marbl-0_12-default_test-tiny_1procs_nesting-salish-sea.nc'
     extract_root_name = 'monterey', 'salish-sea'
     hc_chd = 250.0, 300.0
     n_chd = 3, 3

@@ -30,6 +30,8 @@ import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import source_datasets
 from cstar.applications.forge.blueprint import (
     BLEND_FALLBACK_INHERITED_FIELDS,
+    CHILD_GRID_NETCDF_STEM_PREFIX,
+    NESTING_NETCDF_STEM_PREFIX,
     NESTING_PERIOD_DEFAULT,
     CarbonateSensitivitySpec,
     NestedChild,
@@ -209,7 +211,10 @@ def extract_data_settings(
     return {
         "do_extract": True,
         "extract_file": per_child_value(
-            [netcdf_basename(domain_name, f"nesting_{name}") for name in children]
+            [
+                netcdf_basename(domain_name, f"{NESTING_NETCDF_STEM_PREFIX}{name}")
+                for name in children
+            ]
         ),
         **{
             leaf: per_child_value([child[kwarg] for child in children.values()])
@@ -1305,8 +1310,12 @@ class RomsInputGenerator(InputGenerator):
             if step.name == "grid":
                 planned.append(self._forcing_filename("grid"))
                 for name in self.grid_children:
-                    planned.append(self._forcing_filename(f"grid_child-{name}"))
-                    planned.append(self._forcing_filename(f"nesting_{name}"))
+                    planned.append(
+                        self._forcing_filename(f"{CHILD_GRID_NETCDF_STEM_PREFIX}{name}")
+                    )
+                    planned.append(
+                        self._forcing_filename(f"{NESTING_NETCDF_STEM_PREFIX}{name}")
+                    )
                 continue
 
             if step.name == "initial_conditions":
@@ -1874,7 +1883,9 @@ class RomsInputGenerator(InputGenerator):
                 self._pio_finalize(grid_saved)
 
         for name, grid_child in self.grid_children.items():
-            out_path_child = self._forcing_filename(input_name=f"grid_child-{name}")
+            out_path_child = self._forcing_filename(
+                input_name=f"{CHILD_GRID_NETCDF_STEM_PREFIX}{name}"
+            )
             yaml_path_child = self._yaml_filename(f"{key}_child-{name}")
 
             try:
@@ -1893,7 +1904,9 @@ class RomsInputGenerator(InputGenerator):
                     grid_child_saved = grid_child.save(self._pio_mangle(out_path_child))
                     self._pio_finalize(grid_child_saved)
 
-            out_path_nesting = self._forcing_filename(input_name=f"nesting_{name}")
+            out_path_nesting = self._forcing_filename(
+                input_name=f"{NESTING_NETCDF_STEM_PREFIX}{name}"
+            )
             if self._should_reuse_existing_output(out_path_nesting):
                 print(f"   ↪ Reusing existing file: {out_path_nesting}")
             else:

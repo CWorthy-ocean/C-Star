@@ -29,7 +29,11 @@ from cstar.applications.forge.blueprint import (
 )
 from cstar.applications.forge.resolve import cfl_dt
 from cstar.base.digest import hash_netcdf_contents
-from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, child_name_problems
+from cstar.roms.outputs import (
+    DEFAULT_CHILD_NAME,
+    EXTRACT_CHILDREN_MAX,
+    child_name_problems,
+)
 from cstar.wizard.fields import (
     _PATH_PLACEHOLDER,
     _dd_options,
@@ -246,11 +250,11 @@ class _ChildRow:
     topography, pressure-flux switch and plot.
     """
 
-    def __init__(self, card: DomainCard, domains: list[str]) -> None:
+    def __init__(self, card: DomainCard, domains: list[str], name: str = "") -> None:
         W = card.W
         self.loaded: dict[str, Any] = {}
         self.name = W.Text(
-            value="",
+            value=name,
             placeholder="e.g. monterey",
             layout=W.Layout(width="260px"),
             tooltip=_tip("nesting", "child_name"),
@@ -1721,8 +1725,8 @@ class DomainCard:
             "ok", "derived from the grid (CFL)"
         )
 
-    def _new_child_row(self) -> _ChildRow:
-        row = _ChildRow(self, list(self.catalog.domain_names))
+    def _new_child_row(self, name: str = "") -> _ChildRow:
+        row = _ChildRow(self, list(self.catalog.domain_names), name)
         self._child_rows.append(row)
         return row
 
@@ -1762,7 +1766,7 @@ class DomainCard:
 
     def _on_nest_toggle(self, _change):
         if self.nest_enable.value and not self._child_rows and not self._is_suspended():
-            self._new_child_row()
+            self._new_child_row(DEFAULT_CHILD_NAME)
             self._sync_child_rows()
 
     def _add_child_row(self) -> None:

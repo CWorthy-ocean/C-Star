@@ -177,7 +177,7 @@ _DOMAIN = "it v0_1 [x]"
 _FORGE_STEMS = {
     "grid": ("grid", {}),
     "grid_child-child": ("grid", {"role": "child"}),
-    "nesting_child": ("grid", {"role": "nesting"}),
+    "nesting-child": ("grid", {"role": "nesting"}),
     "initial_conditions": ("initial_conditions", {}),
     "boundary-physics": ("boundary_forcing", {}),
     "boundary-bgc-x": ("boundary_forcing", {}),

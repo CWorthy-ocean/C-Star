@@ -367,7 +367,7 @@ model_settings:
     nz_chd: 50
   extract_data:
     do_extract: true
-    extract_file: nest-tiny-parent_nesting_child.nc
+    extract_file: nest-tiny-parent_nesting-child.nc
     nrpf: 6
     n_chd: 10
     theta_s_chd: 5.0

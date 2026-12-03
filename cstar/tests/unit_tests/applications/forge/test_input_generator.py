@@ -2447,7 +2447,7 @@ class TestRomsInputGeneratorGeneration:
         )
         out_path_child.touch()
         out_path_nesting = sample_roms_input_generator._forcing_filename(
-            input_name="nesting_child"
+            input_name="nesting-child"
         )
         out_path_nesting.touch()
 
@@ -2504,7 +2504,7 @@ class TestRomsInputGeneratorGeneration:
         )
         sample_roms_input_generator.input_data_dir.mkdir(parents=True, exist_ok=True)
 
-        for name in ("grid", "grid_child-child", "nesting_child"):
+        for name in ("grid", "grid_child-child", "nesting-child"):
             p = sample_roms_input_generator._forcing_filename(input_name=name)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.touch()
@@ -2519,7 +2519,7 @@ class TestRomsInputGeneratorGeneration:
         # Should be just the filename, not an absolute path
         assert (
             extract_file
-            == f"{sample_roms_input_generator.domain_name}_nesting_child.nc"
+            == f"{sample_roms_input_generator.domain_name}_nesting-child.nc"
         )
         assert "/" not in str(extract_file)
 
@@ -2543,9 +2543,9 @@ class TestRomsInputGeneratorGeneration:
         for stem in (
             "grid",
             "grid_child-monterey",
-            "nesting_monterey",
+            "nesting-monterey",
             "grid_child-salish-sea",
-            "nesting_salish-sea",
+            "nesting-salish-sea",
         ):
             data._forcing_filename(input_name=stem).touch()
 
@@ -2563,8 +2563,8 @@ class TestRomsInputGeneratorGeneration:
         ]
         extract = data._settings_run_time["extract_data"]
         assert extract["extract_file"] == [
-            f"{data.domain_name}_nesting_monterey.nc",
-            f"{data.domain_name}_nesting_salish-sea.nc",
+            f"{data.domain_name}_nesting-monterey.nc",
+            f"{data.domain_name}_nesting-salish-sea.nc",
         ]
         assert extract["n_chd"] == [5, 7]
         assert extract["extract_root_name"] == ["monterey", "salish-sea"]

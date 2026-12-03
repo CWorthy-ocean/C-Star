@@ -90,7 +90,7 @@ def _stale_parent(cfg: "ForgeBlueprint") -> None:
     settings: dict[str, Any] = cfg.model_settings
     settings["extract_data"].update(
         do_extract=True,
-        extract_file="it-generated_nesting_child.nc",
+        extract_file="it-generated_nesting-child.nc",
         extract_period=1800.0,
         nrpf=1,
         n_chd=90,
@@ -149,7 +149,7 @@ def test_child_coordinates_match_the_child_grids(processed: Processed) -> None:
 def test_each_child_gets_a_nesting_file_with_its_name(processed: Processed) -> None:
     input_dir = processed.executor.input_data_dir
     for name in processed.executor.grid_children:
-        (path,) = input_dir.glob(f"*_nesting_{name}.nc")
+        (path,) = input_dir.glob(f"*_nesting-{name}.nc")
         with netCDF4.Dataset(path) as ds:
             assert f"{name}_xi_rho" in ds.dimensions
         assert list(input_dir.glob(f"*_grid_child-{name}.nc"))

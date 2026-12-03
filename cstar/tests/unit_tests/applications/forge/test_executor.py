@@ -53,7 +53,10 @@ from cstar.applications.forge.blueprint import (
     emitted_blueprint_description,
     producer_ref,
 )
-from cstar.applications.forge.engine import process_forge_blueprint
+from cstar.applications.forge.engine import (
+    forge_blueprint_to_builder_kwargs,
+    process_forge_blueprint,
+)
 from cstar.applications.forge.executor import ForgeExecutor, _deep_merge_settings_dict
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.input_generator import (
@@ -423,6 +426,33 @@ class TestForgeExecutorInitialization:
         assert "start_date must precede end_date" in str(
             exc_info.value
         ) or "end_date must be after start_date" in str(exc_info.value)
+
+    @pytest.mark.parametrize("period", [0.0, -60.0])
+    def test_validation_nest_period_must_be_positive(
+        self, minimal_cstar_spec_builder_args, tmp_path, period
+    ):
+        args = minimal_cstar_spec_builder_args
+        cfg = build_forge_blueprint(
+            model_path=_MODEL_PATH,
+            grid_name=args["grid_name"],
+            grid_kwargs=args["grid_kwargs"],
+            open_boundaries=args["open_boundaries"].model_dump(),
+            partitioning=args["partitioning"].model_dump(),
+            start_date=args["start_date"],
+            end_date=args["end_date"],
+            dt=7200,
+            forcing_inputs=_FORCING_INPUTS,
+            output_settings=_OUTPUT_SETTINGS,
+        )
+        kwargs = {**forge_blueprint_to_builder_kwargs(cfg), "nest_period": period}
+        host = HostPaths(
+            working_dir=tmp_path, source_data_cache=tmp_path, system="test"
+        )
+
+        with pytest.raises(
+            ValidationError, match=r"nest_period\s+Input should be greater than 0"
+        ):
+            ForgeExecutor(**kwargs, host=host)
 
 
 class TestVSpongeDefault:
@@ -5494,8 +5524,8 @@ class TestGoldenNamelist:
         extract = nml.extract_data_settings
         assert extract.do_extract is True
         assert [Path(f).name for f in extract.extract_file] == [
-            netcdf_basename(name, "nesting_monterey"),
-            netcdf_basename(name, "nesting_salish-sea"),
+            netcdf_basename(name, "nesting-monterey"),
+            netcdf_basename(name, "nesting-salish-sea"),
         ]
         assert [Path(f).name for f in extract.extract_root_name] == [
             "monterey",
@@ -5521,7 +5551,7 @@ class TestGoldenNamelist:
         name = capture["cfg"].name
         assert netcdf_basename(name, "grid") in names
         assert netcdf_basename(name, "grid_child-inner") in names
-        assert netcdf_basename(name, "nesting_inner") in names
+        assert netcdf_basename(name, "nesting-inner") in names
         assert not [n for n in names if "boundary" in n]
         assert list(capture["emitted"].nesting_info) == ["inner"]
         extract = builder._settings_run_time["extract_data"]

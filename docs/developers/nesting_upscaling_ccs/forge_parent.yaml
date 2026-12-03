@@ -555,7 +555,7 @@ model_settings:
     nz_chd: 50
   extract_data:
     do_extract: true
-    extract_file: ccs-parent_nesting_child.nc
+    extract_file: ccs-parent_nesting-child.nc
     nrpf: 24
     n_chd: 20
     theta_s_chd: 6.0

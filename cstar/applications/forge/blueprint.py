@@ -463,6 +463,11 @@ DEFAULT_APPLICATION = "forge"
 # reads a loaded file that carries it as having no description of its own.
 PLACEHOLDER_DESCRIPTION = "Generated blueprint"
 
+# The stems of a child's generated grid and nesting NetCDF files are these
+# prefixes followed by the child's name (``<domain>_grid_child-<name>.nc``).
+CHILD_GRID_NETCDF_STEM_PREFIX = "grid_child-"
+NESTING_NETCDF_STEM_PREFIX = "nesting-"
+
 
 def emitted_blueprint_filename(name: str) -> str:
     """Return the file name of the ``ucla_roms`` blueprint a forge run named

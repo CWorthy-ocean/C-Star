@@ -3484,7 +3484,7 @@ def test_resolver_nesting_enables_extract_data():
     )
     ed = cfg.model_settings["extract_data"]
     assert ed["do_extract"] is True
-    assert ed["extract_file"] == netcdf_basename(cfg.name, "nesting_child")
+    assert ed["extract_file"] == netcdf_basename(cfg.name, "nesting-child")
     assert ed["extract_root_name"] == "child"
     assert ed["n_chd"] == 20 and ed["theta_s_chd"] == 6.0 and ed["hc_chd"] == 250.0
     assert ed["extract_period"] == 1800.0
@@ -11323,8 +11323,8 @@ def test_resolver_two_children_write_lists_in_order():
     extract = cfg.model_settings["extract_data"]
     assert extract["extract_root_name"] == ["monterey", "salish-sea"]
     assert extract["extract_file"] == [
-        netcdf_basename(cfg.name, "nesting_monterey"),
-        netcdf_basename(cfg.name, "nesting_salish-sea"),
+        netcdf_basename(cfg.name, "nesting-monterey"),
+        netcdf_basename(cfg.name, "nesting-salish-sea"),
     ]
     assert extract["theta_s_chd"] == [4.0, 6.0]
     assert extract["n_chd"] == [20, 20]

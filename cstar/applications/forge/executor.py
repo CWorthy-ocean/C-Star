@@ -33,6 +33,9 @@ import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import input_generator, source_datasets
 from cstar.applications.forge.blueprint import (
     CDR_MODES,
+    CHILD_GRID_NETCDF_STEM_PREFIX,
+    NESTING_NETCDF_STEM_PREFIX,
+    NESTING_PERIOD_DEFAULT,
     RUNTIME_GRID_KWARGS,
     CarbonateSensitivitySpec,
     Forcing,
@@ -275,7 +278,7 @@ class ForgeExecutor(BaseModel):
         default=None, validate_default=False
     )
     children: dict[str, NestedChild] = Field(default_factory=dict)
-    nest_period: float = Field(default=3600.0)
+    nest_period: float = Field(default=NESTING_PERIOD_DEFAULT, gt=0)
     grid_file: UserProvidedFile | None = Field(
         default=None,
         validate_default=False,
@@ -821,8 +824,8 @@ class ForgeExecutor(BaseModel):
         # The grid is always generated from the injected grid object.
         _add_nc("grid")
         for name in self.grid_children:
-            _add_nc(f"grid_child-{name}")
-            _add_nc(f"nesting_{name}")
+            _add_nc(f"{CHILD_GRID_NETCDF_STEM_PREFIX}{name}")
+            _add_nc(f"{NESTING_NETCDF_STEM_PREFIX}{name}")
 
         if inputs_cfg.get("initial_conditions"):
             _add_nc("initial_conditions")

@@ -39,7 +39,9 @@ from cstar.applications.core import (
     register_application,
 )
 from cstar.applications.forge.blueprint import (
+    CHILD_GRID_NETCDF_STEM_PREFIX,
     DEFAULT_APPLICATION,
+    NESTING_NETCDF_STEM_PREFIX,
     ForgeBlueprint,
     emitted_blueprint_filename,
     producer_ref,
@@ -61,8 +63,8 @@ _APP_NAME_LONG: t.Final[str] = "C-Star Forge domain generator"
 
 INPUT_ARTIFACTS: t.Final[tuple[tuple[str, ArtifactKind, dict[str, str]], ...]] = (
     ("grid", ArtifactKind.grid, {}),
-    ("grid_child-*", ArtifactKind.grid, {"role": "child"}),
-    ("nesting_*", ArtifactKind.grid, {"role": "nesting"}),
+    (f"{CHILD_GRID_NETCDF_STEM_PREFIX}*", ArtifactKind.grid, {"role": "child"}),
+    (f"{NESTING_NETCDF_STEM_PREFIX}*", ArtifactKind.grid, {"role": "nesting"}),
     ("initial_conditions", ArtifactKind.initial_conditions, {}),
     ("boundary-*", ArtifactKind.boundary_forcing, {}),
     ("surface-*", ArtifactKind.surface_forcing, {}),
