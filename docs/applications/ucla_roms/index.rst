@@ -13,7 +13,7 @@ fetching the model code to joining the output files.
 
 .. _cdr-lite:
 
-CDR-LiTE (CDR Linearized Tracer Estimation) is our implementation of the CDR
+CDR-LiTE (CDR Linear Tracer Estimation) is our implementation of the CDR
 tracer method of `Loose et al. (2026) <https://cdrxiv.org/preprint/567>`__. It
 estimates the CO2 uptake that an intervention causes from a few passive
 tracers and a linearized air-sea CO2 flux. MARBL is needed only once, in a

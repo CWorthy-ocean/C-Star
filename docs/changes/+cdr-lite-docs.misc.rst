@@ -1,1 +1,1 @@
-The docs, the wizard and Forge's messages now spell CDR-LiTE (CDR Linearized Tracer Estimation) one way, and the docs and the wizard link the paper that describes its method, `Loose et al. (2026) <https://cdrxiv.org/preprint/567>`__.
+The docs, the wizard and Forge's messages now spell CDR-LiTE (CDR Linear Tracer Estimation) one way, and the docs and the wizard link the paper that describes its method, `Loose et al. (2026) <https://cdrxiv.org/preprint/567>`__.
