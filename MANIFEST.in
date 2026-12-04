@@ -4,7 +4,7 @@
 # git metadata complete.)
 recursive-include cstar/additional_files *
 recursive-include cstar/catalog/bundled *
-recursive-include cstar/wizard *.yaml *.ipynb *.png
+recursive-include cstar/wizard *.yaml *.ipynb *.png *.js *.css
 
 # The agent skills C-Star ships live in cstar/additional_files/skills/ (above).
 # .agents/skills/ and .claude/skills/ hold links to them, for agents working in

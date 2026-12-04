@@ -1,0 +1,102 @@
+/* Styles for the wizard's domain map (DomainMap, domain_map.js). Everything is
+ * scoped under .cstar-domain-map / .cstar-dm-* so nothing leaks into the wizard. */
+
+.cstar-domain-map {
+  position: relative;
+  width: 100%;
+  isolation: isolate; /* keep Leaflet's z-indexes inside the widget */
+}
+
+.cstar-domain-map--failed {
+  padding: 12px;
+  font-size: 0.9em;
+  color: #555;
+  background: #f5f5f5;
+  border: 1px dashed #bbb;
+  border-radius: 4px;
+}
+
+.cstar-domain-map__canvas {
+  width: 100%;
+  height: 420px;
+  border: 1px solid #c8c8c8;
+  border-radius: 4px;
+  background: #e8eef2;
+}
+
+.cstar-domain-map__readout {
+  min-height: 1.4em;
+  padding: 3px 2px;
+  font-size: 0.85em;
+  color: #444;
+  font-variant-numeric: tabular-nums;
+}
+
+.cstar-domain-map__readout--clamped {
+  color: #c0392b;
+  font-weight: 600;
+}
+
+.cstar-domain-map__note {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  padding: 4px 10px;
+  font-size: 0.85em;
+  color: #333;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  pointer-events: none;
+  text-align: center;
+  max-width: 90%;
+}
+
+.cstar-domain-map__note[hidden] {
+  display: none;
+}
+
+/* Handles: Leaflet divIcons. Its marker rule sets cursor: move, so override. */
+.cstar-domain-map .cstar-dm-handle {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border: 2px solid #1f3d5c;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.4);
+}
+
+.cstar-domain-map .cstar-dm-handle--corner {
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.cstar-domain-map .cstar-dm-handle--edge {
+  border-radius: 3px;
+  width: 12px !important;
+  height: 12px !important;
+  margin-left: -6px !important;
+  margin-top: -6px !important;
+  background: #dbe9f6;
+  cursor: pointer;
+}
+
+.cstar-domain-map .cstar-dm-handle--move {
+  border-radius: 50%;
+  background: #1f6fb2;
+  border-color: #fff;
+  cursor: move;
+}
+
+.cstar-domain-map .cstar-dm-handle--rotate {
+  border-radius: 50%;
+  background: #e8a33d;
+  border-color: #7a4d06;
+  cursor: grab;
+}
+
+.cstar-domain-map .cstar-dm-handle--rotate:active {
+  cursor: grabbing;
+}
