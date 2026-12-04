@@ -38,11 +38,12 @@ GLORYS
 
       source:
         name: GLORYS
-        glorys_layout: regional
         time_resolution: monthly
 
-   Forge stages no extra files: the restoring reuses the GLORYS days staged
-   for the run. ``time_resolution`` is ``monthly`` (the ROMS-Tools default
+   Leave ``glorys_layout`` out: the restoring then reuses the GLORYS days
+   staged for the run's initial and boundary conditions, so Forge stages no
+   extra files. A ``glorys_layout`` that differs from theirs stages a second
+   set of GLORYS files for the run window. ``time_resolution`` is ``monthly`` (the ROMS-Tools default
    when left out), which averages the daily files by calendar month and keeps
    an incomplete month at either end of the window as daily records, or
    ``daily``. ``source.climatology`` must be ``false``. The output is
