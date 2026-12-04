@@ -2287,3 +2287,22 @@ def test_resolved_keeps_a_path_that_cannot_be_resolved() -> None:
     """
     with mock.patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
         assert _resolved(Path("relative/run")) == Path.cwd() / "relative" / "run"
+
+
+def test_not_own_reason_without_other_runs_reads_no_record(tmp_path: Path) -> None:
+    """Verify a check that leaves other runs out never lists the tracking
+    records, and so accepts a directory holding another run's.
+    """
+    other = tmp_path / "holder" / "other"
+    write_identity(other, "other")
+    _track("other", other)
+    holder = tmp_path / "holder"
+    write_identity(holder, "holder")
+
+    with mock.patch.object(
+        TrackingRepository,
+        "list_latest_runs_sync",
+        side_effect=AssertionError("listed every tracking record"),
+    ):
+        assert not_own_reason(holder, "holder", other_runs=False) == ""
+    assert "holds run 'other'" in not_own_reason(holder, "holder")

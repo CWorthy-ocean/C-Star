@@ -664,15 +664,16 @@ def _protected_dirs() -> list[tuple[str, Path]]:
     return [(name, path) for name, path in named if path is not None]
 
 
-def not_own_reason(path: Path, run_id: str) -> str:
+def not_own_reason(path: Path, run_id: str, *, other_runs: bool = True) -> str:
     """Say why `path` is not the directory of run `run_id` alone, when it is not.
 
     A verb that reads, writes, moves or removes a run's directory takes all of
     it as the run's, so the directory must not be, or hold, a directory C-Star
-    keeps or another tracked run's directory, and it must be named for the run
-    or hold a run manifest. A record written by an older release can name the
-    output root its runs shared (the data home, or a directory such as
-    ``~/cstar``) instead.
+    keeps, and it must be named for the run or hold a run manifest. A record
+    written by an older release can name the output root its runs shared (the
+    data home, or a directory such as ``~/cstar``) instead, which fails both.
+    A verb that writes into the directory, moves it or removes it also refuses
+    one that is, or holds, another tracked run's directory.
 
     Parameters
     ----------
@@ -680,6 +681,12 @@ def not_own_reason(path: Path, run_id: str) -> str:
         The directory recorded or found for the run.
     run_id : str
         The run-id of the run.
+    other_runs : bool
+        Also refuse a directory that is, or holds, another tracked run's. That
+        reads every tracking record and looks up each run's directory, which a
+        verb that only reads the run is spared: on a parallel file system it
+        is a metadata call or more per tracked run, and one run's unreachable
+        directory would stall a command about another.
 
     Returns
     -------
@@ -699,7 +706,7 @@ def not_own_reason(path: Path, run_id: str) -> str:
             if kept.is_relative_to(target):
                 return f"is {name}" if kept == target else f"holds {name} ({kept})"
 
-        for other in TrackingRepository().list_latest_runs_sync():
+        for other in TrackingRepository().list_latest_runs_sync() if other_runs else ():
             if other.run_id == run_id:
                 continue
             other_dir = _resolved(other.output_path)
@@ -728,12 +735,13 @@ def _resolved(path: Path) -> Path:
         return Path(os.path.abspath(path))
 
 
-def require_own_directory(path: Path, run_id: str) -> None:
+def require_own_directory(path: Path, run_id: str, *, other_runs: bool = True) -> None:
     """Refuse a run whose directory is not its own.
 
     The one chokepoint for every verb that takes a run's directory as the run's:
-    the resolution of a run handle for the verbs that read or copy a run, and
-    `require_writable` for the verbs that write into it or remove it.
+    the resolution of a run handle for the verbs that read or copy a run, with
+    `other_runs` off, and `require_writable` for the verbs that write into it,
+    move it or remove it.
 
     Parameters
     ----------
@@ -741,20 +749,27 @@ def require_own_directory(path: Path, run_id: str) -> None:
         The directory recorded or found for the run.
     run_id : str
         The run-id of the run.
+    other_runs : bool
+        Also refuse a directory that is, or holds, another tracked run's (see
+        `not_own_reason`).
 
     Raises
     ------
     CstarError
         If the directory is not the run's own (see `not_own_reason`).
     """
-    if not (why := not_own_reason(path, run_id)):
+    if not (why := not_own_reason(path, run_id, other_runs=other_runs)):
         return
 
     msg = (
         f"Run {run_id!r} records {path} as its directory, which {why}, so "
         "C-Star does not take it as the run's."
     )
-    if (path / run_id).is_dir():
+    try:
+        shared_root = (path / run_id).is_dir()
+    except OSError:  # the directory cannot be inspected, which `why` says
+        shared_root = False
+    if shared_root:
         msg += (
             " An older release recorded the output root its runs shared: this "
             f"run's transformed workplan is in {path / run_id} and its step "

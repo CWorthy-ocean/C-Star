@@ -119,7 +119,7 @@ def _target_directory(context: typer.Context, step_name: str) -> "Path":
     """
     run = get_run_record(context)
     try:
-        require_own_directory(run.output_path, run.run_id)
+        require_own_directory(run.output_path, run.run_id, other_runs=False)
     except CstarError as ex:
         typer.echo(str(ex), err=True)
         raise typer.Exit(1) from ex

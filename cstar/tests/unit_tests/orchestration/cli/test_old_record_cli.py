@@ -7,6 +7,7 @@ command may read, copy, move or write the root as if it were the run's own.
 import os
 import typing as t
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from click.testing import Result
@@ -132,7 +133,6 @@ def shared_directory(
 @pytest.mark.parametrize(
     "args",
     [
-        ["promote", "b"],
         ["promote", "b", "--mode", "move"],
         ["compress", "b", "--dry-run"],
     ],
@@ -144,7 +144,9 @@ def test_a_directory_recorded_for_another_run_is_refused(
     args: list[str],
     flatten_cli_output: t.Callable[[str], str],
 ) -> None:
-    """Verify only the guard stops a run whose directory is another run's."""
+    """Verify only the guard stops a command that writes into, moves or removes
+    a run whose directory is another run's.
+    """
     before = snapshot(shared_directory.root)
 
     result = invoke("run", *args)
@@ -153,3 +155,26 @@ def test_a_directory_recorded_for_another_run_is_refused(
     assert "is also recorded for run 'a'" in flatten_cli_output(result.output)
     assert snapshot(shared_directory.root) == before
     assert not project_runs.exists() or not any(project_runs.iterdir())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["show", "a"], ["check", "a"], ["path", "a"]],
+    ids=lambda args: " ".join(args),
+)
+def test_a_command_that_reads_a_run_reads_no_other_record(
+    shared_directory: BuiltRun, args: list[str]
+) -> None:
+    """Verify a command that only reads a run never lists the tracking records,
+    whose run directories it would otherwise look up one by one.
+    """
+    with mock.patch.object(
+        TrackingRepository,
+        "list_latest_runs_sync",
+        side_effect=AssertionError("listed every tracking record"),
+    ):
+        result = invoke("run", *args)
+
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "listed every tracking record" not in result.output
+    assert "so C-Star does not take it as the run's" not in result.output

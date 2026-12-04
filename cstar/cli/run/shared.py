@@ -98,7 +98,7 @@ def resolve_by_handle(
 
     record = lookup_run(handle, hint=hint)
     try:
-        require_own_directory(record.output_path, record.run_id)
+        require_own_directory(record.output_path, record.run_id, other_runs=False)
     except CstarError as ex:
         raise typer.BadParameter(str(ex)) from ex
 
