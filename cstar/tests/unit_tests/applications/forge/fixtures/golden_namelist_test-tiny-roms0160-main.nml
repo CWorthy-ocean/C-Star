@@ -37,23 +37,18 @@
 /
 
 &bgc_settings
-    interp_bgc_frc = .false.
     nrpf_bgc_avg = 7
-    nrpf_bgc_avg_dia = 1
+    nrpf_bgc_dia_avg = 1
+    nrpf_bgc_dia_his = 7
     nrpf_bgc_his = 7
-    nrpf_bgc_his_dia = 7
     output_period_bgc_avg = 86400.0
-    output_period_bgc_avg_dia = 86400.0
+    output_period_bgc_dia_avg = 86400.0
+    output_period_bgc_dia_his = 86400.0
     output_period_bgc_his = 86400.0
-    output_period_bgc_his_dia = 86400.0
-    use_nhy_forcing = .true.
-    use_nox_forcing = .true.
-    use_xco2air_forcing = .true.
     wrt_bgc_avg = .false.
     wrt_bgc_dia_avg = .false.
     wrt_bgc_dia_his = .false.
     wrt_bgc_his = .false.
-    xco2air_default = 284.7
 /
 
 &bottom_drag_settings
@@ -63,6 +58,22 @@
     zob = 0.01
 /
 
+&boundary_settings
+    ew_periodic = .false.
+    ns_periodic = .false.
+    obc_east = .true.
+    obc_m2 = 'flather'
+    obc_m3 = 'orlanski'
+    obc_north = .true.
+    obc_rad = 'oblique'
+    obc_south = .false.
+    obc_t = 'orlanski'
+    obc_west = .false.
+    ubind = 0.1
+    use_m3_boundary_data = .true.
+    use_t_boundary_data = .true.
+/
+
 &calc_pflx_settings
     calc_pflx = .true.
     pflx_timescale = 86400.0
@@ -70,9 +81,7 @@
 
 &cdr_frc_settings
     cdr_file = 'cdr.nc'
-    cdr_forcing_3d = .false.
-    cdr_forcing_depth_profiles = .false.
-    cdr_forcing_parameterized = .true.
+    cdr_forcing_type = 'parameterized'
     cdr_ncdr_parm = 2
     cdr_nz_chd = 50
     cdr_relocate_to_wet_pts = .true.
@@ -125,8 +134,13 @@
     output_period_diag = 86400
 /
 
-&dic_alk_correction
-    dcdt = 7.777
+&eos_settings
+    eos = 'nonlinear'
+    rho0 = 1000.0
+    s0 = 1.0
+    scoef = 0.822
+    t0 = 1.0
+    tcoef = 0.2
 /
 
 &extract_data_settings
@@ -186,15 +200,9 @@
     visc2 = 0.0
 /
 
-&lin_rho_eos_settings
-    s0 = 1.0
-    scoef = 0.822
-    t0 = 1.0
-    tcoef = 0.2
-/
-
 &marbl_biogeochemistry_settings
     constant_fe_value = 0.003
+    interp_bgc_frc = .false.
     marbl_config_file = 'marbl_in'
     marbl_diagnostics_to_write = 'PH', 'PH_ALT_CO2', 'pCO2SURF_ALT_CO2',
                                  'pCO2SURF', 'FG_CO2', 'FG_ALT_CO2', 'zsatarag',
@@ -205,6 +213,10 @@
                              'ALK', 'spChl', 'diatChl'
     use_constant_fe = .false.
     use_marbl = .true.
+    use_nhy_forcing = .true.
+    use_nox_forcing = .true.
+    use_xco2air_forcing = .true.
+    xco2air_default = 284.7
 /
 
 &nhmg_settings
@@ -213,24 +225,10 @@
 
 &numerics_settings
     adv_isoneutral = .false.
-    eos = 'nonlinear'
     parabolic_splines = .false.
     upstream_ts_land_curv = .false.
     uv_adv = .true.
     uv_cor = .true.
-/
-
-&open_boundary_settings
-    obc_east = .true.
-    obc_m2 = 'flather'
-    obc_m3 = 'orlanski'
-    obc_north = .true.
-    obc_rad = 'oblique'
-    obc_south = .false.
-    obc_t = 'orlanski'
-    obc_west = .false.
-    use_m3_boundary_data = .true.
-    use_t_boundary_data = .true.
 /
 
 &param_settings
@@ -253,6 +251,7 @@
     exchange_facy = 0.1
     extra_space_fac = 1.5
     floats = .false.
+    full_seed = .false.
     np = 50
     nrpf_particles = 216
     output_period_particles = 400.0
@@ -260,13 +259,7 @@
     ppm3 = 1e-06
 /
 
-&periodic_settings
-    ew_periodic = .false.
-    ns_periodic = .false.
-/
-
 &pio_settings
-    parallel_io = .false.
     pio_direct_read = 'on'
     pio_stride = ,
 /
@@ -285,10 +278,6 @@
 
 &reference_date_settings
     reference_date = 2000, 1, 1
-/
-
-&rho0_settings
-    rho0 = 1000.0
 /
 
 &river_frc_settings
@@ -317,14 +306,6 @@
     wrt_sponge = .false.
 /
 
-&sss_correction
-    dsssdt = 7.777
-/
-
-&sst_correction
-    dsstdt = 7.777
-/
-
 &stdout_diag_settings
     code_check_mode = .false.
 /
@@ -340,13 +321,19 @@
 /
 
 &surf_frc_settings
-    cflx_corr = .false.
     check_bulk_frc_units = .false.
     interp_bulk_frc = .false.
     interp_flux_frc = .true.
-    qcorrection = .false.
-    sflx_corr = .true.
     surf_frc_type = 'bulk'
+/
+
+&surface_restoring_settings
+    dcdt = 7.777
+    dsssdt = 7.777
+    dsstdt = 7.777
+    restore_dic_alk = .false.
+    restore_sss = .true.
+    restore_sst = .false.
 /
 
 &tidal_frc_settings
@@ -379,19 +366,14 @@
     wrt_temp_dia = .false.
 /
 
-&ubind_settings
-    ubind = 0.1
-/
-
 &upscale_settings
     do_upscale = .false.
-    nrpf_uscl = 48
-    output_period_uscl = 3600.0
+    nrpf_upscale = 48
+    output_period_upscale = 3600.0
 /
 
 &v_sponge_settings
     sponge_profile = 'linear'
-    use_boundary_sponge = .true.
     v_sponge = 8333.333333333332
     v_sponge_trc = -1.0
 /
@@ -401,13 +383,12 @@
               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     akv_bak = 0.0
-    ana_vmix = .false.
     lmd_bkpp = .true.
     lmd_convec = .false.
     lmd_kpp = .true.
-    lmd_mixing = .true.
     lmd_nonlocal = .true.
     lmd_rimix = .true.
+    vmix_scheme = 'lmd'
 /
 
 &zslice_settings

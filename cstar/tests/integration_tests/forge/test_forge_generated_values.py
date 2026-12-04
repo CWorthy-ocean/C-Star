@@ -120,7 +120,10 @@ def test_coarse_surface_files_are_interpolated(processed: Processed) -> None:
     ROMS must interpolate them.
     """
     assert processed.namelist["surf_frc_settings"]["interp_bulk_frc"] is True
-    assert processed.namelist["bgc_settings"]["interp_bgc_frc"] is True
+    bgc_group = (
+        "bgc_settings" if roms_ref_reads_cppdefs() else "marbl_biogeochemistry_settings"
+    )
+    assert processed.namelist[bgc_group]["interp_bgc_frc"] is True
 
 
 def test_child_coordinates_match_the_child_grid(processed: Processed) -> None:
@@ -138,7 +141,7 @@ def test_partitioning_and_boundaries_come_from_the_domain(
 ) -> None:
     assert processed.namelist["param_settings"]["np_xi"] == 2
     if processed.cppdefs is None:
-        assert processed.namelist["open_boundary_settings"]["obc_west"] is True
+        assert processed.namelist["boundary_settings"]["obc_west"] is True
     else:
         assert "#define OBC_WEST" in processed.cppdefs
 

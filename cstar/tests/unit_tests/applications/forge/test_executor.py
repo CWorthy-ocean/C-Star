@@ -5557,9 +5557,10 @@ class TestGoldenNamelist:
         ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
         compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
 
-        Differs from the roms0160 golden by the groups and keys the 0.17.0 schema
-        adds (written at their defaults, except the ones the case's ``cppdefs``
-        set), and ``ub_tune`` written as ``apply_sponge_tune``.
+        Differs from the roms0160 golden by the 0.17.0 namelist: the groups and
+        keys the schema renamed or moved (``RETIRED_IN_0_17_0``) are written at
+        their new names, the keys it adds at their defaults except the ones the
+        case's ``cppdefs`` set, and ``parallel_io`` is gone (the build decides).
         """
         capture: dict[str, Any] = {}
         normalized = self._run_golden_namelist_case(
@@ -5582,8 +5583,17 @@ class TestGoldenNamelist:
         namelist_path = tmp_path / "golden_roms0160_main.nml"
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_17_0.read(namelist_path)
-        assert nml.pio_settings.parallel_io is False
+        assert not hasattr(nml.pio_settings, "parallel_io")
         assert nml.sponge_tune_settings.apply_sponge_tune is False
+        assert nml.cdr_frc_settings.cdr_forcing_type == "parameterized"
+        assert nml.eos_settings.rho0 == 1000.0
+        assert (nml.boundary_settings.obc_east, nml.boundary_settings.obc_west) == (
+            True,
+            False,
+        )
+        assert nml.surface_restoring_settings.restore_sss is True
+        for retired in ("rho0_settings", "ubind_settings", "sss_correction"):
+            assert retired not in normalized
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

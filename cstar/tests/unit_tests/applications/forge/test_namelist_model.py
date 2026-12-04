@@ -2930,6 +2930,13 @@ def test_namelist_field_for_maps_every_settings_field(settings_cls):
         )
 
 
+_CDR_FORCING_TYPES = {
+    "forcing_parameterized": "parameterized",
+    "forcing_depth_profiles": "depth_profiles",
+    "forcing_3d": "3d",
+}
+
+
 @pytest.mark.parametrize("settings_cls", _ALL_SETTINGS_TIERS)
 def test_namelist_field_for_agrees_with_build_namelist(settings_cls):
     """Each settings value is found in the built namelist at the (group, key)
@@ -2945,7 +2952,10 @@ def test_namelist_field_for_agrees_with_build_namelist(settings_cls):
         value = getattr(section_value, field, section_value)  # scalar: itself
         group, key = namelist_field_for(settings_cls, section, field)
         written = getattr(getattr(nml, group), key)
-        if section == "forcing":  # every *_path is assembled into frcfiles
+        if key == "cdr_forcing_type":  # the three flags are one mode, the one on
+            if value:
+                assert written == _CDR_FORCING_TYPES[field], (section, field)
+        elif section == "forcing":  # every *_path is assembled into frcfiles
             paths = value if isinstance(value, list) else [value] * (value is not None)
             assert set(paths) <= set(written), (section, field)
         else:  # a per-tracer default is expanded to one entry per tracer
@@ -3260,9 +3270,30 @@ def test_every_cppdefs_key_is_classified():
     assert sum(len(c) for c in classes) == len(CPPDEFS_KEYS)  # disjoint
 
 
+# Where the 0.17.0 namelist keeps what each cppdefs key switches.
+_CPPDEFS_V0_17_0_TARGETS = {
+    "obc_east": ("boundary_settings", "obc_east"),
+    "obc_west": ("boundary_settings", "obc_west"),
+    "obc_north": ("boundary_settings", "obc_north"),
+    "obc_south": ("boundary_settings", "obc_south"),
+    "auto_tiling": ("param_settings", "mpi_masking"),
+    "marbl": ("marbl_biogeochemistry_settings", "use_marbl"),
+    "nhy_forcing": ("marbl_biogeochemistry_settings", "use_nhy_forcing"),
+    "nox_forcing": ("marbl_biogeochemistry_settings", "use_nox_forcing"),
+    "co2_tvarying": ("marbl_biogeochemistry_settings", "use_xco2air_forcing"),
+    "sal_restore": ("surface_restoring_settings", "restore_sss"),
+    "upstream_ts_land_curv": ("numerics_settings", "upstream_ts_land_curv"),
+    "parabolic_splines": ("numerics_settings", "parabolic_splines"),
+}
+
+
+def test_every_translated_cppdefs_key_has_a_0_17_0_target():
+    assert set(_CPPDEFS_V0_17_0_TARGETS) == set(_CPPDEFS_TO_NAMELIST)
+
+
 @pytest.mark.parametrize("cpp_key", sorted(_CPPDEFS_TO_NAMELIST))
 def test_build_namelist_v0_17_0_translates_each_cppdefs_key(cpp_key):
-    group, key = _CPPDEFS_TO_NAMELIST[cpp_key]
+    group, key = _CPPDEFS_V0_17_0_TARGETS[cpp_key]
     on = _v0_17_0_namelist({**_CPPDEFS_OFF, cpp_key: True})
     off = _v0_17_0_namelist({**_CPPDEFS_OFF, cpp_key: False})
     absent = _v0_17_0_namelist({})
@@ -3276,7 +3307,7 @@ def test_build_namelist_v0_17_0_always_writes_all_four_open_boundaries():
     closed, not omitted.
     """
     nml = _v0_17_0_namelist({"obc_east": True})
-    ob = nml.to_f90nml_dict()["open_boundary_settings"]
+    ob = nml.to_f90nml_dict()["boundary_settings"]
     assert {k: ob[k] for k in ("obc_east", "obc_west", "obc_north", "obc_south")} == {
         "obc_east": True,
         "obc_west": False,
@@ -3310,7 +3341,8 @@ def test_build_namelist_v0_17_0_writes_unset_keys_at_the_schema_default():
         upstream_ts_land_curv=False, parabolic_splines=False
     )
     assert nml.nhmg_settings == type(nml.nhmg_settings)()
-    assert nml.periodic_settings == type(nml.periodic_settings)()
+    assert nml.boundary_settings.ew_periodic is False
+    assert nml.boundary_settings.ns_periodic is False
 
 
 def test_build_namelist_v0_17_0_requires_the_cppdefs():
@@ -3339,6 +3371,80 @@ def test_namelist_field_for_follows_the_ub_tune_rename():
     )
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "expected"),
+    [
+        ("lateral_visc", "rho0", ("eos_settings", "rho0")),
+        ("lin_rho_eos", "tcoef", ("eos_settings", "tcoef")),
+        ("ubind", "ubind", ("boundary_settings", "ubind")),
+        ("sss_correction", "dsssdt", ("surface_restoring_settings", "dsssdt")),
+        ("sst_correction", "dsstdt", ("surface_restoring_settings", "dsstdt")),
+        ("dic_alk_correction", "dcdt", ("surface_restoring_settings", "dcdt")),
+        ("bgc", "interp_frc", ("marbl_biogeochemistry_settings", "interp_bgc_frc")),
+        (
+            "bgc",
+            "xco2air_default",
+            ("marbl_biogeochemistry_settings", "xco2air_default"),
+        ),
+        ("bgc", "nrpf_his_dia", ("bgc_settings", "nrpf_bgc_dia_his")),
+        ("upscale_output", "nrpf_uscl", ("upscale_settings", "nrpf_upscale")),
+        ("cdr_frc", "forcing_3d", ("cdr_frc_settings", "cdr_forcing_type")),
+    ],
+)
+def test_namelist_field_for_follows_the_0_17_0_moves(section, field, expected):
+    assert namelist_field_for(RunTimeSettingsV0_17_0, section, field) == expected
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"forcing_parameterized": True}, "parameterized"),
+        ({"forcing_depth_profiles": True}, "depth_profiles"),
+        ({"forcing_3d": True}, "3d"),
+        ({}, ""),
+    ],
+)
+def test_build_namelist_v0_17_0_writes_the_cdr_forcing_type(flags, expected):
+    off = {
+        "forcing_parameterized": False,
+        "forcing_depth_profiles": False,
+        "forcing_3d": False,
+    }
+    nml = _v0_17_0_namelist(_CPPDEFS_OFF, cdr_frc={**off, **flags, "cdr_source": False})
+    assert nml.cdr_frc_settings.cdr_forcing_type == expected
+
+
+def test_build_namelist_v0_17_0_refuses_two_cdr_forcing_types():
+    with pytest.raises(
+        ValueError, match="more than one CDR forcing type is on.*turn on only one"
+    ):
+        _v0_17_0_namelist(
+            _CPPDEFS_OFF,
+            cdr_frc={"forcing_parameterized": True, "forcing_3d": True},
+        )
+
+
+def test_build_namelist_v0_17_0_merges_settings_that_share_a_group():
+    nml = _v0_17_0_namelist({**_CPPDEFS_OFF, "sal_restore": True, "obc_east": True})
+    rt = _populated_rt_dict()
+    assert nml.eos_settings.rho0 == rt["lateral_visc"]["rho0"]
+    assert nml.eos_settings.tcoef == rt["lin_rho_eos"]["tcoef"]
+    assert nml.boundary_settings.ubind == rt["ubind"]
+    assert nml.boundary_settings.obc_east is True
+    restoring = nml.surface_restoring_settings
+    assert restoring.restore_sss is True
+    assert restoring.dsssdt == rt["sss_correction"]["dsssdt"]
+    assert restoring.dcdt == rt["dic_alk_correction"]["dcdt"]
+
+
+def test_build_namelist_v0_17_0_has_no_parallel_io():
+    """The build decides (``make PIO=yes``), so ``use_pio`` writes nothing."""
+    on = _v0_17_0_namelist({**_CPPDEFS_OFF, "use_pio": True})
+    off = _v0_17_0_namelist({**_CPPDEFS_OFF, "use_pio": False})
+    assert on == off
+    assert "parallel_io" not in on.to_f90nml_dict()["pio_settings"]
+
+
 def test_write_roms_namelist_v0_17_0_round_trips(tmp_path):
     write_roms_namelist(
         _populated_rt_dict(),
@@ -3348,7 +3454,7 @@ def test_write_roms_namelist_v0_17_0_round_trips(tmp_path):
         cppdefs={"obc_east": True, "use_pio": True, "marbl": True},
     )
     nml = RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
-    assert nml.open_boundary_settings.obc_east is True
-    assert nml.open_boundary_settings.obc_west is False
-    assert nml.pio_settings.parallel_io is True
+    assert nml.boundary_settings.obc_east is True
+    assert nml.boundary_settings.obc_west is False
+    assert "parallel_io" not in (tmp_path / "namelist.nml").read_text()
     assert nml.marbl_biogeochemistry_settings.use_marbl is True

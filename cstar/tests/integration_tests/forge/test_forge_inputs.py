@@ -371,12 +371,12 @@ class TestCppdefs:
         if not roms_ref_reads_cppdefs():
             assert not (run.working_dir / "builds" / "compile-time").exists()
             nml = _raw_namelist(run)
-            assert nml["pio_settings"]["parallel_io"] is True
+            assert "parallel_io" not in nml["pio_settings"]  # the build decides
             assert nml["marbl_biogeochemistry_settings"]["use_marbl"] is expect.marbl
             param = nml["param_settings"]
             assert (param["nt_cdr_oae"] + param["nt_cdr_dor"] > 0) is expect.cdr_lite
             for key in ("use_nhy_forcing", "use_nox_forcing"):
-                assert nml["bgc_settings"][key] is expect.nhy_nox, key
+                assert nml["marbl_biogeochemistry_settings"][key] is expect.nhy_nox, key
             return
         text = _cppdefs(run)
         assert re.search(r"^#define PARALLEL_IO\b", text, re.MULTILINE)
