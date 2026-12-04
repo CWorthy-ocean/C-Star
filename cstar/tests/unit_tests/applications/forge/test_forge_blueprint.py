@@ -1770,6 +1770,22 @@ def test_build_forge_blueprint_grid_file_partial_vert_kwargs_raises(tmp_path):
         )
 
 
+def test_build_forge_blueprint_grid_file_without_vertical_coordinate_raises(
+    monkeypatch, tmp_path
+):
+    """A grid file with no vertical coordinate, and none in grid_kwargs, loads
+    with ``N`` unset; the resolver refuses it instead of writing ``n: None``.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    fake_grid = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    monkeypatch.setattr("roms_tools.Grid", lambda **kw: fake_grid)
+
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(grid_file=str(grid_path), grid_kwargs={}, dt=7200, v_sponge=1.0)
+
+
 def test_build_forge_blueprint_grid_file_missing_raises(tmp_path):
     missing = tmp_path / "does-not-exist.nc"
     with pytest.raises(FileNotFoundError):

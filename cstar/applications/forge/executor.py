@@ -44,6 +44,7 @@ from cstar.applications.forge.blueprint import (
     emitted_blueprint_filename,
     grid_build_kwargs,
     infer_cdr_mode,
+    require_grid_file_vertical_coordinate,
     vert_kwargs_from_grid_kwargs,
 )
 from cstar.applications.forge.engine import check_derived_overrides
@@ -749,6 +750,7 @@ class ForgeExecutor(BaseModel):
                 self.grid = rt.Grid(
                     filename=str(resolved_grid_path), **vert, verbose=self.verbose
                 )
+            require_grid_file_vertical_coordinate(self.grid, resolved_grid_path)
         else:
             # Topography is a prerequisite of grid construction: roms-tools requires a
             # staged 'path' for any non-ETOPO5 source and silently falls back to ETOPO5
