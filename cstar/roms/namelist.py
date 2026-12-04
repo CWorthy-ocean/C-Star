@@ -1761,7 +1761,9 @@ class TimeSteppingV0_17_0(_NmlGroup):
     """(required with the split free surface) Number of fast time-steps per slow timestep; not used with fs_mode = 'implicit'"""
     ninfo: int = Field(default=1)
     """Number of steps between runtime diagnostics (STDOUT)"""
-    reference_date: list[int] = Field(default_factory=lambda: [2000, 1, 1])
+    reference_date: list[int] = Field(
+        default_factory=lambda: [2000, 1, 1], min_length=3, max_length=3
+    )
     """Model reference date (t=0): year, month, day"""
     code_check_mode: bool = Field(default=False)
     """Runtime diagnostics (STDOUT) formatted for code testing"""

@@ -1425,7 +1425,10 @@ def test_0_17_0_holds_the_folded_keys_in_their_new_groups():
     assert (mixing.visc2, mixing.tnu2, mixing.gamma2) == (0.0, [0.0, 0.0], 1.0)
     data = _minimal_v0_17_0()
     data["time_stepping"]["reference_date"] = 2010
-    assert RomsNamelistV0_17_0.model_validate(data).reference_date == [2010]
+    with pytest.raises(ValidationError, match="reference_date"):
+        RomsNamelistV0_17_0.model_validate(data)
+    data["time_stepping"]["reference_date"] = [2010, 6, 15]
+    assert RomsNamelistV0_17_0.model_validate(data).reference_date == [2010, 6, 15]
     data["horizontal_mixing_settings"] = {"tnu2": 5.0}
     parsed = RomsNamelistV0_17_0.model_validate(data)
     assert parsed.horizontal_mixing_settings.tnu2 == [5.0]
@@ -1447,9 +1450,13 @@ def test_reference_date_is_read_through_the_schema():
     """`reference_date` is one accessor on every tier: the old tiers keep it in
     `&REFERENCE_DATE_SETTINGS`, 0.17.0 in `&TIME_STEPPING`, and the base has none.
     """
+    # Every registered schema, the two old roots included, implements the
+    # accessor (a root that lists RomsNamelistBase before GroupsRetiredIn0_17_0
+    # would inherit the base's raising one).
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
-        assert isinstance(schema.reference_date, property)
+        assert schema.reference_date is not RomsNamelistBase.reference_date
     old = RomsNamelistV0_16_0.read(V0_16_0_NAMELIST)
+    assert old.reference_date_settings.reference_date != [2000, 1, 1]
     assert old.reference_date == old.reference_date_settings.reference_date
     new = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST)
     assert new.reference_date == new.time_stepping.reference_date == [2000, 1, 1]

@@ -3361,7 +3361,6 @@ def test_build_namelist_v0_17_0_writes_the_folded_keys_in_their_new_groups():
     assert nml.horizontal_mixing_settings.gamma2 == 1.0
     old = build_namelist(RunTimeSettings.model_validate(_populated_rt_dict()), 5)
     assert old.tracer_diff2.tnu2 == [0.0] * 5
-    assert old.reference_date == old.reference_date_settings.reference_date
 
 
 def test_build_namelist_v0_17_0_writes_unset_keys_at_the_schema_default():
