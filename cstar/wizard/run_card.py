@@ -17,7 +17,7 @@ import copy
 import html
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from cstar.applications.forge.blueprint import CdrSpec, SpecRef
 from cstar.applications.forge.namelist_model import cdr_tracer_role
@@ -25,6 +25,7 @@ from cstar.applications.forge.resolve import (
     read_cdr_forcing_yaml,
     with_cdr_lite_tracer_set,
 )
+from cstar.applications.ucla_roms_gpu.models import TilingParameterSet
 from cstar.base.digest import hash_netcdf_contents
 from cstar.wizard.fields import (
     _CDR_FILE_HINT,
@@ -268,15 +269,22 @@ def _cdr_forcing_from_netcdf(path: str | Path, grid: Any) -> Any:
         raise ValueError(f"could not reconstruct releases from {path}: {exc}") from exc
 
 
+# The GPU-only ``Partitioning`` keys: gathered only for the GPU model, and kept
+# out of a saved DomainSpec (which has no such fields).
+GPU_PARTITIONING_KEYS: Final = ("nodes", "writers_per_node")
+
+
 class RunCard:
     """The wizard's Run card: when the run starts and ends, how it is split over
-    MPI ranks and whether it builds with ParallelIO, and the CDR forcing it
-    releases.
+    MPI ranks (and, for the GPU model, nodes) and whether it builds with
+    ParallelIO, and the CDR forcing it releases.
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended``
     says whether one is open, ``cdr_lite`` says whether the Model card's BGC mode
-    is "cdr_lite", ``grid_center`` gives the Grid card's centre ``(lat, lon)``,
+    is "cdr_lite", ``gpu`` whether its ocean model is the GPU one (the layout then
+    has nodes and writers, and no ParallelIO or auto tiling; the wizard calls
+    `sync_application` when that changes), ``grid_center`` gives the Grid card's centre ``(lat, lon)``,
     ``grid_fingerprint`` a comparable snapshot of its grid fields, and
     ``build_grid`` builds the grid they describe (for the CDR plot). Construction
     builds the widgets and sets them to their defaults but registers no observers
@@ -293,6 +301,7 @@ class RunCard:
         suspend: Callable[[], AbstractContextManager[Any]],
         is_suspended: Callable[[], bool],
         cdr_lite: Callable[[], bool],
+        gpu: Callable[[], bool],
         grid_center: Callable[[], tuple[float, float]],
         grid_fingerprint: Callable[[], tuple[Any, ...]],
         build_grid: Callable[[], Any],
@@ -303,6 +312,7 @@ class RunCard:
         self._suspend = suspend
         self._is_suspended = is_suspended
         self._cdr_lite = cdr_lite
+        self._gpu = gpu
         self._grid_center = grid_center
         self._grid_fingerprint = grid_fingerprint
         self._build_grid = build_grid
@@ -321,6 +331,20 @@ class RunCard:
             style={"description_width": "90px"},
             layout=W.Layout(width="200px"),
             tooltip=_tip("domain", "npy"),
+        )
+        self.nodes = W.IntText(
+            value=TilingParameterSet.model_fields["nodes"].default,
+            description="nodes:",
+            style={"description_width": "90px"},
+            layout=W.Layout(width="200px", display="none"),
+            tooltip="Number of nodes the GPU run spans.",
+        )
+        self.writers_per_node = W.IntText(
+            value=TilingParameterSet.model_fields["writers_per_node"].default,
+            description="writers:",
+            style={"description_width": "90px"},
+            layout=W.Layout(width="200px", display="none"),
+            tooltip="Writer ranks on each node, which write the output files.",
         )
         self.use_pio_chk = W.Checkbox(
             value=False,
@@ -647,7 +671,7 @@ class RunCard:
         )
         self.cdr_plot_box.layout.display = "none"  # only for simple/yaml/netcdf
 
-        self._sync_auto_tiling()
+        self.sync_application()
 
     # ---- wiring and layout ---------------------------------------------------
     def wire(self) -> None:
@@ -679,6 +703,8 @@ class RunCard:
         return (
             self.npx,
             self.npy,
+            self.nodes,
+            self.writers_per_node,
             self.use_pio_chk,
             self.auto_tiling_chk,
             self.n_cores,
@@ -731,6 +757,10 @@ class RunCard:
                     [
                         components.field_row(W, "npx", self.npx),
                         components.field_row(W, "npy", self.npy),
+                        components.field_row(W, "nodes", self.nodes),
+                        components.field_row(
+                            W, "writers_per_node", self.writers_per_node
+                        ),
                         components.field_row(W, "n_cores", self.n_cores),
                         components.field_row(
                             W, "auto_tiling_chk", self.auto_tiling_chk
@@ -812,9 +842,10 @@ class RunCard:
 
     def _partitioning(self) -> dict[str, Any]:
         """The resolver's ``partitioning``: the MPI rank count under auto tiling,
-        otherwise the tiling itself.
+        otherwise the tiling itself, plus the nodes and writers per node of the
+        GPU model.
         """
-        return (
+        partitioning: dict[str, Any] = (
             {"auto_tiling": True, "n_cores": int(self.n_cores.value)}
             if self.auto_tiling_chk.value
             else {
@@ -822,6 +853,12 @@ class RunCard:
                 "n_procs_y": int(self.npy.value),
             }
         )
+        if self._gpu():
+            partitioning.update(
+                nodes=int(self.nodes.value),
+                writers_per_node=int(self.writers_per_node.value),
+            )
+        return partitioning
 
     def layout_snapshot(self) -> dict[str, Any]:
         """The processor-layout widgets' values, for the wizard's DomainSpec
@@ -894,6 +931,30 @@ class RunCard:
         """
         self.use_pio_chk.value = value
 
+    def sync_application(self) -> None:
+        """Show the layout widgets the ocean model has: nodes and writers per node
+        for the GPU model, which has no ParallelIO or auto tiling, and the reverse
+        for the CPU one.
+        """
+        gpu = self._gpu()
+        self.use_pio_chk.layout.display = "none" if gpu else ""
+        self.auto_tiling_chk.layout.display = "none" if gpu else ""
+        self.nodes.layout.display = "" if gpu else "none"
+        self.writers_per_node.layout.display = "" if gpu else "none"
+        self._sync_auto_tiling()
+
+    def seed_gpu_tiling(self) -> None:
+        """Set the layout a GPU run starts from, after the user switches to the GPU
+        model: no auto tiling or ParallelIO, 2 x 2 tiles on one node with one writer.
+        """
+        self.auto_tiling_chk.value = False
+        self.use_pio_chk.value = False
+        self.npx.value = self.npy.value = 2
+        self.nodes.value = TilingParameterSet.model_fields["nodes"].default
+        self.writers_per_node.value = TilingParameterSet.model_fields[
+            "writers_per_node"
+        ].default
+
     def sync_cdr_lite_hint(self) -> None:
         """Show the CDR panel's hint only while the BGC mode is "cdr_lite", like
         the Model card's carbonate sensitivity group.
@@ -957,6 +1018,15 @@ class RunCard:
         self.use_pio_chk.value = bool(
             (cfg.model_settings.get("cppdefs") or {}).get("use_pio", False)
         )
+        for key in GPU_PARTITIONING_KEYS:
+            # unset in the file: the GPU tiling's own default, never the previous
+            # load's value
+            loaded = getattr(cfg.domain.partitioning, key)
+            getattr(self, key).value = (
+                loaded
+                if loaded is not None
+                else TilingParameterSet.model_fields[key].default
+            )
         self.auto_tiling_chk.value = cfg.domain.partitioning.auto_tiling
         loaded_n_cores = cfg.domain.partitioning.n_cores
         if loaded_n_cores is not None:
@@ -964,8 +1034,9 @@ class RunCard:
         # auto_tiling_chk.observe fires synchronously above regardless of the
         # wizard's _suspend() (which only sets a flag other handlers check -- see
         # its _Suspender), so the disabled/visible state is already correct;
-        # call again explicitly for robustness in case that ever changes.
-        self._sync_auto_tiling()
+        # call again explicitly for robustness in case that ever changes (and for
+        # the widgets the ocean model, set from the file first, shows).
+        self.sync_application()
 
     def _populate_cdr(self, cfg: ForgeBlueprint) -> None:
         """Set the CDR mode and its panel from a loaded blueprint."""
@@ -1102,7 +1173,7 @@ class RunCard:
             self.n_cores.value = int(self.npx.value) * int(self.npy.value)
         self.npx.disabled = on
         self.npy.disabled = on
-        self.n_cores.layout.display = "" if on else "none"
+        self.n_cores.layout.display = "" if on and not self._gpu() else "none"
         if on:
             self.use_pio_chk.value = True
         self.use_pio_chk.disabled = on
