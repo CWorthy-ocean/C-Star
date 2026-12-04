@@ -632,7 +632,7 @@ def with_cdr_lite_tracer_set(cdr_spec: CdrSpec) -> CdrSpec:
     ]
     if volume:
         raise ValueError(
-            "CDR-lite tracers are fed by tracer-perturbation releases; volume "
+            "CDR-LiTE tracers are fed by tracer-perturbation releases; volume "
             "releases are not supported in bgc_mode cdr_lite "
             f"(volume releases: {', '.join(volume)})."
         )
@@ -653,7 +653,7 @@ _DESCRIPTION_LENGTH = 120
 _BGC_MODE_PHRASES: dict[BgcMode, str] = {
     "marbl": "MARBL",
     "none": "no BGC",
-    "cdr_lite": "CDR-lite",
+    "cdr_lite": "CDR-LiTE",
 }
 _COUNT_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 

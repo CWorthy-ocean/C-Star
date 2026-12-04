@@ -498,7 +498,7 @@ def test_cdr_lite_sections_show_glossary_titles_and_labels():
         if isinstance(getattr(w, "value", None), str)
         and "forge-settings-sec" in w.value
     )
-    for title in ("CDR-lite", "CDR-lite tracer output", "CDR gas-exchange output"):
+    for title in ("CDR-LiTE", "CDR-LiTE tracer output", "CDR gas-exchange output"):
         assert f"<span class='ttl'>{title}</span>" in headers
 
     alk = editor._widgets[("cdr_lite_output", "wrt_alk")][0]

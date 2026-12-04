@@ -1263,7 +1263,7 @@ def check_cdr_forcing_mode(
         if bgc_mode != "cdr_lite":
             raise ValueError(
                 f'CDR mode "{cdr_mode}" with bgc_mode "{bgc_mode}": upscaled CDR '
-                "applies its depth profiles to MARBL's ALK/DIC or to CDR-lite "
+                "applies its depth profiles to MARBL's ALK/DIC or to CDR-LiTE "
                 'tracers, and this build has neither; use bgc_mode "marbl", or '
                 f'"cdr_lite" on ucla-roms >= {minimum}.'
             )
@@ -1309,7 +1309,7 @@ def check_cdr_lite_mode_roms(roms_ref: str | None) -> None:
     if version is not None and version < CDR_LITE_MODE_MIN_ROMS:
         minimum = ".".join(str(part) for part in CDR_LITE_MODE_MIN_ROMS)
         raise ValueError(
-            f'bgc_mode "cdr_lite" on ucla-roms {roms_ref}: CDR-lite without MARBL '
+            f'bgc_mode "cdr_lite" on ucla-roms {roms_ref}: CDR-LiTE without MARBL '
             f"needs ucla-roms >= {minimum}."
         )
 
@@ -1661,10 +1661,10 @@ def check_upscaled_cdr_lite_tracer_counts(param: Mapping[str, Any]) -> None:
     if any(int(param.get(key) or 0) for key in _CDR_TRACER_WEIGHTS):
         return
     raise ValueError(
-        'bgc_mode "cdr_lite" with cdr.mode "upscaled" needs the CDR-lite tracer '
+        'bgc_mode "cdr_lite" with cdr.mode "upscaled" needs the CDR-LiTE tracer '
         "counts, which no generated CDR forcing supplies in this mode: pass "
         'run_time_overrides={"param": {"nt_cdr_oae": ..., "nt_cdr_dor": ...}} '
-        "matching the child's CDR-lite tracers (one nt_cdr_oae per "
+        "matching the child's CDR-LiTE tracers (one nt_cdr_oae per "
         "CDR_OAE_ALK<n>/CDR_OAE_DIC<n> pair, one nt_cdr_dor per CDR_DOR_DIC<n>)."
     )
 
@@ -2349,7 +2349,7 @@ def check_cdr_lite_sections(
     if online and bgc_mode != "marbl":
         problems.append(
             f'{online_flag}=True but bgc_mode != "marbl": ucla-roms computes the '
-            "CDR-lite carbonate sensitivities from MARBL's ALT_CO2 state."
+            "CDR-LiTE carbonate sensitivities from MARBL's ALT_CO2 state."
         )
     if stream_on and lite_output.get("wrt_gas_exchange") and not needed:
         problems.append(
@@ -2369,7 +2369,7 @@ def check_cdr_lite_sections(
             counts = " + ".join(f"param.{key}" for key in _CDR_TRACER_WEIGHTS)
             problems.append(
                 f"{' and '.join(enabled)} set but {counts} == 0: ucla-roms aborts "
-                "at init without CDR-lite tracers."
+                "at init without CDR-LiTE tracers."
             )
     if n_cdr_tracers and not needed and "cdr_lite" in settings_cls.model_fields:
         counts = " + ".join(f"param.{key}" for key in _CDR_TRACER_WEIGHTS)

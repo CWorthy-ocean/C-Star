@@ -183,7 +183,7 @@ residual small against the uptake is the sign that the domains were combined
 consistently. ``<parent>_DIC_difference_inside_<child>`` is the DIC perturbation a parent
 carries in its cells inside the child's interior. It is small but normally nonzero, because
 anomaly that enters the parent along the child's boundary can spread into those cells. A parent must be a MARBL
-run writing ``_cdr`` output; a CDR-lite parent writes ``_cdrtrc`` output, which the
+run writing ``_cdr`` output; a CDR-LiTE parent writes ``_cdrtrc`` output, which the
 metrics cannot use.
 
 The :doc:`nesting and upscaling tutorial <../../tutorials/nesting_upscaling>` runs a

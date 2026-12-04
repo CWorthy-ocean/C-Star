@@ -28,11 +28,12 @@ Start from an existing blueprint
 Model
    The model preset (a **ModelSpec** from the catalog), which pins the ROMS,
    MARBL and PIO code versions and the model-level default settings; the
-   biogeochemistry mode (MARBL, physics only, or CDR-lite without MARBL);
+   biogeochemistry mode (MARBL, physics only, or CDR-LiTE without MARBL);
    and whether to build with ParallelIO.
 
-   The ``cdr_lite`` mode (ucla-roms 0.10.0 or later) builds ucla-roms' CDR-lite
-   tracers without MARBL, so the blueprint carries no biogeochemical forcing.
+   The ``cdr_lite`` mode (ucla-roms 0.10.0 or later) builds ucla-roms'
+   :ref:`CDR-LiTE <cdr-lite>` tracers without MARBL, so the blueprint carries
+   no biogeochemical forcing.
    It needs a CDR forcing: the CDR panel in Run setup shows a reminder, and a
    simple-mode forcing then builds one ALK (OAE) release, while a YAML or
    netCDF forcing must use ``tracer_set: cdr_lite``. The mode also reads the
@@ -108,7 +109,7 @@ Output
    physical state (history, averages and restarts), surface fluxes, the
    biogeochemistry output controls, and the CDR streams. The biogeochemistry
    and CDR streams are shown only in the modes that produce them: all of them
-   with MARBL, and only the CDR-lite tracer output in ``cdr_lite`` mode. The
+   with MARBL, and only the CDR-LiTE tracer output in ``cdr_lite`` mode. The
    less common streams (diagnostics, forcing fields, depth slices, random
    output, particle tracking, the pressure-flux calculation and runtime
    diagnostics) are collected in a collapsed **More output streams** group.

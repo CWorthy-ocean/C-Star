@@ -2608,7 +2608,7 @@ class ForgeExecutor(BaseModel):
                 int(param.get("nt_cdr_oae") or 0) + int(param.get("nt_cdr_dor") or 0)
             ):
                 raise ValueError(
-                    "bgc_mode cdr_lite but the CDR forcing defines no CDR-lite "
+                    "bgc_mode cdr_lite but the CDR forcing defines no CDR-LiTE "
                     "tracers (nt_cdr_oae + nt_cdr_dor == 0); use releases with "
                     "tracer_set=cdr_lite"
                     + ("" if cdr_active else " (no CDR forcing is configured)")
@@ -2620,7 +2620,7 @@ class ForgeExecutor(BaseModel):
                 log.info(
                     "configure_build: bgc_mode is cdr_lite; forcing "
                     "cdr_lite_output.do_cdr_lite_output=True (the _cdrtrc stream is "
-                    "the only output the CDR-lite tracers appear in)."
+                    "the only output the CDR-LiTE tracers appear in)."
                 )
         # do_cdr_output requires MARBL (rejected by the shared check, as is
         # do_upscale), plus the CDR_FORCING cppdef (both gate compiling ucla-roms'

@@ -43,7 +43,7 @@ normally omits), a forge blueprint has these sections:
    description, or an imported netCDF file.
 ``carbonate_sensitivity``
    Optional, and only for ``bgc_mode: cdr_lite``: the carbonate sensitivity
-   files (``ddic_dco2`` and ``ddic_dalk``) a CDR-lite build reads as surface
+   files (``ddic_dco2`` and ``ddic_dalk``) a CDR-LiTE build reads as surface
    forcing, as a ``files:`` list of ``location`` and ``content_hash``
    entries. It is normally left out, and the ``carbonate-sensitivity-from``
    :doc:`workplan directive <../../workplans/directives>` supplies the files at
