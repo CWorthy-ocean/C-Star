@@ -3340,6 +3340,30 @@ def test_build_namelist_v0_17_0_apply_sponge_tune_needs_both(ub_tune, sponge_tun
     assert "ub_tune" not in nml.to_f90nml_dict()["sponge_tune_settings"]
 
 
+def test_build_namelist_v0_17_0_writes_the_folded_keys_in_their_new_groups():
+    """The settings of the five retired groups land in `&TIME_STEPPING` and
+    `&HORIZONTAL_MIXING_SETTINGS`; older tiers keep their own groups.
+    """
+    nml = _v0_17_0_namelist(_CPPDEFS_OFF)
+    written = nml.to_f90nml_dict()
+    for group in (
+        "reference_date_settings",
+        "stdout_diag_settings",
+        "lateral_visc_settings",
+        "tracer_diff2",
+        "gamma2_settings",
+    ):
+        assert group not in written
+    assert nml.time_stepping.reference_date == [2000, 1, 1]
+    assert nml.reference_date == [2000, 1, 1]
+    assert nml.time_stepping.code_check_mode is False
+    assert nml.horizontal_mixing_settings.tnu2 == [0.0] * 34
+    assert nml.horizontal_mixing_settings.gamma2 == 1.0
+    old = build_namelist(RunTimeSettings.model_validate(_populated_rt_dict()), 5)
+    assert old.tracer_diff2.tnu2 == [0.0] * 5
+    assert old.reference_date == old.reference_date_settings.reference_date
+
+
 def test_build_namelist_v0_17_0_writes_unset_keys_at_the_schema_default():
     nml = _v0_17_0_namelist(_CPPDEFS_OFF)
     assert nml.numerics_settings == type(nml.numerics_settings)(
@@ -3394,6 +3418,15 @@ def test_namelist_field_for_follows_the_ub_tune_rename():
         ("bgc", "nrpf_his_dia", ("bgc_settings", "nrpf_bgc_dia_his")),
         ("upscale_output", "nrpf_uscl", ("upscale_settings", "nrpf_upscale")),
         ("cdr_frc", "forcing_3d", ("cdr_frc_settings", "cdr_forcing_type")),
+        (
+            "reference_date_settings",
+            "reference_date",
+            ("time_stepping", "reference_date"),
+        ),
+        ("stdout_diag", "code_check_mode", ("time_stepping", "code_check_mode")),
+        ("lateral_visc", "visc2", ("horizontal_mixing_settings", "visc2")),
+        ("tracer_diff2", "tnu2_default", ("horizontal_mixing_settings", "tnu2")),
+        ("gamma2", "gamma2", ("horizontal_mixing_settings", "gamma2")),
     ],
 )
 def test_namelist_field_for_follows_the_0_17_0_moves(section, field, expected):

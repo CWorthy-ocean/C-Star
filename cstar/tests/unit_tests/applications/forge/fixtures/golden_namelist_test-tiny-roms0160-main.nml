@@ -172,15 +172,19 @@
     wrt_frc_avg = .false.
 /
 
-&gamma2_settings
-    gamma2 = 1.0
-/
-
 &grid_settings
     ana_grid = .false.
     curvgrid = .true.
     grdname = '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_grid.nc'
     spherical = .true.
+/
+
+&horizontal_mixing_settings
+    gamma2 = 1.0
+    tnu2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    visc2 = 0.0
 /
 
 &implicit_fs
@@ -194,10 +198,6 @@
 &initial_conditions
     ana_initial = .false.
     inifile = '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_initial_conditions.nc'
-/
-
-&lateral_visc_settings
-    visc2 = 0.0
 /
 
 &marbl_biogeochemistry_settings
@@ -276,10 +276,6 @@
     output_period_random = 3600.0
 /
 
-&reference_date_settings
-    reference_date = 2000, 1, 1
-/
-
 &river_frc_settings
     nriv = 3
     river_analytical = .false.
@@ -304,10 +300,6 @@
     sponge_avg = .true.
     sponge_timescale = 86400.0
     wrt_sponge = .false.
-/
-
-&stdout_diag_settings
-    code_check_mode = .false.
 /
 
 &surf_flx_output_settings
@@ -344,16 +336,12 @@
 /
 
 &time_stepping
+    code_check_mode = .false.
     dt = 7200.0
     ndtfast = 60
     ninfo = 1
     ntimes = 12
-/
-
-&tracer_diff2
-    tnu2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    reference_date = 2000, 1, 1
 /
 
 &ts_output_settings

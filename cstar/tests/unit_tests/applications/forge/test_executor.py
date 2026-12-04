@@ -5592,8 +5592,22 @@ class TestGoldenNamelist:
             False,
         )
         assert nml.surface_restoring_settings.restore_sss is True
-        for retired in ("rho0_settings", "ubind_settings", "sss_correction"):
+        for retired in (
+            "rho0_settings",
+            "ubind_settings",
+            "sss_correction",
+            "reference_date_settings",
+            "stdout_diag_settings",
+            "lateral_visc_settings",
+            "tracer_diff2",
+            "gamma2_settings",
+        ):
             assert retired not in normalized
+        assert nml.reference_date == [2000, 1, 1]
+        assert nml.time_stepping.code_check_mode is False
+        assert nml.horizontal_mixing_settings.gamma2 == 1.0
+        assert nml.horizontal_mixing_settings.visc2 == 0.0
+        assert len(nml.horizontal_mixing_settings.tnu2) == 34
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

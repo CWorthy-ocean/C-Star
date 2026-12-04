@@ -52,8 +52,11 @@ subclasses:
   ``&PERIODIC_SETTINGS``, ``&OPEN_BOUNDARY_SETTINGS`` and ``&UBIND_SETTINGS`` into
   ``&BOUNDARY_SETTINGS``, the three ``&..._CORRECTION`` groups into
   ``&SURFACE_RESTORING_SETTINGS``, and ``&RHO0_SETTINGS``, ``&LIN_RHO_EOS_SETTINGS``
-  and ``eos`` into ``&EOS_SETTINGS``, and adds ``&NUMERICS_SETTINGS`` and
-  ``&NHMG_SETTINGS``. It subclasses :class:`RomsNamelistBase` and not the 0.16.0
+  and ``eos`` into ``&EOS_SETTINGS``, ``&LATERAL_VISC_SETTINGS``, ``&TRACER_DIFF2``
+  and ``&GAMMA2_SETTINGS`` into ``&HORIZONTAL_MIXING_SETTINGS``, and
+  ``&REFERENCE_DATE_SETTINGS`` and ``&STDOUT_DIAG_SETTINGS`` into
+  ``&TIME_STEPPING``, and adds ``&NUMERICS_SETTINGS`` and ``&NHMG_SETTINGS``.
+  It subclasses :class:`RomsNamelistBase` and not the 0.16.0
   schema (:func:`namelist_schema_release` orders schemas), and refuses the names of
   :data:`RETIRED_IN_0_17_0`. Its :attr:`~RomsNamelistBase.reads_cppdefs_opt` is
   ``False``.
@@ -1332,21 +1335,28 @@ class VerticalMixingSettingsV0_17_0(VerticalMixingSettings):
         return self
 
 
-class LateralViscSettingsV0_17_0(LateralViscSettings):
+class HorizontalMixingSettings(_NmlGroup):
+    """``&HORIZONTAL_MIXING_SETTINGS`` for ucla-roms >= 0.17.0, which holds the keys of
+    the retired ``&LATERAL_VISC_SETTINGS``, ``&TRACER_DIFF2`` and ``&GAMMA2_SETTINGS``.
+
+    ``tnu2`` takes at most one value per tracer, and more than the model has are
+    ignored.
+    """
+
     visc2: float = Field(default=0.0)
     """Horizontal Laplacian kinematic viscosity (m2/s); 0 for none"""
-
-
-class TracerDiff2V0_17_0(TracerDiff2):
     tnu2: list[float] = Field(
         default_factory=lambda: [0.0, 0.0], max_length=MAX_NML_TRACERS
     )
     """Horizontal Laplacian diffusion (m2/s) for each tracer; 0 for none"""
-
-
-class Gamma2SettingsV0_17_0(Gamma2Settings):
     gamma2: float = Field(default=1.0)
-    """Slipperiness parameter (free-slip = +1, no-slip = -1)"""
+    """Wall slipperiness: free slip = +1, no slip = -1 (not used on a doubly periodic grid)"""
+
+    @field_validator("tnu2", mode="before")
+    @classmethod
+    def _wrap(cls, v: Any) -> list:
+        """Re-wrap a scalar `tnu2` value into a list (f90nml read collapse)."""
+        return _as_list(v)
 
 
 class VSpongeSettingsV0_17_0(VSpongeSettingsV0_13_0):
@@ -1470,15 +1480,15 @@ class BasicOutputSettingsV0_17_0(BasicOutputSettingsV0_5_0):
 
 
 class TsOutputSettingsV0_17_0(TsOutputSettingsV0_14_0):
-    """``&TS_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0: adds ``wrt_passive`` (ucla-roms PR #488)."""
+    """``&TS_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0: adds ``wrt_passive`` (ucla-roms PR #488) and writes ``temp`` and ``salt`` by default."""
 
-    wrt_temp: bool = Field(default=False)
+    wrt_temp: bool = Field(default=True)
     """Include `temp` in history files"""
-    wrt_salt: bool = Field(default=False)
+    wrt_salt: bool = Field(default=True)
     """Include `salt` in history files"""
-    wrt_avg_temp: bool = Field(default=False)
+    wrt_avg_temp: bool = Field(default=True)
     """Include `temp` in averages files"""
-    wrt_avg_salt: bool = Field(default=False)
+    wrt_avg_salt: bool = Field(default=True)
     """Include `salt` in averages files"""
     wrt_temp_dia: bool = Field(default=False)
     """Include temperature terms in the diagnostics file (needs diag_trc)"""
@@ -1653,11 +1663,6 @@ class ParticlesSettingsV0_17_0(ParticlesSettingsV0_5_0):
     """Minimum of allocated space for particle array"""
 
 
-class StdoutDiagSettingsV0_17_0(StdoutDiagSettings):
-    code_check_mode: bool = Field(default=False)
-    """diagnostics in stdout formatted for code testing"""
-
-
 class CdrOutputSettingsV0_17_0(CdrOutputSettings):
     """``&CDR_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0, with the template's defaults."""
 
@@ -1746,7 +1751,7 @@ class SpongeTuneSettingsV0_17_0(_SpongeTuneSettingsCommon):
 
 
 class TimeSteppingV0_17_0(_NmlGroup):
-    """``&TIME_STEPPING`` for ucla-roms >= 0.17.0: ``ndtfast`` is optional here, and required by :class:`RomsNamelistV0_17_0` unless ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'`` (it needs the group above it)."""
+    """``&TIME_STEPPING`` for ucla-roms >= 0.17.0: adds ``reference_date`` and ``code_check_mode``; ``ndtfast`` is optional here, and required by :class:`RomsNamelistV0_17_0` unless ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'`` (it needs the group above it)."""
 
     ntimes: int
     """(required) Number of time steps in this run"""
@@ -1756,6 +1761,16 @@ class TimeSteppingV0_17_0(_NmlGroup):
     """(required with the split free surface) Number of fast time-steps per slow timestep; not used with fs_mode = 'implicit'"""
     ninfo: int = Field(default=1)
     """Number of steps between runtime diagnostics (STDOUT)"""
+    reference_date: list[int] = Field(default_factory=lambda: [2000, 1, 1])
+    """Model reference date (t=0): year, month, day"""
+    code_check_mode: bool = Field(default=False)
+    """Runtime diagnostics (STDOUT) formatted for code testing"""
+
+    @field_validator("reference_date", mode="before")
+    @classmethod
+    def _wrap(cls, v: Any) -> list:
+        """Re-wrap a scalar `reference_date` value into a list (f90nml read collapse)."""
+        return _as_list(v)
 
 
 class GridSettingsV0_17_0(GridSettings):
@@ -1951,7 +1966,9 @@ class GroupsRetiredIn0_17_0(BaseModel):
 
     A separate base of the two roots of the older schemas (:class:`RomsNamelist` and
     :class:`RomsNamelistV0_5_0`), so that :class:`RomsNamelistV0_17_0`, which
-    subclasses :class:`RomsNamelistBase` alone, does not inherit them.
+    subclasses :class:`RomsNamelistBase` alone, does not inherit them. It also holds
+    the older schemas' :attr:`reference_date`, so list it before the base in the
+    bases of a root.
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
@@ -1964,6 +1981,18 @@ class GroupsRetiredIn0_17_0(BaseModel):
     sss_correction: SssCorrection
     sst_correction: SstCorrection
     dic_alk_correction: DicAlkCorrection
+    reference_date_settings: ReferenceDateSettings = Field(
+        default_factory=ReferenceDateSettings
+    )
+    stdout_diag_settings: StdoutDiagSettings
+    lateral_visc_settings: LateralViscSettings
+    tracer_diff2: TracerDiff2
+    gamma2_settings: Gamma2Settings
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day."""
+        return self.reference_date_settings.reference_date
 
 
 class RetiredName(NamedTuple):
@@ -2016,6 +2045,11 @@ RETIRED_IN_0_17_0: Final[Mapping[tuple[str, str | None], RetiredName]] = {
         "surface_restoring_settings", "dcdt", "(with restore_dic_alk)"
     ),
     ("rho0_settings", None): RetiredName("eos_settings", "rho0"),
+    ("reference_date_settings", None): RetiredName("time_stepping", "reference_date"),
+    ("stdout_diag_settings", None): RetiredName("time_stepping", "code_check_mode"),
+    ("lateral_visc_settings", None): RetiredName("horizontal_mixing_settings", "visc2"),
+    ("tracer_diff2", None): RetiredName("horizontal_mixing_settings", "tnu2"),
+    ("gamma2_settings", None): RetiredName("horizontal_mixing_settings", "gamma2"),
     ("lin_rho_eos_settings", None): RetiredName("eos_settings", None),
     ("surf_frc_settings", "sflx_corr"): RetiredName(
         "surface_restoring_settings", "restore_sss"
@@ -2175,9 +2209,6 @@ class RomsNamelistBase(BaseModel):
 
     simulation_name_settings: SimulationNameSettings
     time_stepping: TimeStepping
-    reference_date_settings: ReferenceDateSettings = Field(
-        default_factory=ReferenceDateSettings
-    )
     grid_settings: GridSettings
     s_coord: SCoord
     param_settings: ParamSettings
@@ -2198,18 +2229,21 @@ class RomsNamelistBase(BaseModel):
     cdr_frc_settings: CdrFrcSettings
     cdr_output_settings: CdrOutputSettings
     upscale_settings: UpscaleSettings
-    gamma2_settings: Gamma2Settings
-    tracer_diff2: TracerDiff2
     bottom_drag_settings: BottomDragSettings
     vertical_mixing_settings: VerticalMixingSettings
-    lateral_visc_settings: LateralViscSettings
     v_sponge_settings: VSpongeSettings
     diagnostics_settings: DiagnosticsSettings
-    stdout_diag_settings: StdoutDiagSettings
     random_output_settings: RandomOutputSettings
     surf_flx_output_settings: SurfFlxOutputSettings
     pipe_frc_settings: PipeFrcSettings
     particles_settings: _ParticlesSettingsCommon
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day; each schema says where
+        its release keeps it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not give reference_date")
 
     @classmethod
     def unknown_override_keys(cls, overrides: dict[str, dict[str, Any]]) -> list[str]:
@@ -2364,7 +2398,7 @@ class RomsNamelistBase(BaseModel):
         f90nml.Namelist(self.to_f90nml_dict()).write(str(path), force=True)
 
 
-class RomsNamelist(RomsNamelistBase, GroupsRetiredIn0_17_0):
+class RomsNamelist(GroupsRetiredIn0_17_0, RomsNamelistBase):
     """The ROMS namelist schema for ucla-roms < 0.4.0.
 
     Kept unversioned (no suffix) for backward compatibility: this is the name
@@ -2387,7 +2421,7 @@ class RomsNamelistV0_4_0(RomsNamelist):
     param_settings: ParamSettingsV0_4_0
 
 
-class RomsNamelistV0_5_0(RomsNamelistBase, GroupsRetiredIn0_17_0):
+class RomsNamelistV0_5_0(GroupsRetiredIn0_17_0, RomsNamelistBase):
     """The ROMS namelist schema for ucla-roms >= 0.5.0, < 0.6.0 (PR #336).
 
     Carries the >= 0.4.0 `&PARAM_SETTINGS` (CDR tracer counts).
@@ -2588,12 +2622,8 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     vertical_mixing_settings: VerticalMixingSettingsV0_17_0 = Field(
         default_factory=VerticalMixingSettingsV0_17_0
     )
-    lateral_visc_settings: LateralViscSettingsV0_17_0 = Field(
-        default_factory=LateralViscSettingsV0_17_0
-    )
-    tracer_diff2: TracerDiff2V0_17_0 = Field(default_factory=TracerDiff2V0_17_0)
-    gamma2_settings: Gamma2SettingsV0_17_0 = Field(
-        default_factory=Gamma2SettingsV0_17_0
+    horizontal_mixing_settings: HorizontalMixingSettings = Field(
+        default_factory=HorizontalMixingSettings
     )
     v_sponge_settings: VSpongeSettingsV0_17_0 = Field(
         default_factory=VSpongeSettingsV0_17_0
@@ -2645,9 +2675,6 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     particles_settings: ParticlesSettingsV0_17_0 = Field(
         default_factory=ParticlesSettingsV0_17_0
     )
-    stdout_diag_settings: StdoutDiagSettingsV0_17_0 = Field(
-        default_factory=StdoutDiagSettingsV0_17_0
-    )
     bgc_settings: BgcSettingsV0_17_0 = Field(  # type: ignore[assignment]
         default_factory=BgcSettingsV0_17_0
     )
@@ -2660,6 +2687,11 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     cdr_gas_exch_output_settings: CdrGasExchOutputSettingsV0_17_0 = Field(
         default_factory=CdrGasExchOutputSettingsV0_17_0
     )
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day."""
+        return self.time_stepping.reference_date
 
     @model_validator(mode="after")
     def _check_conditional_keys(self) -> Self:

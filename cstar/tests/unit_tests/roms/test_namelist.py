@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from cstar.roms.namelist import (
     FS_MODE_SPLIT,
+    MAX_NML_TRACERS,
     NAMELIST_SCHEMA_REGISTRY,
     NEWEST_KNOWN_UCLA_ROMS,
     RETIRED_IN_0_17_0,
@@ -1391,11 +1392,16 @@ RETIRED_GROUPS = [
     "sss_correction",
     "sst_correction",
     "dic_alk_correction",
+    "reference_date_settings",
+    "stdout_diag_settings",
+    "lateral_visc_settings",
+    "tracer_diff2",
+    "gamma2_settings",
 ]
 
 
 def test_the_groups_0_17_0_retired_stay_in_every_older_tier():
-    """The six groups sit on a separate base of the two older roots, so every older
+    """The eleven groups sit on a separate base of the two older roots, so every older
     tier has them and 0.17.0 has none.
     """
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
@@ -1406,6 +1412,49 @@ def test_the_groups_0_17_0_retired_stay_in_every_older_tier():
                 group in schema.model_fields
                 for group in ("boundary_settings", "eos_settings")
             )
+
+
+def test_0_17_0_holds_the_folded_keys_in_their_new_groups():
+    """The five groups' keys moved into `&TIME_STEPPING` and the new
+    `&HORIZONTAL_MIXING_SETTINGS`, with the template's defaults.
+    """
+    nml = RomsNamelistV0_17_0.model_validate(_minimal_v0_17_0())
+    assert nml.time_stepping.reference_date == [2000, 1, 1]
+    assert nml.time_stepping.code_check_mode is False
+    mixing = nml.horizontal_mixing_settings
+    assert (mixing.visc2, mixing.tnu2, mixing.gamma2) == (0.0, [0.0, 0.0], 1.0)
+    data = _minimal_v0_17_0()
+    data["time_stepping"]["reference_date"] = 2010
+    assert RomsNamelistV0_17_0.model_validate(data).reference_date == [2010]
+    data["horizontal_mixing_settings"] = {"tnu2": 5.0}
+    parsed = RomsNamelistV0_17_0.model_validate(data)
+    assert parsed.horizontal_mixing_settings.tnu2 == [5.0]
+    data["horizontal_mixing_settings"] = {"tnu2": [0.0] * (MAX_NML_TRACERS + 1)}
+    with pytest.raises(ValidationError, match="tnu2"):
+        RomsNamelistV0_17_0.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "key", ["wrt_temp", "wrt_salt", "wrt_avg_temp", "wrt_avg_salt"]
+)
+def test_0_17_0_ts_output_writes_temp_and_salt_by_default(key):
+    """0.17.0 defaults the four `temp`/`salt` switches to true."""
+    ts = RomsNamelistV0_17_0.model_fields["ts_output_settings"].annotation
+    assert ts.model_fields[key].default is True  # type: ignore[union-attr]
+
+
+def test_reference_date_is_read_through_the_schema():
+    """`reference_date` is one accessor on every tier: the old tiers keep it in
+    `&REFERENCE_DATE_SETTINGS`, 0.17.0 in `&TIME_STEPPING`, and the base has none.
+    """
+    for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
+        assert isinstance(schema.reference_date, property)
+    old = RomsNamelistV0_16_0.read(V0_16_0_NAMELIST)
+    assert old.reference_date == old.reference_date_settings.reference_date
+    new = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST)
+    assert new.reference_date == new.time_stepping.reference_date == [2000, 1, 1]
+    with pytest.raises(NotImplementedError):
+        RomsNamelistBase.reference_date.fget(old)  # type: ignore[attr-defined,misc]
 
 
 def test_namelist_schema_release_orders_schemas_by_registry():
@@ -2132,7 +2181,10 @@ def test_v0_17_0_zslice_accepts_matching_counts_and_ignores_them_when_off():
 
 @pytest.mark.parametrize(
     ("group", "key"),
-    [("vertical_mixing_settings", "akt_bak"), ("tracer_diff2", "tnu2")],
+    [
+        ("vertical_mixing_settings", "akt_bak"),
+        ("horizontal_mixing_settings", "tnu2"),
+    ],
 )
 def test_v0_17_0_tracer_lists_hold_at_most_512_values(group, key):
     data = _minimal_v0_17_0()

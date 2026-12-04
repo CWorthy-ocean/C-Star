@@ -4218,10 +4218,10 @@ class TestValidateReferenceDates:
     @staticmethod
     def _patch_namelist(reference_date: list[int]) -> tuple[Any, Any]:
         """Patch the raw-namelist helpers to expose only the
-        `reference_date_settings.reference_date` path the check reads.
+        `reference_date` accessor the check reads.
         """
         nml = mock.Mock()
-        nml.reference_date_settings.reference_date = reference_date
+        nml.reference_date = reference_date
         return (
             mock.patch.object(
                 ROMSSimulation,

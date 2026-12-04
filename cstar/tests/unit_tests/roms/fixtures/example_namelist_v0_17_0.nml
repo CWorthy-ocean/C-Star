@@ -29,11 +29,8 @@ ntimes = 20               ! (required) Number of time steps in this run
 dt = 40                   ! (required) Time step (seconds)
 ndtfast = 30              ! (required with the split free surface) Number of fast time-steps per slow timestep; not used with fs_mode = 'implicit'
 ninfo = 1                 ! Number of steps between runtime diagnostics (STDOUT)
-/
-
-&REFERENCE_DATE_SETTINGS                                     !roms_read_write.F90
-!-------------
-reference_date = 2000, 1, 1 ! Model reference date. year, month, day
+code_check_mode = .false. ! Runtime diagnostics (STDOUT) formatted for code testing
+reference_date = 2000, 1, 1 ! Model reference date: year, month, day
 /
 
 !================================================================================
@@ -232,21 +229,11 @@ lmd_rimix = .true.     ! T: with vmix_scheme = 'lmd', interior mixing by shear i
 lmd_convec = .false.   ! T: with lmd_rimix, convective adjustment where the Richardson number is negative
 /
 
-&LATERAL_VISC_SETTINGS                                               !scalars.F90
-!---------------------
-visc2 = 0. ! Horizontal Laplacian kinematic viscosity (m2/s); 0 for none
-/
-
-&TRACER_DIFF2                                                        !scalars.F90
-!------------
-! Values beyond the number of tracers are ignored
-!------------
-tnu2=0.0 0.0 ! Horizontal Laplacian diffusion (m2/s) for each tracer; 0 for none
-/
-
-&GAMMA2_SETTINGS                                                     !scalars.F90
-!---------------
-gamma2 = 1.0 ! Slipperiness parameter (free-slip = +1, no-slip = -1)
+&HORIZONTAL_MIXING_SETTINGS                                          !scalars.F90
+!--------------------------
+visc2 = 0.      ! Horizontal Laplacian kinematic viscosity (m2/s); 0 for none
+tnu2 = 0.0 0.0  ! Horizontal Laplacian diffusion (m2/s) for each tracer; 0 for none; values beyond the number of tracers are ignored
+gamma2 = 1.0    ! Wall slipperiness: free slip = +1, no slip = -1 (not used on a doubly periodic grid)
 /
 
 &V_SPONGE_SETTINGS                                                   !scalars.F90
@@ -463,10 +450,10 @@ output_period_rst = 100     ! Period of restart output (s)
 
 &TS_OUTPUT_SETTINGS                                                  !tracers.F90
 !------------------------------
-wrt_temp = .false.          ! Include `temp` in history files
-wrt_salt = .false.          ! Include `salt` in history files
-wrt_avg_temp = .false.      ! Include `temp` in averages files
-wrt_avg_salt = .false.      ! Include `salt` in averages files
+wrt_temp = .true.           ! Include `temp` in history files
+wrt_salt = .true.           ! Include `salt` in history files
+wrt_avg_temp = .true.       ! Include `temp` in averages files
+wrt_avg_salt = .true.       ! Include `salt` in averages files
 wrt_temp_dia = .false.      ! Include temperature terms in the diagnostics file (needs diag_trc)
 wrt_salt_dia = .false.      ! Include salinity terms in the diagnostics file (needs diag_trc)
 wrt_passive = .true.        ! Include the passive and CDR_LITE tracers in history files
@@ -548,11 +535,6 @@ nrpf_particles = 100               ! Number of records per file
 ppm3 = 1e-6              ! Target particles per cubic meter
 full_seed = .false.      ! T: seed at the constant density ppm3; F: np particles at random
 pmin = 200               ! Minimum of allocated space for particle array
-/
-
-&STDOUT_DIAG_SETTINGS                                               !diag_mod.F90
-!-----------------------------
-code_check_mode = .false.  ! diagnostics in stdout formatted for code testing
 /
 
 &BGC_SETTINGS                                                !bgc_shared_vars.F90

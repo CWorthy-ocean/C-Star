@@ -1117,7 +1117,7 @@ class ROMSSimulation(Simulation):
 
         Shared by `roms_runtime_settings` (which layers derived settings and
         `namelist_overrides` on top) and `_validate_reference_dates` (which
-        only needs `reference_date_settings`, so it can run before input
+        only needs the reference date, so it can run before input
         datasets are partitioned -- `roms_runtime_settings`'s derived
         grid/initial-condition paths require that to have already happened
         for a partitioned `io_layout`).
@@ -3112,7 +3112,7 @@ class ROMSSimulation(Simulation):
             If any input dataset exists but has not been partitioned correctly.
         ValueError
             If a locally staged input dataset's model reference date does not
-            match the namelist `reference_date_settings.reference_date`.
+            match the namelist `reference_date`.
         ValueError
             If the build reads carbonate sensitivities from forcing files but
             they are missing or incomplete (see
@@ -3209,7 +3209,7 @@ class ROMSSimulation(Simulation):
         # very step this check must run before.
         nml, schema, chosen_by = self._read_raw_namelist()
         nml = self._layer_namelist_overrides(nml, schema, chosen_by)
-        year, month, day = nml.reference_date_settings.reference_date
+        year, month, day = nml.reference_date
         namelist_reference_date = datetime(year, month, day)
 
         problems: list[str] = []
