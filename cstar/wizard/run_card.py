@@ -17,9 +17,9 @@ import copy
 import html
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
-from cstar.applications.forge.blueprint import CdrSpec, SpecRef
+from cstar.applications.forge.blueprint import GPU_TILING_KEYS, CdrSpec, SpecRef
 from cstar.applications.forge.namelist_model import cdr_tracer_role
 from cstar.applications.forge.resolve import (
     read_cdr_forcing_yaml,
@@ -267,11 +267,6 @@ def _cdr_forcing_from_netcdf(path: str | Path, grid: Any) -> Any:
         )
     except Exception as exc:
         raise ValueError(f"could not reconstruct releases from {path}: {exc}") from exc
-
-
-# The GPU-only ``Partitioning`` keys: gathered only for the GPU model, and kept
-# out of a saved DomainSpec (which has no such fields).
-GPU_PARTITIONING_KEYS: Final = ("nodes", "writers_per_node")
 
 
 class RunCard:
@@ -1018,7 +1013,7 @@ class RunCard:
         self.use_pio_chk.value = bool(
             (cfg.model_settings.get("cppdefs") or {}).get("use_pio", False)
         )
-        for key in GPU_PARTITIONING_KEYS:
+        for key in GPU_TILING_KEYS:
             # unset in the file: the GPU tiling's own default, never the previous
             # load's value
             loaded = getattr(cfg.domain.partitioning, key)

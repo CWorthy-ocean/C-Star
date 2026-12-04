@@ -475,6 +475,11 @@ DEFAULT_EMITTED_APPLICATION: Final[EmittedApplication] = "ucla_roms"
 """The application a ModelSpec or ForgeBlueprint that names none runs with; a saved
 file leaves the key out while it has this value."""
 
+GPU_TILING_KEYS: Final = ("nodes", "writers_per_node")
+"""The ``Partitioning`` fields only a ``ucla_roms_gpu`` blueprint has: its emitted
+``tiling``'s ``nodes`` and ``writers_per_node``. C-Star's CPU partitioning and a
+DomainSpec have neither."""
+
 # Identifies the C-Star application that CONSUMES this blueprint — i.e. the "forge"
 # application (this processing engine), whose blueprint IS the ForgeBlueprint. Do not confuse
 # with the downstream ucla_roms application (whose blueprint this run *emits*). Stable
@@ -774,7 +779,7 @@ class Partitioning(_Section):
         files, hashes and CPU consumers of a run that does not use them are unchanged.
         """
         data: dict[str, Any] = handler(self)
-        for name in ("nodes", "writers_per_node"):
+        for name in GPU_TILING_KEYS:
             if data.get(name) is None:
                 data.pop(name, None)
         return data
@@ -2226,7 +2231,7 @@ class ForgeBlueprint(Blueprint):
         part = self.domain.partitioning
         violations: list[str] = []
         if self.emitted_application != "ucla_roms_gpu":
-            for name in ("nodes", "writers_per_node"):
+            for name in GPU_TILING_KEYS:
                 if getattr(part, name) is not None:
                     violations.append(
                         f"domain.partitioning.{name} is only for ucla_roms_gpu "
@@ -2269,7 +2274,7 @@ class ForgeBlueprint(Blueprint):
 
         extras = {
             name: value
-            for name in ("nodes", "writers_per_node")
+            for name in GPU_TILING_KEYS
             if (value := getattr(part, name)) is not None
         }
         return TilingParameterSet(

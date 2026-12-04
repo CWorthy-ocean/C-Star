@@ -41,6 +41,7 @@ from typing import (
 )
 
 from cstar.applications.forge.blueprint import (
+    GPU_TILING_KEYS,
     CoarseGridMode,
     Code,
     ForgeBlueprint,
@@ -440,7 +441,7 @@ def forge_blueprint_to_builder_kwargs(cfg: ForgeBlueprint) -> dict[str, Any]:
         # (The cstar PartitioningParameterSet forbids the GPU-only layout keys,
         # which travel on ``tiling``.)
         partitioning={
-            **cfg.domain.partitioning.model_dump(exclude={"nodes", "writers_per_node"}),
+            **cfg.domain.partitioning.model_dump(exclude=set(GPU_TILING_KEYS)),
             "use_pio": cfg.use_pio,
         },
         emitted_application=cfg.emitted_application,
