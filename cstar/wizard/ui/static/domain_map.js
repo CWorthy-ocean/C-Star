@@ -295,10 +295,12 @@ function bearingRot(g, lat, lon) {
 
 const LEAFLET_JS = "https://esm.sh/leaflet@1.9.4";
 const LEAFLET_CSS = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-const TILES = "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png";
-const ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ' +
-  '&copy; <a href="https://carto.com/attributions">CARTO</a>';
+// Esri's Light Gray Canvas: a plain land/sea basemap that needs no API key
+// (CARTO's basemaps started requiring one). Native tiles stop at zoom 16.
+const TILES =
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+const TILES_MAX_NATIVE_ZOOM = 16;
+const ATTRIBUTION = "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ";
 
 const COLOR_OK = "#1f6fb2";
 const COLOR_CLAMPED = "#c0392b";
@@ -385,8 +387,7 @@ async function render({ model, el }) {
     zoom: 1,
   });
   L.tileLayer(TILES, {
-    subdomains: "abcd",
-    maxZoom: 19,
+    maxNativeZoom: TILES_MAX_NATIVE_ZOOM,
     attribution: ATTRIBUTION,
   }).addTo(map);
 
