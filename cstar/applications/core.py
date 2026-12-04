@@ -547,9 +547,13 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     def blueprint_problems(self, blueprint: TBlueprint) -> Sequence[str]:
         """Name the problems that would refuse `blueprint` before its run starts.
 
-        `cstar blueprint check` reports them after the schema passes. Only
-        what the blueprint itself decides is checked: no data is staged or
-        generated.
+        `cstar blueprint check` reports them after the schema passes, and
+        scheduling a workplan (`cstar workplan submit`, `cstar blueprint submit`,
+        `cstar workplan check`) refuses a step whose merged blueprint has any,
+        before a job is queued. A deferred step's blueprint does not exist until
+        its producer runs, so it is not checked at schedule time. Check what the
+        blueprint decides and what this machine must provide for it (a library
+        location the build reads, for example); no data is staged or generated.
 
         Parameters
         ----------

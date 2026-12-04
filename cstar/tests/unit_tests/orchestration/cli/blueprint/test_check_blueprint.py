@@ -449,3 +449,23 @@ def test_blueprint_check_refuses_local_codebase(
     assert result.exit_code != 0
     assert "is not a remote repository URL" in result.stderr
     assert "is valid" not in result.stdout
+
+
+@pytest.mark.usefixtures("no_pnetcdf")
+def test_blueprint_check_reports_missing_pnetcdf(
+    tmp_path: Path, complete_blueprint_path: Path
+) -> None:
+    """On a machine that sets no PNETCDFHOME, a ucla_roms blueprint with ParallelIO
+    on fails the check with the build's message.
+    """
+    data = yaml.safe_load(complete_blueprint_path.read_text())
+    data["partitioning"]["use_pio"] = True
+    blueprint_path = tmp_path / "pio.yaml"
+    blueprint_path.write_text(yaml.safe_dump(data))
+
+    result = CliRunner().invoke(app, [str(blueprint_path)], color=False)
+
+    assert result.exit_code == 1, result.output
+    assert "Cannot build ParallelIO: PNETCDFHOME not set" in result.stderr
+    assert "partitioning.use_pio: false" in result.stderr
+    assert "is valid" not in result.stdout

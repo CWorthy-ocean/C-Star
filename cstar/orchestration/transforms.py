@@ -1299,8 +1299,11 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     For a step whose blueprint already exists at schedule time, builds the
     merged blueprint in memory (without persisting it): constructing the
     merged blueprint validates it, preserving schedule-time fail-fast
-    behavior for bad overrides. A deferred step's blueprint is not available
-    at schedule time, so it is returned unchanged; its overrides are
+    behavior for bad overrides. The merged blueprint is then checked as its
+    application checks it before a run
+    (`ApplicationDefinition.blueprint_problems`), so a run this machine would
+    refuse stops before any job is queued. A deferred step's blueprint is not
+    available at schedule time, so it is returned unchanged; its overrides are
     validated only when the runtime `apply-overrides` directive resolves and
     applies them.
 
@@ -1323,6 +1326,11 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     LiveStep
         The step unchanged (deferred, or CPU count already declared), or
         with `compute_overrides` enriched with the blueprint's compute needs.
+
+    Raises
+    ------
+    ValueError
+        If the step's application names problems with the merged blueprint.
     """
     if step.is_deferred:
         return step
@@ -1330,6 +1338,11 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     merged = OverrideTransform(sys_overrides=get_system_overrides(step)).apply(
         step.blueprint, dict(step.blueprint_overrides)
     )
+    if problems := get_application(step.application).blueprint_problems(merged):
+        msg = "\n".join(
+            [f"Step {step.name!r} cannot run:", *(f"- {p}" for p in problems)]
+        )
+        raise ValueError(msg)
 
     return _inject_compute(step, merged.compute_needs)
 

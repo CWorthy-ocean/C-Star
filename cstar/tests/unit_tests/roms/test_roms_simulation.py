@@ -2421,7 +2421,7 @@ class TestProcessingAndExecution:
         with (
             mock.patch.object(sim.fs_manager, "clear") as mock_clear,
             mock.patch.object(
-                pioexternalcodebase,
+                PIOExternalCodeBase,
                 "_get_dependency_root",
                 side_effect=lambda var: None if var == "PNETCDFHOME" else "/netcdf",
             ),
