@@ -35,6 +35,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from cstar.applications.forge.blueprint import (
+    GPU_TILING_KEYS,
     BgcSourceItem,
     BoundaryForcing,
     Composition,
@@ -84,7 +85,7 @@ from cstar.wizard.forcing_editor import (
 from cstar.wizard.model_card import ModelCard, _pinned_roms_ref
 from cstar.wizard.review_card import WIZARD_TOOL, ReviewCard, SaveRefused
 from cstar.wizard.review_card import WorkplanHooks as WorkplanHooks
-from cstar.wizard.run_card import GPU_PARTITIONING_KEYS, RunCard, _run_time_label
+from cstar.wizard.run_card import RunCard, _run_time_label
 from cstar.wizard.settings_editor import (
     _ACCORDION_EXCLUDED_FIELDS,
     _FORCING_CARD,
@@ -1274,7 +1275,7 @@ class ForgeBlueprintWizard:
                     **{
                         k: v
                         for k, v in kw["partitioning"].items()
-                        if k in GPU_PARTITIONING_KEYS
+                        if k in GPU_TILING_KEYS
                     },
                 }
                 kw["topography_source"] = d.get("topography_source", "ETOPO5")
@@ -1486,9 +1487,7 @@ class ForgeBlueprintWizard:
         """
         kw = self._gather()
         kw["partitioning"] = {
-            k: v
-            for k, v in kw["partitioning"].items()
-            if k not in GPU_PARTITIONING_KEYS
+            k: v for k, v in kw["partitioning"].items() if k not in GPU_TILING_KEYS
         }
         return self.domain_card.spec_data(
             kw,
