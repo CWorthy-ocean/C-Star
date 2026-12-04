@@ -262,6 +262,32 @@ class PioSettingsV0_16_0(PioSettings):
     'verify' (read both ways, report values that differ, run on PIO's values)"""
 
 
+class TracerAdvectionSettings(_NmlGroup):
+    """``&TRACER_ADVECTION_SETTINGS`` of the ucla-roms branch ``tracer-advection``
+    (LOCAL TEST BRANCH, not a released tier): per-tracer HSIMT / MPDATA advection
+    and the positivity-only flux limiter, by tracer name or ``ALL_BGC``.
+    """
+
+    mpdata_tracers: list[str] | str = ""
+    """Tracers advected with MPDATA (horizontal and vertical)"""
+    hsimt_tracers: list[str] | str = ""
+    """Tracers advected with HSIMT (horizontal and vertical)"""
+    posdef_limit_tracers: list[str] | str = ""
+    """Tracers whose corrector fluxes get the positivity-only limiter"""
+    mpdata_iters: int = Field(default=1, ge=1)
+    """MPDATA antidiffusive corrections"""
+    mpdata_plain: bool | None = None
+    """MPDATA without the third-order terms and the beta-ratio limiter (branch
+    ``tracer-advection-opt``). ``None`` leaves the key out of the namelist, so
+    builds of the branch without the key still read the group."""
+
+    @field_validator("mpdata_tracers", "hsimt_tracers", "posdef_limit_tracers", mode="before")
+    @classmethod
+    def _names(cls, v: Any) -> str | list[str]:
+        """Normalize a tracer-name list into a namelist string list."""
+        return _namelist_str_list(v)
+
+
 FsMode = Literal["split", "implicit"]
 """The barotropic schemes `&IMPLICIT_FS` offers (ucla-roms `fs_mode`), named once."""
 
@@ -1261,6 +1287,10 @@ class RomsNamelistBase(BaseModel):
         # match write_roms_namelist: omit frcfiles entirely when empty
         if not d["forcing_files"].get("frcfiles"):
             d["forcing_files"] = {}
+        # local tracer-advection branch: leave unset optional keys out
+        tadv = d.get("tracer_advection_settings")
+        if tadv is not None and tadv.get("mpdata_plain") is None:
+            tadv.pop("mpdata_plain", None)
         return d
 
     def write(self, path: str | Path) -> None:
@@ -1432,6 +1462,11 @@ class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
     """
 
     pio_settings: PioSettingsV0_16_0 = Field(default_factory=PioSettingsV0_16_0)
+    # LOCAL TEST BRANCH: the ucla-roms tracer-advection group. Stock 0.16.0 builds
+    # ignore the group (Fortran reads only the groups it asks for).
+    tracer_advection_settings: TracerAdvectionSettings = Field(
+        default_factory=TracerAdvectionSettings
+    )
 
 
 # ---- Schema version selection ----
