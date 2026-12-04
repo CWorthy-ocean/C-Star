@@ -47,6 +47,7 @@ from cstar.applications.forge.namelist_model import (
     ImplicitFsCfg,
     MarblBgcCfg,
     MarblBgcCfgV0_11_0,
+    NamelistConsistencyError,
     PioSettingsCfg,
     PioSettingsCfgV0_16_0,
     RunTimeSettings,
@@ -82,9 +83,11 @@ from cstar.applications.forge.namelist_model import (
     check_diagnostics_pio,
     check_marbl_bgc_inputs,
     check_marbl_only_outputs,
+    check_output_streams_divide_rst,
     check_restoring_flux_output,
     check_river_tracer_counts,
     check_upscaled_cdr_lite_tracer_counts,
+    cppdefs_for_precheck,
     n_tracers_from_param,
     namelist_field_for,
     namelist_schema_for,
@@ -93,6 +96,7 @@ from cstar.applications.forge.namelist_model import (
     prune_version_gated_sections,
     river_tracer_floor,
     run_time_settings_for_ref,
+    settings_support_problems,
     validate_run_time_sections,
 )
 from cstar.applications.forge.resolve import load_model_spec_data
@@ -118,6 +122,7 @@ from cstar.roms.namelist import (
     format_roms_version,
     release_ref_for_remote,
 )
+from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
 
 # Every registered run-time settings tier, oldest first.
 _ALL_SETTINGS_TIERS = (
@@ -3416,12 +3421,115 @@ def test_build_namelist_v0_17_0_writes_the_cdr_forcing_type(flags, expected):
 
 def test_build_namelist_v0_17_0_refuses_two_cdr_forcing_types():
     with pytest.raises(
-        ValueError, match="more than one CDR forcing type is on.*turn on only one"
+        ValueError,
+        match=r"more than one of forcing_3d, forcing_parameterized is on.*"
+        r"turn off the others \(e\.g\. forcing_parameterized: false\)",
     ):
         _v0_17_0_namelist(
             _CPPDEFS_OFF,
             cdr_frc={"forcing_parameterized": True, "forcing_3d": True},
         )
+
+
+_CDR_FLAGS_OFF = {
+    "forcing_parameterized": False,
+    "forcing_depth_profiles": False,
+    "forcing_3d": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (
+            {"forcing_parameterized": True, "forcing_3d": True},
+            ["forcing_parameterized"],
+        ),
+        (
+            {"forcing_depth_profiles": True, "forcing_3d": True},
+            ["forcing_depth_profiles", "forcing_3d"],
+        ),
+        ({"forcing_3d": True}, None),
+        ({}, None),
+    ],
+)
+def test_two_cdr_flags_are_a_support_problem_on_0_17_0_only(flags, expected):
+    """A tier that takes one `cdr_forcing_type` refuses two flags on, at resolve time
+    and with the way out; a tier with separate flags takes them.
+    """
+    settings = {"cdr_frc": {**_CDR_FLAGS_OFF, **flags}}
+    problems = settings_support_problems(settings, RunTimeSettingsV0_17_0)
+    if expected is None:
+        assert problems == []
+    else:
+        (problem,) = problems
+        assert "more than one of" in problem
+        assert "cdr_forcing_type" in problem
+        assert re.search(r"turn off the others \(e\.g\. \w+: false\)", problem)
+    assert settings_support_problems(settings, RunTimeSettingsV0_16_0) == []
+
+
+def test_the_default_cdr_flag_clashes_with_a_users_forcing_3d():
+    """The resolver's default `cdr_frc` has `forcing_parameterized` on, so a user who
+    turns `forcing_3d` on and does not turn it off gets two.
+    """
+    settings = {"cdr_frc": {**_CDR_FLAGS_OFF, "forcing_parameterized": True}}
+    settings["cdr_frc"]["forcing_3d"] = True
+    (problem,) = settings_support_problems(settings, RunTimeSettingsV0_17_0)
+    assert "forcing_parameterized: false" in problem
+
+
+def test_build_namelist_backstop_and_the_problem_share_a_message():
+    both = {"forcing_parameterized": True, "forcing_3d": True}
+    (problem,) = settings_support_problems(
+        {"cdr_frc": {**_CDR_FLAGS_OFF, **both}}, RunTimeSettingsV0_17_0
+    )
+    with pytest.raises(ValueError) as info:
+        _v0_17_0_namelist(_CPPDEFS_OFF, cdr_frc=both)
+    assert str(info.value) == problem
+
+
+def test_cppdefs_for_precheck_compiles_every_stream_in_without_cppdefs_opt():
+    """On a release without `cppdefs.opt` the always-built streams are on whatever
+    `cppdefs` says; on 0.16 only what `cppdefs` and `upscale_output` say is.
+    """
+    new = cppdefs_for_precheck({}, {"do_upscale": False}, RunTimeSettingsV0_17_0)
+    assert all(new[key] for key in ALWAYS_BUILT_CPPDEFS)
+    old = cppdefs_for_precheck({}, {"do_upscale": False}, RunTimeSettingsV0_16_0)
+    assert "cdr_forcing" not in old
+    assert "diagnostics" not in old
+    assert old["upscaling"] is False
+    on = cppdefs_for_precheck(
+        {"cdr_forcing": True}, {"do_upscale": True}, RunTimeSettingsV0_16_0
+    )
+    assert on["cdr_forcing"] is True
+    assert on["upscaling"] is True
+
+
+def test_cdr_output_cadence_is_checked_on_0_17_0_without_cppdefs_cdr_forcing():
+    """`do_cdr_output` with a period that does not divide the restart period is
+    refused on 0.17 even though `cppdefs.cdr_forcing` is off, and skipped on 0.16.
+    """
+    settings = {
+        "basic_output_settings": {"wrt_file_rst": True, "output_period_rst": 86400},
+        "cdr_output_settings": {
+            "do_cdr_output": True,
+            "output_period_cdr": 1000,
+            "nrpf_cdr": 3,
+        },
+    }
+    cppdefs = {"marbl": True}
+    with pytest.raises(NamelistConsistencyError, match="cdr_output_settings"):
+        check_output_streams_divide_rst(
+            settings,
+            cppdefs_for_precheck(cppdefs, {}, RunTimeSettingsV0_17_0),
+            settings_cls=RunTimeSettingsV0_17_0,
+        )
+    check_output_streams_divide_rst(
+        settings,
+        cppdefs_for_precheck(cppdefs, {}, RunTimeSettingsV0_16_0),
+        settings_cls=RunTimeSettingsV0_16_0,
+    )
 
 
 def test_build_namelist_v0_17_0_merges_settings_that_share_a_group():

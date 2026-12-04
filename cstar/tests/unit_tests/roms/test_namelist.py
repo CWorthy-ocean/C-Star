@@ -12,7 +12,6 @@ from pydantic import ValidationError
 
 from cstar.roms.namelist import (
     FS_MODE_SPLIT,
-    GROUP_ORDER_BEFORE_0_17_0,
     NAMELIST_SCHEMA_REGISTRY,
     NEWEST_KNOWN_UCLA_ROMS,
     RETIRED_IN_0_17_0,
@@ -1116,29 +1115,30 @@ def test_v0_17_0_template_validates_and_round_trips(tmp_path):
     assert "reads_cppdefs_opt" not in nml.model_dump()
 
 
-def test_v0_17_0_writes_groups_in_template_order():
-    """A namelist is written in the order of the template, whatever the order
-    the fields are declared in.
-    """
-    nml = RomsNamelistV0_17_0.model_validate(_template_values())
-    assert list(nml.to_f90nml_dict()) == TEMPLATE_ORDER
-    assert list(RomsNamelistV0_17_0.group_order) == TEMPLATE_ORDER
-
-
 def _as_list(value):
     return value if isinstance(value, list) else [value]
+
+
+#: The template shows an example for these; the Fortran has no default (they start
+#: unset), so the model's default is "not set", not the template's value.
+NO_DEFAULT_IN_ROMS = {("zslice_settings", "vecdep"), ("zslice_settings", "trc2zsc")}
 
 
 def test_v0_17_0_defaults_equal_the_template():
     """A key the template does not mark "(required ...)" has the template's value
     as its default; a key whose value is the unset sentinel has None.
     """
-    nml = RomsNamelistV0_17_0.model_validate(_minimal_v0_17_0())
+    # A group left out means no surface forcing; present, its key defaults to 'bulk'.
+    nml = RomsNamelistV0_17_0.model_validate(
+        {**_minimal_v0_17_0(), "surf_frc_settings": {}}
+    )
     template = _template_values()
     checked = 0
     for group, notes in TEMPLATE_NOTES.items():
         for key, note in notes.items():
             if note.startswith("(required"):
+                continue
+            if (group, key) in NO_DEFAULT_IN_ROMS:
                 continue
             value = getattr(getattr(nml, group), key)
             expected = template[group][key]
@@ -1327,6 +1327,9 @@ def test_v0_17_0_refuses_a_retired_name_naming_its_replacement(group, key):
     assert "is gone in ucla-roms 0.17.0" in message
     assert group in message
     assert _replacement(group, key) in message
+    new_value = RETIRED_IN_0_17_0[(group, key)].new_value
+    if new_value is not None:
+        assert f"to '{new_value}'" in message
 
 
 @pytest.mark.parametrize(("group", "key"), _RETIRED_CASES)
@@ -1393,34 +1396,16 @@ RETIRED_GROUPS = [
 
 def test_the_groups_0_17_0_retired_stay_in_every_older_tier():
     """The six groups sit on a separate base of the two older roots, so every older
-    tier has them (and writes them where it always did) and 0.17.0 has none.
+    tier has them and 0.17.0 has none.
     """
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
         for group in RETIRED_GROUPS:
             assert (group in schema.model_fields) is (schema is not RomsNamelistV0_17_0)
         if schema is not RomsNamelistV0_17_0:
-            assert list(schema.group_order) == list(GROUP_ORDER_BEFORE_0_17_0)
             assert not any(
                 group in schema.model_fields
                 for group in ("boundary_settings", "eos_settings")
             )
-
-
-def test_older_tiers_write_the_groups_in_the_order_they_always_did():
-    """Moving the six groups off the base must not move a group in an older tier's
-    output: the 0.16.0 fixture's groups keep the reference order, with the groups
-    later tiers added after them.
-    """
-    written = list(RomsNamelistV0_16_0.read(V0_16_0_NAMELIST).to_f90nml_dict())
-    listed = [g for g in GROUP_ORDER_BEFORE_0_17_0 if g in written]
-    assert written[: len(listed)] == listed
-    assert written[len(listed) :] == [
-        "pio_settings",
-        "cdr_lite_settings",
-        "cdr_lite_output_settings",
-        "cdr_gas_exch_output_settings",
-        "implicit_fs",
-    ]
 
 
 def test_namelist_schema_release_orders_schemas_by_registry():
@@ -1948,3 +1933,211 @@ def test_param_settings_v0_4_0_rejects_negative_cdr_tracer_counts(field):
     """`nt_cdr_oae`/`nt_cdr_dor` must be `>= 0`."""
     with pytest.raises(ValidationError):
         ParamSettingsV0_4_0(**_PARAM_SETTINGS_KWARGS, **{field: -1})
+
+
+def test_retired_entry_prefers_the_key_then_the_whole_group():
+    """One lookup: the key's own record, else its group's, else None."""
+    cls = RomsNamelistV0_17_0
+    assert (
+        cls.retired_entry("rho0_settings", "rho0")
+        is RETIRED_IN_0_17_0[("rho0_settings", None)]
+    )
+    assert (
+        cls.retired_entry("surf_frc_settings", "sflx_corr")
+        is RETIRED_IN_0_17_0[("surf_frc_settings", "sflx_corr")]
+    )
+    assert cls.retired_entry("surf_frc_settings", "surf_frc_type") is None
+    assert cls.retired_entry("surf_frc_settings") is None
+    assert RomsNamelistV0_16_0.retired_entry("rho0_settings") is None
+    hint = cls.retired_hint("rho0_settings", "rho0")
+    assert hint is not None
+    assert hint.startswith("group 'rho0_settings' is gone")
+
+
+def test_a_moved_switch_names_its_new_value_as_data():
+    """The CDR flags and `ana_vmix` carry the value they became, which the hint
+    renders; `lmd_mixing`, whose value depends on the old one, keeps prose.
+    """
+    for (group, key), value in {
+        ("cdr_frc_settings", "cdr_forcing_parameterized"): "parameterized",
+        ("cdr_frc_settings", "cdr_forcing_depth_profiles"): "depth_profiles",
+        ("cdr_frc_settings", "cdr_forcing_3d"): "3d",
+        ("vertical_mixing_settings", "ana_vmix"): "analytical",
+    }.items():
+        entry = RETIRED_IN_0_17_0[(group, key)]
+        assert entry.new_value == value
+        assert entry.note == ""
+        assert f"to '{value}'" in entry.describe()
+    assert (
+        RETIRED_IN_0_17_0[("vertical_mixing_settings", "lmd_mixing")].new_value is None
+    )
+
+
+def test_v0_17_0_refuses_retired_names_in_uppercase_read_from_a_file(tmp_path):
+    """Fortran reads names in any case, and so does f90nml; a retired name in a
+    file is refused with its replacement named.
+    """
+    path = tmp_path / "namelist.nml"
+    nml = f90nml.Namelist(_minimal_v0_17_0())
+    nml.write(str(path))
+    path.write_text(
+        path.read_text()
+        + "&RHO0_SETTINGS\n RHO0 = 1025.0\n/\n&SURF_FRC_SETTINGS\n SFLX_CORR = .true.\n/\n"
+    )
+    with pytest.raises(ValidationError) as info:
+        RomsNamelistV0_17_0.read(path)
+    message = str(info.value)
+    assert "group 'rho0_settings' is gone" in message
+    assert "set rho0 in eos_settings" in message
+    assert "key 'sflx_corr' of group 'surf_frc_settings' is gone" in message
+    assert "restore_sss" in message
+
+
+def test_v0_17_0_absent_surface_forcing_group_means_none():
+    """ROMS runs without surface forcing when `&SURF_FRC_SETTINGS` is absent and with
+    bulk formulae when the group is present without `surf_frc_type`.
+    """
+    absent = RomsNamelistV0_17_0.model_validate(_minimal_v0_17_0())
+    assert absent.surf_frc_settings.surf_frc_type == "none"
+    assert absent.to_f90nml_dict()["surf_frc_settings"]["surf_frc_type"] == "none"
+
+    data = _minimal_v0_17_0()
+    data["surf_frc_settings"] = {"interp_bulk_frc": True}
+    present = RomsNamelistV0_17_0.model_validate(data)
+    assert present.surf_frc_settings.surf_frc_type == "bulk"
+    assert present.to_f90nml_dict()["surf_frc_settings"]["surf_frc_type"] == "bulk"
+
+
+@pytest.mark.parametrize(
+    ("group", "values", "message"),
+    [
+        (
+            "calc_pflx_settings",
+            {"calc_pflx": True, "pflx_timescale": 0.0},
+            "pflx_timescale must be > 0",
+        ),
+        (
+            "sponge_tune_settings",
+            {"apply_sponge_tune": True},
+            "apply_sponge_tune needs calc_pflx_settings.calc_pflx",
+        ),
+        (
+            "sponge_tune_settings",
+            {"apply_sponge_tune": True, "sponge_timescale": 0.0},
+            "sponge_timescale must be > 0",
+        ),
+        ("v_sponge_settings", {"v_sponge": -1.0}, "v_sponge"),
+        (
+            "vertical_mixing_settings",
+            {"lmd_convec": True, "lmd_rimix": False},
+            "lmd_convec = .true. needs vmix_scheme = 'lmd' and lmd_rimix",
+        ),
+        (
+            "vertical_mixing_settings",
+            {"lmd_convec": True, "vmix_scheme": "background"},
+            "lmd_convec = .true. needs vmix_scheme = 'lmd'",
+        ),
+        (
+            "marbl_biogeochemistry_settings",
+            {"use_marbl": True},
+            "use_marbl needs param_settings.salinity",
+        ),
+    ],
+)
+def test_v0_17_0_refuses_settings_ucla_roms_stops_on(group, values, message):
+    data = _minimal_v0_17_0()
+    if group == "marbl_biogeochemistry_settings":
+        data["param_settings"]["salinity"] = False
+    data[group] = values
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        RomsNamelistV0_17_0.model_validate(data)
+
+
+def test_v0_17_0_accepts_what_ucla_roms_accepts_near_those_stops():
+    """A negative `v_sponge_trc` (same as `v_sponge`), `lmd_convec` with `lmd`, a tune
+    with `calc_pflx`, and MARBL with salinity are all fine.
+    """
+    data = _minimal_v0_17_0()
+    data["v_sponge_settings"] = {"v_sponge": 0.0, "v_sponge_trc": -5.0}
+    data["vertical_mixing_settings"] = {"lmd_convec": True}
+    data["calc_pflx_settings"] = {"calc_pflx": True, "pflx_timescale": 86400.0}
+    data["sponge_tune_settings"] = {"apply_sponge_tune": True}
+    data["marbl_biogeochemistry_settings"] = {"use_marbl": True}
+    RomsNamelistV0_17_0.model_validate(data)
+
+
+def test_v0_17_0_zslice_lists_are_not_set_by_default_and_not_written():
+    nml = RomsNamelistV0_17_0.model_validate(_minimal_v0_17_0())
+    assert nml.zslice_settings.vecdep is None
+    assert nml.zslice_settings.trc2zsc is None
+    written = nml.to_f90nml_dict()["zslice_settings"]
+    assert "vecdep" not in written
+    assert "trc2zsc" not in written
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"do_zslice": True}, "ndep must be between 1 and 20; it is 0"),
+        ({"do_zslice": True, "ndep": 21}, "ndep must be between 1 and 20"),
+        (
+            {"do_zslice": True, "ndep": 2, "vecdep": [-2.0]},
+            "ndep = 2 but vecdep lists 1 depths: give exactly ndep depths",
+        ),
+        (
+            {"do_zslice": True, "ndep": 1},
+            "ndep = 1 but vecdep lists 0 depths",
+        ),
+        (
+            {"do_zslice": True, "ndep": 1, "vecdep": [-2.0], "wrt_t_zslice": True},
+            "nt_zslice must be between 1 and 10; it is 0",
+        ),
+        (
+            {
+                "do_zslice": True,
+                "ndep": 1,
+                "vecdep": [-2.0],
+                "wrt_t_zslice": True,
+                "nt_zslice": 2,
+                "trc2zsc": [1],
+            },
+            "nt_zslice = 2 but trc2zsc lists 1 tracer indices",
+        ),
+        ({"vecdep": [float(-i) for i in range(21)]}, "at most 20"),
+        ({"trc2zsc": list(range(11))}, "at most 10"),
+    ],
+)
+def test_v0_17_0_zslice_lists_have_the_counts_ucla_roms_requires(values, message):
+    data = _minimal_v0_17_0()
+    data["zslice_settings"] = values
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        RomsNamelistV0_17_0.model_validate(data)
+
+
+def test_v0_17_0_zslice_accepts_matching_counts_and_ignores_them_when_off():
+    data = _minimal_v0_17_0()
+    data["zslice_settings"] = {
+        "do_zslice": True,
+        "ndep": 2,
+        "vecdep": [-2.0, -15.0],
+        "wrt_t_zslice": True,
+        "nt_zslice": 2,
+        "trc2zsc": [1, 2],
+    }
+    nml = RomsNamelistV0_17_0.model_validate(data)
+    assert nml.to_f90nml_dict()["zslice_settings"]["vecdep"] == [-2.0, -15.0]
+    data["zslice_settings"] = {"ndep": 3}  # off: ROMS reads no list
+    RomsNamelistV0_17_0.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("group", "key"),
+    [("vertical_mixing_settings", "akt_bak"), ("tracer_diff2", "tnu2")],
+)
+def test_v0_17_0_tracer_lists_hold_at_most_512_values(group, key):
+    data = _minimal_v0_17_0()
+    data[group] = {key: [0.0] * 512}
+    RomsNamelistV0_17_0.model_validate(data)
+    data[group] = {key: [0.0] * 513}
+    with pytest.raises(ValidationError, match="at most 512"):
+        RomsNamelistV0_17_0.model_validate(data)

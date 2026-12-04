@@ -111,6 +111,7 @@ from cstar.roms.namelist import (
 )
 from cstar.roms.outputs import EXTRACT_ROOT_NAME, OUTPUT_ROOT_NAME, restart_timestamp
 from cstar.roms.precheck import (
+    ALWAYS_BUILT_CPPDEFS,
     NamelistConsistencyError,
     applies_to,
     averages_end_on_marbl_step_applies_to_schema,
@@ -2837,8 +2838,8 @@ class ROMSSimulation(Simulation):
         The namelist is read with `namelist_overrides` applied: what ROMS will
         read. A MARBL or ParallelIO build is made by `make MARBL=... PIO=...`
         from `marbl_codebase` and `use_pio`; the namelist's `use_marbl` must
-        agree with the first, and `mpi_masking` and `cdr_source` with
-        `auto_tiling` and the CDR forcing. The namelist has no `parallel_io`:
+        agree with the first, `mpi_masking` with `auto_tiling` and a PIO build, and
+        `cdr_source` with the CDR forcing. The namelist has no `parallel_io`:
         the build alone decides whether ROMS uses ParallelIO.
         """
         if (build_dir / CPPDEFS_FILE_NAME).exists():
@@ -2856,6 +2857,11 @@ class ROMSSimulation(Simulation):
                 "auto_tiling is True but param_settings.mpi_masking is .false. in "
                 "the namelist. Set param_settings.mpi_masking to .true. or "
                 "partitioning.auto_tiling to false."
+            )
+        if nml.param_settings.mpi_masking and not self.use_pio:
+            raise ValueError(
+                "param_settings.mpi_masking needs a ParallelIO build: set "
+                "partitioning.use_pio to true, or mpi_masking to .false."
             )
         if self.cdr_forcing is not None and not nml.cdr_frc_settings.cdr_source:
             raise ValueError(
@@ -2974,9 +2980,7 @@ class ROMSSimulation(Simulation):
             "marbl": use_marbl,
             "marbl_diags": use_marbl,
             "biology_bec2": False,
-            "cdr_forcing": True,
-            "upscaling": True,
-            "diagnostics": True,
+            **dict.fromkeys(ALWAYS_BUILT_CPPDEFS, True),
             "cdr_lite": n_cdr_lite > 0,
         }
 

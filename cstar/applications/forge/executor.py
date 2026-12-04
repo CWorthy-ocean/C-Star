@@ -2799,6 +2799,7 @@ class ForgeExecutor(BaseModel):
                 cppdefs_for_precheck(
                     self._settings_compile_time.get("cppdefs", {}),
                     self._settings_run_time.get("upscale_output", {}),
+                    settings_cls,
                 ),
                 settings_cls=settings_cls,
             )

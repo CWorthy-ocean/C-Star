@@ -326,7 +326,7 @@ class ImplicitFsSettings(_NmlGroup):
     fs_tol: float = Field(default=1.0e-8, gt=0.0)
     """Relative residual of the elliptic solve (volume is exact regardless)"""
     fs_verbose: int = Field(default=0, ge=0)
-    """1 FS_SOLVE line per step, FS_COST cost table at the end; 2 + FS_VOL volume budget and FS_SRC source volumes (FS_SRC also with fs_mode = 'split')"""
+    """1 FS_SOLVE line per step, FS_COST cost table at the end; 2 + FS_VOL volume budget, FS_SRC source volumes (FS_SRC also with fs_mode = 'split') and FS_WALL closed-face velocities"""
 
 
 class InitialConditions(_NmlGroup):
@@ -1285,12 +1285,25 @@ class PipeFrcSettingsV0_17_0(PipeFrcSettings):
     """Number of pipe inputs (needed with pipe_source)"""
 
 
+MAX_NML_TRACERS: Final[int] = 512
+"""Most tracers a ``tnu2`` or ``akt_bak`` list may hold (``max_nml_tracers`` in
+ucla-roms ``src/scalars.F90``)."""
+
+MAX_ZSLICE_DEPTHS: Final[int] = 20
+"""Most depths ``&ZSLICE_SETTINGS`` may list (``max_ndep`` in ``zslice_output.F90``)."""
+
+MAX_ZSLICE_TRACERS: Final[int] = 10
+"""Most tracers ``&ZSLICE_SETTINGS`` may list (``max_nt_z`` in ``zslice_output.F90``)."""
+
+
 class VerticalMixingSettingsV0_17_0(VerticalMixingSettings):
     """``&VERTICAL_MIXING_SETTINGS`` for ucla-roms >= 0.17.0: ``vmix_scheme`` replaces the cpp keys LMD_MIXING and ANA_VMIX, and the ``lmd_*`` switches are the former cpp keys LMD_KPP, LMD_BKPP, LMD_NONLOCAL, LMD_RIMIX and LMD_CONVEC."""
 
     akv_bak: float = Field(default=0.0)
     """Background vertical viscosity (m2/s)"""
-    akt_bak: list[float] = Field(default_factory=lambda: [0.0, 0.0])
+    akt_bak: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0], max_length=MAX_NML_TRACERS
+    )
     """Background vertical diffusivity (m2/s) for each tracer; values beyond the number of tracers are ignored"""
     vmix_scheme: VmixScheme = Field(default="lmd")
     """'lmd': Large et al. (1994); 'background': Akv, Akt = akv_bak, akt_bak; 'analytical': Akv, Akt from the case's ana_vmix.h"""
@@ -1305,6 +1318,19 @@ class VerticalMixingSettingsV0_17_0(VerticalMixingSettings):
     lmd_convec: bool = Field(default=False)
     """T: with lmd_rimix, convective adjustment where the Richardson number is negative"""
 
+    @model_validator(mode="after")
+    def _check_convec(self) -> Self:
+        """Refuse ``lmd_convec`` without ``vmix_scheme = 'lmd'`` and ``lmd_rimix``,
+        as ucla-roms stops on it.
+        """
+        if self.lmd_convec and not (self.vmix_scheme == "lmd" and self.lmd_rimix):
+            raise ValueError(
+                "lmd_convec = .true. needs vmix_scheme = 'lmd' and lmd_rimix = .true.: "
+                "the convective adjustment acts where the gradient Richardson number "
+                "of lmd_rimix is negative"
+            )
+        return self
+
 
 class LateralViscSettingsV0_17_0(LateralViscSettings):
     visc2: float = Field(default=0.0)
@@ -1312,7 +1338,9 @@ class LateralViscSettingsV0_17_0(LateralViscSettings):
 
 
 class TracerDiff2V0_17_0(TracerDiff2):
-    tnu2: list[float] = Field(default_factory=lambda: [0.0, 0.0])
+    tnu2: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0], max_length=MAX_NML_TRACERS
+    )
     """Horizontal Laplacian diffusion (m2/s) for each tracer; 0 for none"""
 
 
@@ -1324,7 +1352,7 @@ class Gamma2SettingsV0_17_0(Gamma2Settings):
 class VSpongeSettingsV0_17_0(VSpongeSettingsV0_13_0):
     """``&V_SPONGE_SETTINGS`` for ucla-roms >= 0.17.0: adds ``sponge_profile`` (former cpp key PACIFIC); ``use_boundary_sponge`` is gone, a sponge of ``v_sponge = 0`` (and ``v_sponge_trc = 0``) being none."""
 
-    v_sponge: float = Field(default=0.0)
+    v_sponge: float = Field(default=0.0, ge=0.0)
     """Maximum viscosity in sponge layer (m2/s)"""
     v_sponge_trc: float = Field(default=-1.0)
     """Maximum tracer diffusivity in sponge layer (m2/s); 0 for a sponge on currents only, negative for the same as v_sponge"""
@@ -1494,6 +1522,13 @@ class CalcPflxSettingsV0_17_0(CalcPflxSettings):
     pflx_timescale: float = Field(default=0.0)
     """(needed with calc_pflx) timescale for filtering pressure fluxes (s), e.g. 86400"""
 
+    @model_validator(mode="after")
+    def _check_timescale(self) -> Self:
+        """Require ``pflx_timescale > 0`` with ``calc_pflx``, as ucla-roms stops."""
+        if self.calc_pflx and self.pflx_timescale <= 0:
+            raise ValueError("pflx_timescale must be > 0 (s) when calc_pflx is true")
+        return self
+
 
 class ZsliceSettingsV0_17_0(ZsliceSettings):
     do_zslice: bool = Field(default=False)
@@ -1512,12 +1547,61 @@ class ZsliceSettingsV0_17_0(ZsliceSettings):
     """Number of records per file"""
     ndep: int = Field(default=0)
     """Number of depth levels on which to write"""
-    vecdep: list[float] = Field(default_factory=lambda: [0.0])
-    """Depths of levels on which to write"""
+    vecdep: list[float] | None = Field(  # type: ignore[assignment]
+        default=None, max_length=MAX_ZSLICE_DEPTHS
+    )
+    """Depths of levels on which to write; not set unless ``do_zslice`` (the template's
+    ``0.0`` is an example)"""
     nt_zslice: int = Field(default=0)
     """Number of tracers to include"""
-    trc2zsc: list[int] = Field(default_factory=lambda: [0])
-    """Indices of tracers to include"""
+    trc2zsc: list[int] | None = Field(  # type: ignore[assignment]
+        default=None, max_length=MAX_ZSLICE_TRACERS
+    )
+    """Indices of tracers to include; not set unless ``wrt_t_zslice`` (the template's
+    ``0`` is an example)"""
+
+    @model_validator(mode="after")
+    def _check_levels(self) -> Self:
+        """With ``do_zslice``, require exactly ``ndep`` depths (1 to 20) and, with
+        ``wrt_t_zslice``, exactly ``nt_zslice`` tracer indices (1 to 10), as
+        ucla-roms stops.
+        """
+        problems = []
+        if self.do_zslice:
+            problems += self._count_problems(
+                "ndep", self.ndep, "vecdep", self.vecdep, MAX_ZSLICE_DEPTHS, "depths"
+            )
+            if self.wrt_t_zslice:
+                problems += self._count_problems(
+                    "nt_zslice",
+                    self.nt_zslice,
+                    "trc2zsc",
+                    self.trc2zsc,
+                    MAX_ZSLICE_TRACERS,
+                    "tracer indices",
+                )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+    @staticmethod
+    def _count_problems(
+        count_key: str,
+        count: int,
+        list_key: str,
+        values: list[Any] | None,
+        most: int,
+        what: str,
+    ) -> list[str]:
+        if not 1 <= count <= most:
+            return [f"{count_key} must be between 1 and {most}; it is {count}"]
+        listed = len(values or [])
+        if listed != count:
+            return [
+                f"{count_key} = {count} but {list_key} lists {listed} {what}: "
+                f"give exactly {count_key} {what}"
+            ]
+        return []
 
 
 class DiagnosticsSettingsV0_17_0(DiagnosticsSettings):
@@ -1648,6 +1732,17 @@ class SpongeTuneSettingsV0_17_0(_SpongeTuneSettingsCommon):
     """Number of records per sponge file"""
     output_period_sponge: float = Field(default=86400.0)
     """Output period of the sponge tuning file (s)"""
+
+    @model_validator(mode="after")
+    def _check_timescale(self) -> Self:
+        """Require ``sponge_timescale > 0`` with ``apply_sponge_tune``, as ucla-roms
+        stops.
+        """
+        if self.apply_sponge_tune and self.sponge_timescale <= 0:
+            raise ValueError(
+                "sponge_timescale must be > 0 when apply_sponge_tune is true"
+            )
+        return self
 
 
 class TimeSteppingV0_17_0(_NmlGroup):
@@ -1851,7 +1946,7 @@ class CdrFrcSettingsV0_17_0(_NmlGroup):
         return self
 
 
-class _GroupsRetiredIn0_17_0(BaseModel):
+class GroupsRetiredIn0_17_0(BaseModel):
     """The groups ucla-roms 0.17.0 retired, which every older schema still has.
 
     A separate base of the two roots of the older schemas (:class:`RomsNamelist` and
@@ -1884,6 +1979,9 @@ class RetiredName(NamedTuple):
     note: str = ""
     """Why it is gone, when there is no ``new_group``; otherwise what to add to
     the hint (e.g. the switch a rate needs)."""
+    new_value: str | None = None
+    """For a switch that became a value of ``new_key``: the value that stands for the
+    old switch being true."""
     release: tuple[int, int, int] = UCLA_ROMS_0_17_0
     """The ucla-roms release that retired it."""
 
@@ -1896,7 +1994,8 @@ class RetiredName(NamedTuple):
             if self.new_key
             else f"its keys in {self.new_group}"
         )
-        return f"set {where}" + (f" {self.note}" if self.note else "")
+        to = f" to '{self.new_value}'" if self.new_value is not None else ""
+        return f"set {where}{to}" + (f" {self.note}" if self.note else "")
 
 
 RETIRED_IN_0_17_0: Final[Mapping[tuple[str, str | None], RetiredName]] = {
@@ -1939,13 +2038,13 @@ RETIRED_IN_0_17_0: Final[Mapping[tuple[str, str | None], RetiredName]] = {
         )
     },
     ("cdr_frc_settings", "cdr_forcing_parameterized"): RetiredName(
-        "cdr_frc_settings", "cdr_forcing_type", "to 'parameterized'"
+        "cdr_frc_settings", "cdr_forcing_type", new_value="parameterized"
     ),
     ("cdr_frc_settings", "cdr_forcing_depth_profiles"): RetiredName(
-        "cdr_frc_settings", "cdr_forcing_type", "to 'depth_profiles'"
+        "cdr_frc_settings", "cdr_forcing_type", new_value="depth_profiles"
     ),
     ("cdr_frc_settings", "cdr_forcing_3d"): RetiredName(
-        "cdr_frc_settings", "cdr_forcing_type", "to '3d'"
+        "cdr_frc_settings", "cdr_forcing_type", new_value="3d"
     ),
     ("vertical_mixing_settings", "lmd_mixing"): RetiredName(
         "vertical_mixing_settings",
@@ -1953,7 +2052,7 @@ RETIRED_IN_0_17_0: Final[Mapping[tuple[str, str | None], RetiredName]] = {
         "('lmd', or 'background' where lmd_mixing was false)",
     ),
     ("vertical_mixing_settings", "ana_vmix"): RetiredName(
-        "vertical_mixing_settings", "vmix_scheme", "to 'analytical'"
+        "vertical_mixing_settings", "vmix_scheme", new_value="analytical"
     ),
     ("v_sponge_settings", "use_boundary_sponge"): RetiredName(
         None, None, "v_sponge = 0 (and v_sponge_trc = 0) means no sponge"
@@ -1990,9 +2089,6 @@ replacement named, and never translates them (Forge does, from this table)."""
 class RomsNamelistBase(BaseModel):
     """Base model for a complete ROMS ``namelist.nml``, round-trippable via ``f90nml``.
 
-    The groups are written in the order of :attr:`group_order`, which is the order
-    of ``write_roms_namelist`` / the reference namelist of the release.
-
     Not meant to be instantiated directly: use a versioned subclass
     (:class:`RomsNamelist` for ucla-roms < 0.4.0, :class:`RomsNamelistV0_4_0`
     for ucla-roms >= 0.4.0, < 0.5.0, which adds the CDR tracer counts to
@@ -2025,12 +2121,6 @@ class RomsNamelistBase(BaseModel):
 
     A plain class attribute (not a field): never validated or written to a namelist.
     """
-
-    group_order: ClassVar[tuple[str, ...]] = ()
-    """The order the groups are written in. A group not listed follows the listed ones,
-    in the order its field is declared (which puts the groups a later schema adds
-    last). Each root schema sets its own, since moving a field changes the declared
-    order but must not change what an older release is given."""
 
     retired_names: ClassVar[Mapping[tuple[str, str | None], RetiredName]] = {}
     """The groups and keys the release retired, empty for a release before 0.17.0:
@@ -2163,6 +2253,15 @@ class RomsNamelistBase(BaseModel):
         return violations
 
     @classmethod
+    def retired_entry(cls, group: str, key: str | None = None) -> RetiredName | None:
+        """The record of ``(group, key)`` in :attr:`retired_names`, else of the whole
+        group, else ``None``. Names are lowercase.
+        """
+        return cls.retired_names.get((group, key)) or cls.retired_names.get(
+            (group, None)
+        )
+
+    @classmethod
     def retired_hint(cls, group: str, key: str | None = None) -> str | None:
         """Say where a group or key the release retired went.
 
@@ -2179,10 +2278,11 @@ class RomsNamelistBase(BaseModel):
             ``"<old> is gone in ucla-roms <release>: set <new>"``, or the reason
             it is gone; ``None`` when the release did not retire the name.
         """
-        entry = cls.retired_names.get((group, key))
+        entry = cls.retired_entry(group, key)
         if entry is None:
             return None
-        old = f"group {group!r}" if key is None else f"key {key!r} of group {group!r}"
+        whole = key is None or (group, key) not in cls.retired_names
+        old = f"group {group!r}" if whole else f"key {key!r} of group {group!r}"
         release = format_roms_version(entry.release)
         return f"{old} is gone in ucla-roms {release}: {entry.describe()}"
 
@@ -2236,9 +2336,8 @@ class RomsNamelistBase(BaseModel):
 
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
-        is written. The groups come in the order of :attr:`group_order`, and a key
-        whose value is ``None`` is left out (it is not set), except where the group
-        names it in ``empty_value_keys``.
+        is written. A key whose value is ``None`` is left out (it is not set), except
+        where the group names it in ``empty_value_keys``.
 
         Returns
         -------
@@ -2252,9 +2351,7 @@ class RomsNamelistBase(BaseModel):
         # match write_roms_namelist: omit frcfiles entirely when empty
         if not d["forcing_files"].get("frcfiles"):
             d["forcing_files"] = {}
-        listed = [name for name in self.group_order if name in d]
-        unlisted = [name for name in d if name not in self.group_order]
-        return {name: d[name] for name in [*listed, *unlisted]}
+        return d
 
     def write(self, path: str | Path) -> None:
         """Write the model to a ``namelist.nml`` file, overwriting if present.
@@ -2267,62 +2364,12 @@ class RomsNamelistBase(BaseModel):
         f90nml.Namelist(self.to_f90nml_dict()).write(str(path), force=True)
 
 
-GROUP_ORDER_BEFORE_0_17_0: Final[tuple[str, ...]] = (
-    "simulation_name_settings",
-    "time_stepping",
-    "reference_date_settings",
-    "grid_settings",
-    "s_coord",
-    "param_settings",
-    "initial_conditions",
-    "forcing_files",
-    "surf_frc_settings",
-    "river_frc_settings",
-    "tidal_frc_settings",
-    "basic_output_settings",
-    "ts_output_settings",
-    "frc_output_settings",
-    "extract_data_settings",
-    "sponge_tune_settings",
-    "calc_pflx_settings",
-    "zslice_settings",
-    "bgc_settings",
-    "marbl_biogeochemistry_settings",
-    "cdr_frc_settings",
-    "cdr_output_settings",
-    "upscale_settings",
-    "lin_rho_eos_settings",
-    "rho0_settings",
-    "gamma2_settings",
-    "tracer_diff2",
-    "bottom_drag_settings",
-    "vertical_mixing_settings",
-    "lateral_visc_settings",
-    "ubind_settings",
-    "v_sponge_settings",
-    "sss_correction",
-    "sst_correction",
-    "dic_alk_correction",
-    "diagnostics_settings",
-    "stdout_diag_settings",
-    "random_output_settings",
-    "surf_flx_output_settings",
-    "pipe_frc_settings",
-    "particles_settings",
-)
-"""The order a schema before ucla-roms 0.17.0 writes its groups in (see
-:attr:`RomsNamelistBase.group_order`): the order of the reference namelist, which
-every release before 0.17.0 was written in."""
-
-
-class RomsNamelist(RomsNamelistBase, _GroupsRetiredIn0_17_0):
+class RomsNamelist(RomsNamelistBase, GroupsRetiredIn0_17_0):
     """The ROMS namelist schema for ucla-roms < 0.4.0.
 
     Kept unversioned (no suffix) for backward compatibility: this is the name
     historically imported by C-Star Forge and other consumers.
     """
-
-    group_order: ClassVar[tuple[str, ...]] = GROUP_ORDER_BEFORE_0_17_0
 
     basic_output_settings: BasicOutputSettings
     particles_settings: ParticlesSettings
@@ -2340,13 +2387,11 @@ class RomsNamelistV0_4_0(RomsNamelist):
     param_settings: ParamSettingsV0_4_0
 
 
-class RomsNamelistV0_5_0(RomsNamelistBase, _GroupsRetiredIn0_17_0):
+class RomsNamelistV0_5_0(RomsNamelistBase, GroupsRetiredIn0_17_0):
     """The ROMS namelist schema for ucla-roms >= 0.5.0, < 0.6.0 (PR #336).
 
     Carries the >= 0.4.0 `&PARAM_SETTINGS` (CDR tracer counts).
     """
-
-    group_order: ClassVar[tuple[str, ...]] = GROUP_ORDER_BEFORE_0_17_0
 
     param_settings: ParamSettingsV0_4_0
     basic_output_settings: BasicOutputSettingsV0_5_0
@@ -2494,7 +2539,9 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     others may be left out, and so may every key without a "(required ...)" note,
     each of which then has the template's value. A key a setting needs
     (``ndtfast`` unless the free surface is implicit, the linear-EOS coefficients,
-    a restoring rate, ``cdr_forcing_type``) is checked here. The groups and keys
+    a restoring rate, ``cdr_forcing_type``) is checked here, with the other
+    conditions ROMS stops on (``apply_sponge_tune`` without ``calc_pflx``,
+    ``use_marbl`` without ``salinity``, ...). The groups and keys
     of :data:`RETIRED_IN_0_17_0` are refused with their replacement named.
 
     It subclasses :class:`RomsNamelistBase` and not :class:`RomsNamelistV0_16_0`,
@@ -2507,53 +2554,6 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     reads_cppdefs_opt: ClassVar[bool] = False
     retired_names: ClassVar[Mapping[tuple[str, str | None], RetiredName]] = (
         RETIRED_IN_0_17_0
-    )
-    group_order: ClassVar[tuple[str, ...]] = (
-        "simulation_name_settings",
-        "time_stepping",
-        "reference_date_settings",
-        "param_settings",
-        "grid_settings",
-        "s_coord",
-        "boundary_settings",
-        "initial_conditions",
-        "forcing_files",
-        "pio_settings",
-        "surf_frc_settings",
-        "surface_restoring_settings",
-        "river_frc_settings",
-        "tidal_frc_settings",
-        "pipe_frc_settings",
-        "eos_settings",
-        "numerics_settings",
-        "bottom_drag_settings",
-        "vertical_mixing_settings",
-        "lateral_visc_settings",
-        "tracer_diff2",
-        "gamma2_settings",
-        "v_sponge_settings",
-        "sponge_tune_settings",
-        "implicit_fs",
-        "nhmg_settings",
-        "marbl_biogeochemistry_settings",
-        "cdr_frc_settings",
-        "cdr_lite_settings",
-        "extract_data_settings",
-        "upscale_settings",
-        "basic_output_settings",
-        "ts_output_settings",
-        "frc_output_settings",
-        "surf_flx_output_settings",
-        "calc_pflx_settings",
-        "zslice_settings",
-        "diagnostics_settings",
-        "random_output_settings",
-        "particles_settings",
-        "stdout_diag_settings",
-        "bgc_settings",
-        "cdr_output_settings",
-        "cdr_lite_output_settings",
-        "cdr_gas_exch_output_settings",
     )
 
     # The four overrides below that carry `type: ignore[assignment]` give a group a
@@ -2570,7 +2570,7 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     boundary_settings: BoundarySettings = Field(default_factory=BoundarySettings)
     pio_settings: PioSettingsV0_16_0 = Field(default_factory=PioSettingsV0_16_0)
     surf_frc_settings: SurfFrcSettingsV0_17_0 = Field(
-        default_factory=SurfFrcSettingsV0_17_0
+        default_factory=lambda: SurfFrcSettingsV0_17_0(surf_frc_type="none")
     )
     surface_restoring_settings: SurfaceRestoringSettings = Field(
         default_factory=SurfaceRestoringSettings
@@ -2666,7 +2666,9 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
         """Require the keys a setting of another group needs: ``ndtfast`` unless
         ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'``, and with ``eos = 'linear'``
         the coefficients ``tcoef`` and ``t0`` (``scoef`` and ``s0`` as well with
-        ``salinity``).
+        ``salinity``). Also the other settings ROMS stops on across groups:
+        ``apply_sponge_tune`` needs ``calc_pflx``, and ``use_marbl`` needs
+        ``salinity``.
         """
         problems = []
         if (
@@ -2676,6 +2678,23 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
             problems.append(
                 "time_stepping.ndtfast is required unless implicit_fs.fs_mode is "
                 "'implicit': the split free surface takes its fast time-steps from it"
+            )
+        if (
+            self.sponge_tune_settings.apply_sponge_tune
+            and not self.calc_pflx_settings.calc_pflx
+        ):
+            problems.append(
+                "sponge_tune_settings.apply_sponge_tune needs "
+                "calc_pflx_settings.calc_pflx to be true"
+            )
+        if (
+            self.marbl_biogeochemistry_settings.use_marbl
+            and not self.param_settings.salinity
+        ):
+            problems.append(
+                "marbl_biogeochemistry_settings.use_marbl needs "
+                "param_settings.salinity to be true: MARBL and its CDR outputs read "
+                "salinity"
             )
         eos = self.eos_settings
         if eos.eos == "linear":

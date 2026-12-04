@@ -88,7 +88,7 @@ if TYPE_CHECKING:
         ROMSSurfaceForcing,
         ROMSTidalForcing,
     )
-    from cstar.roms.namelist import RomsNamelistBase, _GroupsRetiredIn0_17_0
+    from cstar.roms.namelist import GroupsRetiredIn0_17_0, RomsNamelistBase
     from cstar.system.environment import CStarEnvironment
 
 GPU_EXECUTABLE_NAME: Final = "roms_gpu_cuda"
@@ -793,7 +793,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         # The GPU reads the namelist of a ucla-roms release before 0.17.0
         # (`GPU_NAMELIST_SCHEMA_REGISTRY`), which still has `rho0_settings`.
         nml = self._composed_namelist()
-        retired = cast("_GroupsRetiredIn0_17_0", nml)
+        retired = cast("GroupsRetiredIn0_17_0", nml)
         return GpuBuildKey(
             compiler=toolchain.compiler,
             gpu_arch=toolchain.gpu_arch,

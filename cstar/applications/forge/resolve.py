@@ -1621,7 +1621,9 @@ def build_forge_blueprint(
             check_output_streams_divide_rst(
                 canonical_output_sections_for_precheck(precheck_settings, settings_cls),
                 cppdefs_for_precheck(
-                    settings.get("cppdefs", {}), settings.get("upscale_output", {})
+                    settings.get("cppdefs", {}),
+                    settings.get("upscale_output", {}),
+                    settings_cls,
                 ),
                 settings_cls=settings_cls,
             )

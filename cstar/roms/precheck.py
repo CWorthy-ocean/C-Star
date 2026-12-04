@@ -138,6 +138,10 @@ from cstar.roms.namelist import (
 AVERAGES_END_ON_MARBL_STEP_MIN_ROMS: tuple[int, int, int] = UCLA_ROMS_0_13_0
 """ucla-roms release from which ROMS checks Rule C at startup (PR #400)."""
 
+ALWAYS_BUILT_CPPDEFS: tuple[str, ...] = ("cdr_forcing", "upscaling", "diagnostics")
+"""The cppdefs keys a release without ``cppdefs.opt`` always compiles in: the
+namelist gates those streams."""
+
 MAX_MARBL_TIMESTEP: float = 10800.0
 """Longest MARBL step ucla-roms accepts, in seconds (Rule I). Mirrors the limit in
 ``marbldrv_configure_tracers`` (``src/marbl_driver.F90``)."""
@@ -216,8 +220,9 @@ def applies_to(schema: type[RomsNamelistBase]) -> bool:
 
     ucla-roms' ``check_output_divides_rst`` (``src/precheck.F90``) was added
     in 0.5.0, so this is true for the schema of every release from 0.5.0 on, by
-    :func:`~cstar.roms.namelist.namelist_schema_release`. Rule B is ungated -- it is not version-specific (see the module
-    docstring) -- so it has no ``applies_to`` counterpart.
+    :func:`~cstar.roms.namelist.namelist_schema_release`. Rule B is ungated -- it is
+    not version-specific (see the module docstring) -- so it has no ``applies_to``
+    counterpart.
     """
     return namelist_schema_release(schema) >= UCLA_ROMS_0_5_0
 

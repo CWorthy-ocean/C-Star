@@ -31,7 +31,7 @@ import re
 import warnings
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, cast
 
 from pydantic import (
     AliasChoices,
@@ -75,6 +75,7 @@ from cstar.roms.namelist import (
     namelist_schema_for_ref,
     roms_version_from_ref,
 )
+from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
 from cstar.roms.precheck import NamelistConsistencyError as NamelistConsistencyError
 from cstar.roms.precheck import applies_to as _output_precheck_applies_to
 from cstar.roms.precheck import (
@@ -857,7 +858,9 @@ def check_rst_period_divisible(
 
 
 def cppdefs_for_precheck(
-    cppdefs: dict[str, Any] | None, upscale_output: Any
+    cppdefs: dict[str, Any] | None,
+    upscale_output: Any,
+    settings_cls: type[_RunTimeSettingsCommon],
 ) -> dict[str, Any]:
     """Build the cppdef-activity mapping :func:`cstar.roms.precheck.check_output_streams_divide_rst`
     expects, from forge's resolved ``cppdefs`` section plus ``upscale_output``.
@@ -883,6 +886,11 @@ def cppdefs_for_precheck(
     ``cppdefs`` is an unvalidated dict, so a hand-edited/legacy blueprint could
     carry a stale ``"upscaling"``/``"marbl_diags"`` key that must never mask
     the real, template-derived value.
+
+    On a tier whose release reads no ``cppdefs.opt`` (``settings_cls``) the build
+    compiles in every stream that the namelist gates, so the keys of
+    :data:`~cstar.roms.precheck.ALWAYS_BUILT_CPPDEFS` are on whatever ``cppdefs``
+    says.
     """
 
     def _get(section: Any, key: str) -> Any:
@@ -897,6 +905,8 @@ def cppdefs_for_precheck(
     result = dict(cppdefs or {})
     result["marbl_diags"] = bool(result.get("marbl", False))
     result["upscaling"] = bool(_get(upscale_output, "do_upscale"))
+    if not _NAMELIST_SCHEMA_BY_RUN_TIME_SETTINGS[settings_cls].reads_cppdefs_opt:
+        result.update(dict.fromkeys(ALWAYS_BUILT_CPPDEFS, True))
     return result
 
 
@@ -955,7 +965,9 @@ def check_marbl_step_averages(
     }
     _check_averages_end_on_marbl_step(
         canonical,
-        cppdefs_for_precheck(settings.get("cppdefs"), settings.get("upscale_output")),
+        cppdefs_for_precheck(
+            settings.get("cppdefs"), settings.get("upscale_output"), settings_cls
+        ),
     )
 
 
@@ -989,7 +1001,7 @@ def check_output_cadence(
     }
     canonical["time_stepping"] = {"dt": dt}
     cppdefs = cppdefs_for_precheck(
-        settings.get("cppdefs"), settings.get("upscale_output")
+        settings.get("cppdefs"), settings.get("upscale_output"), settings_cls
     )
     schema = _NAMELIST_SCHEMA_BY_RUN_TIME_SETTINGS[settings_cls]
     _check_output_periods_divisible_by_dt(canonical, cppdefs, schema=schema)
@@ -3363,16 +3375,8 @@ _STRUCTURAL_FIELDS: dict[tuple[str, str], tuple[str, str]] = {
 # Forge writes the namelist names of the oldest tier that has a setting (its
 # vocabulary stays the same on every tier). A tier that moved or renamed one
 # says so in its schema's ``retired_names``, which :func:`_namelist_name` reads;
-# this module keeps no second list of the moves.
-
-# Forge's three CDR forcing flags are one mode key on ucla-roms >= 0.17.0:
-# (group, key) of a flag -> the value its mode key takes when the flag is on.
-# The key it lands on comes from the schema's ``retired_names``.
-_FLAG_MODES: dict[tuple[str, str], str] = {
-    ("cdr_frc_settings", "cdr_forcing_parameterized"): "parameterized",
-    ("cdr_frc_settings", "cdr_forcing_depth_profiles"): "depth_profiles",
-    ("cdr_frc_settings", "cdr_forcing_3d"): "3d",
-}
+# this module keeps no second list of the moves. A switch that became a value of
+# another key (``RetiredName.new_value``) is a flag: see :func:`_mode_flags`.
 
 # The ucla-roms >= 0.17.0 namelist replaces cppdefs.opt, so Forge's ``cppdefs``
 # section (its compile-time-feature vocabulary, unchanged on every tier) is
@@ -3444,6 +3448,55 @@ def _namelist_name(
     if moved.new_group is None:
         return None
     return moved.new_group, moved.new_key or key
+
+
+class _ModeFlag(NamedTuple):
+    """A Forge switch that a tier took into a value of one namelist key."""
+
+    field: str
+    """The Forge settings field."""
+    target: tuple[str, str]
+    """The ``(group, key)`` that takes the value."""
+    value: str
+    """What the key is set to when the switch is on."""
+
+
+def _mode_flags(
+    namelist_cls: type[RomsNamelistBase], section: str, cfg_cls: type[BaseModel]
+) -> dict[str, _ModeFlag]:
+    """The switches of ``section`` that ``namelist_cls`` folded into one key, by the
+    namelist name each has on an older tier (empty when the tier keeps them).
+    """
+    group = _one_to_one_group(namelist_cls, section)
+    flags = {}
+    for field, info in cfg_cls.model_fields.items():
+        key = info.serialization_alias or field
+        target = _namelist_name(namelist_cls, group, key)
+        entry = namelist_cls.retired_entry(group, key)
+        if (
+            target is not None
+            and target != (group, key)
+            and entry is not None
+            and entry.new_value is not None
+        ):
+            flags[key] = _ModeFlag(field, target, entry.new_value)
+    return flags
+
+
+def _several_flags_problem(
+    section: str,
+    namelist_cls: type[RomsNamelistBase],
+    target: tuple[str, str],
+    on: Sequence[str],
+) -> str:
+    """The refusal for more than one switch of ``section`` being on, where
+    ``namelist_cls`` takes one key (``target``) for them.
+    """
+    return (
+        f"{section}: more than one of {', '.join(on)} is on, but "
+        f"{namelist_cls.__name__} takes one ({target[1]}): turn off the others "
+        f"(e.g. {on[-1]}: false)"
+    )
 
 
 def _cppdefs_namelist_values(
@@ -3625,24 +3678,23 @@ def build_namelist(
         if section not in type(rt).model_fields:
             continue
         group = _one_to_one_group(namelist_cls, section)
-        modes: list[str] = []
-        mode_target: tuple[str, str] | None = None
-        for key, value in grp(getattr(rt, section)).items():
-            target = _namelist_name(namelist_cls, group, key)
-            if (group, key) in _FLAG_MODES and target != (group, key):
-                mode_target = target
-                if value:
-                    modes.append(_FLAG_MODES[(group, key)])
-            else:
+        section_obj = getattr(rt, section)
+        flags = _mode_flags(namelist_cls, section, type(section_obj))
+        on: dict[tuple[str, str], list[str]] = {}
+        for key, value in grp(section_obj).items():
+            if (flag := flags.get(key)) is None:
                 put(group, key, value)
-        if mode_target is not None:
-            if len(modes) > 1:
+                continue
+            on.setdefault(flag.target, [])
+            if value:
+                on[flag.target].append(flag.field)
+        for target, fields_on in on.items():
+            if len(fields_on) > 1:
                 raise ValueError(
-                    f"{section}: more than one CDR forcing type is on ({', '.join(modes)}), "
-                    f"but {namelist_cls.__name__} takes one ({mode_target[1]}): "
-                    "turn on only one."
+                    _several_flags_problem(section, namelist_cls, target, fields_on)
                 )
-            put(*mode_target, modes[0] if modes else "")
+            value = next((f.value for f in flags.values() if f.field in fields_on), "")
+            put(*target, value)
     # The cppdefs values are already at the tier's names and win over the sections.
     for group, values in overrides.items():
         fields.setdefault(group, {}).update(values)
@@ -3654,13 +3706,40 @@ def build_namelist(
     )
 
 
+def _several_flags_problems(
+    settings: Mapping[str, Any], settings_cls: type[_RunTimeSettingsCommon]
+) -> list[str]:
+    """One :func:`_several_flags_problem` for each group of switches that the tier
+    takes as one key and ``settings`` turns more than one of on.
+    """
+    namelist_cls = namelist_schema_for(settings_cls)
+    problems: list[str] = []
+    for section in _ONE_TO_ONE_GROUPS:
+        info = settings_cls.model_fields.get(section)
+        values = settings.get(section)
+        if info is None or not isinstance(values, dict):
+            continue
+        on: dict[tuple[str, str], list[str]] = {}
+        for flag in _mode_flags(namelist_cls, section, info.annotation).values():  # type: ignore[arg-type]
+            if values.get(flag.field):
+                on.setdefault(flag.target, []).append(flag.field)
+        problems.extend(
+            _several_flags_problem(section, namelist_cls, target, fields_on)
+            for target, fields_on in on.items()
+            if len(fields_on) > 1
+        )
+    return problems
+
+
 def settings_support_problems(
     settings: Mapping[str, Any], settings_cls: type[_RunTimeSettingsCommon]
 ) -> list[str]:
     """Settings a Forge build cannot honor, found before any input is generated:
     unknown keys (:func:`check_settings_keys`), pipe forcing
     (:func:`check_pipe_forcing`) and tiles with no grid points
-    (:func:`check_tile_sizes`). Each message is one list entry.
+    (:func:`check_tile_sizes`), and, on a tier that takes several switches as one
+    key, more than one of them on (:func:`_several_flags_problem`). Each message
+    is one list entry.
     """
     problems = []
     try:
@@ -3678,6 +3757,7 @@ def settings_support_problems(
         )
     except ValueError as exc:
         problems.append(str(exc))
+    problems += _several_flags_problems(settings, settings_cls)
     return problems
 
 

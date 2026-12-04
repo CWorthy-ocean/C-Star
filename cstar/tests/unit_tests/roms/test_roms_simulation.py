@@ -7769,6 +7769,13 @@ class TestReleaseWithoutCppdefs:
                 {"mpi_masking": ".false."},
                 "auto_tiling is True but param_settings.mpi_masking is .false.",
             ),
+            # mpi_masking => a PIO build: ROMS stops on it without one
+            (
+                {"use_pio": False},
+                {"mpi_masking": ".true."},
+                "param_settings.mpi_masking needs a ParallelIO build: set "
+                "partitioning.use_pio to true, or mpi_masking to .false.",
+            ),
             # a CDR forcing dataset => cdr_source, not the other way round
             (
                 {},
