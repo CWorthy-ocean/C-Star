@@ -496,8 +496,9 @@ diff is a behavior change to justify, not noise:
   byte, from the real ``generate_inputs()`` -> ``configure_build()`` chain with
   only the roms-tools classes mocked.
 
-Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``)
-plus a ``bgc_mode: cdr_lite`` variant, all under
+Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``;
+``-roms0160-main`` is the 0.16 spec's case on the 0.17 namelist) plus a
+``bgc_mode: cdr_lite`` variant, all under
 ``cstar/tests/unit_tests/applications/forge/fixtures/``. Regenerate one at a time
 with ``UPDATE_GOLDEN=1`` and ``-k <test name>``; the run fails after writing, and a
 rerun without the variable confirms it. The integration tests keep namelist goldens

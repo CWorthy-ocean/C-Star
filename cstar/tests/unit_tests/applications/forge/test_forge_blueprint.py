@@ -4753,6 +4753,7 @@ def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
         "roms-marbl-0.14-default",
         "roms-marbl-0.15-default",
         "roms-marbl-0.16-default",
+        "roms-marbl-0.17-default",
     ],
 )
 def test_model_spec_streams_satisfy_roms_divides_rst_precheck(
@@ -7051,6 +7052,7 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.14-default", True),
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
+        ("roms-marbl-0.17-default", True),
         ("pio-dev", True),
     ],
 )
@@ -7163,7 +7165,7 @@ def test_committed_example_validates():
     if not example.exists():
         pytest.skip("example file not present")
     cfg = ForgeBlueprint.from_yaml(example)
-    assert cfg.composition.model.name == "roms-marbl-0.16-default"
+    assert cfg.composition.model.name == "roms-marbl-0.17-default"
     assert cfg.composition.model.origin == "catalog"
 
 

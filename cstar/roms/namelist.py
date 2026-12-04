@@ -131,8 +131,6 @@ UCLA_ROMS_0_13_0: Final[tuple[int, int, int]] = (0, 13, 0)
 UCLA_ROMS_0_14_0: Final[tuple[int, int, int]] = (0, 14, 0)
 UCLA_ROMS_0_15_0: Final[tuple[int, int, int]] = (0, 15, 0)
 UCLA_ROMS_0_16_0: Final[tuple[int, int, int]] = (0, 16, 0)
-# Provisional: upstream has not tagged the release that removes cppdefs.opt.
-# Rename here (and only here) if it ships under another version.
 UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
 
 

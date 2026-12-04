@@ -1,0 +1,1 @@
+The bundled domains and the Forge example blueprints, the tutorial, the specs and contributor docs move to ``roms-marbl-0.17-default``, the weekly extended workflow tests ucla-roms 0.17.0 and ``main``, and the packaging check expects the new spec; the nesting/upscaling and WIO tutorial examples keep their pins.

@@ -115,7 +115,7 @@ writes them that way, and C-Star refuses a file that is not.
 
 ParallelIO does its reading and writing on every ``pio_stride``-th rank. When
 the namelist leaves ``pio_stride`` empty (``pio_stride = ,``), as namelists
-from the ``roms-marbl-0.15-default`` and ``roms-marbl-0.16-default`` models do,
+from the ``roms-marbl-0.15-default``, ``roms-marbl-0.16-default`` and ``roms-marbl-0.17-default`` models do,
 C-Star sets it when the run starts to the number of ranks on one node, so each
 node has one I/O rank. A
 number in the namelist is kept. To have C-Star choose for an existing
