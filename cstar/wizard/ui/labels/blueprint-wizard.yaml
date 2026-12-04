@@ -52,7 +52,7 @@ sections:
   # --- grid subsections -------------------------------------------------------
   grid.geometry:
     title: Grid geometry
-    desc: Horizontal extent, resolution, and orientation of the grid.
+    desc: Horizontal extent, resolution, and orientation of the grid. Drag the domain on the map or type the values.
     required: false
   grid.vertical:
     title: Vertical coordinate

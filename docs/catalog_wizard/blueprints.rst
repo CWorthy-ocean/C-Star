@@ -61,6 +61,15 @@ Domain and grid
    you override them, and an optional nesting section relates this grid to a
    parent or child domain.
 
+   Beside the grid geometry fields, a map shows the domain on a coastline.
+   Drag the domain to move it, drag an edge or corner to resize it (the grid
+   spacing stays the same, so ``nx`` and ``ny`` change), and drag the round
+   knob to rotate it. The outline is the exact grid roms-tools will build. The
+   fields and the map always agree: type a value and the outline moves, drag
+   the outline and the fields update. The map loads its coastline tiles
+   from the internet, so your browser needs network access for it. When a grid
+   file is attached, the map shows that grid but cannot be edited.
+
 .. figure:: ../images/wizard-domain.png
    :alt: The Domain and grid section: grid geometry beside a drawn grid preview, vertical coordinate, bathymetry, derived values and nesting
    :width: 100%

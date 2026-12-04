@@ -1,11 +1,12 @@
 """The Forge blueprint wizard's Grid card (card 2): the Domain pick and the grid.
 
 `DomainCard` owns the card's widgets: the Domain dropdown and grid name, the grid
-geometry and vertical coordinate, the bathymetry (topography, hmin, channel closing,
-land-mask shapefile), a pre-made grid file to attach instead, the properties derived
-from the grid (open boundaries, sponge viscosity, time step), the grid previews, and
-the nested child and parent grids. It owns their observers, its share of the
-resolver kwargs and of loading a blueprint back, and the card's status chip.
+geometry with its map, the vertical coordinate, the bathymetry (topography, hmin,
+channel closing, land-mask shapefile), a pre-made grid file to attach instead, the
+properties derived from the grid (open boundaries, sponge viscosity, time step), the
+grid previews, and the nested child and parent grids. It owns their observers, its
+share of the resolver kwargs and of loading a blueprint back, and the card's status
+chip.
 
 `ForgeBlueprintWizard` places the card's rows, and keeps the reactions that reach
 other cards: a catalog Domain pick (`DomainCard.load_picked_domain`, then the Run
@@ -39,6 +40,7 @@ from cstar.wizard.fields import (
     _user_file_status_html,
 )
 from cstar.wizard.ui import components
+from cstar.wizard.ui.domain_map import DomainMap
 from cstar.wizard.ui.labels import label_for, section_for
 
 if TYPE_CHECKING:
@@ -54,6 +56,9 @@ _NESTED_TOPO_PATH_PLACEHOLDER = "Leave blank to use the source above"
 
 _GRID_INT = ("nx", "ny", "N")
 _GRID_FLOAT = ("size_x", "size_y", "center_lon", "center_lat", "rot")
+# The fields the map shows: extent, placement and rotation, plus nx/ny, which a
+# resize changes (it holds the resolution fixed). Everything but the vertical N.
+_MAP_KEYS = _GRID_FLOAT + tuple(k for k in _GRID_INT if k != "N")
 _SCOORD = ("theta_s", "theta_b", "hc")
 _DEFAULT_GRID = dict(
     nx=6,
@@ -175,6 +180,15 @@ def _display_round(value: float) -> float:
     return round(value, 1) if abs(value) >= 1 else float(f"{value:.3g}")
 
 
+def _typed_map_geometry(values: dict[str, Any]) -> dict[str, float | int]:
+    """The map's geometry keys with nx/ny as int and the rest as float, so a dict
+    from the fields and one from the map compare equal.
+    """
+    return {
+        k: int(values[k]) if k in _GRID_INT else float(values[k]) for k in _MAP_KEYS
+    }
+
+
 class DomainCard:
     """The wizard's Grid card: the Domain pick, the grid and its bathymetry or a
     pre-made grid file, the open boundaries, sponge viscosity and time step derived
@@ -237,6 +251,10 @@ class DomainCard:
                 layout=W.Layout(width="200px"),
                 tooltip=_tip("grid", k),
             )
+        # A second view of the geometry fields; the fields stay authoritative.
+        # `_applying_map` is set while a map commit writes them (see wire).
+        self.domain_map = DomainMap(geometry=self._map_geometry())
+        self._applying_map = False
         self.scoord_chk = W.Checkbox(
             value=True,
             description=label_for(
@@ -599,6 +617,34 @@ class DomainCard:
         """Every grid geometry widget's value, for a cache keyed on the grid."""
         return tuple(sorted((k, repr(w.value)) for k, w in self.grid_w.items()))
 
+    def _map_geometry(self) -> dict[str, float | int]:
+        """The fields the map shows, typed as the map's JS and roms-tools expect."""
+        return _typed_map_geometry({k: self.grid_w[k].value for k in _MAP_KEYS})
+
+    def _on_map_field_change(self, _change: Any) -> None:
+        # Deliberately not gated on `_is_suspended`: catalog picks, blueprint loads
+        # and grid-file populates write the fields under a suspend and the map must
+        # follow. Skipped while a map commit is writing the fields, else its first
+        # field would push a half-updated dict back at the map.
+        if not self._applying_map:
+            self.domain_map.geometry = self._map_geometry()
+
+    def _on_map_commit(self, change: Any) -> None:
+        new = _typed_map_geometry(change["new"])
+        if self._applying_map or new == self._map_geometry():
+            return
+        self._applying_map = True
+        try:
+            # Suspended so the seven writes trigger no rebuild; the one call below
+            # does what a typed edit does (stale mask-derived boundaries reset).
+            with self._suspend():
+                for k, v in new.items():
+                    if self.grid_w[k].value != v:
+                        self.grid_w[k].value = v
+        finally:
+            self._applying_map = False
+        self._on_grid_kwarg_change(None)
+
     # ---- wiring and layout ---------------------------------------------------
     def wire(self) -> None:
         """Register the card's own observers and click handlers. The wizard calls
@@ -626,6 +672,9 @@ class DomainCard:
             self.mask_shapefile,
         ):
             w.observe(self._on_grid_kwarg_change, names="value")
+        for k in _MAP_KEYS:
+            self.grid_w[k].observe(self._on_map_field_change, names="value")
+        self.domain_map.observe(self._on_map_commit, names="geometry")
         # Domain-derived properties: a manual edit "touches" the property so
         # nothing auto-overwrites it again (mirrors _on_editor_edit for the
         # advanced-settings accordion).
@@ -674,11 +723,11 @@ class DomainCard:
             )
             for k in (_GRID_INT + _GRID_FLOAT)
         ]
-        # The stylesheet sizes the fields and the preview column (`forge-geo-row`
+        # The stylesheet sizes the fields and the map/preview column (`forge-geo-row`
         # in WIZARD_CSS): the fields keep their room, and in a narrow card the
         # preview moves below them.
         grid_plot_col = W.VBox(
-            [self.plot_btn, self.plot_status, self.plot_img],
+            [self.domain_map, self.plot_btn, self.plot_status, self.plot_img],
             layout=W.Layout(padding="0 0 0 20px"),
         )
         geometry_grid = components.field_grid(W, geometry_rows)
@@ -1274,6 +1323,7 @@ class DomainCard:
             self.parent_enable,
         ):
             w.disabled = locked
+        self.domain_map.locked = locked
         self.grid_lock_banner.layout.display = "" if locked else "none"
 
     def _populate_grid_widgets_from_grid(self, grid: Any) -> None:
