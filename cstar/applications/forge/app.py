@@ -220,7 +220,8 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
 
     @t.override
     def emitted_blueprint(self, blueprint: ForgeBlueprint) -> EmittedBlueprint:
-        """Describe the `ucla_roms` blueprint a forge run of `blueprint` publishes.
+        """Describe the blueprint a forge run of `blueprint` publishes (`ucla_roms`,
+        or `ucla_roms_gpu` for an experimental GPU blueprint).
 
         Parameters
         ----------
@@ -230,18 +231,23 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
         Returns
         -------
         EmittedBlueprint
-            The predicted `ucla_roms` blueprint.
+            The predicted emitted blueprint; for a GPU blueprint its compute needs
+            are those of the tiling.
         """
         # Deferred: this package's import (registration) must stay light, and
         # these pull in roms_tools/xarray/dask.
         from cstar.applications.forge.input_generator import netcdf_basename
-        from cstar.applications.ucla_roms.models import APP_NAME as UCLA_ROMS_APP
 
+        tiling = blueprint.tiling
         return EmittedBlueprint(
             filename=emitted_blueprint_filename(blueprint.name),
-            application=UCLA_ROMS_APP,
+            application=blueprint.emitted_application,
             producer=producer_ref(blueprint),
-            compute_needs=ComputeNeeds(tasks=blueprint.n_procs),
+            compute_needs=(
+                ComputeNeeds(tasks=blueprint.n_procs)
+                if tiling is None
+                else tiling.compute_needs
+            ),
             start_date=blueprint.run.start_date,
             end_date=blueprint.run.end_date,
             use_pio=blueprint.use_pio,
