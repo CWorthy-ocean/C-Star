@@ -405,6 +405,31 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
     )
 
     @override
+    def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
+        """Name what this machine lacks for a UCLA-ROMS run of `blueprint`.
+
+        Parameters
+        ----------
+        blueprint : UclaRomsBlueprint
+            The blueprint to check.
+
+        Returns
+        -------
+        Sequence[str]
+            The missing NETCDFHOME or PNETCDFHOME a ParallelIO build needs, when
+            `partitioning.use_pio` is true (see
+            `PIOExternalCodeBase.dependency_problem`); otherwise empty.
+        """
+        if not blueprint.partitioning.use_pio:
+            return ()
+
+        # deferred: the codebase modules are only needed when ParallelIO is on
+        from cstar.pio.external_codebase import PIOExternalCodeBase
+
+        problem = PIOExternalCodeBase.dependency_problem()
+        return (problem,) if problem else ()
+
+    @override
     def artifacts(self, blueprint: UclaRomsBlueprint) -> "Sequence[ArtifactSpec]":
         """Declare the files a UCLA-ROMS run leaves in its step root.
 

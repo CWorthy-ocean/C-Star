@@ -6333,6 +6333,67 @@ def test_preflight_overrides_rejects_non_mapping_slurm(
         _ = WorkplanTransformer(wp).apply()
 
 
+def _pio_workplan(blueprint_path: Path) -> Workplan:
+    """A one-step ucla_roms workplan whose override turns ParallelIO on."""
+    step = Step(
+        name="roms",
+        application="ucla_roms",
+        blueprint=blueprint_path.as_posix(),
+        blueprint_overrides={"partitioning": {"use_pio": True}},
+    )
+    return Workplan(
+        name="pio-workplan",
+        description="A ucla_roms step whose override sets ParallelIO.",
+        steps=[step],
+    )
+
+
+@pytest.mark.usefixtures("no_pnetcdf")
+def test_preflight_overrides_refuses_what_the_application_refuses(
+    complete_blueprint_path: Path,
+) -> None:
+    """Verify a step whose merged blueprint its application refuses stops the
+    schedule: the blueprint leaves ParallelIO off, the step's override turns it
+    on, and on a machine without PNETCDFHOME the step is refused.
+
+    Parameters
+    ----------
+    complete_blueprint_path : Path
+        Fixture returning the path to a complete ucla_roms blueprint, whose
+        `partitioning.use_pio` is false.
+    """
+    wp = _pio_workplan(complete_blueprint_path)
+
+    with pytest.raises(ValueError, match="Step 'roms' cannot run") as excinfo:
+        _ = WorkplanTransformer(wp).apply()
+
+    assert "Cannot build ParallelIO: PNETCDFHOME not set" in str(excinfo.value)
+
+
+@pytest.mark.usefixtures("no_pnetcdf")
+async def test_deep_check_reports_blueprint_problems(
+    complete_blueprint_path: Path,
+) -> None:
+    """Verify `cstar workplan check` lists a step its application would refuse
+    as a resolution problem, not a traceback.
+
+    Parameters
+    ----------
+    complete_blueprint_path : Path
+        Fixture returning the path to a complete ucla_roms blueprint.
+    """
+    wp = _pio_workplan(complete_blueprint_path)
+
+    transformed, problems = await deep_check(
+        wp, None, lambda: _NoQueryLauncher(), wp_path=None
+    )
+
+    assert transformed is None
+    assert len(problems) == 1
+    assert "Step 'roms' cannot run" in problems[0]
+    assert "PNETCDFHOME not set" in problems[0]
+
+
 def test_effective_blueprint_merges_packaged_overrides(
     hello_world_bp_path: Path,
 ) -> None:

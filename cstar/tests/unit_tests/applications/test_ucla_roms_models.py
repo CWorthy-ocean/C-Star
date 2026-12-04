@@ -9,6 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 import cstar
+from cstar.applications.core import get_application
 from cstar.applications.ucla_roms.adapter import (
     AddtlCodeAdapter,
     BoundaryForcingAdapter,
@@ -18,6 +19,7 @@ from cstar.applications.ucla_roms.adapter import (
     PIOAdapter,
 )
 from cstar.applications.ucla_roms.models import (
+    APP_NAME,
     ForcingConfiguration,
     PartitioningParameterSet,
     RuntimeParameterSet,
@@ -740,6 +742,51 @@ class TestCarbonateSensitivity:
                 source_np_eta=n_y,
             ),
         ]
+
+
+class TestBlueprintProblems:
+    """`UclaRomsApplication.blueprint_problems` names what a ParallelIO build lacks."""
+
+    @pytest.mark.usefixtures("no_pnetcdf")
+    def test_use_pio_without_pnetcdf_is_a_problem(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """With ParallelIO on, a missing PNETCDFHOME is reported with the message
+        the build would raise.
+        """
+        complete_blueprint_dict["partitioning"]["use_pio"] = True
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        problems = get_application(APP_NAME).blueprint_problems(bp)
+        expected = PIOExternalCodeBase.dependency_problem()
+
+        assert expected is not None
+        assert "PNETCDFHOME not set" in expected
+        assert list(problems) == [expected]
+
+    def test_use_pio_with_dependencies_has_no_problem(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """With both locations set, a ParallelIO blueprint has no problem."""
+        complete_blueprint_dict["partitioning"]["use_pio"] = True
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        with mock.patch.object(
+            PIOExternalCodeBase, "_get_dependency_root", return_value="/prefix"
+        ):
+            assert not get_application(APP_NAME).blueprint_problems(bp)
+
+    def test_without_pio_nothing_is_looked_up(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """Without ParallelIO, PnetCDF is not needed, so it is not looked up."""
+        complete_blueprint_dict["partitioning"]["use_pio"] = False
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        with mock.patch.object(PIOExternalCodeBase, "dependency_problem") as lookup:
+            assert not get_application(APP_NAME).blueprint_problems(bp)
+
+        lookup.assert_not_called()
 
 
 class TestCodebaseLocations:
