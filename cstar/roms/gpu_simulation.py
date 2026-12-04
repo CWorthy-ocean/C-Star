@@ -24,7 +24,7 @@ import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import yaml
 
@@ -88,7 +88,7 @@ if TYPE_CHECKING:
         ROMSSurfaceForcing,
         ROMSTidalForcing,
     )
-    from cstar.roms.namelist import RomsNamelistBase
+    from cstar.roms.namelist import RomsNamelistBase, _GroupsRetiredIn0_17_0
     from cstar.system.environment import CStarEnvironment
 
 GPU_EXECUTABLE_NAME: Final = "roms_gpu_cuda"
@@ -790,11 +790,14 @@ class ROMSGpuSimulation(ROMSSimulation):
                 f"The {TOOLCHAIN} toolchain of {get_sysmgr().name} names no GPU "
                 "architecture (gpu_arch), which the GPU build needs for -gpu=<arch>."
             )
+        # The GPU reads the namelist of a ucla-roms release before 0.17.0
+        # (`GPU_NAMELIST_SCHEMA_REGISTRY`), which still has `rho0_settings`.
         nml = self._composed_namelist()
+        retired = cast("_GroupsRetiredIn0_17_0", nml)
         return GpuBuildKey(
             compiler=toolchain.compiler,
             gpu_arch=toolchain.gpu_arch,
-            rho0=float(nml.rho0_settings.rho0),
+            rho0=float(retired.rho0_settings.rho0),
             passive_fp64=nml.param_settings.nt_bgc > 0,
         )
 

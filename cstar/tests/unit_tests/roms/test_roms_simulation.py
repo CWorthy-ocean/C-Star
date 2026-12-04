@@ -7522,11 +7522,17 @@ class TestReleaseWithoutCppdefs:
 
     @staticmethod
     def _namelist_text(**settings: str | None) -> str:
-        """The 0.17.0 example namelist with ParallelIO off and CDR forcing on
-        (what the stub's build flags agree with), and `settings` replaced; a
-        setting given as None is left out.
+        """The 0.17.0 template namelist with MARBL, CDR forcing and restarts on
+        (what the stub's build flags agree with, and a run needs), and `settings` replaced; a setting given
+        as None is left out.
         """
-        values = {"parallel_io": ".false.", "cdr_source": ".true.", **settings}
+        values = {
+            "use_marbl": ".true.",
+            "cdr_source": ".true.",
+            "cdr_forcing_type": "'parameterized'",
+            "wrt_file_rst": ".true.",
+            **settings,
+        }
         text = EXAMPLE_NAMELIST_V0_17_0.read_text()
         for key, value in values.items():
             if value is None:
@@ -7634,9 +7640,6 @@ class TestReleaseWithoutCppdefs:
             self._write_namelist(sim, use_marbl=".false.")
         if pio:
             sim.use_pio = True
-            self._write_namelist(
-                sim, parallel_io=".true.", **({} if marbl else {"use_marbl": ".false."})
-            )
 
         mock_run = self._run_build(sim)
 
@@ -7760,21 +7763,10 @@ class TestReleaseWithoutCppdefs:
     @pytest.mark.parametrize(
         ("changes", "settings", "message"),
         [
-            # use_pio <=> parallel_io, both directions
-            (
-                {"use_pio": True},
-                {"parallel_io": ".false."},
-                "use_pio is True but pio_settings.parallel_io is .false.",
-            ),
-            (
-                {"use_pio": False},
-                {"parallel_io": ".true."},
-                "pio_settings.parallel_io is .true. in the namelist",
-            ),
             # auto_tiling => mpi_masking, not the other way round
             (
                 {"use_pio": True, "auto_tiling": True},
-                {"parallel_io": ".true.", "mpi_masking": ".false."},
+                {"mpi_masking": ".false."},
                 "auto_tiling is True but param_settings.mpi_masking is .false.",
             ),
             # a CDR forcing dataset => cdr_source, not the other way round
@@ -7811,21 +7803,18 @@ class TestReleaseWithoutCppdefs:
         ("changes", "settings"),
         [
             ({}, {}),
-            ({"use_pio": True}, {"parallel_io": ".true."}),
+            ({"use_pio": True}, {}),
             (
                 {"use_pio": True, "auto_tiling": True},
-                {"parallel_io": ".true.", "mpi_masking": ".true."},
+                {"mpi_masking": ".true."},
             ),
             # mpi_masking without auto_tiling, no CDR forcing with cdr_source on
             (
                 {"use_pio": True, "cdr_forcing": None},
-                {"parallel_io": ".true.", "mpi_masking": ".true."},
+                {"mpi_masking": ".true."},
             ),
             # a MARBL codebase with use_marbl off
             ({}, {"use_marbl": ".false."}),
-            # parallel_io left out follows the build, as in ucla-roms
-            ({}, {"parallel_io": None}),
-            ({"use_pio": True}, {"parallel_io": None}),
         ],
     )
     def test_namelist_flags_that_agree_pass(
@@ -7844,69 +7833,15 @@ class TestReleaseWithoutCppdefs:
 
         sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
 
-    @pytest.mark.parametrize(
-        ("use_pio", "setting", "written"),
-        [
-            # left out: the build's value, which ucla-roms would take
-            (False, None, False),
-            (True, None, True),
-            # set: kept (a value that disagrees is refused before the build)
-            (True, ".true.", True),
-            (False, ".true.", True),
-        ],
-    )
-    def test_parallel_io_written_is_use_pio_when_left_out(
-        self,
-        new_sim: ROMSSimulation,
-        use_pio: bool,
-        setting: str | None,
-        written: bool,
-    ) -> None:
-        """The namelist C-Star writes always sets `parallel_io`: an unset one
-        takes `use_pio`'s value, the build's.
-        """
-        sim = new_sim
-        sim.use_pio = use_pio
-        self._write_namelist(sim, parallel_io=setting)
-        nml = sim._composed_namelist()
-        assert isinstance(nml, RomsNamelistV0_17_0)
-        assert nml.pio_settings.parallel_io == (None if setting is None else True)
-
-        sim._fill_parallel_io(nml)
-
-        assert nml.pio_settings.parallel_io is written
-
-    def test_fill_parallel_io_leaves_a_cppdefs_release_alone(
-        self, new_sim: ROMSSimulation
-    ) -> None:
-        """A release that reads `cppdefs.opt` has no `parallel_io` to fill."""
-        nml = RomsNamelistV0_16_0.read(EXAMPLE_NAMELIST_V0_16_0)
-        before = nml.model_dump()
-
-        new_sim._fill_parallel_io(nml)
-
-        assert nml.model_dump() == before
-
     @pytest.mark.parametrize("use_pio", [False, True])
-    @pytest.mark.parametrize(
-        "overrides",
-        [{}, {"pio_settings": {"parallel_io": None}}],
-        ids=["left-out", "null-override"],
-    )
-    def test_runtime_settings_fill_parallel_io(
-        self,
-        new_sim: ROMSSimulation,
-        use_pio: bool,
-        overrides: dict[str, dict[str, Any]],
-        tmp_path: Path,
+    def test_runtime_settings_have_no_parallel_io(
+        self, new_sim: ROMSSimulation, use_pio: bool, tmp_path: Path
     ) -> None:
-        """The namelist C-Star writes for the run sets a left-out `parallel_io`,
-        never as an empty value.
+        """The namelist C-Star writes for the run never sets `parallel_io`: the
+        build decides, and ROMS stops on the key.
         """
         sim = new_sim
         sim.use_pio = use_pio
-        sim.namelist_overrides = overrides
-        self._write_namelist(sim, parallel_io=None if not overrides else ".true.")
 
         with ExitStack() as stack:
             # the per-rank paths, and the joined ones a ParallelIO run reads
@@ -7934,16 +7869,24 @@ class TestReleaseWithoutCppdefs:
             nml = sim.roms_runtime_settings
 
         assert isinstance(nml, RomsNamelistV0_17_0)
-        assert nml.pio_settings.parallel_io is use_pio
         written = tmp_path / "namelist.nml"
         nml.write(written)
-        assert f90nml.read(str(written))["pio_settings"]["parallel_io"] is use_pio
+        assert "parallel_io" not in f90nml.read(str(written))["pio_settings"]
+
+    def test_parallel_io_override_is_refused(self, new_sim: ROMSSimulation) -> None:
+        """A 0.16 name on a 0.17 pin is refused, never translated."""
+        sim = new_sim
+        sim.namelist_overrides = {"pio_settings": {"parallel_io": True}}
+
+        with pytest.raises(ValueError, match="namelist_overrides failed validation"):
+            sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
 
     def test_namelist_flags_read_the_overrides(self, new_sim: ROMSSimulation) -> None:
         """The namelist is read as ROMS will: with `namelist_overrides` applied."""
         sim = new_sim
+        sim.auto_tiling = True
         sim.use_pio = True
-        sim.namelist_overrides = {"pio_settings": {"parallel_io": True}}
+        sim.namelist_overrides = {"param_settings": {"mpi_masking": True}}
 
         sim._validate_build_flags(sim.fs_manager.compile_time_code_dir)
 

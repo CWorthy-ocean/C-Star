@@ -100,8 +100,10 @@ def staged_sim(stub_romssimulation: ROMSSimulation) -> Iterator[ROMSSimulation]:
     (sim.fs_manager.runtime_code_dir / sim._namelist_file).write_text(
         (FIXTURES / "example_namelist_v0_17_0.nml")
         .read_text()
-        .replace("parallel_io = .true.", "parallel_io = .false.")
         .replace("cdr_source = .false.", "cdr_source = .true.")
+        .replace("cdr_forcing_type = ''", "cdr_forcing_type = 'parameterized'")
+        .replace("use_marbl = .false.", "use_marbl = .true.")
+        .replace("wrt_file_rst = .false.", "wrt_file_rst = .true.")
     )
     (sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME).write_text("binary")
 
