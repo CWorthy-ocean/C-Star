@@ -8,6 +8,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from itertools import chain, pairwise
 from pathlib import Path
@@ -135,6 +136,42 @@ if TYPE_CHECKING:
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
+
+
+def _whole_steps_for_duration(duration: timedelta, dt: float) -> int:
+    """Derive an integral step count without shortening the requested run.
+
+    Datetime durations have microsecond resolution. Interpret the decimal
+    spelling of the effective namelist dt as the step length and accept at
+    most half a microsecond of mismatch. Integer rational arithmetic avoids
+    float division and lost subsecond time.
+    """
+    step = Decimal(str(dt))
+    if not step.is_finite() or step <= 0:
+        raise ValueError(f"time_stepping.dt must be finite and positive, got {dt}")
+
+    duration_us = (
+        duration.days * 86400 + duration.seconds
+    ) * 1_000_000 + duration.microseconds
+    if duration_us <= 0:
+        raise ValueError("Simulation end_date must be after start_date")
+
+    numerator, denominator = step.as_integer_ratio()
+    step_us_numerator = numerator * 1_000_000
+    run_us_numerator = duration_us * denominator
+    quotient, remainder = divmod(run_us_numerator, step_us_numerator)
+    ntimes = quotient + (2 * remainder >= step_us_numerator)
+
+    # All quantities above are exact integers. Half a microsecond is the
+    # tightest meaningful tolerance for a datetime-defined run duration.
+    mismatch_twice_us = 2 * abs(run_us_numerator - ntimes * step_us_numerator)
+    if ntimes == 0 or mismatch_twice_us > denominator:
+        raise ValueError(
+            "Simulation time range must be divisible by the effective "
+            f"time_stepping.dt={dt} within 0.5 microseconds; "
+            f"duration={duration.total_seconds()} seconds"
+        )
+    return ntimes
 
 
 def _join_workers(n_procs: int) -> int:
@@ -930,8 +967,10 @@ class ROMSSimulation(Simulation):
         start = min(self.start_date, roms_start)
         # The end is `end_date` (plus the restart offset), not R + ntimes*dt: this
         # runs before the runtime code (namelist, dt) is fetched, and
-        # ntimes*dt <= end_date - start_date, so `end_date` bounds ROMS's last
-        # request. `_validate_forcing_coverage` uses the exact window.
+        # ntimes*dt is within 0.5 microseconds of end_date-start_date when
+        # derived (it may slightly exceed it). Forcing-window selection has
+        # a larger record-time tolerance; `_validate_forcing_coverage` checks
+        # the exact model window after reading the runtime namelist.
         end = (
             None
             if self._ntimes_overridden()
@@ -1254,7 +1293,9 @@ class ROMSSimulation(Simulation):
             schema (e.g. an unknown group or key), the original
             `pydantic.ValidationError` is chained as `__cause__`.
             If the effective `time_stepping.dt` (after overrides) is not
-            positive.
+            finite and positive, or if the requested duration is not an
+            integral number of steps within 0.5 microseconds (unless
+            `time_stepping.ntimes` is explicitly overridden).
             If a file name in the namelist is too long for ROMS to read (a
             :class:`~cstar.roms.precheck.NamelistConsistencyError`, naming each
             offending key with its value and length): a name longer than
@@ -1362,12 +1403,15 @@ class ROMSSimulation(Simulation):
 
     def _derive_ntimes(self, nml: RomsNamelistBase) -> None:
         """Set `nml`'s `ntimes` from the run length and its (effective) `dt`, unless
-        `namelist_overrides` sets `ntimes` itself. `dt` must be positive.
+        `namelist_overrides` sets `ntimes` itself. The duration must be an
+        integral number of effective steps within datetime's 0.5-microsecond
+        resolution; the helper rejects invalid durations and step values.
         """
         if self._ntimes_overridden():
             return
-        run_length_seconds = int((self.end_date - self.start_date).total_seconds())
-        nml.time_stepping.ntimes = int(run_length_seconds // nml.time_stepping.dt)
+        nml.time_stepping.ntimes = _whole_steps_for_duration(
+            self.end_date - self.start_date, nml.time_stepping.dt
+        )
 
     def _check_runtime_settings(self, nml: RomsNamelistBase) -> None:
         """Check the composed namelist against rules ucla-roms enforces at start-up.
