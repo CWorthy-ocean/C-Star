@@ -68,6 +68,7 @@ from cstar.wizard.fields import (
     _dd_options,
     _dd_values,
     _tip,
+    _valid_spec_name,
 )
 from cstar.wizard.forcing_editor import (
     _BOUNDARY_NONE,
@@ -242,14 +243,6 @@ def _split_forcing_data(
     d.pop("description", None)
     cdr = d.pop("cdr_forcing", None)
     return d, cdr
-
-
-_SPEC_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-
-
-def _valid_spec_name(name: str) -> bool:
-    """A safe catalog entry name: non-empty, single path component."""
-    return bool(name) and _SPEC_NAME_RE.fullmatch(name) is not None
 
 
 def _is_output_key(section: str, field: Any) -> bool:
@@ -672,6 +665,12 @@ class ForgeBlueprintWizard:
             suspend=self._suspend,
             is_suspended=lambda: self._suspended,
             show_summary=lambda summary: self.review_card.show_summary(summary),
+            spec_fields=lambda: {
+                "description": self.review_card.spec_description(),
+                "model_name": self.model_card.name,
+                **self.run_card.domain_dates(),
+                "partitioning": self.run_card.partitioning(),
+            },
         )
         # --- the Run card (run window, processor layout, CDR): see
         # cstar.wizard.run_card ---
@@ -1253,13 +1252,10 @@ class ForgeBlueprintWizard:
                 kw.pop("topography_path", None)
                 if d.get("topography_path"):
                     kw["topography_path"] = d["topography_path"]
-                for k in ("grid_kwargs_child", "grid_kwargs_parent", "metadata_child"):
+                for k in ("children", "nest_period", "grid_kwargs_parent"):
                     kw.pop(k, None)
                     if d.get(k) is not None:
                         kw[k] = d[k]
-                kw["nesting_include_pressure_fluxes"] = bool(
-                    d.get("nesting_include_pressure_fluxes", False)
-                )
             else:
                 raise ValueError(f"unknown spec {spec!r}")
             cfg2 = build_forge_blueprint(**kw)
@@ -1417,13 +1413,14 @@ class ForgeBlueprintWizard:
         (see `DomainCard.load_picked_domain`), then the Run card's processor layout
         and run dates; a spec without a parent grid restores what a parent cleared.
         """
+        if self._suspended:
+            # A refreshed option list (DomainCard.reselect) passes through
+            # "<custom>" and back; that must not reload the spec over edits.
+            return
         if not self.domain_card.from_catalog:
             self._domain_seed = None
             return
-        loaded = self.domain_card.load_picked_domain()
-        if loaded is None:
-            return
-        data, parent_dropped = loaded
+        data, parent_dropped = self.domain_card.load_picked_domain()
         with self._suspend():
             self.run_card.populate_from_domain(data)
             if parent_dropped:
@@ -1815,6 +1812,7 @@ class ForgeBlueprintWizard:
         # RunCard.refresh_cdr).
         self.run_card.refresh_cdr()
         self.domain_card.sync_derived_dt()
+        self.domain_card.check_child_n(self.run_card.use_pio_chk.value)
         # Captured before self.config is reassigned below -- used to detect a
         # real rename (vs. an unrelated edit re-running _rebuild) for the
         # save_path filename re-sync (see ReviewCard.follow_derived).

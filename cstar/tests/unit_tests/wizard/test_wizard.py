@@ -16,12 +16,9 @@ unit tests.
 import copy
 from datetime import date
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
-import yaml
 
-import cstar
 from cstar.applications.forge.blueprint import ForgeBlueprint, ForgeProvenance
 from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
@@ -774,6 +771,7 @@ class TestBgcModeSettings:
         (placeholder,) = wiz.output_editor_box.children
         assert "once the blueprint is valid" in placeholder.value
 
+        wiz.domain_card._child_rows[0].name.value = "inner"
         wiz.run_card.cdr_mode_dd.value = "none"
         assert wiz.config is not None, wiz.review_card.derived.value
         assert wiz._editor_key.is_parent
@@ -2354,7 +2352,7 @@ class TestGridFileAttach:
         assert kw["grid_file"] == wiz.domain_card._grid_file
         assert kw["grid"] is wiz.domain_card._grid_file_grid
         assert kw["grid_kwargs"] == {}
-        assert "grid_kwargs_child" not in kw
+        assert "children" not in kw
         assert "grid_kwargs_parent" not in kw
 
     def test_rebuild_does_not_rehash_after_attach(
@@ -3085,13 +3083,11 @@ def test_output_editor_follows_the_nesting_toggles():
     assert "upscale_output" in plain._group_fields[_OUTPUT_MORE_TITLE]
 
     wiz.domain_card.nest_enable.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
     parent = wiz.editor
     assert parent is not plain
     assert wiz.output_editor_box.children == (parent.output_box,)
-    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == [
-        "nrpf",
-        "extract_root_name",
-    ]
+    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == ["nrpf"]
     wiz.domain_card.nest_enable.value = False
     assert "extract_data" not in _built_fields(wiz.editor)
 
@@ -3102,7 +3098,7 @@ def test_output_editor_follows_the_nesting_toggles():
     assert _OUTPUT_MORE_TITLE in child._group_fields
     assert "upscale_output" not in child._group_fields[_OUTPUT_MORE_TITLE]
     # the nesting toggles that do not change the role keep the same editor
-    wiz.domain_card.nest_pressure_fluxes.value = True
+    wiz.domain_card._child_rows[0].pressure_fluxes.value = True
     assert wiz.editor is child
 
 
@@ -3112,6 +3108,7 @@ def test_attached_grid_file_drops_the_nesting_streams(fake_grid, tmp_path):
     """
     wiz = _new_wizard()
     wiz.domain_card.nest_enable.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
     assert "extract_data" in _built_fields(wiz.editor)
 
     wiz.domain_card.grid_file_path.value = str(_write_tiny_netcdf(tmp_path / "grid.nc"))
@@ -3122,7 +3119,7 @@ def test_attached_grid_file_drops_the_nesting_streams(fake_grid, tmp_path):
         and wiz.domain_card.nest_enable.disabled
     )
     assert wiz.config is not None, wiz.review_card.derived.value
-    assert wiz.config.domain.grid_kwargs_child is None
+    assert wiz.config.domain.children == {}
     assert "extract_data" not in _built_fields(wiz.editor)
 
 
@@ -3263,7 +3260,7 @@ def test_nest_period_loads_an_older_files_extract_period_override():
 
     assert wiz2.domain_card.nest_period.value == 3600.0
     assert wiz2.config.model_settings["extract_data"]["extract_period"] == 3600.0
-    assert wiz2._gather()["metadata_child"] == {"period": 3600.0}
+    assert wiz2._gather()["nest_period"] == 3600.0
     assert ("extract_data", "extract_period") not in wiz2._overrides
 
 
@@ -3273,6 +3270,7 @@ def test_extract_data_nesting_fields_never_become_overrides():
     """
     wiz = _new_wizard()
     wiz.domain_card.nest_enable.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
     cfg = wiz.config
     settings = copy.deepcopy(cfg.model_settings)
     settings["extract_data"].update(n_chd=77, nrpf=48)
@@ -3289,14 +3287,15 @@ def test_the_specs_the_wizard_saves_have_only_known_keys():
     """
     wiz = _new_wizard()
     wiz.domain_card.nest_enable.value = True
-    wiz.domain_card.nest_pressure_fluxes.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
+    wiz.domain_card._child_rows[0].pressure_fluxes.value = True
     wiz.domain_card.parent_enable.value = True
     wiz._rebuild()
     assert wiz.config is not None, wiz.review_card.derived.value
 
     domain = wiz._domain_spec_data()
-    assert {"grid_kwargs_parent", "grid_kwargs_child", "metadata_child"} <= set(domain)
-    assert domain["nesting_include_pressure_fluxes"] is True
+    assert {"grid_kwargs_parent", "children", "nest_period"} <= set(domain)
+    assert domain["children"]["inner"]["include_pressure_fluxes"] is True
     assert set(domain) <= known_spec_keys("DomainSpec")
     forcing = {"description", *wiz._forcing_editor.gather()}
     assert forcing <= known_spec_keys("ForcingSpec")
@@ -3598,114 +3597,3 @@ def test_card_eight_panes_start_closed_with_their_summaries():
     sub = _find_section(wiz.widget, "Run it as a workplan")
     assert sub is not None
     assert not hasattr(sub, "selected_index")
-
-
-class TestChildNestingMetadata:
-    """A child spec's ``metadata`` block (a DomainSpec's description of itself as
-    a nesting child) feeds the nesting widgets; it is never kept as a second copy
-    in ``grid_kwargs_child``.
-    """
-
-    _BLOCK: ClassVar[dict] = {"period": 1800.0, "include_pressure_fluxes": True}
-    _CHILD_GRID: ClassVar[dict] = {
-        "nx": 30,
-        "ny": 40,
-        "size_x": 300.0,
-        "size_y": 400.0,
-    }
-
-    def _pick_child(self, wiz, monkeypatch, spec):
-        monkeypatch.setattr(wiz.catalog, "domain_data", lambda _name: dict(spec))
-        monkeypatch.setattr(wiz.domain_card, "_on_nest_plot", lambda _b: None)
-        wiz.domain_card.nest_domain_dd.value = wiz.domain_card.nest_domain_dd.options[1]
-
-    def _child_spec(self, block):
-        return {"grid_kwargs": {**self._CHILD_GRID, "metadata": dict(block)}}
-
-    def test_bundled_child_preset_leaves_no_second_copy(self, monkeypatch):
-        wiz = _new_wizard()
-        spec = yaml.safe_load(
-            (
-                Path(cstar.__file__).parent
-                / "catalog/bundled/specs/DomainSpec/NEP-4th_deg.yaml"
-            ).read_text()
-        )
-        self._pick_child(wiz, monkeypatch, spec)
-        wiz.domain_card.nest_period.value = 1800.0
-        wiz._rebuild()
-        cfg = wiz.config
-        assert cfg is not None, wiz.review_card.derived.value
-
-        assert "metadata" not in cfg.domain.grid_kwargs_child
-        assert cfg.domain.metadata_child == {"period": 1800.0}
-        assert cfg.model_settings["extract_data"]["extract_period"] == 1800.0
-        assert "metadata" not in wiz._domain_spec_data()["grid_kwargs_child"]
-
-        plain = _new_wizard()
-        plain.domain_card.nest_enable.value = True
-        for k, w in wiz.domain_card.child_w.items():
-            plain.domain_card.child_w[k].value = w.value
-        plain.domain_card.child_topo_source.value = (
-            wiz.domain_card.child_topo_source.value
-        )
-        plain.domain_card.nest_period.value = 1800.0
-        plain._rebuild()
-        assert plain.config is not None, plain.derived.value
-        assert cfg.content_hash() == plain.config.content_hash()
-
-    def test_child_preset_period_and_pressure_fluxes_fill_the_widgets(
-        self, monkeypatch
-    ):
-        wiz = _new_wizard()
-        assert wiz.domain_card.nest_period.value == 3600.0
-        self._pick_child(wiz, monkeypatch, self._child_spec(self._BLOCK))
-
-        assert wiz.domain_card.nest_period.value == 1800.0
-        assert wiz.domain_card.nest_pressure_fluxes.value is True
-        wiz._rebuild()
-        assert wiz.config is not None, wiz.review_card.derived.value
-        assert wiz.config.model_settings["extract_data"]["extract_period"] == 1800.0
-
-    def test_child_preset_without_a_period_leaves_nest_period(self, monkeypatch):
-        wiz = _new_wizard()
-        wiz.domain_card.nest_period.value = 900.0
-        self._pick_child(wiz, monkeypatch, self._child_spec({"include_bgc": True}))
-        assert wiz.domain_card.nest_period.value == 900.0
-
-    def test_refused_child_block_reports_and_changes_nothing(self, monkeypatch):
-        wiz = _new_wizard()
-        wiz.domain_card.nest_period.value = 900.0
-        self._pick_child(wiz, monkeypatch, self._child_spec({"prefix": "a_b"}))
-
-        assert "Invalid child domain" in wiz.review_card.derived.value
-        assert wiz.domain_card.nest_period.value == 900.0
-        assert wiz.domain_card.nest_enable.value is False
-
-    def test_domain_spec_with_block_in_grid_kwargs_child_loads_its_period(
-        self, monkeypatch
-    ):
-        wiz = _new_wizard()
-        spec = {
-            "grid_kwargs": {"nx": 20, "ny": 20, "size_x": 200.0, "size_y": 200.0},
-            "grid_kwargs_child": {**self._CHILD_GRID, "metadata": {"period": 1800.0}},
-        }
-        monkeypatch.setattr(wiz.catalog, "domain_data", lambda _name: dict(spec))
-        wiz.domain_card.domain_dd.value = _dd_values(wiz.domain_card.domain_dd)[1]
-
-        assert wiz.domain_card.nest_enable.value is True
-        assert wiz.domain_card.nest_period.value == 1800.0
-        assert "metadata" not in wiz.domain_card._loaded_grid_kwargs["child"]
-
-    def test_domain_spec_with_a_refused_block_changes_nothing(self, monkeypatch):
-        wiz = _new_wizard()
-        wiz.domain_card.nest_period.value = 900.0
-        spec = {
-            "grid_kwargs": {"nx": 20, "ny": 20, "size_x": 200.0, "size_y": 200.0},
-            "grid_kwargs_child": {**self._CHILD_GRID, "metadata": {"prefix": "a_b"}},
-        }
-        monkeypatch.setattr(wiz.catalog, "domain_data", lambda _name: dict(spec))
-        wiz.domain_card.domain_dd.value = _dd_values(wiz.domain_card.domain_dd)[1]
-
-        assert "Invalid child domain" in wiz.review_card.derived.value
-        assert wiz.domain_card.nest_period.value == 900.0
-        assert wiz.domain_card.nest_enable.value is False

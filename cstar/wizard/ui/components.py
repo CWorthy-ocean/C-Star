@@ -288,6 +288,8 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 .forge-app .forge-aside {{ font-style: italic; color: var(--forge-faint); margin: 0 0 6px; }}
 /* the run logs and the Workplan's run preview (W.Output) */
 .forge-app .forge-log {{ border: 1px solid var(--forge-log-border); }}
+/* a nesting child's row in the Domain card */
+.forge-app .forge-child-row {{ border: 1px solid var(--forge-line); }}
 .forge-app .widget-text input, .forge-app .widget-dropdown select {{
     border: 1px solid var(--forge-line);
     border-radius: 4px;

@@ -261,9 +261,10 @@ def _write_tiny_netcdf(path: Path) -> Path:
 def _nested_config_at_1800():
     wiz = _new_wizard()
     wiz.domain_card.nest_enable.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
     wiz.domain_card.nest_period.value = 1800.0
     wiz._rebuild()
     cfg = wiz.config
     assert cfg is not None, wiz.review_card.derived.value
-    assert cfg.domain.metadata_child["period"] == 1800.0
+    assert cfg.domain.nest_period == 1800.0
     return cfg

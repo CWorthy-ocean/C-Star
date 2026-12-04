@@ -19,17 +19,21 @@ the callables it is given.
 from __future__ import annotations
 
 import copy
-import html
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from cstar.applications.forge.blueprint import (
+    CHILD_METADATA_KEY,
     SpecRef,
     grid_build_kwargs,
-    split_child_nesting_metadata,
 )
 from cstar.applications.forge.resolve import cfl_dt
 from cstar.base.digest import hash_netcdf_contents
+from cstar.roms.outputs import (
+    DEFAULT_CHILD_NAME,
+    EXTRACT_CHILDREN_MAX,
+    child_name_problems,
+)
 from cstar.wizard.fields import (
     _PATH_PLACEHOLDER,
     _dd_options,
@@ -37,6 +41,7 @@ from cstar.wizard.fields import (
     _stage_uploaded_netcdf,
     _tip,
     _user_file_status_html,
+    _valid_spec_name,
 )
 from cstar.wizard.ui import components
 from cstar.wizard.ui.labels import label_for, section_for
@@ -175,6 +180,233 @@ def _display_round(value: float) -> float:
     return round(value, 1) if abs(value) >= 1 else float(f"{value:.3g}")
 
 
+def _nested_widget_kwargs(
+    boxes: dict[str, Any], source_w: Any, path_w: Any, loaded: dict[str, Any]
+) -> dict[str, Any]:
+    """A nested grid's generation kwargs, read from its grid ``boxes`` and
+    topography widgets and laid over the grid_kwargs last ``loaded`` into them.
+    """
+    gk: dict[str, Any] = {}
+    for k in _GRID_INT:
+        gk[k] = int(boxes[k].value)
+    for k in _GRID_FLOAT + _SCOORD:
+        gk[k] = float(boxes[k].value)
+    gk.update(_nested_topo_kwargs(source_w.value, path_w.value))
+    return _merge_loaded_kwargs(loaded, gk, owned={*boxes, *_NESTED_TOPO_KEYS})
+
+
+def _child_name_problem(name: str, names: list[str]) -> str:
+    """What is wrong with child ``name`` among all the children's ``names``, or ``""``."""
+    if not name:
+        return "give every child grid a name"
+    if names.count(name) > 1:
+        return f"child name {name!r} is used by more than one child grid"
+    return "; ".join(child_name_problems(name))
+
+
+# The most a nested grid's cells may be refined from its parent's, in x or y,
+# before the nesting previews warn.
+_MAX_NEST_REFINEMENT: Final = 4
+
+
+def _refinement_warning(parent_w: dict[str, Any], child_w: dict[str, Any]) -> str:
+    """A warning when the child's typed cell size (``size_x/nx``, ``size_y/ny``)
+    is more than ``_MAX_NEST_REFINEMENT`` times finer than the parent's; ``""``
+    otherwise.
+    """
+    over = []
+    for axis, size, n in (("x", "size_x", "nx"), ("y", "size_y", "ny")):
+        try:
+            ratio = (parent_w[size].value / parent_w[n].value) / (
+                child_w[size].value / child_w[n].value
+            )
+        except ZeroDivisionError:
+            continue
+        if ratio > _MAX_NEST_REFINEMENT:
+            over.append(f"{ratio:.1f}:1 in {axis}")
+    if not over:
+        return ""
+    return components.status_span(
+        "warn",
+        f" ⚠ Parent:child resolution is {' and '.join(over)}; We recommend to keep "
+        f"it at most {_MAX_NEST_REFINEMENT}:1.",
+    )
+
+
+def _zoom_to_grid(ax: Any, grid: Any, pad: float = 0.05) -> None:
+    import cartopy.crs as ccrs
+
+    pts = ax.projection.transform_points(
+        ccrs.PlateCarree(), grid.ds["lon_rho"].values, grid.ds["lat_rho"].values
+    )
+    x, y = pts[..., 0], pts[..., 1]
+    dx, dy = pad * (x.max() - x.min()), pad * (y.max() - y.min())
+    ax.set_xlim(x.min() - dx, x.max() + dx)
+    ax.set_ylim(y.min() - dy, y.max() + dy)
+
+
+class _ChildRow:
+    """One child grid of the Grid card's nesting section: its name, grid fields,
+    topography, pressure-flux switch and plot.
+    """
+
+    def __init__(self, card: DomainCard, domains: list[str], name: str = "") -> None:
+        W = card.W
+        self.loaded: dict[str, Any] = {}
+        self.name = W.Text(
+            value=name,
+            placeholder="e.g. monterey",
+            layout=W.Layout(width="260px"),
+            tooltip=_tip("nesting", "child_name"),
+        )
+        self.name_status = W.HTML("")
+        self.domain_dd = W.Dropdown(
+            options=["<custom>", *domains],
+            value="<custom>",
+            layout=W.Layout(width="260px"),
+            tooltip=_tip("nesting", "nest_domain_dd"),
+        )
+        self.w: dict[str, Any] = {}
+        for k in _GRID_INT:
+            self.w[k] = W.IntText(
+                value=int(_DEFAULT_GRID[k]),
+                tooltip=_tip("grid", k) + " (child/inner grid)",
+            )
+        for k in _GRID_FLOAT + _SCOORD:
+            self.w[k] = W.FloatText(
+                value=float(_DEFAULT_GRID[k]),
+                tooltip=_tip("grid", k) + " (child/inner grid)",
+            )
+        self.topo_source = W.Dropdown(
+            options=[_NESTED_TOPO_INHERIT, *_TOPO_SOURCES],
+            value=_NESTED_TOPO_INHERIT,
+            layout=W.Layout(width="260px"),
+            tooltip=_tip("nesting", "child_topo_source"),
+        )
+        self.topo_path = W.Text(
+            value="",
+            layout=W.Layout(width="360px"),
+            placeholder=_NESTED_TOPO_PATH_PLACEHOLDER,
+            tooltip=_tip("nesting", "child_topo_path"),
+        )
+        self.pressure_fluxes = W.Checkbox(
+            value=False,
+            description="include pressure fluxes",
+            indent=False,
+            tooltip=_tip("nesting", "nest_pressure_fluxes"),
+        )
+        self.plot_btn = W.Button(
+            description=label_for("buttons.refresh_plot", "Refresh plot").label,
+            icon="refresh",
+            tooltip="Build the parent and this child grid from current settings and "
+            "render both via plot_nesting (parent+child boundary overlay).",
+            layout=W.Layout(width="auto", flex="0 0 auto"),
+        )
+        self.zoom_btn = W.ToggleButton(
+            value=False,
+            description="Zoom to child",
+            icon="search-plus",
+            tooltip="Show the full parent and child, or zoom to the child grid",
+            layout=W.Layout(width="auto", flex="0 0 auto"),
+        )
+        self.grids: tuple[Any, Any] | None = None
+        self.plot_status = W.HTML("Click Refresh preview to draw the grids.")
+        self.plot_img = W.Image(
+            format="png",
+            layout=W.Layout(min_width="400px", max_width="600px", display="none"),
+        )
+        self.remove_btn = W.Button(
+            description="Remove", icon="trash", tooltip="Remove this child grid"
+        )
+        self.save_name = W.Text(
+            value="",
+            description="Name:",
+            placeholder="(new DomainSpec name)",
+            style={"description_width": "60px"},
+            layout=W.Layout(width="260px"),
+        )
+        self.save_btn = W.Button(
+            description="Save domain spec",
+            icon="save",
+            tooltip="Save this child grid as a DomainSpec with this grid as its "
+            "parent: picking it later loads the child as the main grid.",
+        )
+        self.save_status = W.HTML("")
+        grid_rows = [
+            components.field_row(W, f"grid.{k}", self.w[k], width="110px")
+            for k in (_GRID_INT + _GRID_FLOAT + _SCOORD)
+        ]
+        self.widget = W.VBox(
+            [
+                W.HBox(
+                    [
+                        W.VBox(
+                            [
+                                components.field_row(
+                                    W, "nesting.child_name", self.name
+                                ),
+                                self.name_status,
+                                components.field_row(
+                                    W, "nesting.nest_domain_dd", self.domain_dd
+                                ),
+                                components.field_grid(W, grid_rows),
+                                components.field_row(
+                                    W, "nesting.child_topo_source", self.topo_source
+                                ),
+                                components.field_row(
+                                    W, "nesting.child_topo_path", self.topo_path
+                                ),
+                                components.field_row(
+                                    W,
+                                    "nesting.nest_pressure_fluxes",
+                                    self.pressure_fluxes,
+                                ),
+                                W.HBox([self.save_name, self.save_btn]),
+                                self.save_status,
+                                self.remove_btn,
+                            ]
+                        ),
+                        W.VBox(
+                            [
+                                W.HBox(
+                                    [self.plot_btn, self.zoom_btn, self.plot_status]
+                                ),
+                                self.plot_img,
+                            ],
+                            layout=W.Layout(padding="0 0 0 20px"),
+                        ),
+                    ]
+                )
+            ],
+            layout=W.Layout(padding="6px", margin="0 0 8px"),
+        )
+        self.widget.add_class("forge-child-row")
+        self.name.observe(card._on_child_name, names="value")
+        self.domain_dd.observe(lambda _c: card._on_nest_domain(self), names="value")
+        self.plot_btn.on_click(lambda _b: card._on_nest_plot(self))
+        self.zoom_btn.observe(lambda _c: card._on_nest_zoom(self), names="value")
+        self.remove_btn.on_click(lambda _b: card._remove_child_row(self))
+        self.save_btn.on_click(lambda _b: card._on_save_child(self))
+        for w in (
+            *self.w.values(),
+            self.topo_source,
+            self.topo_path,
+            self.pressure_fluxes,
+        ):
+            w.observe(lambda _c: card._rebuild(), names="value")
+
+    def set_grid_kwargs(self, gk: dict[str, Any] | None) -> None:
+        self.loaded = copy.deepcopy(dict(gk or {}))
+        for k, w in self.w.items():
+            if gk and k in gk:
+                w.value = gk[k]
+
+    def grid_kwargs(self) -> dict[str, Any]:
+        return _nested_widget_kwargs(
+            self.w, self.topo_source, self.topo_path, self.loaded
+        )
+
+
 class DomainCard:
     """The wizard's Grid card: the Domain pick, the grid and its bathymetry or a
     pre-made grid file, the open boundaries, sponge viscosity and time step derived
@@ -182,8 +414,10 @@ class DomainCard:
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
-    whether one is open, and ``show_summary`` sets the Save card's summary line
-    (for a child spec the card refuses). Construction builds the widgets and sets
+    whether one is open, ``show_summary`` sets the Save card's summary line
+    (for a child spec the card refuses), and ``spec_fields`` returns the other
+    cards' DomainSpec fields (description, model name, run dates, partitioning)
+    for a child row's saved spec. Construction builds the widgets and sets
     their defaults but registers no observers: the wizard calls `wire` once it is
     built.
     """
@@ -197,9 +431,11 @@ class DomainCard:
         suspend: Callable[[], AbstractContextManager[Any]],
         is_suspended: Callable[[], bool],
         show_summary: Callable[[str], None],
+        spec_fields: Callable[[], dict[str, Any]],
     ) -> None:
         self.W = W
         self.catalog = catalog
+        self._spec_fields = spec_fields
         self._rebuild = rebuild
         self._suspend = suspend
         self._is_suspended = is_suspended
@@ -280,7 +516,7 @@ class DomainCard:
         # --- nesting (optional child grid) ---
         self.nest_enable = W.Checkbox(
             value=False,
-            description="This grid is a parent (enter child grid info below).",
+            description="This grid is a parent (enter child grids below).",
             indent=False,
             tooltip=_tip("nesting", "nest_enable"),
             # sized to its label: the default 300px cut the sentence off
@@ -289,47 +525,7 @@ class DomainCard:
         self.nest_help = W.HTML(
             "<div class='forge-aside'>"
             "This will enable the extract_data module and output boundary info "
-            "for your child grid.</div>"
-        )
-        self.nest_domain_dd = W.Dropdown(
-            options=["<custom>", *domains],
-            description="Child from:",
-            value="<custom>",
-            style={"description_width": "110px"},
-            tooltip=_tip("nesting", "nest_domain_dd"),
-        )
-        self.child_w: dict[str, Any] = {}
-        for k in _GRID_INT:
-            self.child_w[k] = W.IntText(
-                value=int(_DEFAULT_GRID[k]),
-                description=f"{k}:",
-                style={"description_width": "90px"},
-                layout=W.Layout(width="200px"),
-                tooltip=_tip("grid", k) + " (child/inner grid)",
-            )
-        for k in _GRID_FLOAT + _SCOORD:
-            self.child_w[k] = W.FloatText(
-                value=float(_DEFAULT_GRID[k]),
-                description=f"{k}:",
-                style={"description_width": "90px"},
-                layout=W.Layout(width="200px"),
-                tooltip=_tip("grid", k) + " (child/inner grid)",
-            )
-        self.child_topo_source = W.Dropdown(
-            options=[_NESTED_TOPO_INHERIT, *_TOPO_SOURCES],
-            value=_NESTED_TOPO_INHERIT,
-            description="child topo:",
-            style={"description_width": "90px"},
-            layout=W.Layout(width="260px"),
-            tooltip=_tip("nesting", "child_topo_source"),
-        )
-        self.child_topo_path = W.Text(
-            value="",
-            description="child topo path:",
-            style={"description_width": "110px"},
-            layout=W.Layout(width="360px"),
-            placeholder=_NESTED_TOPO_PATH_PLACEHOLDER,
-            tooltip=_tip("nesting", "child_topo_path"),
+            "for your child grids.</div>"
         )
         self.nest_period = W.FloatText(
             value=3600.0,
@@ -338,24 +534,11 @@ class DomainCard:
             layout=W.Layout(width="260px"),
             tooltip=_tip("nesting", "nest_period"),
         )
-        self.nest_pressure_fluxes = W.Checkbox(
-            value=False,
-            description="include pressure fluxes",
-            indent=False,
-            tooltip=_tip("nesting", "nest_pressure_fluxes"),
-        )
-        # --- nesting plot (parent+child boundary overlay, separate from the Grid
-        # section's parent-only plot) ---
-        self.nest_plot_btn = W.Button(
-            description=label_for("buttons.refresh_plot", "Refresh plot").label,
-            icon="refresh",
-            tooltip="Build the parent and child grids from current settings and "
-            "render both via plot_nesting (parent+child boundary overlay).",
-        )
-        self.nest_plot_status = W.HTML("Click Refresh preview to draw the grids.")
-        self.nest_plot_img = W.Image(
-            format="png",
-            layout=W.Layout(min_width="400px", max_width="600px", display="none"),
+        self._child_rows: list[_ChildRow] = []
+        self.child_rows_box = W.VBox([])
+        self.child_n_status = W.HTML("")
+        self.add_child_btn = W.Button(
+            description="+ Add child grid", tooltip="Add another child grid"
         )
 
         # --- parent (optional: this grid is a child nested inside a parent) ---
@@ -548,8 +731,8 @@ class DomainCard:
         self._boundaries_touched = False
         self._boundaries_derived = False
         # What the widgets cannot hold of the last loaded blueprint or DomainSpec,
-        # written back on save: the grid_kwargs of "grid", "parent" and "child"
-        # (see _merge_loaded_kwargs). The Run card keeps the run datetimes'.
+        # written back on save: the grid_kwargs of "grid" and "parent" (each child
+        # row keeps its own; see _merge_loaded_kwargs). The Run card keeps the run datetimes'.
         self._loaded_grid_kwargs: dict[str, dict[str, Any]] = {}
         # dt follows v_sponge: derived from the grid (CFL) and mirrored into the
         # widget until a typed value, a loaded blueprint or a DomainSpec carrying
@@ -608,12 +791,13 @@ class DomainCard:
         """
         self.dt_btn.on_click(self._on_compute_dt)
         self.plot_btn.on_click(self.on_plot)
-        self.nest_plot_btn.on_click(self._on_nest_plot)
         self.grid_file_attach_btn.on_click(self._on_grid_file_attach)
         self.grid_file_detach_btn.on_click(self._on_grid_file_detach)
         self.grid_file_path.observe(self._on_grid_file_path_submit, names="value")
         self.grid_file_upload.observe(self._on_grid_file_upload, names="value")
-        self.nest_domain_dd.observe(self._on_nest_domain, names="value")
+        self.nest_enable.observe(self._on_nest_toggle, names="value")
+        self.add_child_btn.on_click(lambda _b: self._add_child_row())
+        self.parent_enable.observe(self._sync_child_boundaries, names="value")
         self.parent_plot_btn.on_click(self.on_parent_plot)
         self.derive_btn.on_click(self._on_derive_domain_properties)
         # Grid-geometry/mask-affecting widgets: a change invalidates any prior
@@ -649,12 +833,8 @@ class DomainCard:
             self.topo_path,
             self.nest_enable,
             self.nest_period,
-            self.nest_pressure_fluxes,
             self.parent_enable,
-            *self.child_w.values(),
             *self.parent_w.values(),
-            self.child_topo_source,
-            self.child_topo_path,
             self.parent_topo_source,
             self.parent_topo_path,
         )
@@ -749,47 +929,20 @@ class DomainCard:
             components.field_row(W, "dt", self.dt, extra=(self.dt_btn, self.dt_status)),
         )
 
-        child_grid_rows = [
-            components.field_row(W, f"grid.{k}", self.child_w[k], width="110px")
-            for k in (_GRID_INT + _GRID_FLOAT + _SCOORD)
-        ]
         parent_grid_rows = [
             components.field_row(W, f"grid.{k}", self.parent_w[k], width="110px")
             for k in (_GRID_INT + _GRID_FLOAT + _SCOORD)
         ]
-        child_plot_col = W.VBox(
-            [W.HBox([self.nest_plot_btn, self.nest_plot_status]), self.nest_plot_img],
-            layout=W.Layout(padding="0 0 0 20px"),
-        )
         child_section = components.subsection(
             W,
             "grid.nesting.child",
             self.nest_enable,
             self.nest_help,
-            W.HBox(
-                [
-                    W.VBox(
-                        [
-                            components.field_row(
-                                W, "nest_domain_dd", self.nest_domain_dd
-                            ),
-                            components.field_grid(W, child_grid_rows),
-                            components.field_row(
-                                W, "child_topo_source", self.child_topo_source
-                            ),
-                            components.field_row(
-                                W, "child_topo_path", self.child_topo_path
-                            ),
-                            components.field_row(W, "nest_period", self.nest_period),
-                            components.field_row(
-                                W, "nest_pressure_fluxes", self.nest_pressure_fluxes
-                            ),
-                        ]
-                    ),
-                    child_plot_col,
-                ]
-            ),
-            default_title="Child grid",
+            components.field_row(W, "nest_period", self.nest_period),
+            self.child_rows_box,
+            self.child_n_status,
+            self.add_child_btn,
+            default_title="Child grids",
         )
         parent_plot_col = W.VBox(
             [
@@ -865,8 +1018,7 @@ class DomainCard:
         ``open_boundaries``; ``dt`` and ``v_sponge``, each ``None`` while it follows
         the grid; ``topography_path`` (when one is typed) and ``topography_source``;
         an attached grid file (``grid_file``, with its loaded ``grid``); and the
-        nested grids' (``grid_kwargs_child`` and its ``metadata_child`` and pressure
-        fluxes, ``grid_kwargs_parent``).
+        nested grids' (``children`` and ``nest_period``, ``grid_kwargs_parent``).
         """
         kw: dict[str, Any] = dict(
             grid_name=self.grid_name.value,
@@ -894,12 +1046,20 @@ class DomainCard:
                 kw["grid"] = self._grid_file_grid
         is_parent, is_child = self.nesting_role()
         if is_parent:
-            kw["grid_kwargs_child"] = self._nested_grid_kwargs("child")
-            kw["metadata_child"] = {"period": float(self.nest_period.value)}
-            if self.nest_pressure_fluxes.value:
-                kw["nesting_include_pressure_fluxes"] = True
+            names = [r.name.value.strip() for r in self._child_rows]
+            for name in names:
+                if problem := _child_name_problem(name, names):
+                    raise ValueError(problem)
+            kw["children"] = {
+                name: {
+                    "grid_kwargs": row.grid_kwargs(),
+                    "include_pressure_fluxes": bool(row.pressure_fluxes.value),
+                }
+                for name, row in zip(names, self._child_rows, strict=True)
+            }
+            kw["nest_period"] = float(self.nest_period.value)
         if is_child:
-            kw["grid_kwargs_parent"] = self._nested_grid_kwargs("parent")
+            kw["grid_kwargs_parent"] = self._nested_grid_kwargs()
         return kw
 
     def populate(self, cfg: ForgeBlueprint) -> None:
@@ -1039,12 +1199,18 @@ class DomainCard:
             "topo_source": self.topo_source.value,
             "topo_path": self.topo_path.value,
             "nest_enable": self.nest_enable.value,
-            "child_w": {k: w.value for k, w in self.child_w.items()},
+            "children": [
+                (
+                    r.name.value,
+                    {k: w.value for k, w in r.w.items()},
+                    r.pressure_fluxes.value,
+                    (r.topo_source.value, r.topo_path.value),
+                )
+                for r in self._child_rows
+            ],
             "nest_period": self.nest_period.value,
-            "nest_pressure_fluxes": self.nest_pressure_fluxes.value,
             "parent_enable": self.parent_enable.value,
             "parent_w": {k: w.value for k, w in self.parent_w.items()},
-            "child_topo": (self.child_topo_source.value, self.child_topo_path.value),
             "parent_topo": (
                 self.parent_topo_source.value,
                 self.parent_topo_path.value,
@@ -1087,15 +1253,67 @@ class DomainCard:
             data["open_boundaries"] = kw["open_boundaries"]
         if self.topo_path.value.strip():
             data["topography_path"] = self.topo_path.value.strip()
-        for k in (
-            "grid_kwargs_child",
-            "grid_kwargs_parent",
-            "metadata_child",
-            "nesting_include_pressure_fluxes",
-        ):
+        for k in ("children", "nest_period", "grid_kwargs_parent"):
             if k in kw:
                 data[k] = kw[k]
         return data
+
+    def child_spec_data(self, row: _ChildRow, name: str) -> dict[str, Any]:
+        """A DomainSpec-shaped dict of child ``row`` as a grid of its own named
+        ``name``, with this grid as its parent (``grid_kwargs_parent``).
+        """
+        fields = self._spec_fields()
+        source, path = _effective_nested_topo(
+            row.topo_source.value,
+            row.topo_path.value,
+            self.topo_source.value,
+            self.topo_path.value,
+        )
+        data: dict[str, Any] = {
+            "description": fields["description"],
+            "model_name": fields["model_name"],
+            "grid_name": name,
+            "start_time": fields["start_time"],
+            "end_time": fields["end_time"],
+            "grid_kwargs": {
+                k: v for k, v in row.grid_kwargs().items() if k not in _NESTED_TOPO_KEYS
+            },
+            "partitioning": fields["partitioning"],
+            "topography_source": source,
+            "grid_kwargs_parent": {
+                **self._base_grid_kwargs(),
+                **_nested_topo_kwargs(self.topo_source.value, self.topo_path.value),
+            },
+        }
+        if path:
+            data["topography_path"] = path
+        return data
+
+    def _on_save_child(self, row: _ChildRow) -> None:
+        name = row.save_name.value.strip()
+        if not _valid_spec_name(name):
+            row.save_status.value = components.status_span("err", "Invalid name.")
+            return
+        if self._grid_file is not None:
+            row.save_status.value = components.status_span(
+                "err", "Detach the grid file first — DomainSpec has no grid_file field."
+            )
+            return
+        try:
+            self.catalog.register_domain_from_dict(
+                name, self.child_spec_data(row, name)
+            )
+        except FileExistsError as exc:
+            row.save_status.value = components.status_span("err", f"{exc}")
+            return
+        except Exception as exc:
+            row.save_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        with self._suspend():
+            self.reselect(None)
+        row.save_status.value = components.status_span("ok", f"Saved '{name}' ✓.")
 
     def reselect(self, name: str | None) -> None:
         """Re-read the catalog's DomainSpecs into ``domain_dd`` after "Save as new
@@ -1111,13 +1329,12 @@ class DomainCard:
         )
         self.domain_dd.value = name if name is not None else old_value
 
-    def load_picked_domain(self) -> tuple[dict[str, Any], bool] | None:
+    def load_picked_domain(self) -> tuple[dict[str, Any], bool]:
         """Set the card from the DomainSpec picked in ``domain_dd`` (not "<custom>"):
         detach a grid file, read the spec, and set the grid, its derived properties,
         the topography and the nested grids from it. Return the spec's data, for
         the other cards, and whether a parent grid was dropped (this grid had one,
-        the spec has none); ``None`` when the spec's child nesting is refused (the
-        summary says why) and nothing else was set.
+        the spec has none).
         """
         name = self.domain_dd.value
         if self._grid_file is not None:
@@ -1129,14 +1346,6 @@ class DomainCard:
             self._detach_grid_file()
         data = self.catalog.domain_data(name)
         gk = data.get("grid_kwargs", {}) or {}
-        split = self._split_child_nesting(
-            data.get("grid_kwargs_child"),
-            data.get("metadata_child"),
-            bool(data.get("nesting_include_pressure_fluxes", False)),
-        )
-        if split is None:
-            return None
-        child, child_metadata, pressure_fluxes = split
         was_parented = self.parent_enable.value
         parent_dropped = False
         with self._suspend():
@@ -1192,17 +1401,11 @@ class DomainCard:
             # Nesting: mirrors _populate_nesting (loaded-blueprint path) but reads
             # from a DomainSpec (only present if the spec was saved
             # via register_domain_from_dict with nesting active).
-            self._set_loaded_grid_kwargs("child", child)
-            self.nest_enable.value = child is not None
-            if child:
-                for k, w in self.child_w.items():
-                    if k in child:
-                        w.value = child[k]
-                self._set_nested_topo_widgets("child", child)
-                period = (child_metadata or {}).get("period")
-                if period is not None:
-                    self.nest_period.value = float(period)
-                self.nest_pressure_fluxes.value = pressure_fluxes
+            children = data.get("children") or {}
+            self._set_child_rows(children)
+            self.nest_enable.value = bool(children)
+            if children and data.get("nest_period") is not None:
+                self.nest_period.value = float(data["nest_period"])
             # Parent: mirrors the child block above, reading grid_kwargs_parent
             # (only present if the spec was saved with a parent grid active).
             parent = data.get("grid_kwargs_parent")
@@ -1212,7 +1415,9 @@ class DomainCard:
                 for k, w in self.parent_w.items():
                     if k in parent:
                         w.value = parent[k]
-                self._set_nested_topo_widgets("parent", parent)
+                self._set_nested_topo_widgets(
+                    self.parent_topo_source, self.parent_topo_path, parent
+                )
             elif was_parented:
                 parent_dropped = True
         return data, parent_dropped
@@ -1520,70 +1725,114 @@ class DomainCard:
             "ok", "derived from the grid (CFL)"
         )
 
-    def _on_nest_domain(self, _change):
-        """Prefill the child grid from a selected DomainSpec (and enable nesting)."""
-        name = self.nest_domain_dd.value
+    def _new_child_row(self, name: str = "") -> _ChildRow:
+        row = _ChildRow(self, list(self.catalog.domain_names), name)
+        self._child_rows.append(row)
+        return row
+
+    def _sync_child_rows(self) -> None:
+        self.child_rows_box.children = [r.widget for r in self._child_rows]
+        self.add_child_btn.disabled = len(self._child_rows) >= EXTRACT_CHILDREN_MAX
+        self._check_child_names()
+
+    def _check_child_names(self) -> None:
+        names = [r.name.value.strip() for r in self._child_rows]
+        for row, name in zip(self._child_rows, names, strict=True):
+            problem = _child_name_problem(name, names) if name else ""
+            row.name_status.value = (
+                components.status_span("err", problem) if problem else ""
+            )
+
+    def check_child_n(self, use_pio: bool) -> None:
+        """Warn when the children's ``N`` differ without PIO, which ucla-roms needs
+        equal (the wizard calls this on each rebuild).
+        """
+        sizes = [r.w["N"].value for r in self._child_rows]
+        unequal = self.nest_enable.value and not use_pio and len(set(sizes)) > 1
+        self.child_n_status.value = (
+            components.status_span(
+                "err",
+                "⚠ Without PIO, ucla-roms needs the same N for every child grid "
+                f"(now N = {', '.join(map(str, sizes))}). Make them equal or turn "
+                "PIO on.",
+            )
+            if unequal
+            else ""
+        )
+
+    def _on_child_name(self, _change):
+        self._check_child_names()
+        self._rebuild()
+
+    def _on_nest_toggle(self, _change):
+        if self.nest_enable.value and not self._child_rows and not self._is_suspended():
+            self._new_child_row(DEFAULT_CHILD_NAME)
+            self._sync_child_rows()
+
+    def _add_child_row(self) -> None:
+        self._new_child_row()
+        self._sync_child_rows()
+        self._rebuild()
+
+    def _remove_child_row(self, row: _ChildRow) -> None:
+        self._child_rows.remove(row)
+        self._sync_child_rows()
+        if self._child_rows:
+            self._rebuild()
+        else:
+            self.nest_enable.value = False
+
+    def _set_child_rows(self, children: dict[str, Any]) -> None:
+        self._child_rows.clear()
+        for name, child in children.items():
+            row = self._new_child_row()
+            row.name.value = name
+            row.set_grid_kwargs(child["grid_kwargs"])
+            self._set_nested_topo_widgets(
+                row.topo_source, row.topo_path, child["grid_kwargs"]
+            )
+            row.pressure_fluxes.value = bool(child.get("include_pressure_fluxes"))
+        self._sync_child_rows()
+
+    def _sync_child_boundaries(self, change):
+        """Forge sets a child's open boundaries from its grid, so the boxes are
+        read-only while a parent is enabled.
+        """
+        for w in self.bnd.values():
+            w.disabled = change["new"]
+
+    def _on_nest_domain(self, row: _ChildRow) -> None:
+        """Prefill a child grid from a selected DomainSpec (and enable nesting)."""
+        name = row.domain_dd.value
         if name == "<custom>":
             return
         data = self.catalog.domain_data(name)
-        split = self._split_child_nesting(
-            data.get("grid_kwargs", {}) or {},
-            None,
-            bool(self.nest_pressure_fluxes.value),
-        )
-        if split is None:
-            return
-        gk, metadata, pressure_fluxes = split
-        gk = gk or {}
+        gk = {
+            k: v
+            for k, v in (data.get("grid_kwargs", {}) or {}).items()
+            if k != CHILD_METADATA_KEY
+        }
         with self._suspend():
             self.nest_enable.value = True
             # The child spec's own grid_kwargs (its hmin, its channel closing)
-            # describe the child, so they go with it (see _nested_grid_kwargs).
-            self._set_loaded_grid_kwargs("child", gk)
-            if (period := (metadata or {}).get("period")) is not None:
-                self.nest_period.value = float(period)
-            self.nest_pressure_fluxes.value = pressure_fluxes
-            for k, w in self.child_w.items():
-                if k in gk:
-                    w.value = gk[k]
+            # describe the child, so they go with it (see _ChildRow.grid_kwargs).
+            row.set_grid_kwargs(gk)
             # The child spec's own topography, not this grid's (see
             # _on_parent_domain for why this matters).
-            self.child_topo_source.value = data.get("topography_source", "ETOPO5")
-            self.child_topo_path.value = data.get("topography_path", "") or ""
+            row.topo_source.value = data.get("topography_source", "ETOPO5")
+            row.topo_path.value = data.get("topography_path", "") or ""
         self._rebuild()
-        self._on_nest_plot(None)
+        self._on_nest_plot(row)
 
-    def _split_child_nesting(
-        self,
-        grid_kwargs_child: dict[str, Any] | None,
-        metadata_child: dict[str, Any] | None,
-        include_pressure_fluxes: bool,
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool] | None:
-        """Fold a spec's child nesting settings out of its ``grid_kwargs_child``.
-
-        See :func:`split_child_nesting_metadata`. A spec it refuses is reported in
-        the status banner and gives ``None``, so the caller leaves the widgets be.
-        """
-        try:
-            return split_child_nesting_metadata(
-                grid_kwargs_child, metadata_child, include_pressure_fluxes
-            )
-        except ValueError as exc:
-            self._show_summary(
-                components.banner(
-                    "err", f"<b>Invalid child domain.</b> {html.escape(str(exc))}"
-                )
-            )
-            return None
-
-    def _set_nested_topo_widgets(self, which: str, gk: dict[str, Any]) -> None:
+    def _set_nested_topo_widgets(
+        self, src_w: Any, path_w: Any, gk: dict[str, Any]
+    ) -> None:
         """Load a nested grid's optional ``topography_source``/``topography_path``
-        (from a blueprint or DomainSpec ``grid_kwargs_parent``/``_child`` dict)
-        into its widgets; absent keys mean "inherit this grid's" (the sentinel /
-        blank). Called inside a ``_suspend()`` block by the populate paths.
+        (from a blueprint or DomainSpec ``grid_kwargs_parent`` or a child's
+        ``grid_kwargs``) into its widgets; absent keys mean "inherit this grid's"
+        (the sentinel / blank). Called inside a ``_suspend()`` block by the
+        populate paths.
         """
-        src_w = getattr(self, f"{which}_topo_source")
-        path_w = getattr(self, f"{which}_topo_path")
         src = gk.get("topography_source")
         if isinstance(src, dict):  # hand-authored roms-tools {'name','path'}
             path_w.value = str(gk.get("topography_path") or src.get("path") or "")
@@ -1626,33 +1875,22 @@ class DomainCard:
             left_out=_GRID_KWARGS_LEFT_OUT,
         )
 
-    def _nested_grid_kwargs(self, which: str) -> dict[str, Any]:
-        """``which`` in ("parent", "child"): that grid's generation kwargs, read
-        from its widgets and laid over the grid_kwargs last loaded into them. A
-        parent's ``hmin`` or ``close_narrow_channels`` has no widget here, and the
-        child is aligned to a parent rebuilt from exactly these kwargs.
+    def _nested_grid_kwargs(self) -> dict[str, Any]:
+        """The parent grid's generation kwargs, read from its widgets and laid over
+        the grid_kwargs last loaded into them. A parent's ``hmin`` or
+        ``close_narrow_channels`` has no widget here, and this grid is aligned to a
+        parent rebuilt from exactly these kwargs.
         """
-        boxes = getattr(self, f"{which}_w")
-        gk: dict[str, Any] = {}
-        for k in _GRID_INT:
-            gk[k] = int(boxes[k].value)
-        for k in _GRID_FLOAT + _SCOORD:
-            gk[k] = float(boxes[k].value)
-        gk.update(
-            _nested_topo_kwargs(
-                getattr(self, f"{which}_topo_source").value,
-                getattr(self, f"{which}_topo_path").value,
-            )
-        )
-        return _merge_loaded_kwargs(
-            self._loaded_grid_kwargs.get(which, {}),
-            gk,
-            owned={*boxes, *_NESTED_TOPO_KEYS},
+        return _nested_widget_kwargs(
+            self.parent_w,
+            self.parent_topo_source,
+            self.parent_topo_path,
+            self._loaded_grid_kwargs.get("parent", {}),
         )
 
     def _set_loaded_grid_kwargs(self, which: str, gk: dict[str, Any] | None) -> None:
         """Record ``gk`` as the grid_kwargs just loaded into ``which``'s widgets
-        ("grid", "parent" or "child"); see :func:`_merge_loaded_kwargs`.
+        ("grid" or "parent"); see :func:`_merge_loaded_kwargs`.
         """
         self._loaded_grid_kwargs[which] = copy.deepcopy(dict(gk or {}))
 
@@ -1678,26 +1916,18 @@ class DomainCard:
 
     def _populate_nesting(self, cfg: ForgeBlueprint) -> None:
         """Set the nesting widgets from a loaded blueprint."""
-        child = cfg.domain.grid_kwargs_child
-        self._set_loaded_grid_kwargs("child", child)
-        self.nest_enable.value = child is not None
-        if child:
-            for k, w in self.child_w.items():
-                if k in child:
-                    w.value = child[k]
-            self._set_nested_topo_widgets("child", child)
-            # The period comes from metadata_child (generation writes the namelist's
-            # extract_period from it), except an older file's Advanced
-            # extract_period override, which that file ran with; the save then
-            # records it in metadata_child.
-            period = (cfg.composition.overrides.get("extract_data") or {}).get(
-                "extract_period", cfg.domain.child_extract_period
-            )
-            if period is not None:
-                self.nest_period.value = float(period)
-        self.nest_pressure_fluxes.value = bool(
-            cfg.domain.nesting_include_pressure_fluxes
+        self._set_child_rows(
+            {name: child.model_dump() for name, child in cfg.domain.children.items()}
         )
+        self.nest_enable.value = cfg.domain.is_parent
+        if cfg.domain.is_parent:
+            # An older file's Advanced extract_period override, which that file
+            # ran with, wins; the save then records it in nest_period.
+            self.nest_period.value = float(
+                (cfg.composition.overrides.get("extract_data") or {}).get(
+                    "extract_period", cfg.domain.nest_period
+                )
+            )
         parent = cfg.domain.grid_kwargs_parent
         self._set_loaded_grid_kwargs("parent", parent)
         self.parent_enable.value = parent is not None
@@ -1705,7 +1935,9 @@ class DomainCard:
             for k, w in self.parent_w.items():
                 if k in parent:
                     w.value = parent[k]
-            self._set_nested_topo_widgets("parent", parent)
+            self._set_nested_topo_widgets(
+                self.parent_topo_source, self.parent_topo_path, parent
+            )
 
     def nesting_role(self) -> tuple[bool, bool]:
         """``(is_parent, is_child)`` for the grid being edited, as the nesting
@@ -1754,14 +1986,16 @@ class DomainCard:
         """
         return _plot_topography_source(self.topo_source.value, self.topo_path.value)
 
-    def _nested_plot_topography(self, which: str) -> tuple[dict[str, str] | None, str]:
+    def _nested_plot_topography(
+        self, which: str, source_value: str, path_value: str
+    ) -> tuple[dict[str, str] | None, str]:
         """``which`` in ("parent", "child"): that grid's effective topography
-        (its own widgets, or this grid's when set to inherit) for a wizard-side
-        build, with the same local-availability fallback.
+        (its own widgets' values, or this grid's when set to inherit) for a
+        wizard-side build, with the same local-availability fallback.
         """
         name, path = _effective_nested_topo(
-            getattr(self, f"{which}_topo_source").value,
-            getattr(self, f"{which}_topo_path").value,
+            source_value,
+            path_value,
             self.topo_source.value,
             self.topo_path.value,
         )
@@ -1869,17 +2103,14 @@ class DomainCard:
                 "err", f"{type(exc).__name__}: {exc}"
             )
 
-    def _on_nest_plot(self, _):
-        """Build the parent+child roms_tools Grids and render ``plot_nesting``
-        (parent+child boundary overlay) into the Nesting section's own plot,
+    def _on_nest_plot(self, row: _ChildRow) -> None:
+        """Build the parent and ``row``'s child roms_tools Grids and render
+        ``plot_nesting`` (parent+child boundary overlay) into the row's own plot,
         separate from the parent-only plot in the Grid section.
         """
-        self.nest_plot_status.value = "<i>building grids…</i>"
+        row.plot_status.value = "<i>building grids…</i>"
         try:
-            import io
-
-            import matplotlib.pyplot as plt
-            from roms_tools import Grid, plot_nesting
+            from roms_tools import Grid
 
             # This grid as Derive and the grid plot build it: an attached grid
             # file, or the kwargs a save writes with its topography resolved for
@@ -1891,46 +2122,70 @@ class DomainCard:
 
             ck = {
                 k: v
-                for k, v in grid_build_kwargs(self._nested_grid_kwargs("child")).items()
+                for k, v in grid_build_kwargs(row.grid_kwargs()).items()
                 if k not in _NESTED_TOPO_KEYS
             }
 
-            ck_topo, note_child = self._nested_plot_topography("child")
+            ck_topo, note_child = self._nested_plot_topography(
+                "child", row.topo_source.value, row.topo_path.value
+            )
             if ck_topo is not None:
                 ck["topography_source"] = ck_topo
 
-            plt.ioff()
-            try:
-                parent = this_grid
-                child = Grid(**ck)
-                # plot_nesting calls plt.show() internally (no way to suppress it,
-                # no return value); under Jupyter's inline backend that renders-
-                # and-closes the figure immediately, so plt.gcf() right after
-                # would return a fresh blank figure instead of the one just
-                # drawn. Neutralize show() for the duration so we can grab and
-                # save the actual figure ourselves.
-                _real_show, plt.show = plt.show, lambda *a, **k: None
-                try:
-                    plot_nesting(parent, child)
-                finally:
-                    plt.show = _real_show
-                fig = plt.gcf()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
-                plt.close(fig)
-            finally:
-                plt.ion()
-
-            buf.seek(0)
-            self.nest_plot_img.value = buf.read()
-            self.nest_plot_img.layout.display = ""
-            self.nest_plot_status.value = (
+            row.grids = (this_grid, Grid(**ck))
+            self._render_nest_plot(row)
+            row.plot_status.value = (
                 components.status_span("ok", "✓") + note_self + note_child
             )
         except Exception as exc:
-            self.nest_plot_status.value = components.status_span(
+            row.plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
+        row.plot_status.value += _refinement_warning(self.grid_w, row.w)
+
+    def _on_nest_zoom(self, row: _ChildRow) -> None:
+        if row.grids is None:
+            return
+        try:
+            self._render_nest_plot(row)
+        except Exception as exc:
+            row.plot_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+
+    def _render_nest_plot(self, row: _ChildRow) -> None:
+        import io
+
+        import matplotlib.pyplot as plt
+        from roms_tools import plot_nesting
+
+        assert row.grids is not None
+        parent, child = row.grids
+        plt.ioff()
+        try:
+            # plot_nesting calls plt.show() internally (no way to suppress it,
+            # no return value); under Jupyter's inline backend that renders-
+            # and-closes the figure immediately, so plt.gcf() right after
+            # would return a fresh blank figure instead of the one just
+            # drawn. Neutralize show() for the duration so we can grab and
+            # save the actual figure ourselves.
+            _real_show, plt.show = plt.show, lambda *a, **k: None
+            try:
+                plot_nesting(parent, child)
+            finally:
+                plt.show = _real_show
+            fig = plt.gcf()
+            if row.zoom_btn.value:
+                _zoom_to_grid(fig.axes[0], child)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
+            plt.close(fig)
+        finally:
+            plt.ion()
+
+        buf.seek(0)
+        row.plot_img.value = buf.read()
+        row.plot_img.layout.display = ""
 
     def on_parent_plot(self, _):
         """Build the parent+this-grid roms_tools Grids and render ``plot_nesting``
@@ -1947,9 +2202,7 @@ class DomainCard:
 
             pk = {
                 k: v
-                for k, v in grid_build_kwargs(
-                    self._nested_grid_kwargs("parent")
-                ).items()
+                for k, v in grid_build_kwargs(self._nested_grid_kwargs()).items()
                 if k not in _NESTED_TOPO_KEYS
             }
 
@@ -1957,7 +2210,9 @@ class DomainCard:
             # on this machine (mirrors the executor's per-grid resolution), so a
             # parent that falls outside its dataset's coverage fails here, in the
             # preview, instead of only at executor time.
-            pk_topo, note_parent = self._nested_plot_topography("parent")
+            pk_topo, note_parent = self._nested_plot_topography(
+                "parent", self.parent_topo_source.value, self.parent_topo_path.value
+            )
             if pk_topo is not None:
                 pk["topography_source"] = pk_topo
 
@@ -1994,3 +2249,4 @@ class DomainCard:
             self.parent_plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
+        self.parent_plot_status.value += _refinement_warning(self.parent_w, self.grid_w)

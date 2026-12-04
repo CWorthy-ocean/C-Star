@@ -1,0 +1,1 @@
+A child domain's open boundaries now follow its grid after alignment to the parent, so its ``cppdefs.opt`` opens the sides the parent writes boundary data for; Forge warns when they differ from the blueprint's ``open_boundaries``, and the wizard shows them read-only for a child.

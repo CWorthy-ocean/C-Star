@@ -53,7 +53,10 @@ from cstar.applications.forge.blueprint import (
     emitted_blueprint_description,
     producer_ref,
 )
-from cstar.applications.forge.engine import process_forge_blueprint
+from cstar.applications.forge.engine import (
+    forge_blueprint_to_builder_kwargs,
+    process_forge_blueprint,
+)
 from cstar.applications.forge.executor import ForgeExecutor, _deep_merge_settings_dict
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.input_generator import (
@@ -423,6 +426,33 @@ class TestForgeExecutorInitialization:
         assert "start_date must precede end_date" in str(
             exc_info.value
         ) or "end_date must be after start_date" in str(exc_info.value)
+
+    @pytest.mark.parametrize("period", [0.0, -60.0])
+    def test_validation_nest_period_must_be_positive(
+        self, minimal_cstar_spec_builder_args, tmp_path, period
+    ):
+        args = minimal_cstar_spec_builder_args
+        cfg = build_forge_blueprint(
+            model_path=_MODEL_PATH,
+            grid_name=args["grid_name"],
+            grid_kwargs=args["grid_kwargs"],
+            open_boundaries=args["open_boundaries"].model_dump(),
+            partitioning=args["partitioning"].model_dump(),
+            start_date=args["start_date"],
+            end_date=args["end_date"],
+            dt=7200,
+            forcing_inputs=_FORCING_INPUTS,
+            output_settings=_OUTPUT_SETTINGS,
+        )
+        kwargs = {**forge_blueprint_to_builder_kwargs(cfg), "nest_period": period}
+        host = HostPaths(
+            working_dir=tmp_path, source_data_cache=tmp_path, system="test"
+        )
+
+        with pytest.raises(
+            ValidationError, match=r"nest_period\s+Input should be greater than 0"
+        ):
+            ForgeExecutor(**kwargs, host=host)
 
 
 class TestVSpongeDefault:
@@ -1249,7 +1279,7 @@ class TestGridKwargsForgeKeys:
     ``verbose: true``) once reached ``rt.Grid(**grid_kwargs,
     verbose=self.verbose)`` as a second ``verbose`` and failed the executor build
     with a TypeError; the executor's own flag wins. A ``metadata`` block (the
-    bundled GoA-10th_deg and NEP-4th_deg carry one) reached ``rt.Grid`` on every
+    bundled GoA-10th_deg and NEP-4th_deg carried one) reached ``rt.Grid`` on every
     path that builds this grid from its own grid_kwargs unfiltered.
     """
 
@@ -1321,8 +1351,7 @@ class TestGridKwargsForgeKeys:
             grid_name=args["grid_name"],
             grid_kwargs={**args["grid_kwargs"], "verbose": True},
             grid_kwargs_parent={**self._PARENT, "verbose": True},
-            grid_kwargs_child={**self._CHILD, "verbose": True},
-            metadata_child={"period": 3600.0},
+            children={"child": {"grid_kwargs": {**self._CHILD, "verbose": True}}},
             open_boundaries=args["open_boundaries"].model_dump(),
             partitioning=args["partitioning"].model_dump(),
             start_date=args["start_date"],
@@ -1359,9 +1388,7 @@ class TestGridKwargsForgeKeys:
         """
         args = minimal_cstar_spec_builder_args
         nesting: dict = (
-            {"grid_kwargs_child": self._CHILD, "metadata_child": {"period": 3600.0}}
-            if has_child
-            else {}
+            {"children": {"child": {"grid_kwargs": self._CHILD}}} if has_child else {}
         )
         cfg = build_forge_blueprint(
             model_path=_MODEL_PATH,
@@ -1394,22 +1421,19 @@ class TestGridKwargsForgeKeys:
         assert len(calls) == (2 if has_child else 1)
         assert not [c.kwargs for c in calls if "metadata" in c.kwargs]
 
-    def test_child_spec_metadata_block_sets_the_nesting_period(
+    def test_nest_period_reaches_the_executor(
         self, mock_grid, minimal_cstar_spec_builder_args, tmp_path
     ):
-        """A child DomainSpec's ``metadata`` block reaches the executor as one
-        period, the namelist's ``extract_period`` and the one given to
-        ``make_nesting_info``.
+        """``domain.nest_period`` reaches the executor as the one period: the
+        namelist's ``extract_period`` and the one given to ``make_nesting_info``.
         """
         args = minimal_cstar_spec_builder_args
         cfg = build_forge_blueprint(
             model_path=_MODEL_PATH,
             grid_name=args["grid_name"],
             grid_kwargs=args["grid_kwargs"],
-            grid_kwargs_child={
-                **self._CHILD,
-                "metadata": {"prefix": "child", "period": 1800.0, "include_bgc": True},
-            },
+            children={"child": {"grid_kwargs": self._CHILD}},
+            nest_period=1800.0,
             open_boundaries=args["open_boundaries"].model_dump(),
             partitioning=args["partitioning"].model_dump(),
             start_date=args["start_date"],
@@ -1428,27 +1452,24 @@ class TestGridKwargsForgeKeys:
         ):
             builder = ForgeExecutor.from_forge_blueprint(cfg, host=host)
 
-        assert builder.nesting_period == 1800.0
+        assert builder.nest_period == 1800.0
         assert (
-            builder.nesting_period
-            == cfg.model_settings["extract_data"]["extract_period"]
+            builder.nest_period == cfg.model_settings["extract_data"]["extract_period"]
         )
 
-    def test_child_metadata_block_in_executor_kwargs_is_refused(
-        self, mock_grid, minimal_cstar_spec_builder_args, tmp_path
-    ):
-        """An executor built directly with the block in ``grid_kwargs_child``
-        refuses it rather than writing the nesting file at the default period.
-        """
-        from cstar.applications.forge.engine import forge_blueprint_to_builder_kwargs
 
-        args = minimal_cstar_spec_builder_args
+class TestChildOpenBoundaries:
+    """A child's open sides follow its grid after alignment to the parent (what
+    the parent's make_nesting_info extracts), not the blueprint.
+    """
+
+    def _build(self, args, tmp_path, *, open_boundaries, grid_kwargs_parent=None):
         cfg = build_forge_blueprint(
             model_path=_MODEL_PATH,
             grid_name=args["grid_name"],
             grid_kwargs=args["grid_kwargs"],
-            grid_kwargs_child=self._CHILD,
-            open_boundaries=args["open_boundaries"].model_dump(),
+            grid_kwargs_parent=grid_kwargs_parent,
+            open_boundaries=open_boundaries,
             partitioning=args["partitioning"].model_dump(),
             start_date=args["start_date"],
             end_date=args["end_date"],
@@ -1456,17 +1477,45 @@ class TestGridKwargsForgeKeys:
             forcing_inputs=_FORCING_INPUTS,
             output_settings=_OUTPUT_SETTINGS,
         )
-        kwargs = forge_blueprint_to_builder_kwargs(cfg)
-        kwargs["grid_kwargs_child"] = {
-            **kwargs["grid_kwargs_child"],
-            "metadata": {"period": 600.0},
-        }
+        mask = np.ones((4, 4))
+        mask[:, -1] = 0
+        aligned = _create_grid_mock()
+        aligned.ds = {"mask_rho": xr.DataArray(mask, dims=("eta_rho", "xi_rho"))}
         host = HostPaths(
             working_dir=tmp_path, source_data_cache=tmp_path, system="test"
         )
+        with patch(
+            "cstar.applications.forge.executor.rt.align_grids", return_value=aligned
+        ):
+            return ForgeExecutor.from_forge_blueprint(cfg, host=host)
 
-        with pytest.raises(ValidationError, match="nesting_period"):
-            ForgeExecutor(**kwargs, host=host)
+    def test_child_closes_an_all_land_side(
+        self, minimal_cstar_spec_builder_args, tmp_path, caplog
+    ):
+        all_open = dict.fromkeys(("north", "south", "east", "west"), True)
+        with caplog.at_level(logging.WARNING):
+            builder = self._build(
+                minimal_cstar_spec_builder_args,
+                tmp_path,
+                open_boundaries=all_open,
+                grid_kwargs_parent=TestGridKwargsForgeKeys._PARENT,
+            )
+        assert builder.open_boundaries.model_dump() == {**all_open, "east": False}
+        cppdefs = builder._settings_compile_time["cppdefs"]
+        assert cppdefs["obc_east"] is False
+        assert cppdefs["obc_west"] is True
+        assert "open_boundaries of child domain" in caplog.text
+
+    def test_non_child_keeps_the_blueprint(
+        self, minimal_cstar_spec_builder_args, tmp_path
+    ):
+        sides = {"north": True, "south": True, "east": False, "west": False}
+        builder = self._build(
+            minimal_cstar_spec_builder_args, tmp_path, open_boundaries=sides
+        )
+        assert builder.open_boundaries.model_dump() == sides
+        assert builder._settings_compile_time["cppdefs"]["obc_north"] is True
+        assert builder._settings_compile_time["cppdefs"]["obc_east"] is False
 
 
 class TestForgeExecutorGetDs:
@@ -3983,7 +4032,7 @@ class TestForgeExecutorGenerateInputsComprehensive:
         mock_ucla_roms_blueprint_elements.forcing = MagicMock()
         mock_ucla_roms_blueprint_elements.forcing.model_dump.return_value = {}
         mock_ucla_roms_blueprint_elements.cdr_forcing = None
-        mock_ucla_roms_blueprint_elements.nesting_info = nesting_dataset
+        mock_ucla_roms_blueprint_elements.nesting_info = {"child": nesting_dataset}
 
         mock_input_data_instance = MagicMock()
         mock_input_data_instance.generate_all.return_value = (
@@ -4003,8 +4052,7 @@ class TestForgeExecutorGenerateInputsComprehensive:
             # blueprint is built via model_construct (no validation), so nesting_info
             # is the raw dict from model_dump(), not a Dataset instance
             nesting_info = builder.ucla_roms_blueprint.nesting_info
-            assert nesting_info is not None
-            assert nesting_info["data"][0]["location"] == str(nesting_file)
+            assert nesting_info["child"]["data"][0]["location"] == str(nesting_file)
 
     @patch("cstar.applications.forge.executor.input_generator.RomsInputGenerator")
     def test_generate_inputs_nesting_info_none_in_ucla_roms_blueprint_dict(
@@ -4013,7 +4061,7 @@ class TestForgeExecutorGenerateInputsComprehensive:
         minimal_cstar_spec_builder_args,
         tmp_path,
     ):
-        """Test that nesting_info is None in blueprint when elements.nesting_info is None."""
+        """Test that nesting_info is empty in blueprint when elements.nesting_info is empty."""
         mock_ucla_roms_blueprint_elements = MagicMock()
         mock_ucla_roms_blueprint_elements.grid = MagicMock()
         mock_ucla_roms_blueprint_elements.grid.model_dump.return_value = {}
@@ -4022,7 +4070,7 @@ class TestForgeExecutorGenerateInputsComprehensive:
         mock_ucla_roms_blueprint_elements.forcing = MagicMock()
         mock_ucla_roms_blueprint_elements.forcing.model_dump.return_value = {}
         mock_ucla_roms_blueprint_elements.cdr_forcing = None
-        mock_ucla_roms_blueprint_elements.nesting_info = None
+        mock_ucla_roms_blueprint_elements.nesting_info = {}
 
         mock_input_data_instance = MagicMock()
         mock_input_data_instance.generate_all.return_value = (
@@ -4038,7 +4086,7 @@ class TestForgeExecutorGenerateInputsComprehensive:
 
                 builder.generate_inputs(clobber=True, test=False)
 
-            assert builder.ucla_roms_blueprint.nesting_info is None
+            assert builder.ucla_roms_blueprint.nesting_info == {}
 
 
 class TestForgeExecutorGetDsComprehensive:
@@ -4251,6 +4299,19 @@ class TestGoldenNamelist:
         "north": True,
         "west": False,
     }
+    _CHILD_KWARGS: ClassVar[dict] = dict(
+        nx=4,
+        ny=4,
+        size_x=100,
+        size_y=100,
+        center_lon=0,
+        center_lat=55,
+        rot=10,
+        N=3,
+        theta_s=5.0,
+        theta_b=2.0,
+        hc=250.0,
+    )
     _PARTITIONING: ClassVar[dict] = {"n_procs_x": 1, "n_procs_y": 1}
     _CDR_FORCING: ClassVar[dict] = {"enabled": True}
     # Real roms-tools CDRForcing kwargs for the bgc_mode "cdr_lite" case: one OAE
@@ -4332,6 +4393,8 @@ class TestGoldenNamelist:
         carbonate_sensitivity: Any = None,
         capture: dict[str, Any] | None = None,
         run_time_overrides: dict[str, Any] | None = None,
+        children: dict[str, Any] | None = None,
+        grid_kwargs_parent: dict[str, Any] | None = None,
     ) -> str:
         """Shared body for the golden namelist tests: drives the real
         ``generate_inputs()`` -> ``configure_build()`` chain against ``model_path``
@@ -4360,7 +4423,9 @@ class TestGoldenNamelist:
         receives the run's objects -- ``cfg`` (the resolved ForgeBlueprint),
         ``builder`` (the ForgeExecutor) and ``emitted`` (the ucla_roms blueprint
         ``generate_inputs`` returned) -- for assertions beyond the namelist.
-        ``run_time_overrides`` is handed to ``build_forge_blueprint`` as is.
+        ``run_time_overrides``, ``children`` and ``grid_kwargs_parent`` are handed
+        to ``build_forge_blueprint`` as is; each grid built from their kwargs is a
+        mock of those dimensions.
         """
         mode_kwargs: dict[str, Any] = (
             {
@@ -4384,6 +4449,8 @@ class TestGoldenNamelist:
             output_settings=_OUTPUT_SETTINGS,
             carbonate_sensitivity=carbonate_sensitivity,
             run_time_overrides=run_time_overrides,
+            children=children,
+            grid_kwargs_parent=grid_kwargs_parent,
             **mode_kwargs,
             # Explicit False (matches cson_roms-marbl_v0.1's own default) so both
             # golden cases stay decoupled from PIO: roms-marbl-0.5-default bakes in
@@ -4406,13 +4473,27 @@ class TestGoldenNamelist:
         grid_mock.save.side_effect = self._touch_save
         mock_grid.return_value = grid_mock
 
+        def _nested_grid(**kwargs):
+            nested = _create_grid_mock()
+            for key in ("nx", "ny", "N", "theta_s", "theta_b", "hc"):
+                setattr(nested, key, kwargs[key])
+            nested.save.side_effect = self._touch_save
+            return nested
+
+        if children or grid_kwargs_parent:
+            mock_grid.side_effect = _nested_grid
+
         run_dir = tmp_path / "run"
         host = HostPaths(
             working_dir=run_dir,
             source_data_cache=run_dir,
             system="test",
         )
-        builder = ForgeExecutor.from_forge_blueprint(cfg, host=host)
+        with patch(
+            "cstar.applications.forge.executor.rt.align_grids",
+            side_effect=lambda _parent, grid, **_kw: grid,
+        ):
+            builder = ForgeExecutor.from_forge_blueprint(cfg, host=host)
         builder.src_data = self._mock_source_data(tmp_path)
 
         with (
@@ -4444,6 +4525,10 @@ class TestGoldenNamelist:
                 "cstar.applications.forge.input_generator.source_datasets.STREAMABLE_SOURCES",
                 {"ERA5"},
             ),
+            patch(
+                "cstar.applications.forge.input_generator.rt.make_nesting_info",
+                side_effect=lambda _grid, _child, path, **_kw: Path(path).touch(),
+            ) as mock_nesting,
         ):
             mock_ic_instance = MagicMock()
             mock_ic_instance.save.side_effect = self._touch_save_list
@@ -4495,7 +4580,9 @@ class TestGoldenNamelist:
             emitted = builder.generate_inputs(clobber=True, use_dask=False, test=False)
 
         if capture is not None:
-            capture.update(cfg=cfg, builder=builder, emitted=emitted)
+            capture.update(
+                cfg=cfg, builder=builder, emitted=emitted, nesting=mock_nesting
+            )
 
         # The §3a fix's whole point: these generation-derived values must survive
         # configure_build's overlay, not get reverted to resolver-time placeholders.
@@ -5402,6 +5489,74 @@ class TestGoldenNamelist:
         assert nml.cdr_lite_settings.cdr_carbonate_sensitivity_time_interpolation
         assert nml.marbl_biogeochemistry_settings.use_constant_fe is False
         assert isinstance(nml.extract_data_settings.extract_file, str)
+
+    def test_golden_namelist_test_tiny_roms0120_two_children(self, mock_grid, tmp_path):
+        """Two named children on the 0.12.0 tier: every per-child key of
+        ``&extract_data_settings`` is a list in child order (``output_period_extract``
+        and ``nrpf_extract`` are shared), and the namelist reads back through the
+        0.12 schema.
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0120,
+            "golden_namelist_test-tiny-roms0120-two-children.nml",
+            capture=capture,
+            children={
+                "monterey": {
+                    "grid_kwargs": {**self._CHILD_KWARGS, "theta_s": 4.0},
+                    "include_pressure_fluxes": True,
+                },
+                "salish-sea": {"grid_kwargs": {**self._CHILD_KWARGS, "hc": 300.0}},
+            },
+        )
+        name = capture["cfg"].name
+
+        calls = capture["nesting"].call_args_list
+        assert [c.kwargs["prefix"] for c in calls] == ["monterey", "salish-sea"]
+        assert [c.kwargs["include_pressure_fluxes"] for c in calls] == [True, False]
+        assert list(capture["emitted"].nesting_info) == ["monterey", "salish-sea"]
+
+        namelist_path = tmp_path / "golden_roms0120_two_children.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_12_0.read(namelist_path)
+        extract = nml.extract_data_settings
+        assert extract.do_extract is True
+        assert [Path(f).name for f in extract.extract_file] == [
+            netcdf_basename(name, "nesting-monterey"),
+            netcdf_basename(name, "nesting-salish-sea"),
+        ]
+        assert [Path(f).name for f in extract.extract_root_name] == [
+            "monterey",
+            "salish-sea",
+        ]
+
+    def test_middle_grid_is_child_and_parent(self, mock_grid, tmp_path):
+        capture: dict[str, Any] = {}
+        self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0120,
+            None,
+            capture=capture,
+            grid_kwargs_parent=self._CHILD_KWARGS,
+            children={"inner": {"grid_kwargs": self._CHILD_KWARGS}},
+        )
+
+        builder = capture["builder"]
+        assert builder.grid_parent is not None
+        assert list(builder.grid_children) == ["inner"]
+        names = sorted(p.name for p in builder.input_data_dir.glob("*.nc"))
+        name = capture["cfg"].name
+        assert netcdf_basename(name, "grid") in names
+        assert netcdf_basename(name, "grid_child-inner") in names
+        assert netcdf_basename(name, "nesting-inner") in names
+        assert not [n for n in names if "boundary" in n]
+        assert list(capture["emitted"].nesting_info) == ["inner"]
+        extract = builder._settings_run_time["extract_data"]
+        assert extract["do_extract"] is True
+        assert extract["extract_root_name"] == "inner"
 
     def test_golden_namelist_test_tiny_roms0130(self, mock_grid, tmp_path):
         """Same test-tiny domain/forcing/output, but resolved against the

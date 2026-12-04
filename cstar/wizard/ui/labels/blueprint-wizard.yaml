@@ -306,22 +306,25 @@ fields:
     symbol: marbl_ref
     hint: MARBL checkout target (commit hash, tag, or branch).
   nest_enable:
-    label: Enable child domain
-    hint: 'Enables a child (nested) domain: generates nesting.nc to supply boundary conditions for the inner domain from this (outer) model.'
-  nest_domain_dd:
+    label: Enable child domains
+    hint: 'Enables child (nested) domains: generates one nesting file per child to supply boundary conditions for the inner domains from this (outer) model.'
+  nesting.child_name:
+    label: Child name
+    hint: The name ROMS gives the child's boundary files. A letter, then letters, digits and '-', at most 20 characters; unique among the children.
+  nesting.nest_domain_dd:
     label: Child domain preset
     hint: Optionally prefill the child grid kwargs from a cataloged domain.
-  child_topo_source:
+  nesting.child_topo_source:
     label: Child topography source
-  child_topo_path:
+  nesting.child_topo_path:
     label: Child topography file
   nest_period:
     label: Nesting extract period
     unit: s
-    hint: How often boundary values are written to nesting.nc.
-  nest_pressure_fluxes:
+    hint: How often boundary values are written to the nesting files, for all children.
+  nesting.nest_pressure_fluxes:
     label: Include pressure fluxes
-    hint: Includes baroclinic pressure flux variables in nesting.nc.
+    hint: Includes baroclinic pressure flux variables in this child's nesting file.
   parent_enable:
     label: Enable parent domain
     hint: Declares that this grid is nested inside a coarser parent grid.
@@ -356,7 +359,7 @@ fields:
     hint: Path to a custom shapefile used to determine the land/sea mask instead of the default NaturalEarth 10 m coastlines.
   bnd:
     label: Open boundaries
-    hint: Sides that exchange water with the parent dataset.
+    hint: Sides that exchange water with the parent dataset. For a nested child, Forge sets them from the child's grid when it builds the inputs.
   topo_source:
     label: Topography source
     symbol: topography_source

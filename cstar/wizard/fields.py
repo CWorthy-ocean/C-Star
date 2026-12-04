@@ -172,23 +172,28 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     (
         "nesting",
         "nest_enable",
-    ): "Enable a child (nested) domain. Generates nesting.nc to supply boundary "
-    "conditions for the inner domain from the outer model.",
+    ): "Enable child (nested) domains. Generates one nesting file per child to "
+    "supply boundary conditions for each inner domain from the outer model.",
     (
         "nesting",
         "nest_domain_dd",
-    ): "Optionally prefill the child grid kwargs from a cataloged DomainSpec. "
+    ): "Optionally prefill this child's grid kwargs from a cataloged DomainSpec. "
     "You can still edit any child-grid field after selecting.",
     (
         "nesting",
+        "child_name",
+    ): "The child's name, which ROMS gives its boundary files. A letter, then "
+    "letters, digits and '-', at most 20 characters; unique among the children.",
+    (
+        "nesting",
         "nest_period",
-    ): "How often (seconds) boundary values are written to nesting.nc. "
-    "Must divide evenly into the parent model output interval.",
+    ): "How often (seconds) boundary values are written to the nesting files, for "
+    "all children. Must divide evenly into the parent model output interval.",
     (
         "nesting",
         "nest_pressure_fluxes",
-    ): "Include baroclinic pressure flux variables in nesting.nc. Required when "
-    "the namelist calc_pflx setting is enabled in the child domain.",
+    ): "Include baroclinic pressure flux variables in this child's nesting file. "
+    "Required when the namelist calc_pflx setting is enabled in the child domain.",
     (
         "nesting",
         "parent_enable",
@@ -916,6 +921,14 @@ def _dd_options(
         label = f"{name} ({', '.join(badges[name])})" if name in badges else name
         options.append((label, name))
     return options
+
+
+_SPEC_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _valid_spec_name(name: str) -> bool:
+    """A safe catalog entry name: non-empty, single path component."""
+    return bool(name) and _SPEC_NAME_RE.fullmatch(name) is not None
 
 
 def _dd_values(dd: Any) -> list:
