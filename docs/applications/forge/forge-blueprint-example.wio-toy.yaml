@@ -324,7 +324,7 @@ model_settings:
   flux_frc:
     interp_flux_frc: true
   calc_pflx:
-    calc_pflx: true
+    calc_pflx: false
     timescale: 86400
   pipe_frc:
     pipe_source: false
@@ -608,5 +608,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:8f16df6d2f795adf5102c8d3c94dfd0c4f1f76a1a10f77cf5c2633be9d5fae2a
+  content_hash: bp-v2:bf92542edf54de585f62c3909e5844118064631210a96c731aaaadf0497c95b8
   notes: null

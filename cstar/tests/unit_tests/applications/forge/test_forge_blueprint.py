@@ -60,6 +60,7 @@ from cstar.applications.forge.resolve import (
     _warn_user_files_need_pio_conversion,
     build_forge_blueprint,
     default_blueprint_description,
+    force_run_time_switches,
 )
 from cstar.applications.forge.settings import render_roms_settings
 from cstar.base.env import BUNDLED_CATALOG_ROOT, ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
@@ -6789,6 +6790,40 @@ def test_no_tidal_item_forces_runtime_tide_switches_off():
     assert cfg_ana.model_settings["tides"]["ana_tides"] is True
     assert cfg_ana.model_settings["tides"]["bry_tides"] is True
     assert cfg_ana.model_settings["tides"]["pot_tides"] is True
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"extract_data": {"do_extract": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": False}}, False),
+        ({"sponge_tune": {"ub_tune": False}, "cppdefs": {"sponge_tune": True}}, False),
+    ],
+)
+def test_calc_pflx_forced_on_where_roms_needs_the_pressure_fluxes(settings, expected):
+    """ucla-roms >= 0.17.0 stops when a parent extracts its children's boundaries,
+    or sponge tuning runs, without calc_pflx, and pays for the fluxes every step
+    when it is on: roms-marbl-0.17-default leaves it off and Forge turns it on
+    only there, past an explicit override.
+    """
+    settings = {"calc_pflx": {"calc_pflx": False, "timescale": 86400}, **settings}
+    force_run_time_switches(settings, is_child=False, has_tidal_forcing=True)
+    assert settings["calc_pflx"]["calc_pflx"] is expected
+
+
+def test_the_0_17_default_spec_leaves_calc_pflx_off():
+    """roms-marbl-0.17-default leaves calc_pflx off; Forge turns it on where needed."""
+    spec = yaml.safe_load(
+        (
+            BUNDLED_CATALOG_ROOT
+            / "specs"
+            / "ModelSpec"
+            / "roms-marbl-0.17-default.yaml"
+        ).read_text()
+    )
+    assert spec["model_settings"]["calc_pflx"]["calc_pflx"] is False
 
 
 def test_cppdefs_sponge_tune_defaults_false_and_is_overridable():

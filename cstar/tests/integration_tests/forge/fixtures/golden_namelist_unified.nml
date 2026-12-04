@@ -75,7 +75,7 @@
 /
 
 &calc_pflx_settings
-    calc_pflx = .true.
+    calc_pflx = .false.
     pflx_timescale = 86400.0
 /
 

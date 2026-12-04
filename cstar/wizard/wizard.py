@@ -57,7 +57,7 @@ from cstar.applications.forge.resolve import (
     PARTIAL_OUTPUT_SECTIONS,
     build_forge_blueprint,
     extract_output_settings,
-    force_switches_without_input_off,
+    force_run_time_switches,
     load_model_spec_data,
     resolver_warnings,
 )
@@ -1267,7 +1267,7 @@ class ForgeBlueprintWizard:
             return False
         eff2 = _apply_overrides(cfg2.model_settings, overrides2)
         # As _show_editor does for self.config.
-        force_switches_without_input_off(
+        force_run_time_switches(
             eff2,
             is_child=cfg2.domain.grid_kwargs_parent is not None,
             has_tidal_forcing=bool(cfg2.forcing.tidal),
@@ -1743,7 +1743,7 @@ class ForgeBlueprintWizard:
 
         effective = _apply_overrides(settings, self._active_overrides)
         if cfg is not None:
-            force_switches_without_input_off(
+            force_run_time_switches(
                 effective,
                 is_child=cfg.domain.grid_kwargs_parent is not None,
                 has_tidal_forcing=bool(cfg.forcing.tidal),
