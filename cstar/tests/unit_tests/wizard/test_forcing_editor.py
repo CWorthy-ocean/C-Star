@@ -110,6 +110,30 @@ def test_stale_climatology_not_emitted_after_switch_to_static_source(editor):
     assert "climatology" not in editor._gather_item("boundary_bgc", w)["source"]
 
 
+def test_glorys_restoring_row_drops_a_climatology_tick_left_by_woa(editor):
+    """Every bundled restoring preset is WOA with climatology on, so GLORYS is
+    reached by switching such a row; Forge refuses a GLORYS climatology, so the
+    tick must neither show nor be gathered. Switching back to WOA restores it.
+    """
+    w = editor._make_row(
+        "surface",
+        {
+            "type": "restoring",
+            "restoring_forces": ["sss"],
+            "source": {"name": "WOA", "climatology": True},
+        },
+    )
+    w["name"].value = "GLORYS"
+    assert _display(w["climatology"]) == "none"
+    item = editor._gather_item("surface", w)
+    assert "climatology" not in item["source"]
+    SurfaceForcingItem.model_validate(item)
+
+    w["name"].value = "WOA"
+    assert _display(w["climatology"]) == ""
+    assert editor._gather_item("surface", w)["source"]["climatology"] is True
+
+
 @pytest.mark.parametrize("cat", ["ic_bgc", "boundary_bgc"])
 def test_esper_dropdown_is_labelled_experimental_but_stores_plain_name(editor, cat):
     """PyESPER support is experimental, and the dropdown says so -- but the label is
