@@ -623,9 +623,11 @@ def vert_kwargs_from_grid_kwargs(grid_kwargs: dict[str, Any]) -> dict[str, Any]:
     roms-tools requires these four passed all-or-none alongside ``filename`` --
     raises a clear ``ValueError`` here (before ever calling roms-tools) if 1-3 of
     them (not 0 or 4) are present. Returns ``{}`` when none are present, so
-    roms-tools reads them from the file's own attrs; a file without them then
-    loads with no vertical coordinate, which
-    :func:`require_grid_file_vertical_coordinate` refuses.
+    roms-tools reads them from the file's own attrs. For a file without them,
+    roms-tools 5.4 and earlier fill in default vertical parameters, with a
+    warning; a roms-tools with CWorthy-ocean/roms-tools#753 loads it with no
+    vertical coordinate, which :func:`require_grid_file_vertical_coordinate`
+    refuses.
     """
     present = {k: grid_kwargs[k] for k in _GRID_FILE_VERT_KEYS if k in grid_kwargs}
     if present and len(present) != len(_GRID_FILE_VERT_KEYS):
@@ -642,8 +644,10 @@ def require_grid_file_vertical_coordinate(grid: Any, location: str | Path) -> No
     """Refuse a grid loaded from ``Domain.grid_file`` that has no vertical
     coordinate.
 
-    roms-tools loads a grid file without ``theta_s``/``theta_b``/``hc`` attrs,
-    and without those keys passed alongside ``filename``, with ``N`` unset;
+    A roms-tools with CWorthy-ocean/roms-tools#753 loads a grid file without
+    ``theta_s``/``theta_b``/``hc`` attrs, and without those keys passed
+    alongside ``filename``, with ``N`` unset. roms-tools 5.4 and earlier fill
+    in default vertical parameters instead, so with them this never fires.
     Forge needs ``N`` for the namelist and the vertical coordinate for every
     3-D input.
 

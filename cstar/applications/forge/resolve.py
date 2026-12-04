@@ -984,9 +984,10 @@ def build_forge_blueprint(
     ``dt``/``v_sponge`` are not supplied explicitly, ``size_x``/``size_y`` for
     their derivation -- which raises a clear ``ValueError`` if the file lacks
     those attrs (a hand-made file roms-tools never wrote), since there is then
-    no way to derive them and an explicit value must be passed instead. A file
-    with no vertical coordinate raises a ``ValueError`` unless ``grid_kwargs``
-    supplies all four vertical-coord keys
+    no way to derive them and an explicit value must be passed instead. A grid
+    that loads with no vertical coordinate (a file without the vertical attrs,
+    under a roms-tools that no longer fills in defaults) raises a
+    ``ValueError`` unless ``grid_kwargs`` supplies all four vertical-coord keys
     (:func:`require_grid_file_vertical_coordinate`).
     ``grid_kwargs`` itself must then carry only the vertical-coord keys (the
     schema validator rejects generation-geometry keys and nesting alongside
