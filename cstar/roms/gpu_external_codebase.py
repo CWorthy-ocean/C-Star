@@ -38,7 +38,7 @@ class ROMSGpuExternalCodeBase(ExternalCodeBase):
 
     @property
     def _default_checkout_target(self) -> str:
-        return "v0.1.3-beta"
+        return "0.2.0"
 
     @property
     def root_env_var(self) -> str:
