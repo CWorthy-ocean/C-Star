@@ -37,7 +37,9 @@ blueprint has these:
    model reads every setting from the namelist and ``compile_time`` is
    optional; leave it out unless you build with your own source files. A
    ``cppdefs.opt`` stops that build: convert it with ucla-roms'
-   ``Tools-Roms/convert_cppdefs.py``.
+   ``Tools-Roms/convert_cppdefs.py``, which also moves an older namelist's
+   settings to the 0.17 groups (``--namelist-only`` for a case without
+   ``cppdefs.opt``).
 ``grid``, ``initial_conditions``
    The grid file and the initial conditions file.
 ``forcing``
@@ -62,7 +64,10 @@ blueprint has these:
 ``namelist_overrides``
    Values to set in the namelist, grouped as the namelist groups them. They
    are applied last, over everything C-Star derives, so a value here always
-   wins. The time step, for example, is ``time_stepping.dt``.
+   wins. The time step, for example, is ``time_stepping.dt``. Use the group
+   and key names of the ucla-roms release you run: from 0.17.0, a name that
+   release retired (``rho0_settings``, for one) is refused with the name that
+   replaced it (``eos_settings.rho0``).
 
 Each dataset entry under ``grid``, ``initial_conditions``, ``forcing`` and
 ``cdr_forcing`` is a ``location`` with an optional ``partitioned`` flag. A

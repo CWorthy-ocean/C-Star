@@ -439,10 +439,14 @@ older ROMS stops on a key it doesn't know.
   translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``, after ucla-roms'
   ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
   ``configure_build`` renders no compile-time code and emits a blueprint without
-  ``code.compile_time``. Every other key the tier adds is written at its schema
-  default, and ``sponge_tune.ub_tune`` is written as ``apply_sponge_tune``. A new
-  ``CPPDEFS_KEYS`` entry must be classified (translated, partner, or no effect);
-  a test fails otherwise.
+  ``code.compile_time``. Forge keeps its section and key names on every tier;
+  ``_namelist_name`` writes each one where the tier's schema keeps it, from the
+  schema's ``retired_names`` (``RETIRED_IN_0_17_0`` in ``cstar/roms/namelist.py``,
+  which mirrors ucla-roms' ``namelist_scan_mod.F90``), so ``rho0`` lands in
+  ``eos_settings`` and ``ub_tune`` is written as ``apply_sponge_tune``. The three
+  ``cdr_frc`` flags become ``cdr_forcing_type`` (``_FLAG_MODES``). Every other key
+  the tier adds is written at its schema default. A new ``CPPDEFS_KEYS`` entry
+  must be classified (translated, partner, or no effect); a test fails otherwise.
 - **Version-gated sections** (``pio_settings``, ``cdr_lite_output``,
   ``cdr_gas_exch_output``, ``cdr_lite``) exist only in some tiers.
   ``prune_version_gated_sections`` drops one the pinned release doesn't read,
