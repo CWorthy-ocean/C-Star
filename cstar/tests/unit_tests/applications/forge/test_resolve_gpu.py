@@ -1,0 +1,186 @@
+"""The Forge resolver on a ``ucla_roms_gpu`` ModelSpec (experimental).
+
+The bundled GPU spec (roms-marbl-gpu 0.2.0) resolves, records the application, and
+keys its tier on the ucla-roms release roms-marbl-gpu reads (0.17.0). What the GPU
+model stops on at start-up, including the former CPP keys that the 0.17 namelist
+takes as its own keys, is refused at resolve time, before any input is generated.
+"""
+
+from __future__ import annotations
+
+import typing as t
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+import cstar.catalog
+from cstar.applications.forge.namelist_model import (
+    GPU_PRECHECK_SECTIONS,
+    validate_run_time_sections,
+)
+from cstar.applications.forge.resolve import build_forge_blueprint
+from cstar.catalog.domain_catalog import default_catalog
+from cstar.roms.precheck import NamelistConsistencyError
+
+if t.TYPE_CHECKING:
+    from cstar.applications.forge.blueprint import ForgeBlueprint
+
+_SPECS = Path(cstar.catalog.__file__).parent / "bundled" / "specs" / "ModelSpec"
+_GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+_CPU_MODEL = "roms-marbl-0.17-default"
+_GRID_KWARGS = {
+    "nx": 8,
+    "ny": 8,
+    "size_x": 500,
+    "size_y": 500,
+    "center_lon": 0,
+    "center_lat": 55,
+    "rot": 10,
+    "N": 3,
+    "theta_s": 5.0,
+    "theta_b": 2.0,
+    "hc": 250.0,
+}
+_CHILD_KWARGS = {**_GRID_KWARGS, "nx": 30, "ny": 30, "size_x": 300, "size_y": 300}
+
+
+def _resolve(
+    model: str | Path = _GPU_MODEL,
+    forcing: str = "glorys-era5-unified",
+    **over: t.Any,
+) -> ForgeBlueprint:
+    path = model if isinstance(model, Path) else _SPECS / f"{model}.yaml"
+    kw: dict[str, t.Any] = {
+        "model_path": path,
+        "grid_name": "test-tiny",
+        "grid_kwargs": _GRID_KWARGS,
+        "open_boundaries": {"south": False, "east": True, "north": True, "west": False},
+        "partitioning": {"n_procs_x": 2, "n_procs_y": 2},
+        "start_date": datetime(2012, 1, 1),
+        "end_date": datetime(2012, 1, 2),
+        "description": "gpu resolver",
+        "dt": 7200,
+        "v_sponge": 100.0,
+        "forcing_inputs": default_catalog.forcing_data(forcing),
+        "output_settings": default_catalog.output_data("standard"),
+    }
+    kw.update(over)
+    return build_forge_blueprint(**kw)
+
+
+def _spec_with(tmp_path: Path, **cppdefs: t.Any) -> Path:
+    """A copy of the bundled GPU ModelSpec with `cppdefs` edited."""
+    data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
+    data["model_settings"]["cppdefs"].update(cppdefs)
+    path = tmp_path / "gpu-spec.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return path
+
+
+@pytest.fixture(scope="module")
+def gpu_bp() -> ForgeBlueprint:
+    return _resolve()
+
+
+def test_nodes_and_writers_reach_the_tiling() -> None:
+    partitioning = {"n_procs_x": 2, "n_procs_y": 2, "nodes": 2, "writers_per_node": 3}
+    bp = _resolve(partitioning=partitioning)
+    assert bp.domain.partitioning.nodes == 2
+    assert bp.domain.partitioning.writers_per_node == 3
+    assert bp.tiling is not None
+    assert (bp.tiling.nodes, bp.tiling.writers_per_node) == (2, 3)
+
+
+def test_nodes_are_refused_for_a_cpu_spec() -> None:
+    with pytest.raises(ValueError, match="only for ucla_roms_gpu"):
+        _resolve(
+            model=_CPU_MODEL,
+            partitioning={"n_procs_x": 2, "n_procs_y": 2, "nodes": 2},
+        )
+
+
+class TestResolves:
+    def test_blueprint_carries_the_application(self, gpu_bp: ForgeBlueprint) -> None:
+        assert gpu_bp.emitted_application == "ucla_roms_gpu"
+        assert gpu_bp.code.roms.commit == "0.2.0"
+        assert gpu_bp.code.marbl is None
+        assert gpu_bp.code.pio is None
+        assert gpu_bp.model_settings["cppdefs"]["marbl"] is True
+        assert gpu_bp.model_settings["cppdefs"]["use_pio"] is False
+
+    def test_settings_validate_on_the_0_17_tier(self, gpu_bp: ForgeBlueprint) -> None:
+        assert (
+            validate_run_time_sections(gpu_bp.model_settings, roms_ref="0.17.0") == []
+        )
+
+    def test_cpu_spec_keeps_the_default_application(self) -> None:
+        bp = _resolve(_CPU_MODEL)
+        assert bp.emitted_application == "ucla_roms"
+        assert bp.code.marbl is not None
+
+    def test_surface_restoring_forcing_resolves(self, gpu_bp: ForgeBlueprint) -> None:
+        # roms-marbl-gpu 0.2.0 reads the &surface_restoring_settings switches
+        assert gpu_bp.model_settings["cppdefs"]["sal_restore"] is True
+
+    def test_nesting_child_resolves(self) -> None:
+        bp = _resolve(grid_kwargs_parent=dict(_GRID_KWARGS, size_x=1000))
+        assert bp.domain.is_child
+
+    def test_nesting_parent_resolves(self) -> None:
+        bp = _resolve(
+            grid_kwargs_child=_CHILD_KWARGS, metadata_child={"period": 1800.0}
+        )
+        assert bp.model_settings["extract_data"]["do_extract"] is True
+
+    def test_compile_time_overrides_resolve(self) -> None:
+        bp = _resolve(
+            compile_time_overrides={"cppdefs": {"upstream_ts_land_curv": True}}
+        )
+        assert bp.model_settings["cppdefs"]["upstream_ts_land_curv"] is True
+
+
+class TestRefusals:
+    def test_marbl_ref(self) -> None:
+        with pytest.raises(ValueError, match="marbl_ref"):
+            _resolve(marbl_ref="abc1234")
+
+    def test_pre_0_2_0_pin_is_refused_naming_the_pin(self) -> None:
+        with pytest.raises(ValueError, match="0.2.0 and later") as exc:
+            _resolve(roms_ref="v0.1.3-beta")
+        assert "v0.1.3-beta" in str(exc.value)
+
+    def test_stop_switch(self) -> None:
+        with pytest.raises(NamelistConsistencyError, match="z-slice output"):
+            _resolve(run_time_overrides={"zslice": {"do_zslice": True}})
+
+    def test_diagnostics_are_refused_before_any_input(self, tmp_path: Path) -> None:
+        # The resolver derives cppdefs.diagnostics from the switch; on the 0.17
+        # namelist both are &diagnostics_settings keys the GPU model stops on.
+        with pytest.raises(NamelistConsistencyError, match="diag_uv"):
+            _resolve(
+                _spec_with(tmp_path, diagnostics=True),
+                run_time_overrides={"diagnostics": {"diag_uv": True, "nrpf": 1}},
+            )
+
+    def test_cppdefs_diagnostics_alone_switches_nothing_on(
+        self, tmp_path: Path
+    ) -> None:
+        # The section's own diag_uv/diag_trc stay off, so there is nothing to refuse.
+        bp = _resolve(_spec_with(tmp_path, diagnostics=True))
+        assert bp.model_settings["diagnostics"]["diag_uv"] is False
+
+    def test_cppdefs_parabolic_splines_is_refused_before_any_input(
+        self, tmp_path: Path
+    ) -> None:
+        # cppdefs.parabolic_splines is &numerics_settings parabolic_splines
+        with pytest.raises(NamelistConsistencyError, match="parabolic_splines"):
+            _resolve(_spec_with(tmp_path, parabolic_splines=True))
+
+
+def test_gpu_precheck_sections_are_sections_of_the_tier(gpu_bp: ForgeBlueprint) -> None:
+    from cstar.applications.forge.namelist_model import run_time_settings_for_ref
+
+    tier = run_time_settings_for_ref("0.17.0")
+    assert set(GPU_PRECHECK_SECTIONS) <= set(tier.model_fields)

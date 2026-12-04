@@ -71,8 +71,10 @@ from cstar.roms.namelist import (
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
     format_roms_version,
+    gpu_namelist_schema_for_ref,
     is_commit_hash,
     namelist_schema_for_ref,
+    namelist_schema_release,
     roms_version_from_ref,
 )
 from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
@@ -3284,6 +3286,62 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         ) from None
 
 
+def namelist_ref_for_application(application: str, roms_ref: str | None) -> str | None:
+    """The ucla-roms ref that keys Forge's namelist tier and version gates for a run
+    of `application` pinned to `roms_ref`.
+
+    Every place Forge picks a run-time settings tier, prunes version-gated
+    sections or gates a check on a ucla-roms release goes through this, so a GPU
+    run is checked and written in the vocabulary its model reads.
+
+    Parameters
+    ----------
+    application : str
+        The application the emitted blueprint runs with (``ucla_roms`` or
+        ``ucla_roms_gpu``).
+    roms_ref : str or None
+        The ref ``code.roms`` pins. Resolve a commit hash to its release tag
+        first (:func:`cstar.roms.namelist.release_ref_for_remote`) where the
+        repository can be reached.
+
+    Returns
+    -------
+    str or None
+        For ``ucla_roms``, `roms_ref` unchanged. For ``ucla_roms_gpu``, the
+        ucla-roms release whose namelist the roms-marbl-gpu ref reads, as a tag
+        that keys the ucla-roms selectors (``"0.17.0"`` for roms-marbl-gpu 0.2.0).
+
+    Warns
+    -----
+    UserWarning
+        For ``ucla_roms_gpu``, as :func:`cstar.roms.namelist.gpu_namelist_schema_for_ref`
+        (a ref that is not a release tag, or one newer than C-Star knows).
+
+    Raises
+    ------
+    ValueError
+        For ``ucla_roms_gpu``, a roms-marbl-gpu release that reads ``cppdefs.opt``
+        (v0.1.3-beta): Forge emits ``ucla_roms_gpu`` blueprints for roms-marbl-gpu
+        0.2.0 and later only. Also as :func:`cstar.roms.namelist.gpu_namelist_schema_for_ref`,
+        for a release older than C-Star supports.
+    """
+    # Deferred: the GPU application package imports the ucla_roms models, which
+    # this module's light importers do not need.
+    from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
+
+    if application != GPU_APP_NAME:
+        return roms_ref
+    schema = gpu_namelist_schema_for_ref(roms_ref)
+    if schema.reads_cppdefs_opt:
+        raise ValueError(
+            f"Forge emits {GPU_APP_NAME} blueprints for roms-marbl-gpu 0.2.0 and "
+            f"later, which read the ucla-roms 0.17.0 namelist; code.roms pins "
+            f"{roms_ref!r}, which reads cppdefs.opt. Pin roms-marbl-gpu 0.2.0 or "
+            f"later."
+        )
+    return format_roms_version(namelist_schema_release(schema))
+
+
 # Canonical forcing order -> frcfiles (matches write_roms_namelist).
 _FORCING_ORDER = (
     "surface_forcing_path",
@@ -3500,14 +3558,16 @@ def _several_flags_problem(
 
 
 def _cppdefs_namelist_values(
-    rt: _RunTimeSettingsCommon,
     cppdefs: Mapping[str, Any],
     namelist_cls: type[RomsNamelistBase],
+    *,
+    ub_tune: bool,
 ) -> dict[str, dict[str, bool]]:
     """The namelist values a ``cppdefs`` section sets on a tier without
     ``cppdefs.opt``: ``{group: {key: value}}`` from :data:`_CPPDEFS_TO_NAMELIST`
     (an absent key is off, each at the name ``namelist_cls`` gives it) and
-    :data:`_CPPDEFS_PARTNERS`.
+    :data:`_CPPDEFS_PARTNERS`; `ub_tune` is the ``sponge_tune`` section's own
+    ``ub_tune``.
     """
     values: dict[str, dict[str, bool]] = {}
     for cpp_key, (group, key) in _CPPDEFS_TO_NAMELIST.items():
@@ -3521,8 +3581,7 @@ def _cppdefs_namelist_values(
         target := _namelist_name(namelist_cls, "sponge_tune_settings", "ub_tune")
     ) is not None:
         values[target[0]] = {
-            target[1]: rt.sponge_tune.ub_tune
-            and _flag_requested(cppdefs.get("sponge_tune"))
+            target[1]: ub_tune and _flag_requested(cppdefs.get("sponge_tune"))
         }
     return values
 
@@ -3624,7 +3683,9 @@ def build_namelist(
             f"pass the cppdefs section to build_namelist."
         )
     else:
-        overrides = _cppdefs_namelist_values(rt, cppdefs, namelist_cls)
+        overrides = _cppdefs_namelist_values(
+            cppdefs, namelist_cls, ub_tune=rt.sponge_tune.ub_tune
+        )
 
     # Every value, by the group and key the tier names it; two settings that
     # land in one group (rho0 and the linear-EOS coefficients) are built together.
@@ -3949,8 +4010,47 @@ _PRECHECK_SECTIONS: tuple[str, ...] = (
 )
 
 
+GPU_PRECHECK_SECTIONS: tuple[str, ...] = (
+    "param",
+    "diagnostics",
+    "particles",
+    "zslice",
+    "pipe_frc",
+    "frc_output",
+    "surf_flux",
+    "river_frc",
+    "tides",
+    "ocean_vars",
+    "cdr_output",
+    "cdr_gas_exch_output",
+    "cdr_lite_output",
+    "bgc",
+    "marbl_bgc",
+)
+"""The Forge sections whose canonical groups the roms-marbl-gpu 0.2.0 guard reads
+(:func:`cstar.roms.precheck.check_gpu_features`) and that Forge can fill before any
+input is generated. Each is the 1:1 section of a group the guard's switches and
+value stops name: ``param`` (``&param_settings``), ``diagnostics``, ``particles``,
+``zslice``, ``pipe_frc``, ``frc_output``, ``surf_flux`` (``&surf_flx_output_settings``),
+``river_frc``, ``tides`` (``&tidal_frc_settings``), ``ocean_vars``
+(``&basic_output_settings``), the three CDR output streams, and ``bgc`` and
+``marbl_bgc`` (``&bgc_settings``, ``&marbl_biogeochemistry_settings``). The
+``cppdefs`` section supplies the rest through ``canonical_output_sections_for_precheck(cppdefs=)``:
+``use_marbl``, the ``numerics_settings`` ``parabolic_splines`` and the
+``diagnostics_settings`` partner rule. Groups the guard reads that Forge
+completes only later (``grid_settings``, ``initial_conditions``), or builds from
+no settings section (``numerics_settings`` otherwise, ``vertical_mixing_settings``'
+scheme keys, ``eos_settings``, ``boundary_settings`` beyond the open sides,
+``surface_restoring_settings``, ``extract_data_settings``), are left to the check
+:meth:`ForgeExecutor.configure_build` makes on the whole namelist."""
+
+
 def canonical_output_sections_for_precheck(
-    settings: dict[str, Any], settings_cls: type[_RunTimeSettingsCommon]
+    settings: dict[str, Any],
+    settings_cls: type[_RunTimeSettingsCommon],
+    *,
+    sections: Sequence[str] = _PRECHECK_SECTIONS,
+    cppdefs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Translate the output-stream-relevant sections of a forge run-time
     settings dict into C-Star's canonical namelist vocabulary (RomsNamelistBase
@@ -3966,7 +4066,7 @@ def canonical_output_sections_for_precheck(
     ``generate_inputs()``/executor time), so a full run-time-settings
     validation can't succeed yet. None of those sections affect any
     output-stream field, so this only validates+aliases the sections the
-    checker actually reads (:data:`_PRECHECK_SECTIONS`), each through the Cfg
+    checker actually reads (`sections`, :data:`_PRECHECK_SECTIONS` by default), each through the Cfg
     class and into the group of ``settings_cls``, the tier of the pinned
     ucla-roms release. A section absent from ``settings`` or from that tier is
     simply omitted from the result -- the checker already treats an absent
@@ -3981,10 +4081,16 @@ def canonical_output_sections_for_precheck(
     authoring-time knob that produced it) can catch
     ``NamelistConsistencyError`` and check ``exc.section ==
     "extract_data_settings"``.
+
+    `cppdefs`, when given, is Forge's ``cppdefs`` section: on a tier that takes
+    the former CPP keys from the namelist, its translation
+    (:func:`_cppdefs_namelist_values`) is laid over the result, as
+    :func:`build_namelist` lays it over the whole namelist. A tier that reads
+    ``cppdefs.opt`` ignores it.
     """
     namelist_cls = namelist_schema_for(settings_cls)
     out: dict[str, Any] = {}
-    for section_name in _PRECHECK_SECTIONS:
+    for section_name in sections:
         info = settings_cls.model_fields.get(section_name)
         section = settings.get(section_name)
         if info is None or section is None:
@@ -3995,4 +4101,10 @@ def canonical_output_sections_for_precheck(
         for key, value in dumped.items():
             if (target := _namelist_name(namelist_cls, group, key)) is not None:
                 out.setdefault(target[0], {})[target[1]] = value
+    if cppdefs is not None and not namelist_cls.reads_cppdefs_opt:
+        ub_tune = bool((settings.get("sponge_tune") or {}).get("ub_tune"))
+        for group, values in _cppdefs_namelist_values(
+            cppdefs, namelist_cls, ub_tune=ub_tune
+        ).items():
+            out.setdefault(group, {}).update(values)
     return out

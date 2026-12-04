@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import yaml
 
 from cstar.applications.forge.blueprint import (
+    DEFAULT_EMITTED_APPLICATION,
     NESTING_PERIOD_DEFAULT,
     PLACEHOLDER_DESCRIPTION,
     BgcSourceItem,
@@ -79,6 +80,7 @@ from cstar.applications.forge.engine import (
 # Canonical CDR-output diagnostics helper lives in namelist_model (forge side) so
 # the executor can share it.
 from cstar.applications.forge.namelist_model import (
+    GPU_PRECHECK_SECTIONS,
     BgcMode,
     NamelistConsistencyError,
     bgc_mode_from_cppdefs,
@@ -105,6 +107,7 @@ from cstar.applications.forge.namelist_model import (
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
     ensure_cdr_output_marbl_diagnostics,
+    namelist_ref_for_application,
     normalize_legacy_sections,
     online_carbonate_sensitivity_requested,
     output_precheck_applies_to,
@@ -122,10 +125,16 @@ from cstar.applications.forge.source_registry import (
     resolve_source,
     snapshot_applies,
 )
+from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.utils import netcdf_format
-from cstar.roms.namelist import is_commit_hash, roms_version_from_ref
+from cstar.roms.namelist import (
+    gpu_namelist_schema_for_ref,
+    is_commit_hash,
+    roms_version_from_ref,
+)
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
+    check_gpu_features,
     is_whole_multiple,
     marbl_step,
 )
@@ -923,6 +932,8 @@ def build_forge_blueprint(
     C-Star's: ``n_procs_x``/``n_procs_y`` are nulled under ``auto_tiling``).
     ``n_procs_x``/``n_procs_y`` are required only when ``auto_tiling`` is off, and
     ``n_cores`` is rejected when it is off.
+    ``partitioning["nodes"]``/``["writers_per_node"]`` are for a ``ucla_roms_gpu``
+    ModelSpec only: the emitted blueprint's ``tiling.nodes``/``writers_per_node``.
 
     ``cdr`` is the full CDR-forcing selection (a :class:`CdrSpec` or an
     equivalent dict, e.g. a catalog CDR-spec entry's data), covering all five
@@ -1232,7 +1243,17 @@ def build_forge_blueprint(
     # keystroke, so no clone): process_forge_blueprint and configure_build
     # resolve it to its release (release_ref_for_remote), re-prune, and set the
     # upscaled cdr_nz_chd below.
-    effective_roms_ref = str(pinned_roms_ref) if pinned_roms_ref is not None else None
+    code_roms_ref = str(pinned_roms_ref) if pinned_roms_ref is not None else None
+    effective_roms_ref = code_roms_ref
+    # The application the blueprint runs with (the ModelSpec's own default when the
+    # spec does not say). A GPU spec keys the tier and every version gate below on
+    # the ucla-roms release whose namelist its roms-marbl-gpu pin reads; code.roms
+    # keeps the roms-marbl-gpu pin itself.
+    application = model.get("application", DEFAULT_EMITTED_APPLICATION)
+    if effective_roms_ref is not None:
+        effective_roms_ref = namelist_ref_for_application(
+            application, effective_roms_ref
+        )
     # river_frc/cdr_frc are Forcing-owned, not a ModelSpec default: seed the disabled
     # baseline, then let the ForcingSpec's own top-level river_frc/cdr_frc (if any)
     # override it. Generation later overwrites the presence/count leaves for real
@@ -1649,6 +1670,13 @@ def build_forge_blueprint(
                     keys=exc.keys,
                 ) from exc
             raise
+    if application == GPU_APP_NAME:
+        _check_gpu_target(
+            settings,
+            settings_cls,
+            roms_ref=code_roms_ref,
+            marbl_ref=marbl_ref,
+        )
     # Averaged MARBL streams vs the MARBL timestep (ucla-roms >= 0.13.0's
     # check_avg_ends_on_marbl_step, precheck.F90): checked after do_cdr_output
     # and dt are final, before any generation.
@@ -1788,6 +1816,7 @@ def build_forge_blueprint(
         bgc_mode=bgc_mode,
         roms_ref=roms_ref,
         marbl_ref=marbl_ref,
+        application=application,
     )
 
     if auto_tiling:
@@ -1799,6 +1828,7 @@ def build_forge_blueprint(
         default_n_procs = npx * npy
     default_name = sanitize_name(f"{model_name}_{grid_name}_{default_n_procs}procs")
     bp = ForgeBlueprint(
+        emitted_application=application,
         name=name or default_name,
         # Replaced below when omitted: the default describes the resolved blueprint.
         description=description or PLACEHOLDER_DESCRIPTION,
@@ -1827,6 +1857,10 @@ def build_forge_blueprint(
                 n_procs_y=npy if not auto_tiling else None,
                 auto_tiling=auto_tiling,
                 n_cores=n_cores,
+                # GPU only; the ForgeBlueprint validator refuses them for the CPU
+                # application.
+                nodes=partitioning.get("nodes"),
+                writers_per_node=partitioning.get("writers_per_node"),
             ),
             grid_kwargs_child=grid_kwargs_child,
             grid_kwargs_parent=grid_kwargs_parent,
@@ -1901,6 +1935,62 @@ def resolver_warnings(cfg: ForgeBlueprint, *, roms_ref: str | None) -> list[str]
         roms_ref=roms_ref,
     )
     return [message] if message else []
+
+
+def _check_gpu_target(
+    settings: dict[str, Any],
+    settings_cls: type[Any],
+    *,
+    roms_ref: str | None,
+    marbl_ref: str | None,
+) -> None:
+    """Refuse, before any input is generated, what a ``ucla_roms_gpu`` build cannot
+    take from Forge (the GPU target is experimental).
+
+    One ``ValueError`` lists the problems found in the run's own arguments
+    (``marbl_ref``); then the namelist switches and values roms-marbl-gpu stops on
+    (Rule F, :func:`cstar.roms.precheck.check_gpu_features`) raise
+    ``NamelistConsistencyError``, on the canonical groups of the sections that
+    :data:`GPU_PRECHECK_SECTIONS` lists and of the ``cppdefs`` section, which the
+    ucla-roms 0.17 namelist takes as its own keys. The ForgeBlueprint validator
+    refuses PIO and auto tiling for GPU, and ``namelist_ref_for_application`` (the
+    effective ref) a roms-marbl-gpu release that reads ``cppdefs.opt``, so none of
+    that is checked here. Rule G (array sizes) needs ``frcfiles``, which exist only
+    after the inputs are generated, so ``ForgeExecutor.configure_build`` makes it.
+
+    Parameters
+    ----------
+    settings : dict
+        The resolved run-time settings.
+    settings_cls : type
+        The run-time settings tier of the effective ref.
+    roms_ref : str or None
+        The roms-marbl-gpu ref ``code.roms`` pins, which selects the guard.
+    marbl_ref : str or None
+        The per-run MARBL checkout override, refused for GPU.
+    """
+    problems: list[str] = []
+    if marbl_ref:
+        problems.append(
+            "marbl_ref is set, and MARBL is the roms-marbl-gpu submodule, not a "
+            "separate checkout"
+        )
+    if problems:
+        raise ValueError(
+            "This run cannot use the experimental roms-marbl-gpu target:\n  - "
+            + "\n  - ".join(problems)
+        )
+    canonical = canonical_output_sections_for_precheck(
+        settings,
+        settings_cls,
+        sections=GPU_PRECHECK_SECTIONS,
+        cppdefs=settings["cppdefs"],
+    )
+    with warnings.catch_warnings():
+        # The ref was probed once already (namelist_ref_for_application).
+        warnings.simplefilter("ignore", UserWarning)
+        schema = gpu_namelist_schema_for_ref(roms_ref)
+    check_gpu_features(canonical, schema)
 
 
 def _build_forcing(
@@ -2093,6 +2183,7 @@ def _build_code(
     bgc_mode: str = "marbl",
     roms_ref: str | None = None,
     marbl_ref: str | None = None,
+    application: str = DEFAULT_EMITTED_APPLICATION,
 ) -> Code:
     code_block = model.get("code", {}) or {}
 
@@ -2141,8 +2232,10 @@ def _build_code(
         # store the override in `commit` and clear `branch` to satisfy C-Star's
         # "exactly one of commit/branch" validator.
         roms = CodeRepo(location=roms.location, commit=roms_ref, branch=None)
+    # MARBL is a submodule of roms-marbl-gpu, and the GPU build uses no ParallelIO.
+    separate_checkouts = application != GPU_APP_NAME
     pio = None
-    if use_pio:
+    if use_pio and separate_checkouts:
         pio = _repo("pio")
         if pio is None:
             raise ValueError(
@@ -2150,7 +2243,7 @@ def _build_code(
                 "(Forge pins codebases for reproducibility)"
             )
     marbl = None
-    if bgc_mode == "marbl":
+    if bgc_mode == "marbl" and separate_checkouts:
         marbl = _repo("marbl")
         if marbl is None:
             raise ValueError(
