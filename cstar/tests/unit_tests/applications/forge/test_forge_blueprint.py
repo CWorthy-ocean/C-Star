@@ -1786,6 +1786,47 @@ def test_build_forge_blueprint_grid_file_without_vertical_coordinate_raises(
         _build(grid_file=str(grid_path), grid_kwargs={}, dt=7200, v_sponge=1.0)
 
 
+def test_build_forge_blueprint_preloaded_grid_yields_to_vert_kwargs(
+    monkeypatch, tmp_path
+):
+    """A caller's already-loaded grid stands in only while grid_kwargs has no
+    vertical keys. With them the file is reloaded, so the namelist's ``n`` is the
+    ``N`` the executor builds, not whatever the preloaded grid had.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    captured = {}
+
+    def _stub(**kwargs):
+        captured.update(kwargs)
+        return _FakeLoadedGrid(nx=5, ny=5, N=kwargs["N"], size_x=100.0, size_y=100.0)
+
+    monkeypatch.setattr("roms_tools.Grid", _stub)
+
+    cfg = _build(
+        grid_file=str(grid_path),
+        grid=preloaded,
+        grid_kwargs={"theta_s": 5.0, "theta_b": 2.0, "hc": 250.0, "N": 12},
+        dt=7200,
+        v_sponge=1.0,
+    )
+    assert captured["N"] == 12
+    assert cfg.model_settings["param"]["n"] == 12
+
+
+def test_build_forge_blueprint_preloaded_grid_partial_vert_kwargs_raises(tmp_path):
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    with pytest.raises(ValueError, match="all-or-none"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
+            grid_kwargs={"theta_s": 5.0},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
 def test_build_forge_blueprint_grid_file_missing_raises(tmp_path):
     missing = tmp_path / "does-not-exist.nc"
     with pytest.raises(FileNotFoundError):

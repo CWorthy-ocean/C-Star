@@ -1138,12 +1138,14 @@ def build_forge_blueprint(
     if grid_file is not None:
         grid_file_obj = _normalize_user_file(grid_file, label="grid_file")
 
-        if grid is not None:
+        vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
+        if grid is not None and not vert:
             # A caller (the wizard, rebuilding on every widget edit) may pass the
             # already-loaded grid to avoid re-reading the netCDF each rebuild.
+            # Vertical keys in grid_kwargs win over however that grid was loaded:
+            # the executor loads the file with them, so the namelist's N must too.
             loaded_grid = grid
         else:
-            vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
             import roms_tools as rt
 
             loaded_grid = rt.Grid(filename=grid_file_obj.location, **vert)
