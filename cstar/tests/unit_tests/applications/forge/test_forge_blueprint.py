@@ -1786,6 +1786,28 @@ def test_build_forge_blueprint_grid_file_without_vertical_coordinate_raises(
         _build(grid_file=str(grid_path), grid_kwargs={}, dt=7200, v_sponge=1.0)
 
 
+def test_build_forge_blueprint_preloaded_grid_without_vertical_coordinate_raises(
+    tmp_path,
+):
+    """The wizard passes the grid it already loaded; one with ``N`` unset is
+    refused like a grid the resolver loads itself. ``rt.Grid`` is not stubbed:
+    loading the stand-in netCDF would fail differently, so this also pins that
+    the preloaded grid is the one checked.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
+            grid_kwargs={},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
 def test_build_forge_blueprint_preloaded_grid_yields_to_vert_kwargs(
     monkeypatch, tmp_path
 ):
