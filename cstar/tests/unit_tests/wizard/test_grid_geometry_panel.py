@@ -1,4 +1,4 @@
-"""Tests for the Grid card's "Type exact values" toggle and "Copy its geometry"
+"""Tests for the Grid card's "Enter exact values" toggle and "Copy its geometry"
 button: the toggle unlocks the seven read-only geometry boxes, and the copy fills
 the grid fields from a roms-tools grid file without attaching it.
 """
@@ -8,10 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from cstar.tests.unit_tests.wizard.helpers import _new_wizard, _write_tiny_netcdf
 from roms_tools.constants import MAXIMUM_GRID_SIZE
 
+from cstar.tests.unit_tests.wizard.helpers import _new_wizard, _write_tiny_netcdf
 from cstar.wizard.domain_card import _read_grid_file_geometry
 from cstar.wizard.ui import components
 from cstar.wizard.wizard import ForgeBlueprintWizard
@@ -161,8 +160,11 @@ def test_update_lists_every_problem(rebuilds: list[int]) -> None:
     rebuilds.clear()
     card._on_exact_update(None)
     status = card.exact_status.value
-    for part in ("Center latitude must be", "Grid cells, east\u2013west must be",
-                 "Domain length, east\u2013west is missing"):
+    for part in (
+        "Center latitude must be",
+        "Grid cells, east\u2013west must be",
+        "Domain length, east\u2013west is missing",
+    ):
         assert part in status
     assert status.count(" \u00b7 ") == 2 and rebuilds == []
 
@@ -324,7 +326,9 @@ def test_copy_from_an_unreadable_file_changes_nothing(
 
 def test_stylesheet_restores_captions_and_asterisks_while_editing() -> None:
     def declarations(selector: str) -> str:
-        match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", components.WIZARD_CSS)
+        match = re.search(
+            re.escape(selector) + r"\s*\{([^}]*)\}", components.WIZARD_CSS
+        )
         assert match, f"no rule for {selector}"
         return match.group(1)
 

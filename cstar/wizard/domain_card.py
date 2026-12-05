@@ -62,7 +62,7 @@ _NESTED_TOPO_PATH_PLACEHOLDER = "Leave blank to use the source above"
 
 # What the map shows in place of its handles while it cannot be dragged.
 _GRID_FILE_NOTE = "Grid file attached: the domain can't be edited."
-_DRAFTING_NOTE = "Typing exact values: press Update map to apply them."
+_DRAFTING_NOTE = "Entering exact values: press Update map to apply them."
 
 _GRID_INT = ("nx", "ny", "N")
 _GRID_FLOAT = ("size_x", "size_y", "center_lon", "center_lat", "rot")
@@ -295,11 +295,11 @@ class DomainCard:
         # The map holds the extent, centre and rotation; these boxes only show them.
         for k in _MAP_KEYS:
             self.grid_w[k].disabled = True
-        # "Type exact values" swaps the read-only boxes for draft inputs (Text, so
+        # "Enter exact values" swaps the read-only boxes for draft inputs (Text, so
         # an empty box is told apart from a zero) that apply only on "Update map".
         self.geo_edit_chk = W.Checkbox(
             value=False,
-            description=label_for("geo_edit_chk", "Type exact values").label,
+            description=label_for("geo_edit_chk", "Enter exact values").label,
             indent=False,
             tooltip=_tip("grid", "geo_edit_chk"),
         )
@@ -714,7 +714,7 @@ class DomainCard:
 
     def _sync_geometry_mode(self, _change: Any = None) -> None:
         """The one rule for how the geometry can be edited: by dragging the map or
-        the spacing boxes, by typing drafts ("Type exact values"), or not at all
+        the spacing boxes, by typing drafts ("Enter exact values"), or not at all
         (a grid file is attached). Sets the toggle, the draft and read-only views,
         the spacing boxes and the map's lock and its note together.
         """

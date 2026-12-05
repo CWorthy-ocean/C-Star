@@ -370,7 +370,7 @@ fields:
   grid_file_upload:
     label: Upload grid file
   geo_edit_chk:
-    label: Type exact values
+    label: Enter exact values
     hint: Type a known geometry; the map stays put until you press Update map.
   dt:
     label: Baroclinic time step

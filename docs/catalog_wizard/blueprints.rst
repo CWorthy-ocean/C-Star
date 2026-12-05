@@ -69,7 +69,7 @@ Domain and grid
    spacing you type is kept exactly, and the domain snaps to a whole number of
    cells of it. The other values (cell counts, domain lengths, centre and
    rotation) show what the map holds and are read-only. If you already know
-   them, tick **Type exact values**, type the centre, size, rotation or cell
+   them, tick **Enter exact values**, type the centre, size, rotation or cell
    counts and press **Update map**; the map stays put until you do. The map loads its
    coastline tiles from the internet, so your browser needs network access
    for it. When a grid file is attached, the map shows that grid but nothing
