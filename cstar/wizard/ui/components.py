@@ -251,10 +251,17 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 /* the Grid geometry fields beside the map: the fields keep the ~680px their two
    compact columns need (label, box and unit), the map takes the rest and may
    shrink to nothing so its canvas never overflows the card; under 1000px the map
-   moves below the fields. The read-only values sit a clear gap below the inputs. */
+   moves below the fields. The read-only values sit below a rule, well clear of the
+   inputs, with grey captions and no required markers: the map sets them. */
 .forge-app .forge-geo-row > .forge-geo-fields {{ flex: 0 0 680px; }}
 .forge-app .forge-geo-row > :last-child {{ flex: 1 1 0; min-width: 0; padding-left: 20px; }}
-.forge-app .forge-geo-shown {{ margin-top: 24px; }}
+.forge-app .forge-geo-shown {{
+    margin-top: 28px;
+    padding-top: 28px;
+    border-top: 1px solid var(--forge-line-2);
+}}
+.forge-app .forge-geo-shown .forge-field .w {{ color: var(--forge-ink-3); }}
+.forge-app .forge-geo-shown .forge-field .w .req {{ display: none; }}
 @container (max-width: 1000px) {{
     .forge-app .forge-geo-row {{ flex-wrap: wrap; row-gap: 8px; }}
     .forge-app .forge-geo-row > .forge-geo-fields {{ flex: 1 1 100%; }}

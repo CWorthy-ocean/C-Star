@@ -551,7 +551,16 @@ def test_geometry_map_takes_the_width_the_fields_leave(shared_wizard):
     map_rule = _declarations_of(".forge-app .forge-geo-row > :last-child")
     assert "flex: 1 1 0;" in map_rule
     assert "min-width: 0;" in map_rule
-    assert "margin-top: 24px;" in _declarations_of(".forge-app .forge-geo-shown")
+    shown = _declarations_of(".forge-app .forge-geo-shown")
+    assert "margin-top: 28px;" in shown
+    assert "border-top: 1px solid var(--forge-line-2);" in shown
+    # The read-only values: grey captions, no required markers.
+    assert "color: var(--forge-ink-3);" in _declarations_of(
+        ".forge-app .forge-geo-shown .forge-field .w"
+    )
+    assert "display: none;" in _declarations_of(
+        ".forge-app .forge-geo-shown .forge-field .w .req"
+    )
     wrapped = _at_rule_block("@container (max-width: 1000px)")
     assert ".forge-app .forge-geo-row { flex-wrap: wrap; row-gap: 8px; }" in wrapped
     assert ".forge-geo-row > .forge-geo-fields { flex: 1 1 100%; }" in wrapped
