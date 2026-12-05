@@ -65,6 +65,7 @@ from cstar.applications.forge.blueprint import (
     TopographySource,
     UserProvidedFile,
     infer_cdr_mode,
+    require_grid_file_vertical_coordinate,
     sanitize_name,
     split_child_nesting_metadata,
     vert_kwargs_from_grid_kwargs,
@@ -983,7 +984,11 @@ def build_forge_blueprint(
     ``dt``/``v_sponge`` are not supplied explicitly, ``size_x``/``size_y`` for
     their derivation -- which raises a clear ``ValueError`` if the file lacks
     those attrs (a hand-made file roms-tools never wrote), since there is then
-    no way to derive them and an explicit value must be passed instead.
+    no way to derive them and an explicit value must be passed instead. A grid
+    that loads with no vertical coordinate (a file without the vertical attrs,
+    under a roms-tools that no longer fills in defaults) raises a
+    ``ValueError`` unless ``grid_kwargs`` supplies all four vertical-coord keys
+    (:func:`require_grid_file_vertical_coordinate`).
     ``grid_kwargs`` itself must then carry only the vertical-coord keys (the
     schema validator rejects generation-geometry keys and nesting alongside
     ``grid_file`` -- see ``Domain._grid_file_excludes_generation_geometry``).
@@ -1133,15 +1138,18 @@ def build_forge_blueprint(
     if grid_file is not None:
         grid_file_obj = _normalize_user_file(grid_file, label="grid_file")
 
-        if grid is not None:
+        vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
+        if grid is not None and not vert:
             # A caller (the wizard, rebuilding on every widget edit) may pass the
             # already-loaded grid to avoid re-reading the netCDF each rebuild.
+            # Vertical keys in grid_kwargs win over however that grid was loaded:
+            # the executor loads the file with them, so the namelist's N must too.
             loaded_grid = grid
         else:
-            vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
             import roms_tools as rt
 
             loaded_grid = rt.Grid(filename=grid_file_obj.location, **vert)
+        require_grid_file_vertical_coordinate(loaded_grid, grid_file_obj.location)
 
     if loaded_grid is not None:
         nx = loaded_grid.nx

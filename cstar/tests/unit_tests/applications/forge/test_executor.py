@@ -941,6 +941,27 @@ class TestForgeExecutorModelPostInitGridFile:
         with pytest.raises(FileNotFoundError, match="grid"):
             ForgeExecutor.from_forge_blueprint(cfg, host=host)
 
+    def test_grid_file_without_vertical_coordinate_raises(
+        self, minimal_cstar_spec_builder_args, mock_grid, tmp_path
+    ):
+        from cstar.applications.forge.blueprint import UserProvidedFile
+        from cstar.applications.forge.user_files import hash_netcdf_contents
+
+        grid_path = self._write_tiny_netcdf(tmp_path)
+        gf = UserProvidedFile(
+            location=str(grid_path), content_hash=hash_netcdf_contents(grid_path)
+        )
+        cfg = self._cfg_with_grid_file(minimal_cstar_spec_builder_args, tmp_path, gf)
+        mock_grid.return_value.N = None
+
+        host = HostPaths(
+            working_dir=tmp_path / "work",
+            source_data_cache=tmp_path / "cache",
+            system="test",
+        )
+        with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+            ForgeExecutor.from_forge_blueprint(cfg, host=host)
+
     def test_grid_file_hash_mismatch_warns(
         self, minimal_cstar_spec_builder_args, mock_grid, tmp_path
     ):

@@ -1,0 +1,2 @@
+When roms-tools does not fill in default vertical parameters for a grid file that has none, Forge now stops before staging any data if the domain's ``grid_kwargs`` do not give ``theta_s``, ``theta_b``, ``hc`` and ``N``.
+- roms-tools 5.4 and earlier filled in ``theta_s: 5.0``, ``theta_b: 2.0``, ``hc: 300.0`` and ``N: 100``. Add these to ``grid_kwargs`` to keep the same grid with a later roms-tools.
