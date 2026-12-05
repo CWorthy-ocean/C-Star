@@ -200,16 +200,24 @@ def test_model_card_stands_alone():
     assert not card.is_cdr_lite
     assert card.cs_group.layout.display == "none"
 
+    assert not card.is_gpu
+    assert card.marbl_ref.layout.display == ""
+    card.application_dd.value = "ucla_roms_gpu"
+    assert card.is_gpu
+    card._sync_marbl_ref_visibility()
+    assert card.marbl_ref.layout.display == "none"
+
 
 def test_run_card_stands_alone():
     """RunCard shows its CDR hint from the `cdr_lite` callable alone."""
     _rebuild, kw, _suspend = _common()
-    state = {"cdr_lite": True}
+    state = {"cdr_lite": True, "gpu": False}
     card = RunCard(
         W,
         default_catalog,
         **kw,
         cdr_lite=lambda: state["cdr_lite"],
+        gpu=lambda: state["gpu"],
         grid_center=lambda: (0.0, 0.0),
         grid_fingerprint=lambda: (),
         build_grid=lambda: None,
@@ -221,6 +229,13 @@ def test_run_card_stands_alone():
     state["cdr_lite"] = False
     card.sync_cdr_lite_hint()
     assert card.cdr_lite_hint.layout.display == "none"
+
+    assert card.nodes.layout.display == "none"
+    state["gpu"] = True
+    card.sync_application()
+    assert card.nodes.layout.display == ""
+    assert card.use_pio_chk.layout.display == "none"
+    assert card._partitioning()["nodes"] == 1
 
 
 def test_domain_card_stands_alone():

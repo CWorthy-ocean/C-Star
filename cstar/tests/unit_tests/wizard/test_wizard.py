@@ -35,6 +35,8 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _CDR_SAMPLE_YAML,
     _INTERP_KEY,
     _LITE_STREAM,
+    GPU_APP,
+    GPU_MODEL,
     _built_fields,
     _cdr_lite_wizard,
     _descendants,
@@ -42,6 +44,7 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _downloaded_yaml,
     _fake_cdr_forcing_class,
     _find_card,
+    _gpu_wizard,
     _is_in_tree,
     _iter_widget_tree,
     _nested_config_at_1800,
@@ -3713,3 +3716,68 @@ class TestChildNestingMetadata:
         assert "Invalid child domain" in wiz.review_card.derived.value
         assert wiz.domain_card.nest_period.value == 900.0
         assert wiz.domain_card.nest_enable.value is False
+
+
+# ---------------------------------------------------------------------------
+# the Ocean model choice (the experimental GPU application): the reactions
+# across the Model and Run cards
+# ---------------------------------------------------------------------------
+
+
+class TestSwitchingTheOceanModel:
+    def test_cpu_to_gpu_selects_the_gpu_model_and_seeds_the_tiling(self):
+        wiz = ForgeBlueprintWizard()
+        run = wiz.run_card
+        run.npx.value, run.npy.value = 3, 5
+        run.auto_tiling_chk.value = True
+        assert run.use_pio_chk.value is True
+
+        wiz.model_card.application_dd.value = GPU_APP
+
+        assert wiz.model_card.name == GPU_MODEL
+        assert (run.npx.value, run.npy.value) == (2, 2)
+        assert (run.nodes.value, run.writers_per_node.value) == (1, 1)
+        assert run.auto_tiling_chk.value is False
+        assert run.use_pio_chk.value is False
+        assert not run.use_pio_chk.disabled
+
+    def test_gpu_to_cpu_selects_the_cpu_default_and_hides_nodes_and_writers(self):
+        wiz = _gpu_wizard()
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert wiz.model_card.name == "roms-marbl-0.17-default"
+        assert _display(wiz.run_card.nodes) == "none"
+        assert _display(wiz.run_card.writers_per_node) == "none"
+
+    def test_the_gathered_gpu_blueprint_is_valid(self):
+        wiz = _gpu_wizard()
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert "Invalid blueprint" not in wiz.review_card.derived.value
+        assert wiz.config.emitted_application == GPU_APP
+        assert wiz.config.domain.partitioning.nodes == 1
+        assert wiz.config.domain.partitioning.writers_per_node == 1
+        assert wiz.config.tiling is not None
+
+    def test_a_gpu_wizard_with_a_nesting_role_still_resolves(self):
+        wiz = _gpu_wizard()
+        wiz.domain_card.nest_enable.value = True
+        assert wiz.model_card.is_gpu
+        assert wiz.domain_card.nest_enable.value is True
+        assert not wiz.domain_card.nest_enable.disabled
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert "Invalid blueprint" not in wiz.review_card.derived.value
+
+    def test_a_gpu_blueprint_that_the_resolver_refuses_shows_the_banner(self):
+        wiz = _gpu_wizard()
+        wiz.run_card.npx.value = 0
+        assert wiz.config is None
+        assert "Invalid blueprint" in wiz.review_card.derived.value
+
+    def test_a_domain_spec_save_keeps_the_tile_counts_only(self):
+        wiz = _gpu_wizard()
+        wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value = 2, 2
+        assert wiz._domain_spec_data()["partitioning"] == {
+            "n_procs_x": 2,
+            "n_procs_y": 2,
+        }

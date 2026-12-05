@@ -91,6 +91,14 @@ class TilingParameterSet(ParameterSet):
             writers_per_node=self.writers_per_node,
         )
 
+    @property
+    def compute_needs(self) -> ComputeNeeds:
+        """The MPI tasks, GPUs and nodes the run needs."""
+        layout = self.layout
+        return ComputeNeeds(
+            tasks=layout.tasks, gpu_tasks=layout.tiles, nodes=layout.nodes
+        )
+
     @model_validator(mode="after")
     def _validate_tiling(self) -> "TilingParameterSet":
         """Reject a layout the GPU model would stop on.
@@ -246,10 +254,7 @@ class UclaRomsGpuBlueprint(Blueprint):
     @property
     def compute_needs(self) -> ComputeNeeds:
         """The MPI tasks, GPUs and nodes the run needs (from the tiling)."""
-        layout = self.tiling.layout
-        return ComputeNeeds(
-            tasks=layout.tasks, gpu_tasks=layout.tiles, nodes=layout.nodes
-        )
+        return self.tiling.compute_needs
 
     @property
     def processor_grid(self) -> tuple[int | None, int | None]:

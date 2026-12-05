@@ -219,6 +219,15 @@ def test_model_spec_unknown_top_level_key_is_refused(version: str | None) -> Non
         read_spec("ModelSpec", data, "m.yaml")
 
 
+def test_migrating_a_model_spec_keeps_its_own_application() -> None:
+    """The planner reads the document's name from an ``application`` key, which a
+    ModelSpec also has: the file's value survives a migration.
+    """
+    data = {"application": "ucla_roms_gpu", "code": {}, "model_settings": {}}
+    content = read_spec("ModelSpec", {**data, KEY_SV: "1.0.0"}, "m.yaml")
+    assert content["application"] == "ucla_roms_gpu"
+
+
 @pytest.mark.parametrize(
     "kind", [k for k, v in SPEC_SCHEMA_VERSIONS.items() if version_key(v)[0] > 1]
 )
@@ -226,7 +235,9 @@ def test_registered_adapters_reach_the_current_version(kind: str) -> None:
     migration = BlueprintMigration(SPEC_MIGRATIONS, SPEC_SCHEMA_VERSIONS)
     plan = migration.plan({"application": kind, "schema_version": "1.0.0"})
     assert plan.target == SPEC_SCHEMA_VERSIONS[kind]
-    assert plan.adapters[-1].target() == SPEC_SCHEMA_VERSIONS[kind]
+    # A minor bump (a new optional key) needs no adapter: the last one reaches the
+    # current major.
+    assert version_key(plan.adapters[-1].target())[0] == version_key(plan.target)[0]
 
 
 # ---------------------------------------------------------------------------

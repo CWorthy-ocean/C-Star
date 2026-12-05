@@ -3,16 +3,22 @@ filter, the BGC mode, the ucla-roms and MARBL refs, and the carbonate
 sensitivities group shown for bgc_mode "cdr_lite".
 """
 
+import shutil
 from datetime import date
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
+from cstar.applications.forge.blueprint import EmittedApplication
 from cstar.tests.unit_tests.wizard.helpers import (
+    GPU_APP,
+    GPU_MODEL,
     _cdr_lite_wizard,
     _descendants,
     _display,
     _find_card,
+    _gpu_wizard,
     _strip_bgc_forcing,
 )
 from cstar.wizard.fields import _dd_values
@@ -116,19 +122,24 @@ def test_use_pio_chk_default_seeded_from_model_spec():
 
 def test_model_dd_hides_archived_specs_by_default():
     """The model dropdown lists only non-archived specs until "Show archived" is
-    checked; checking it adds the archived ones, labelled, in catalog order.
+    checked; checking it adds the archived ones, labelled, in catalog order. It
+    lists the specs of the selected ocean model.
     """
     wiz = ForgeBlueprintWizard()
     archived = wiz.catalog.archived_model_names
     assert archived  # the bundled layer ships archived specs
+    applications = wiz.catalog.model_applications
+    cpu_models = [
+        n
+        for n in wiz.catalog.model_names
+        if applications[n] == wiz.model_card.application
+    ]
     assert wiz.model_card.show_archived_models.value is False
-    assert set(_dd_values(wiz.model_card.model_dd)) == set(
-        wiz.catalog.model_names
-    ) - set(archived)
+    assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
     assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
 
     wiz.model_card.show_archived_models.value = True
-    assert _dd_values(wiz.model_card.model_dd) == list(wiz.catalog.model_names)
+    assert _dd_values(wiz.model_card.model_dd) == cpu_models
     assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
     labels = {value: label for label, value in wiz.model_card.model_dd.options}
     for name in archived:
@@ -136,9 +147,118 @@ def test_model_dd_hides_archived_specs_by_default():
     assert labels["roms-marbl-0.17-default"] == "roms-marbl-0.17-default (bundled)"
 
     wiz.model_card.show_archived_models.value = False
-    assert set(_dd_values(wiz.model_card.model_dd)) == set(
-        wiz.catalog.model_names
-    ) - set(archived)
+    assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
+
+
+class TestOceanModelChoice:
+    """The "Ocean model" dropdown: derived from the selected ModelSpec, and it
+    filters the Model preset list to that application's specs.
+    """
+
+    def test_options_are_the_emitted_applications_under_display_names(self):
+        wiz = ForgeBlueprintWizard()
+        card = wiz.model_card
+        assert _dd_values(card.application_dd) == list(get_args(EmittedApplication))
+        labels = {value: label for label, value in card.application_dd.options}
+        assert "experimental" in labels[GPU_APP]
+        assert not card.is_gpu
+
+    def test_choice_follows_the_selected_model(self):
+        wiz = ForgeBlueprintWizard()
+        card = wiz.model_card
+        default = card.application
+        card.application_dd.value = GPU_APP
+        assert card.model_dd.value == GPU_MODEL
+        assert card.is_gpu
+        assert card._declared()["application"] == GPU_APP
+        # a stale choice is re-derived from the selected spec
+        with wiz._suspend():
+            card.application_dd.value = default
+        wiz._on_model_change(None)
+        assert card.application == GPU_APP
+
+    def test_model_dropdown_lists_only_the_chosen_application(self):
+        wiz = ForgeBlueprintWizard()
+        card = wiz.model_card
+        applications = wiz.catalog.model_applications
+        assert GPU_MODEL not in _dd_values(card.model_dd)
+
+        card.application_dd.value = GPU_APP
+        assert _dd_values(card.model_dd) == [GPU_MODEL]
+
+        card.application_dd.value = card.application_dd.options[0][1]
+        listed = _dd_values(card.model_dd)
+        assert listed and all(applications[n] != GPU_APP for n in listed)
+        assert card.model_dd.value == "roms-marbl-0.17-default"
+
+    def test_archived_filter_still_applies_to_the_cpu_models(self):
+        wiz = ForgeBlueprintWizard()
+        card = wiz.model_card
+        archived = wiz.catalog.archived_model_names
+        assert not set(archived) & set(_dd_values(card.model_dd))
+        card.show_archived_models.value = True
+        assert set(archived) <= set(_dd_values(card.model_dd))
+        assert GPU_MODEL not in _dd_values(card.model_dd)
+        card.application_dd.value = GPU_APP
+        assert _dd_values(card.model_dd) == [GPU_MODEL]
+
+    def test_gpu_hides_the_marbl_ref(self):
+        wiz = ForgeBlueprintWizard()
+        assert _display(wiz.model_card.marbl_ref) == ""
+        wiz.model_card.application_dd.value = GPU_APP
+        assert _display(wiz.model_card.marbl_ref) == "none"
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert _display(wiz.model_card.marbl_ref) == ""
+
+    def test_the_row_comes_before_the_model_preset(self):
+        wiz = ForgeBlueprintWizard()
+        model_card = _find_card(wiz.widget, "model")
+        assert model_card is not None
+        order = list(_descendants(model_card))
+        assert order.index(wiz.model_card.application_dd) < order.index(
+            wiz.model_card.model_dd
+        )
+
+    def test_gpu_target_resolves_the_namelist_tier_of_the_ucla_roms_release(self):
+        wiz = _gpu_wizard()
+        card = wiz.model_card
+        # the GPU ref is a roms-marbl-gpu release, read in ucla-roms' vocabulary
+        assert card.default_roms_ref() != card.effective_roms_ref()
+        assert card.effective_roms_ref() == "0.17.0"
+
+    def test_a_spec_that_cannot_be_read_stays_listed(self, monkeypatch):
+        wiz = ForgeBlueprintWizard()
+        card = wiz.model_card
+        readable = dict(wiz.catalog.model_applications)
+        hidden = next(n for n, a in readable.items() if a != GPU_APP)
+        readable.pop(hidden)
+        monkeypatch.setattr(
+            type(wiz.catalog),
+            "model_applications",
+            property(lambda _self: dict(readable)),
+        )
+        card.show_archived_models.value = True
+        assert hidden in card._visible_model_names(archived=())
+
+    def test_save_as_model_spec_keeps_the_application(self, tmp_path):
+        from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
+
+        root = tmp_path / "catalog"
+        shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+        catalog = DomainCatalog(catalog_root=root)
+        wiz = _gpu_wizard(catalog)
+        assert wiz.config is not None, wiz.review_card.derived.value
+
+        wiz.save_model_name.value = "my-gpu-model"
+        wiz._on_save_model(None)
+
+        assert "✓" in wiz.save_model_status.value, wiz.save_model_status.value
+        assert catalog.model_data("my-gpu-model")["application"] == GPU_APP
+        assert catalog.model_applications["my-gpu-model"] == GPU_APP
+        assert wiz.model_card.name == "my-gpu-model"
+        assert wiz.model_card.application == GPU_APP
 
 
 def test_loading_a_blueprint_with_an_archived_model_selects_it(tmp_path):
