@@ -14,7 +14,7 @@ import math
 import shlex
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 import pytest
@@ -43,7 +43,7 @@ from cstar.roms.input_dataset import (
     ROMSModelGrid,
     ROMSSurfaceForcing,
 )
-from cstar.roms.namelist import RomsNamelistV0_11_0
+from cstar.roms.namelist import RomsGpuNamelistV0_2_0, RomsNamelistV0_11_0
 from cstar.roms.precheck import (
     MAX_NAMELIST_FILE_NAME_LENGTH,
     NamelistConsistencyError,
@@ -54,6 +54,7 @@ from cstar.system.manager import registered_context
 from cstar.system.toolchain import Toolchain
 
 V0_11_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_11_0.nml"
+V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 PACKAGE_ROOT = Path(cstar.__file__).parent
 TEMPLATE_BLUEPRINT = (
     PACKAGE_ROOT / "additional_files/templates/bp/ucla_roms_gpu/blueprint.1.0.0.yaml"
@@ -63,6 +64,8 @@ BUNDLED_BLUEPRINT = (
 )
 
 GPU_REPO = "https://github.com/CWorthy-ocean/roms-marbl-gpu.git"
+GPU_OLD_RELEASE = "v0.1.3-beta"
+GPU_NEW_RELEASE = "0.2.0"
 MPI_PREFIX = "srun --kill-on-bad-exit=1"
 MPI_HOME = "/opt/mpi/"  # with the trailing slash perlmutter.gpu.env gives it
 NETCDF_HOME = "/opt/netcdf/"  # with the trailing slash perlmutter.gpu.env gives it
@@ -331,8 +334,10 @@ SimulationFactory = Callable[..., ROMSGpuSimulation]
 def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
     """Build a `ROMSGpuSimulation` with its runtime code staged.
 
-    By default 8 tiles (4 x 2) on 2 nodes with one writer per node; the
-    fixture's CPU namelist (one `akt_bak` per tracer) is one the GPU reads.
+    By default 8 tiles (4 x 2) on 2 nodes with one writer per node, pinned to
+    v0.1.3-beta; the fixture's CPU namelist (one `akt_bak` per tracer) is one the
+    GPU reads. `release` pins another roms-marbl-gpu tag and `namelist_text`
+    replaces the runtime namelist (the 0.17 era: `0.2.0` and the 0.17 fixture).
     """
 
     def _make(
@@ -342,8 +347,12 @@ def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
         writers_per_node: int = 1,
         namelist_overrides: dict[str, dict[str, Any]] | None = None,
         stage_runtime_code: bool = True,
+        release: str | None = None,
+        namelist_text: str | None = None,
         **kwargs: Any,
     ) -> ROMSGpuSimulation:
+        if namelist_text is not None:
+            (runtime_source / "namelist.nml").write_text(namelist_text)
         sim = ROMSGpuSimulation(
             name="gpu-test",
             directory=tmp_path / "simulation",
@@ -353,7 +362,9 @@ def make_simulation(tmp_path: Path, runtime_source: Path) -> SimulationFactory:
             runtime_code=AdditionalCode(
                 location=str(runtime_source), files=["namelist.nml", "marbl_in"]
             ),
-            codebase=ROMSGpuExternalCodeBase(),
+            codebase=ROMSGpuExternalCodeBase(
+                source_repo=GPU_REPO, checkout_target=release or GPU_OLD_RELEASE
+            ),
             start_date="2012-01-01",
             end_date="2012-01-02",
             valid_start_date="2012-01-01",
@@ -535,10 +546,17 @@ class TestCompileTimeCode:
 
 
 class TestSelectNamelistSchema:
-    def test_every_release_reads_the_0_11_0_vocabulary(
+    def test_v0_1_3_beta_reads_the_0_11_0_vocabulary(
         self, sim: ROMSGpuSimulation
     ) -> None:
         assert sim._select_namelist_schema() is RomsNamelistV0_11_0
+
+    def test_0_2_0_reads_the_0_17_vocabulary(
+        self, make_simulation: SimulationFactory
+    ) -> None:
+        sim = make_simulation(release=GPU_NEW_RELEASE)
+
+        assert sim._select_namelist_schema() is RomsGpuNamelistV0_2_0
 
     def test_a_commit_is_resolved_in_the_staged_clone(
         self, sim: ROMSGpuSimulation
@@ -654,8 +672,8 @@ def write_forcing(path: Path, *names: str) -> Path:
 
 
 class TestRestoringData:
-    """roms-marbl-gpu ignores restoring data unless GPU-only switches C-Star cannot
-    write are on, so a run whose staged forcing holds it is refused.
+    """roms-marbl-gpu v0.1.3-beta ignores restoring data (its switches are outside
+    C-Star's 0.11.0 namelist), so a run whose staged forcing holds it is refused.
     """
 
     @pytest.fixture
@@ -682,12 +700,12 @@ class TestRestoringData:
         self.stage(sim, physics, restoring)
 
         with pytest.raises(ValueError, match="surface restoring data") as raised:
-            sim._refuse_restoring_data()
+            sim._check_restoring_data()
 
         message = str(raised.value)
-        assert "frc_restoring.nc: sss (sflx_corr), sst (qcorrection)" in message
+        assert "frc_restoring.nc: sss, sst" in message
         assert "frc_physics.nc" not in message
-        assert "SFLX_CORR, QCORRECTION, CFLX_CORR" in message
+        assert "roms-marbl-gpu 0.2.0 or later" in message
         assert "remove the restoring file" in message
 
     def test_dic_and_alk_restoring_in_the_corrections_is_refused(
@@ -699,10 +717,8 @@ class TestRestoringData:
         sim = make_simulation(forcing_corrections=[corrections])
         self.stage(sim, corrections)
 
-        with pytest.raises(
-            ValueError, match=r"corrections.nc: sDIC \(cflx_corr\), sALK \(cflx_corr\)"
-        ):
-            sim._refuse_restoring_data()
+        with pytest.raises(ValueError, match=r"corrections.nc: sALK, sDIC"):
+            sim._check_restoring_data()
 
     def test_upper_case_flux_fields_are_not_restoring_data(
         self, make_simulation: SimulationFactory, data: Path
@@ -713,7 +729,7 @@ class TestRestoringData:
         sim = make_simulation(surface_forcing=[flux])
         self.stage(sim, flux)
 
-        sim._refuse_restoring_data()  # no error
+        sim._check_restoring_data()  # no error
 
     def test_an_unstaged_dataset_is_not_read(
         self, make_simulation: SimulationFactory, data: Path
@@ -724,7 +740,7 @@ class TestRestoringData:
         sim = make_simulation(surface_forcing=[restoring])
 
         with mock.patch("cstar.roms.gpu_simulation.netcdf_variable_names") as mock_read:
-            sim._refuse_restoring_data()
+            sim._check_restoring_data()
 
         mock_read.assert_not_called()
 
@@ -746,11 +762,139 @@ class TestRestoringData:
                 autospec=True,
                 side_effect=lambda *_, **__: self.stage(sim, restoring),
             ) as mock_base_step,
-            pytest.raises(ValueError, match=r"sss \(sflx_corr\)"),
+            pytest.raises(ValueError, match=r"frc_restoring.nc: sss"),
         ):
             getattr(sim, step)()
 
         mock_base_step.assert_called_once()
+
+
+class TestRestoringDataV0_2_0:
+    """From 0.2.0 the namelist writes the restoring switches, so the model's own
+    rules apply: a switch on needs its data, data with its switch off is a warning.
+    """
+
+    RATES: ClassVar[dict[str, float]] = {"dsssdt": 1.0, "dsstdt": 1.0, "dcdt": 1.0}
+
+    @pytest.fixture
+    def data(self, tmp_path: Path) -> Path:
+        data = tmp_path / "data"
+        data.mkdir()
+        return data
+
+    def build(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        *names: str,
+        **on: bool,
+    ) -> ROMSGpuSimulation:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", *names))
+        )
+        sim = make_simulation(
+            release=GPU_NEW_RELEASE,
+            namelist_text=V0_17_0_NAMELIST.read_text(),
+            surface_forcing=[restoring],
+            namelist_overrides={"surface_restoring_settings": {**self.RATES, **on}},
+        )
+        restoring.get(sim.fs_manager.input_datasets_dir)
+        return sim
+
+    def test_the_era_reads_the_0_17_vocabulary(
+        self, make_simulation: SimulationFactory
+    ) -> None:
+        sim = make_simulation(
+            release=GPU_NEW_RELEASE, namelist_text=V0_17_0_NAMELIST.read_text()
+        )
+
+        assert sim._select_namelist_schema() is RomsGpuNamelistV0_2_0
+        assert sim._reads_cppdefs_opt() is False
+        assert isinstance(sim._composed_namelist(), RomsGpuNamelistV0_2_0)
+
+    def test_data_with_its_switch_on_passes(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sim = self.build(
+            make_simulation,
+            data,
+            "sss",
+            "sst",
+            "sDIC",
+            "sALK",
+            restore_sss=True,
+            restore_sst=True,
+            restore_dic_alk=True,
+        )
+
+        with caplog.at_level(logging.WARNING):
+            sim._check_restoring_data()
+
+        assert "restoring" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("switch", "variables"),
+        [
+            ("restore_sss", "sss"),
+            ("restore_sst", "sst"),
+            ("restore_dic_alk", "sDIC, sALK"),
+        ],
+    )
+    def test_a_switch_on_without_its_data_is_refused(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        switch: str,
+        variables: str,
+    ) -> None:
+        sim = self.build(make_simulation, data, "uwnd", **{switch: True})
+
+        with pytest.raises(
+            ValueError, match=f"{switch} is on but the forcing files lack"
+        ) as raised:
+            sim._check_restoring_data()
+
+        assert variables in str(raised.value)
+
+    def test_dic_and_alk_restoring_with_only_one_of_them_is_refused(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        sim = self.build(make_simulation, data, "sDIC", restore_dic_alk=True)
+
+        with pytest.raises(ValueError, match="restore_dic_alk is on") as raised:
+            sim._check_restoring_data()
+
+        assert "lack sALK" in str(raised.value)
+
+    def test_data_with_its_switch_off_warns_and_passes(
+        self,
+        make_simulation: SimulationFactory,
+        data: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        sim = self.build(make_simulation, data, "sss", "sst")
+
+        with caplog.at_level(logging.WARNING):
+            sim._check_restoring_data()
+
+        assert "holds sss" in caplog.text
+        assert "restore_sss is off" in caplog.text
+        assert "holds sst" in caplog.text
+
+    def test_the_old_release_still_refuses_restoring_data(
+        self, make_simulation: SimulationFactory, data: Path
+    ) -> None:
+        restoring = ROMSSurfaceForcing(
+            location=str(write_forcing(data / "frc_restoring.nc", "sss"))
+        )
+        sim = make_simulation(release=GPU_OLD_RELEASE, surface_forcing=[restoring])
+        restoring.get(sim.fs_manager.input_datasets_dir)
+
+        with pytest.raises(ValueError, match="roms-marbl-gpu 0.2.0 or later"):
+            sim._check_restoring_data()
 
 
 # ---------------------------------------------------------------------------
@@ -1042,6 +1186,33 @@ class TestBuildKey:
 
         assert key.rho0 == 1025.3
         assert key.passive_fp64 is False
+
+    def test_0_2_0_reads_rho0_at_run_time_so_the_key_has_none(
+        self, make_simulation: SimulationFactory, gpu_system: mock.Mock
+    ) -> None:
+        sim = make_simulation(
+            release=GPU_NEW_RELEASE,
+            namelist_text=V0_17_0_NAMELIST.read_text(),
+            namelist_overrides={"eos_settings": {"rho0": 1025.3}},
+        )
+
+        key = sim._gpu_build_key()
+
+        assert key.rho0 is None
+        assert "-DROMS_RHO0" not in key.fflags()
+
+    def test_v0_1_3_beta_keeps_rho0_and_its_flag(
+        self, make_simulation: SimulationFactory, gpu_system: mock.Mock
+    ) -> None:
+        sim = make_simulation(
+            release=GPU_OLD_RELEASE,
+            namelist_overrides={"rho0_settings": {"rho0": 1025.3}},
+        )
+
+        key = sim._gpu_build_key()
+
+        assert key.rho0 == 1025.3
+        assert "-DROMS_RHO0=1025.3d0" in key.fflags()
 
     def test_a_toolchain_without_an_architecture_is_an_error(
         self, sim: ROMSGpuSimulation, gpu_system: mock.Mock, gpu_toolchain: Toolchain
@@ -1562,6 +1733,32 @@ class TestAttach:
             pytest.raises(CstarExpectationFailed, match="passive_fp64 was True"),
         ):
             sim.attach()
+
+    def test_0_2_0_needs_no_rebuild_after_a_rho0_change(
+        self,
+        make_simulation: SimulationFactory,
+        gpu_system: mock.Mock,
+        build_tools: FakeBuildTools,
+    ) -> None:
+        """0.2.0 reads `rho0` at run time, so it is not part of the build."""
+        kwargs: dict[str, Any] = {
+            "release": GPU_NEW_RELEASE,
+            "namelist_text": V0_17_0_NAMELIST.read_text(),
+        }
+        built = make_simulation(
+            **kwargs, namelist_overrides={"eos_settings": {"rho0": 1025.3}}
+        )
+        stage_codebase(built)
+        built.build()
+
+        sim = self.attach(
+            make_simulation,
+            **kwargs,
+            namelist_overrides={"eos_settings": {"rho0": 1027.5}},
+        )
+
+        assert sim.exe_path is not None
+        assert sim._namelist_schema is RomsGpuNamelistV0_2_0
 
     @staticmethod
     def _refused(make_simulation: SimulationFactory) -> str:

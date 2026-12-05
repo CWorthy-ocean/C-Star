@@ -1464,6 +1464,20 @@ def test_reference_date_is_read_through_the_schema():
         RomsNamelistBase.reference_date.fget(old)  # type: ignore[attr-defined,misc]
 
 
+def test_rho0_is_read_through_the_schema():
+    """`rho0` is one accessor on every tier: the old tiers keep it in
+    `&RHO0_SETTINGS`, 0.17.0 in `&EOS_SETTINGS`, and the base has none.
+    """
+    for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
+        assert schema.rho0 is not RomsNamelistBase.rho0
+    old = RomsNamelistV0_16_0.read(V0_16_0_NAMELIST)
+    assert old.rho0 == old.rho0_settings.rho0
+    new = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST)
+    assert new.rho0 == new.eos_settings.rho0
+    with pytest.raises(NotImplementedError):
+        RomsNamelistBase.rho0.fget(old)  # type: ignore[attr-defined,misc]
+
+
 def test_namelist_schema_release_orders_schemas_by_registry():
     """The release comes from the registry, not from inheritance: the 0.17.0
     schema does not subclass the 0.16.0 one.
