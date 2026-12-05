@@ -150,8 +150,10 @@ def test_flex_start_uses_the_next_record_as_the_state_at_the_start(
 def test_rerun_with_a_longer_window_refuses_the_reused_forcing(
     tmp_path: Path, test_catalog: "LayeredCatalog"
 ) -> None:
-    """Forge reuses same-named files on a rerun, so a window extended past what they
-    hold is refused with the regenerate hint instead of reaching ROMS.
+    """A rerun with a window extended past the source records is refused with the
+    regenerate hint instead of reaching ROMS. The window is part of each input's
+    settings fingerprint, so the rerun regenerates the forcing rather than reusing it,
+    and the regenerated files still end before the new window does.
     """
     _process(test_catalog, tmp_path, RUN_START, datetime(2012, 1, 1, 13))
 

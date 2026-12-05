@@ -456,6 +456,17 @@ def test_application_definition_resumable_defaults_false() -> None:
     assert app_config.resumable is False
 
 
+def test_application_definition_clobber_defaults(tmp_path: Path) -> None:
+    """Verify the defaults of the clobber attributes and hook: a failed attempt
+    is clobbered and nothing is named to warn about; forge keeps its work.
+    """
+    app_config = get_application("hello_world")
+
+    assert app_config.clobber_after_failure is True
+    assert app_config.clobbered_dirs(tmp_path) == ()
+    assert get_application("forge").clobber_after_failure is False
+
+
 def test_application_definition_toolchain_defaults_cpu() -> None:
     """Verify an application that does not declare `toolchain` uses `cpu`."""
     app_config = get_application("hello_world")

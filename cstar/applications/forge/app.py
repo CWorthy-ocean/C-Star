@@ -44,6 +44,14 @@ from cstar.applications.forge.blueprint import (
     emitted_blueprint_filename,
     producer_ref,
 )
+from cstar.applications.forge.file_system import (
+    BLUEPRINTS_DIR_NAME,
+    BUILDS_DIR_NAME,
+    COMPILE_TIME_DIR_NAME,
+    INPUT_DATA_DIR_NAME,
+    RUN_TIME_DIR_NAME,
+    ForgeFileSystemManager,
+)
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.execution.file_system import JobFileSystemManager
 from cstar.execution.handler import ExecutionStatus
@@ -94,7 +102,6 @@ def input_products(executor: ForgeExecutor) -> list[Product]:
         planned order. The metadata of one with a sidecar blueprint names it.
     """
     # Deferred: this package's import (registration) must stay light.
-    from cstar.applications.forge.executor import BLUEPRINTS_DIR_NAME
     from cstar.applications.forge.input_generator import netcdf_filename_component
 
     root = executor.run_output_dir.resolve()
@@ -159,7 +166,7 @@ class ForgeRunner(BlueprintRunner[ForgeBlueprint]):
         from cstar.applications.forge import runtime as forge_run
 
         try:
-            executor = forge_run.process(self.blueprint)
+            executor = forge_run.process(self.blueprint, clobber=self.request.clobber)
         except Exception as ex:
             msg = "An error occurred while generating forge inputs"
             self.log.exception(msg)
@@ -192,6 +199,24 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
     runner = ForgeRunner
     blueprint = ForgeBlueprint
     migrations = ()
+    clobber_after_failure = False
+
+    @t.override
+    def clobbered_dirs(self, root: Path) -> Sequence[Path]:
+        """Name the directories a clobbered forge step empties.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The step's `input_data/` and `output/` directories.
+        """
+        fsm = ForgeFileSystemManager(root)
+        return (fsm.input_data_dir, fsm.output_dir)
 
     @t.override
     def emitted_blueprint(self, blueprint: ForgeBlueprint) -> EmittedBlueprint:
@@ -257,13 +282,7 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
             The published `ucla_roms` blueprint, the generated input NetCDF files,
             the rendered build configuration and the run log.
         """
-        # Deferred like `emitted_blueprint`: these pull in roms_tools/xarray/dask.
-        from cstar.applications.forge.executor import (
-            BUILDS_DIR_NAME,
-            COMPILE_TIME_DIR_NAME,
-            INPUT_DATA_DIR_NAME,
-            RUN_TIME_DIR_NAME,
-        )
+        # Deferred like `emitted_blueprint`: this pulls in roms_tools/xarray/dask.
         from cstar.applications.forge.input_generator import netcdf_filename_component
 
         fs = JobFileSystemManager(Path("/"))

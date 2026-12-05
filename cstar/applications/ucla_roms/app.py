@@ -406,6 +406,22 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
     )
 
     @override
+    def clobbered_dirs(self, root: Path) -> "Sequence[Path]":
+        """Name the directory a clobbered ROMS step empties.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The step's `output/` directory.
+        """
+        return (RomsFileSystemManager(root).output_dir,)
+
+    @override
     def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
         """Name what this machine lacks for a UCLA-ROMS run of `blueprint`.
 

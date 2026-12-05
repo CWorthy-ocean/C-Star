@@ -496,6 +496,10 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     """Whether the runner honours `RunnerRequest.pre_run`, performing every
     stage before its model launch and then stopping so a later attempt can
     attach to the prepared working directory."""
+    clobber_after_failure: bool = True
+    """Whether a step whose prior attempt failed is emptied (clobbered) when it
+    runs again, unless it is resumed. An application whose runner reuses only
+    work it can vouch for sets it `False`, so a retry keeps that work."""
     toolchain: "ToolchainName" = "cpu"
     """The system toolchain profile (compiler, MPI, modules) the runner builds
     and runs with: `cpu`, or `gpu` for an application whose model runs on GPUs
@@ -506,6 +510,23 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         """The schema version this build of C-Star writes for the application's blueprints."""
         model = t.cast("type[ConfiguredBaseModel]", self.blueprint)
         return str(model.model_fields["schema_version"].default)
+
+    def clobbered_dirs(self, root: Path) -> Sequence[Path]:
+        """Name the directories whose files a clobbered run of a step deletes.
+
+        The launcher warns at submit when they hold files from an earlier attempt.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The directories under `root`; empty when there is nothing to warn about.
+        """
+        return ()
 
     def emitted_blueprint(self, blueprint: TBlueprint) -> "EmittedBlueprint | None":
         """Describe the blueprint this application's run will publish for a deferred

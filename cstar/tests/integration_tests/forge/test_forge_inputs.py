@@ -9,8 +9,11 @@ Regenerate the namelist goldens after an intentional change with
 diff, and commit it. Regenerate one case's golden with ``-k "golden and <case>"``.
 """
 
+import json
 import os
 import re
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +25,7 @@ import xarray as xr
 import yaml
 from typer.testing import CliRunner
 
+import cstar
 from cstar.applications.forge.engine import process_forge_blueprint
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import check_cdr_lite_mode_roms
@@ -464,6 +468,54 @@ def test_rerun_reuses_inputs(
     assert (
         rerun_provenance["generated_by"]["id"] != first_provenance["generated_by"]["id"]
     )
+
+
+_RERUN_SCRIPT = """
+import sys
+from pathlib import Path
+
+from cstar.applications.forge.blueprint import ForgeBlueprint
+from cstar.applications.forge.engine import process_forge_blueprint
+from cstar.applications.forge.host import HostPaths
+
+working_dir = Path(sys.argv[1])
+process_forge_blueprint(
+    ForgeBlueprint.from_yaml(sys.argv[2]),
+    host=HostPaths(
+        working_dir=working_dir,
+        source_data_cache=working_dir / "source_cache",
+        system="test",
+    ),
+    use_dask=False,
+)
+"""
+
+
+def test_rerun_in_a_new_process_reuses_inputs(
+    tmp_path: Path,
+    forge_blueprint_factory: Callable[..., tuple["ForgeBlueprint", Path]],
+) -> None:
+    """A retry is a new process: the settings fingerprints in the input record must
+    match across processes and hash seeds, or every retry regenerates everything.
+    """
+    first = _generate("unified", tmp_path, forge_blueprint_factory)
+    mtimes = {p: p.stat().st_mtime_ns for p in first.input_files}
+    record = json.loads((tmp_path / "input_data" / ".forge-inputs.json").read_text())
+    assert set(record["files"]) == {p.name for p in first.input_files}
+
+    checkout = str(Path(cstar.__file__).resolve().parents[1])
+    pythonpath = os.pathsep.join(filter(None, [checkout, os.environ.get("PYTHONPATH")]))
+    rerun = subprocess.run(
+        [sys.executable, "-c", _RERUN_SCRIPT, str(tmp_path), str(first.forge_yaml)],
+        env={**os.environ, "PYTHONHASHSEED": "1", "PYTHONPATH": pythonpath},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert rerun.returncode == 0, rerun.stderr[-4000:]
+    assert "regenerating it" not in rerun.stdout + rerun.stderr
+    assert {p: p.stat().st_mtime_ns for p in first.input_files} == mtimes
 
 
 def test_blended_surface_forcing_records_its_recipe_and_reuses(

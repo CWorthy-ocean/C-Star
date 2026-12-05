@@ -290,7 +290,15 @@ def mock_grid():
     """Autouse: the executor still builds the grid in model_post_init via rt.Grid,
     so keep it mocked. Tests that need the mock can request it by name.
     """
-    with patch("cstar.applications.forge.executor.rt.Grid") as mg:
+    # The input record fingerprints a real rt.Grid's dataclass fields, which a
+    # MagicMock does not have; the record has its own tests.
+    with (
+        patch("cstar.applications.forge.executor.rt.Grid") as mg,
+        patch(
+            "cstar.applications.forge.input_generator.RomsInputGenerator._grid_parameters",
+            return_value={},
+        ),
+    ):
         mg.return_value = _create_grid_mock()
         yield mg
 

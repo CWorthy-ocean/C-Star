@@ -131,7 +131,8 @@ A blueprint you submitted resumes the same way, in a new scheduler job:
 Failed steps whose application supports resume continue from their last
 usable restart. Failed steps of other applications, and steps that never
 started because a step they depend on failed, are cleared and run again from
-scratch, with a warning. Completed steps are reused.
+scratch, with a warning; a failed Forge step keeps the inputs it finished.
+Completed steps are reused.
 
 Resume and clobber are the two ways to handle a failed step when a run is
 re-entered, and they cannot be combined on one step. The default, without

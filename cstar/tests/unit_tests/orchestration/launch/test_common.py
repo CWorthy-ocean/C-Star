@@ -316,6 +316,42 @@ def test_resolve_prior_attempt_foreign_done_reused(tmp_path: Path) -> None:
     assert resolve_prior_attempt(step, Status.Done, prior_untracked=UNDER_SLURM) is True
 
 
+def test_resolve_prior_attempt_failed_without_clobber_keeps_the_work(
+    tmp_path: Path,
+) -> None:
+    """A failed attempt of an application that sets `clobber_after_failure` to
+    `False` re-runs without a clobber, and is not adopted.
+    """
+    step = _live_step(tmp_path)
+
+    with mock.patch(
+        "cstar.orchestration.launch.common.get_application",
+        return_value=mock.Mock(clobber_after_failure=False),
+    ):
+        reuse = resolve_prior_attempt(step, Status.Failed)
+
+    assert reuse is False
+    assert KEY_CLOBBER not in step.workflow_overrides
+
+
+def test_resolve_prior_attempt_failed_unknown_application_clobbers(
+    tmp_path: Path,
+) -> None:
+    """A failed attempt of an application the registry cannot find keeps the
+    clobber, the safe default.
+    """
+    step = _live_step(tmp_path)
+
+    with mock.patch(
+        "cstar.orchestration.launch.common.get_application",
+        side_effect=ValueError("no such application"),
+    ):
+        reuse = resolve_prior_attempt(step, Status.Failed)
+
+    assert reuse is False
+    assert step.workflow_overrides[KEY_CLOBBER] is True
+
+
 def test_resolve_prior_attempt_foreign_failed_clobbers(tmp_path: Path) -> None:
     """A failed foreign attempt leads to a clobbered re-run, like a local one."""
     step = _live_step(tmp_path, pre_run=True)
@@ -689,10 +725,12 @@ def _new_handle() -> ProcessHandle:
 
 @pytest.fixture
 def resumable_application() -> t.Iterator[None]:
-    """Make every step's application resumable, whatever its definition says."""
+    """Give every step a resumable application whose clobber empties `output/`."""
     with mock.patch(
         "cstar.orchestration.launch.common.get_application",
-        return_value=mock.Mock(resumable=True),
+        return_value=mock.Mock(
+            resumable=True, clobbered_dirs=lambda root: (root / "output",)
+        ),
     ):
         yield
 
@@ -749,10 +787,10 @@ def test_warn_of_clobbered_output_silent_when_not_clobbered(
     assert not caplog.records
 
 
-def test_warn_of_clobbered_output_silent_when_not_resumable(
+def test_warn_of_clobbered_output_silent_when_nothing_is_clobbered(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Verify an application that is not resumable raises no warning."""
+    """Verify an application that names no clobbered directories raises no warning."""
     step = _live_step(tmp_path, clobber=True)
     _populated_output(step, 2)
 
@@ -760,6 +798,58 @@ def test_warn_of_clobbered_output_silent_when_not_resumable(
         warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
 
     assert not caplog.records
+
+
+def test_warn_of_clobbered_output_counts_every_named_directory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a non-resumable application's warning counts each directory it
+    names and does not advise `--resume`.
+    """
+    step = _live_step(tmp_path, clobber=True)
+    root = step.fsm.root_dir
+    for name, n in (("input_data", 2), ("output", 3)):
+        (root / name).mkdir(parents=True)
+        for i in range(n):
+            (root / name / f"f{i}").touch()
+    app = mock.Mock(
+        resumable=False,
+        clobbered_dirs=lambda r: (r / "input_data", r / "output", r / "missing"),
+    )
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_application", return_value=app
+        ),
+    ):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert caplog.messages == [
+        (
+            f"Step 'test step' runs again from scratch: when its job (12345) starts, "
+            f"the 5 files in {root / 'input_data'}, {root / 'output'} from an "
+            f"earlier attempt are deleted. To keep them, cancel the job first "
+            f"(scancel 12345)."
+        )
+    ]
+    assert ARG_RESUME not in caplog.messages[0]
+
+
+def test_applications_name_what_their_clobber_empties(tmp_path: Path) -> None:
+    """Verify each shipped application's `clobbered_dirs` names its manager's
+    directories.
+    """
+    from cstar.applications.forge.app import ForgeApplication
+    from cstar.applications.ucla_roms.app import UclaRomsApplication
+    from cstar.applications.ucla_roms_gpu.app import UclaRomsGpuApplication
+
+    assert ForgeApplication().clobbered_dirs(tmp_path) == (
+        tmp_path / "input_data",
+        tmp_path / "output",
+    )
+    for app in (UclaRomsApplication(), UclaRomsGpuApplication()):
+        assert app.clobbered_dirs(tmp_path) == (tmp_path / "output",)
 
 
 @pytest.mark.usefixtures("resumable_application")

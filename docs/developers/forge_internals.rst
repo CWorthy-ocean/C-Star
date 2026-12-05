@@ -59,7 +59,9 @@ Directory map
     |   |   |                              # sources_to_forcing_override()
     |   |   +-- executor.py                # ForgeExecutor -- the processing engine
     |   |   +-- host.py                    # HostPaths -- frozen host-boundary contract injected into the executor
+    |   |   +-- file_system.py             # ForgeFileSystemManager: step-directory layout and clear()
     |   |   +-- input_generator.py         # Input file generation
+    |   |   +-- input_record.py            # .forge-inputs.json: which generated inputs are complete
     |   |   +-- source_datasets.py         # Dataset download and preparation
     |   |   +-- source_registry.py         # Dataset alias map / provenance metadata (stdlib-only)
     |   |   +-- glorys_subchunk.py         # Just-in-time kerchunk subchunking for GLORYS
@@ -278,7 +280,7 @@ Two ways to run a forge blueprint:
    sub-app, a native typer command with the full executor option set,
    calling ``cstar.applications.forge.runtime.run_blueprint``. Reach for
    this for per-run options ``cstar blueprint run`` doesn't expose (stage
-   selection, ``--clobber``, dask tuning, ``--only-inputs``, verbosity).
+   selection, dask tuning, ``--only-inputs``, verbosity).
 
 Both publish the emitted blueprint through
 ``cstar.applications.forge.runtime.publish_emitted_blueprint``, which copies
@@ -287,6 +289,86 @@ Both publish the emitted blueprint through
 reference looks in, and the one ``ForgeApplication.emitted_blueprint``
 documents. ``cstar forge run`` prints that copy as the blueprint to run, unless
 it stopped before ``configure_build`` (``--no-configure``, ``--only-inputs``).
+
+The Forge step directory
+------------------------
+
+A Forge run writes everything under ``host.working_dir``: the blueprint's
+``effective_working_dir``, which is the step directory under a workplan.
+``ForgeFileSystemManager`` (``cstar/applications/forge/file_system.py``) owns
+the layout; ``executor.py`` and ``app.py`` take the directory names from it.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Directory
+     - Holds
+     - On ``--clobber``
+   * - ``input_data/``
+     - the generated input NetCDF files and ``.forge-inputs.json``
+     - removed
+   * - ``blueprints/``
+     - ``B_{name}.yaml``, its settings sidecar, the roms-tools YAML sidecars
+     - removed
+   * - ``builds/compile-time/``, ``builds/run-time/``
+     - the rendered ``cppdefs.opt``, ``namelist.nml`` and ``marbl_in``
+     - removed
+   * - ``templates/``
+     - the template repositories the build was rendered from
+     - removed
+   * - ``output/``
+     - the published copy of ``B_{name}.yaml``
+     - emptied in place
+   * - ``logs/``, ``tasks/``, root files such as ``cstar-step.yaml``
+     - the launcher's records and ``forge_*.log``
+     - kept
+
+The shared source-data cache (``DirectoryManager.source_data_home()``) is never
+part of a step.
+
+**Clobber.** ``--clobber`` reaches Forge from ``cstar forge run``,
+``cstar blueprint run``/``submit`` and ``cstar workplan run``/``submit``:
+``ForgeRunner.run`` passes ``RunnerRequest.clobber`` to ``process_forge_blueprint``.
+After its blueprint refusals it calls ``ForgeFileSystemManager.refuse_clear()``,
+and it calls ``clear()`` only once the executor is built and the source data is
+staged, just before ``generate_inputs``: a refused blueprint, a missing grid file
+or a failed download leaves the step as it was. The refusals follow
+``RomsFileSystemManager.clear()`` (``JobFileSystemManager._refuse_unclearable``):
+a directory that is a symbolic link or not a directory. Forge also refuses when
+the source-data cache, or a user-provided file the blueprint names
+(``user_files.user_file_paths``), lies inside the step: a custom river, CDR or
+carbonate-sensitivity file may be authored directly into ``input_data/``, where
+it is the user's only copy. ``--clobber`` with ``--only-inputs``,
+``--no-generate`` or ``--no-configure`` is refused, since that run would not
+recreate what the clear deletes.
+
+**Reuse.** Without clobber, ``RomsInputGenerator.generate_all`` reuses a planned
+input only when ``input_data/.forge-inputs.json`` vouches for it
+(``cstar/applications/forge/input_record.py``). After each input step returns,
+the record stores, per file, the step that made it, its size and a fingerprint
+of the settings that made it. The fingerprint is a hash of the grid parameters
+(``Grid.grid_to_dict()``, child and parent grids included), ``use_pio`` and the
+roms-tools version, plus, for every step but the grid, the step's entry in
+``input_list``, the run dates the step reads, the model reference date, the open
+boundaries, the BGC and CDR modes and the nesting settings. A step reads both run
+dates unless ``register_input`` names fewer (``run_dates``): the initial
+conditions read only the start date and tidal forcing neither, so extending a run
+reuses them. It never reads NetCDF contents.
+Before any step runs, a planned file is deleted, and so regenerated, when the
+record has no entry for it (an earlier attempt stopped while writing it), when
+its size changed, or when its fingerprint differs. A user-provided file is never
+deleted this way. Files that match no planned
+output of the run are left alone and are not reported as products. A step
+directory written before the record existed has no record file: its planned
+inputs are adopted once, with a warning, and recorded.
+
+**Retries.** The launcher empties a step whose prior attempt failed before it
+runs again, unless the step is resumed. ``ForgeApplication`` sets
+``clobber_after_failure = False``, so a failed Forge step runs again without
+clobber and reuses only the inputs the record vouches for. An explicit
+``--clobber`` still starts it over; ``ForgeApplication.clobbered_dirs`` names
+``input_data/`` and ``output/`` so ``warn_of_clobbered_output`` can say at
+submission how many files the job will delete when it starts.
 
 The call chain end to end
 ---------------------------------
