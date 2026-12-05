@@ -6989,7 +6989,8 @@ def test_build_code_copies_file_hashes_verbatim_from_modelspec():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],
@@ -7013,7 +7014,8 @@ def test_build_code_defaults_file_hashes_empty_when_absent():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],

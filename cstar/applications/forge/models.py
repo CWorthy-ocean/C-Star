@@ -38,6 +38,7 @@ from cstar.applications.forge.blueprint import (
     TidalForcingItem,
     TopographySource,
     UserProvidedFile,
+    compile_time_templates_problem,
 )
 from cstar.applications.forge.blueprint import (
     InitialConditions as InitialConditionsInput,
@@ -115,8 +116,20 @@ class ModelCode(BaseModel):
     marbl: CodeRepo | None = None
     pio: CodeRepo | None = None
     templates_commit: str | None = None
-    templates_compile_time: ModelTemplates
+    templates_compile_time: ModelTemplates | None = None
+    """May be left out when the pinned ucla-roms code reads no ``cppdefs.opt``
+    (0.17.0 and later); kept, it serves a ``roms_ref`` override onto an older
+    release (see
+    :func:`~cstar.applications.forge.blueprint.roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: ModelTemplates
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> ModelCode:
+        if problem := compile_time_templates_problem(
+            self.templates_compile_time, self.roms.commit or self.roms.branch
+        ):
+            raise ValueError(problem)
+        return self
 
 
 class ModelSpec(BaseModel):
@@ -171,10 +184,21 @@ class ModelSpec(BaseModel):
 
         Only files ending with ``.j2`` in ``code.templates_compile_time.files``
         are validated. Each ``.j2`` template file should have a corresponding
-        top-level key in ``model_settings`` (e.g. ``cppdefs.opt.j2`` -> ``"cppdefs"``
-        -- this also guarantees ``cppdefs`` itself is present, since it's always
-        one of the compile-time template files).
+        top-level key in ``model_settings`` (e.g. ``cppdefs.opt.j2`` -> ``"cppdefs"``).
+
+        Without compile-time templates (a ucla-roms release without
+        ``cppdefs.opt``), ``model_settings`` still needs ``cppdefs``: Forge writes
+        those settings into the namelist there, where a key left out is off.
         """
+        if self.code.templates_compile_time is None:
+            if "cppdefs" not in self.model_settings:
+                raise ValueError(
+                    "model_settings has no cppdefs section: without "
+                    "code.templates_compile_time, Forge writes its cppdefs "
+                    "settings into the namelist, where a key left out is off. "
+                    f"Available keys: {sorted(self.model_settings.keys())}"
+                )
+            return self
         template_files = self.code.templates_compile_time.files or []
         template_base_names: set[str] = set()
         for f in template_files:
@@ -207,6 +231,8 @@ class ModelSpec(BaseModel):
             ("compile_time", self.code.templates_compile_time),
             ("run_time", self.code.templates_run_time),
         ):
+            if stage is None:
+                continue
             template_dir = bundled_template_dir(stage.directory)
             if template_dir is None:
                 continue

@@ -66,6 +66,7 @@ from cstar.applications.forge.blueprint import (
     UserProvidedFile,
     infer_cdr_mode,
     require_grid_file_vertical_coordinate,
+    roms_pin_reads_cppdefs_opt,
     sanitize_name,
     split_child_nesting_metadata,
     vert_kwargs_from_grid_kwargs,
@@ -2165,7 +2166,16 @@ def _build_code(
         roms=roms,
         marbl=marbl,
         pio=pio,
-        templates_compile_time=_template("compile_time"),
+        # The blueprint carries the compile-time templates only where the pinned
+        # code may read cppdefs.opt: a ModelSpec keeps them for a roms_ref override
+        # onto an older release, and Code refuses a pin that reads cppdefs.opt
+        # without them (a ModelSpec that has none).
+        templates_compile_time=(
+            None
+            if code_block.get("templates_compile_time") is None
+            or roms_pin_reads_cppdefs_opt(roms.commit or roms.branch) is False
+            else _template("compile_time")
+        ),
         templates_run_time=_template("run_time"),
     )
 
