@@ -262,6 +262,8 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 }}
 .forge-app .forge-geo-shown .forge-field .w {{ color: var(--forge-ink-3); }}
 .forge-app .forge-geo-shown .forge-field .w .req {{ display: none; }}
+.forge-app .forge-geo-shown--editing .forge-field .w {{ color: inherit; }}
+.forge-app .forge-geo-shown--editing .forge-field .w .req {{ display: inline; }}
 @container (max-width: 1000px) {{
     .forge-app .forge-geo-row {{ flex-wrap: wrap; row-gap: 8px; }}
     .forge-app .forge-geo-row > .forge-geo-fields {{ flex: 1 1 100%; }}

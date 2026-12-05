@@ -61,6 +61,15 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "keeps it exactly and snaps the domain length to a whole number of cells.",
     ("grid", "dy"): "Grid spacing in the y-direction in kilometers. Typing a value "
     "keeps it exactly and snaps the domain length to a whole number of cells.",
+    (
+        "grid",
+        "geo_edit_chk",
+    ): "Type a known geometry; the map stays put until you press Update map.",
+    (
+        "grid",
+        "copy_geometry",
+    ): "Fill the grid fields from this file and generate a new grid from them, "
+    "instead of using the file itself.",
     ("grid", "size_x"): "Domain extent in the x-direction in kilometers.",
     ("grid", "size_y"): "Domain extent in the y-direction in kilometers.",
     ("grid", "center_lon"): "Longitude of the domain center in degrees East.",

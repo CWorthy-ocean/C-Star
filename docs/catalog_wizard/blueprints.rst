@@ -68,10 +68,15 @@ Domain and grid
    two things here: the **grid spacing** and the **vertical levels**. A
    spacing you type is kept exactly, and the domain snaps to a whole number of
    cells of it. The other values (cell counts, domain lengths, centre and
-   rotation) show what the map holds and cannot be typed. The map loads its
+   rotation) show what the map holds and are read-only. If you already know
+   them, tick **Type exact values**, type the centre, size, rotation or cell
+   counts and press **Update map**; the map stays put until you do. The map loads its
    coastline tiles from the internet, so your browser needs network access
    for it. When a grid file is attached, the map shows that grid but nothing
-   in the geometry can be edited.
+   in the geometry can be edited. Under **Pre-made grid file**, **Copy its
+   geometry** fills these values from an existing grid file and generates a new
+   grid from them, which you can then edit on the map; Attach uses the file
+   itself instead.
 
 .. figure:: ../images/wizard-domain.png
    :alt: The Domain and grid section: grid geometry with a map, vertical coordinate, bathymetry, derived values and nesting

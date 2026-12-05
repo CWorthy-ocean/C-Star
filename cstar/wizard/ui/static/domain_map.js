@@ -541,7 +541,8 @@ async function render({ model, el }) {
       handleLayer.addTo(map);
       stem.addTo(map);
     }
-    note.textContent = "Grid file attached: the domain can't be edited.";
+    note.textContent =
+      model.get("lock_note") || "Grid file attached: the domain can't be edited.";
     note.hidden = !locked;
   }
 
@@ -554,6 +555,7 @@ async function render({ model, el }) {
   };
   model.on("change:geometry", onGeometry);
   model.on("change:locked", onLocked);
+  model.on("change:lock_note", applyLocked);
 
   // Cards can start collapsed, leaving Leaflet a 0x0 container.
   const observer = new ResizeObserver(() => {
@@ -569,6 +571,7 @@ async function render({ model, el }) {
     cancelAnimationFrame(raf);
     model.off("change:geometry", onGeometry);
     model.off("change:locked", onLocked);
+    model.off("change:lock_note", applyLocked);
     observer.disconnect();
     map.remove();
   };
