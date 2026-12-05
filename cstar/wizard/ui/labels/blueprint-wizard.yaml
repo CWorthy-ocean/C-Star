@@ -52,7 +52,7 @@ sections:
   # --- grid subsections -------------------------------------------------------
   grid.geometry:
     title: Grid geometry
-    desc: Horizontal extent, resolution, and orientation of the grid.
+    desc: Drag the domain on the map to place, size and rotate it; set the grid spacing and vertical levels here.
     required: false
   grid.vertical:
     title: Vertical coordinate
@@ -369,6 +369,9 @@ fields:
     hint: Replaces the grid fields above; the file must exist at this path on the machine that runs the processing step.
   grid_file_upload:
     label: Upload grid file
+  geo_edit_chk:
+    label: Enter exact values
+    hint: Type a known geometry; the map stays put until you press Update map.
   dt:
     label: Baroclinic time step
     symbol: dt
@@ -447,6 +450,16 @@ fields:
   grid.N:
     label: Vertical levels
     symbol: N
+    required: true
+  grid.dx:
+    label: Grid spacing, east–west
+    symbol: size_x / nx
+    unit: km
+    required: true
+  grid.dy:
+    label: Grid spacing, north–south
+    symbol: size_y / ny
+    unit: km
     required: true
   grid.size_x:
     label: Domain length, east–west
@@ -696,6 +709,10 @@ fields:
     label: Attach file
   buttons.detach:
     label: Detach file
+  buttons.update_map:
+    label: Update map
+  buttons.copy_geometry:
+    label: Copy its geometry
   buttons.load:
     label: Load
   buttons.save_disk:

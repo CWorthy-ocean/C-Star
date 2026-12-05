@@ -627,7 +627,7 @@ class RunCard:
             options=[], description="Release:", style={"description_width": "110px"}
         )
         self.cdr_plot_release_dd.layout.display = "none"  # shown only if >1 release
-        # sized to its column like the grid preview (the wizard's plot_img)
+        # sized to its column like the nesting previews
         self.cdr_plot_img = W.Image(
             format="png",
             layout=W.Layout(
@@ -642,7 +642,7 @@ class RunCard:
                 self.cdr_plot_img,
             ],
             # Sits to the RIGHT of the per-mode panels (same side-by-side HBox
-            # arrangement as the grid plot) -- the padding separates the columns.
+            # arrangement as the grid map) -- the padding separates the columns.
             layout=W.Layout(padding="0 0 0 20px"),
         )
         self.cdr_plot_box.layout.display = "none"  # only for simple/yaml/netcdf

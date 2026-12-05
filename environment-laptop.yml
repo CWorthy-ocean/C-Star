@@ -25,6 +25,7 @@ dependencies:
   - netcdf4>=1.6
   # wizard (cstar.wizard) runtime dependencies
   - ipywidgets
+  - anywidget
   - voila
   - jupyterlab
   - matplotlib-base
