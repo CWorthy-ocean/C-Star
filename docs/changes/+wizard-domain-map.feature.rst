@@ -1,4 +1,4 @@
-The wizard's Grid geometry section has a map on which you place the grid by dragging it, instead of adjusting the numbers and refreshing the preview.
-- Drag an edge or corner to resize (the grid spacing stays the same, so ``nx`` and ``ny`` change) and the round knob to rotate; the fields follow every drag.
-- The outline is the exact grid roms-tools will build; the map needs internet access in your browser for its coastline tiles.
+The wizard's Grid geometry section has a map on which you place, resize and rotate the grid by dragging it; the grid's outline is the exact grid roms-tools will build.
+- You type only the grid spacing and the number of vertical levels; cell counts, domain lengths, centre and rotation follow the map and are shown read-only.
+- The grid section's Refresh preview button and its bathymetry preview are gone; the map needs internet access in your browser for its basemap.
 - C-Star now depends on ``anywidget``.

@@ -53,6 +53,7 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _upload_change,
     _write_tiny_netcdf,
 )
+from cstar.wizard.domain_card import _MAP_KEYS
 from cstar.wizard.fields import _dd_options, _dd_values
 from cstar.wizard.review_card import WIZARD_TOOL, SaveRefused
 from cstar.wizard.settings_editor import (
@@ -2311,8 +2312,12 @@ class TestGridFileAttach:
         assert wiz.domain_card._grid_file_grid is None
         assert wiz.domain_card.grid_file_status.value == ""
         assert wiz.domain_card.grid_file_path.value == ""
+        # The map owns the seven geometry boxes: read-only, attached or not.
+        for k in _MAP_KEYS:
+            assert wiz.domain_card.grid_w[k].disabled is True
         for w in (
-            *wiz.domain_card.grid_w.values(),
+            wiz.domain_card.grid_w["N"],
+            *wiz.domain_card.spacing_w.values(),
             wiz.domain_card.scoord_chk,
             wiz.domain_card.nest_enable,
         ):
@@ -2498,7 +2503,7 @@ class TestGridFileAttach:
         ]  # first real catalog domain
 
         assert wiz.domain_card._grid_file is None
-        assert wiz.domain_card.grid_w["nx"].disabled is False
+        assert wiz.domain_card.grid_w["N"].disabled is False
 
     def test_save_domain_guards_while_grid_file_attached(self, fake_grid, tmp_path):
         wiz = _new_wizard()

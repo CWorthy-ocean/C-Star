@@ -430,8 +430,8 @@ def test_field_grid_default_columns_come_from_the_stylesheet():
 
 
 def test_field_grid_rows_keep_their_height_when_stretched():
-    """Beside a drawn grid preview the geometry row stretches its field grid to the
-    image's height; the grid's rows must stay packed at the top, not spread out.
+    """Beside the map the geometry row stretches its field grid to the map's
+    height; the grid's rows must stay packed at the top, not spread out.
     """
     assert "align-content: start;" in _declarations_of(".forge-app .forge-fgrid")
 
@@ -531,35 +531,39 @@ def test_cdr_plot_moves_below_the_release_panels_in_a_narrow_card(shared_wizard)
     )
 
 
-def test_grid_preview_gives_way_to_the_geometry_fields(shared_wizard):
-    """A drawn 600px preview used to hold its column at the image's width and squeeze
-    the geometry fields (8000 shown as "80", units on their own line). The
-    stylesheet sizes the row: the fields keep their room and the preview, as wide
-    as its column (400-600px), shrinks first; a narrower card wraps it below.
+def test_geometry_map_takes_the_width_the_fields_leave(shared_wizard):
+    """The map's right edge was clipped by the card: the fields' min-width, the map's
+    fixed width and its padding added up to more than the card. The fields keep
+    a fixed width, the map column grows and shrinks (`min-width: 0`) so its canvas
+    never overflows, and a narrower card wraps the map below the fields.
     """
     rows = _with_class(shared_wizard.widget, "forge-geo-row")
     assert len(rows) == 1
-    fields, preview = rows[0].children
+    fields, map_ = rows[0].children
+    assert fields is not map_
+    assert "forge-geo-fields" in fields._dom_classes
+    assert map_ is shared_wizard.domain_card.domain_map
     assert fields.layout.flex is None
-    assert preview.layout.flex is None
-    assert _declarations_of(".forge-app .forge-geo-row > .forge-fgrid").split() == (
-        "flex: 1 1 680px; min-width: 680px;".split()
+    assert map_.layout.flex is None
+    assert "flex: 0 0 680px;" in _declarations_of(
+        ".forge-app .forge-geo-row > .forge-geo-fields"
     )
-    assert "flex: 0 1 620px;" in _declarations_of(
-        ".forge-app .forge-geo-row > :last-child"
-    )
-    wrapped = _at_rule_block("@container (max-width: 1100px)")
+    map_rule = _declarations_of(".forge-app .forge-geo-row > :last-child")
+    assert "flex: 1 1 0;" in map_rule
+    assert "min-width: 0;" in map_rule
+    assert "margin-top: 24px;" in _declarations_of(".forge-app .forge-geo-shown")
+    wrapped = _at_rule_block("@container (max-width: 1000px)")
     assert ".forge-app .forge-geo-row { flex-wrap: wrap; row-gap: 8px; }" in wrapped
-    assert ".forge-geo-row > .forge-fgrid { flex: 1 1 100%; min-width: 0; }" in wrapped
-    for image in (
-        shared_wizard.domain_card.plot_img,
-        shared_wizard.run_card.cdr_plot_img,
-    ):
-        assert (image.layout.width, image.layout.min_width, image.layout.max_width) == (
-            "100%",
-            "400px",
-            "600px",
-        )
+    assert ".forge-geo-row > .forge-geo-fields { flex: 1 1 100%; }" in wrapped
+    assert (
+        ".forge-geo-row > :last-child { flex: 1 1 100%; padding-left: 0; }" in wrapped
+    )
+    image = shared_wizard.run_card.cdr_plot_img
+    assert (image.layout.width, image.layout.min_width, image.layout.max_width) == (
+        "100%",
+        "400px",
+        "600px",
+    )
 
 
 def test_nesting_checkboxes_size_to_their_labels(shared_wizard):

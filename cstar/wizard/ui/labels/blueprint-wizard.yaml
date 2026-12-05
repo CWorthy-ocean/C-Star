@@ -52,7 +52,7 @@ sections:
   # --- grid subsections -------------------------------------------------------
   grid.geometry:
     title: Grid geometry
-    desc: Horizontal extent, resolution, and orientation of the grid. Drag the domain on the map or type the values.
+    desc: Drag the domain on the map to place, size and rotate it; set the grid spacing and vertical levels here.
     required: false
   grid.vertical:
     title: Vertical coordinate
@@ -447,6 +447,16 @@ fields:
   grid.N:
     label: Vertical levels
     symbol: N
+    required: true
+  grid.dx:
+    label: Grid spacing, east–west
+    symbol: size_x / nx
+    unit: km
+    required: true
+  grid.dy:
+    label: Grid spacing, north–south
+    symbol: size_y / ny
+    unit: km
     required: true
   grid.size_x:
     label: Domain length, east–west

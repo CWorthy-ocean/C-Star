@@ -1,5 +1,5 @@
 """Tests for the wizard's Domain and grid card: the grid and topography widgets,
-the three grid previews, the nested grids' topography and extraction period, and
+the nesting and parent grid previews, the nested grids' topography and extraction period, and
 the lock a pre-made grid file puts on the grid fields.
 """
 
@@ -31,8 +31,8 @@ assert _BUNDLED_DOMAINS, "no bundled DomainSpec files: the glob is stale"
 
 @pytest.mark.parametrize("name", _BUNDLED_DOMAINS)
 def test_grid_previews_build_every_bundled_domain(monkeypatch, name):
-    """Each bundled DomainSpec previews as this grid, as the nesting child and as
-    the parent: every Grid the three Refresh preview buttons build gets only
+    """Each bundled DomainSpec previews as the nesting child and as the parent:
+    every Grid the two Refresh preview buttons build gets only
     keywords ``roms_tools.Grid`` takes. GoA-10th_deg's and NEP-4th_deg's
     ``metadata`` block, kept from the loaded spec, once reached ``Grid(...)``.
     """
@@ -58,48 +58,21 @@ def test_grid_previews_build_every_bundled_domain(monkeypatch, name):
     wiz.domain_card.domain_dd.value = name
     wiz.domain_card.nest_domain_dd.value = name
     wiz.domain_card.parent_domain_dd.value = name
-    wiz.domain_card.on_plot(None)
     wiz.domain_card._on_nest_plot(None)
     wiz.domain_card.on_parent_plot(None)
 
     for status in (
-        wiz.domain_card.plot_status,
         wiz.domain_card.nest_plot_status,
         wiz.domain_card.parent_plot_status,
     ):
         assert "✓" in status.value, status.value
-    assert len(built) >= 5  # this grid x3, the child and the parent
-
-
-def test_parent_plot_is_always_grid_plot_only(monkeypatch):
-    """The Grid section's plot is parent-only regardless of nesting state -- the
-    parent+child overlay lives in its own Nesting-section plot (see _on_nest_plot).
-    """
-    import roms_tools
-
-    calls = []
-
-    class _FakeGrid:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-        def plot(self):
-            calls.append("plot")
-
-    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
-
-    wiz = ForgeBlueprintWizard()
-    for nest_enabled in (False, True):
-        calls.clear()
-        wiz.domain_card.nest_enable.value = nest_enabled
-        wiz.domain_card.on_plot(None)
-        assert calls == ["plot"], (nest_enabled, wiz.domain_card.plot_status.value)
+    assert len(built) >= 3  # the nesting pair and the parent's
 
 
 def test_nest_plot_button_renders_parent_and_child_via_plot_nesting(monkeypatch):
     """Item 1 (revised): a dedicated 'Refresh plot' button in the Nesting section
     builds both grids and renders them via plot_nesting, independent of the parent
-    Grid section's plot.
+    preview.
     """
     import roms_tools
 
@@ -126,12 +99,13 @@ def test_nest_plot_button_renders_parent_and_child_via_plot_nesting(monkeypatch)
     )
     assert not any(c[0] == "plot" for c in calls)  # doesn't touch the parent plot
     assert len(wiz.domain_card.nest_plot_img.value) > 0
-    # The parent plot/status are untouched by the nesting-section refresh
-    # (plot_status still carries its initial empty-state hint).
+    # The parent preview is untouched by the nesting-section refresh
+    # (its status still carries the initial empty-state hint).
     assert (
-        wiz.domain_card.plot_status.value == "Click Refresh preview to draw the grid."
+        wiz.domain_card.parent_plot_status.value
+        == "Click Refresh preview to draw the grids."
     )
-    assert wiz.domain_card.plot_img.value == b""
+    assert wiz.domain_card.parent_plot_img.value == b""
 
 
 def test_nest_plot_figure_survives_inline_backend_show(monkeypatch):

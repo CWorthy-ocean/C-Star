@@ -57,6 +57,10 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     # ---- grid ------------------------------------------------------------------
     ("grid", "nx"): "Number of horizontal grid points in the x-direction (longitude).",
     ("grid", "ny"): "Number of horizontal grid points in the y-direction (latitude).",
+    ("grid", "dx"): "Grid spacing in the x-direction in kilometers. Typing a value "
+    "keeps it exactly and snaps the domain length to a whole number of cells.",
+    ("grid", "dy"): "Grid spacing in the y-direction in kilometers. Typing a value "
+    "keeps it exactly and snaps the domain length to a whole number of cells.",
     ("grid", "size_x"): "Domain extent in the x-direction in kilometers.",
     ("grid", "size_y"): "Domain extent in the y-direction in kilometers.",
     ("grid", "center_lon"): "Longitude of the domain center in degrees East.",

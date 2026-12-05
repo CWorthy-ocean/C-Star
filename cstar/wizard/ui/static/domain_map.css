@@ -17,6 +17,7 @@
 }
 
 .cstar-domain-map__canvas {
+  box-sizing: border-box; /* the border stays inside the column's width */
   width: 100%;
   height: 420px;
   border: 1px solid #c8c8c8;

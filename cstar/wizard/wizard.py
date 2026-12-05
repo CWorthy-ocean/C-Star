@@ -1439,7 +1439,6 @@ class ForgeBlueprintWizard:
         self._rebuild()
         self._domain_seed = self._domain_snapshot()
         self._rebuild()
-        self.domain_card.on_plot(None)
 
     def _domain_snapshot(self) -> dict[str, Any]:
         """The domain-defining widget values at the moment of a catalog Domain pick:

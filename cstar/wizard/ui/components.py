@@ -239,8 +239,8 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 .forge-app .forge-field .widget-hbox > .jupyter-button {{ flex: none; }}
 .forge-app .forge-field .widget-hbox > .widget-checkbox {{ width: auto; margin-right: 22px; }}
 /* field_grid: two columns, one in a narrow card body. Rows keep their own height
-   at the top when the grid is stretched taller (beside a drawn grid preview, the
-   geometry row stretches it to the image's height and the rows spread apart) */
+   at the top when the grid is stretched taller (beside the map, the geometry
+   row stretches its fields to the map's height and the rows spread apart) */
 .forge-app .forge-fgrid {{
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-content: start;
@@ -248,15 +248,17 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 @container (max-width: 760px) {{
     .forge-app .forge-fgrid {{ grid-template-columns: minmax(0, 1fr); }}
 }}
-/* the Grid geometry fields beside the grid preview: the fields keep the ~680px
-   their two columns need (label, box, unit and hint), the preview column gives
-   way first, down to its image's 400px floor; under 1100px the preview moves
-   below the fields */
-.forge-app .forge-geo-row > .forge-fgrid {{ flex: 1 1 680px; min-width: 680px; }}
-.forge-app .forge-geo-row > :last-child {{ flex: 0 1 620px; }}
-@container (max-width: 1100px) {{
+/* the Grid geometry fields beside the map: the fields keep the ~680px their two
+   compact columns need (label, box and unit), the map takes the rest and may
+   shrink to nothing so its canvas never overflows the card; under 1000px the map
+   moves below the fields. The read-only values sit a clear gap below the inputs. */
+.forge-app .forge-geo-row > .forge-geo-fields {{ flex: 0 0 680px; }}
+.forge-app .forge-geo-row > :last-child {{ flex: 1 1 0; min-width: 0; padding-left: 20px; }}
+.forge-app .forge-geo-shown {{ margin-top: 24px; }}
+@container (max-width: 1000px) {{
     .forge-app .forge-geo-row {{ flex-wrap: wrap; row-gap: 8px; }}
-    .forge-app .forge-geo-row > .forge-fgrid {{ flex: 1 1 100%; min-width: 0; }}
+    .forge-app .forge-geo-row > .forge-geo-fields {{ flex: 1 1 100%; }}
+    .forge-app .forge-geo-row > :last-child {{ flex: 1 1 100%; padding-left: 0; }}
 }}
 /* under 1000px the CDR plot moves below the CDR release panels */
 @container (max-width: 1000px) {{

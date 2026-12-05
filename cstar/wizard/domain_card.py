@@ -1,10 +1,12 @@
 """The Forge blueprint wizard's Grid card (card 2): the Domain pick and the grid.
 
 `DomainCard` owns the card's widgets: the Domain dropdown and grid name, the grid
-geometry with its map, the vertical coordinate, the bathymetry (topography, hmin,
+geometry (the map, the grid spacing and the vertical levels, with the extent, centre
+and rotation the map holds shown read-only), the vertical coordinate, the
+bathymetry (topography, hmin,
 channel closing, land-mask shapefile), a pre-made grid file to attach instead, the
-properties derived from the grid (open boundaries, sponge viscosity, time step), the
-grid previews, and the nested child and parent grids. It owns their observers, its
+properties derived from the grid (open boundaries, sponge viscosity, time step), and
+the nested child and parent grids with their previews. It owns their observers, its
 share of the resolver kwargs and of loading a blueprint back, and the card's status
 chip.
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import html
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -59,6 +62,9 @@ _GRID_FLOAT = ("size_x", "size_y", "center_lon", "center_lat", "rot")
 # The fields the map shows: extent, placement and rotation, plus nx/ny, which a
 # resize changes (it holds the resolution fixed). Everything but the vertical N.
 _MAP_KEYS = _GRID_FLOAT + tuple(k for k in _GRID_INT if k != "N")
+# The typed grid spacings: each is size / cells along its axis, and an edit keeps it
+# exactly while the cell count and extent snap to it. Name -> (extent, cells).
+_SPACING_AXES = {"dx": ("size_x", "nx"), "dy": ("size_y", "ny")}
 _SCOORD = ("theta_s", "theta_b", "hc")
 _DEFAULT_GRID = dict(
     nx=6,
@@ -192,7 +198,7 @@ def _typed_map_geometry(values: dict[str, Any]) -> dict[str, float | int]:
 class DomainCard:
     """The wizard's Grid card: the Domain pick, the grid and its bathymetry or a
     pre-made grid file, the open boundaries, sponge viscosity and time step derived
-    from it until set, the grid previews, and the nested child and parent grids.
+    from it until set, and the nested child and parent grids with their previews.
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
@@ -251,10 +257,28 @@ class DomainCard:
                 layout=W.Layout(width="200px"),
                 tooltip=_tip("grid", k),
             )
+        # The map holds the extent, centre and rotation; these boxes only show them.
+        for k in _MAP_KEYS:
+            self.grid_w[k].disabled = True
+        # The typed inputs beside the map: grid spacing in km (see _SPACING_AXES).
+        self.spacing_w = {
+            k: W.FloatText(
+                value=0.0,
+                description=f"{k}:",
+                style={"description_width": "90px"},
+                layout=W.Layout(width="200px"),
+                tooltip=_tip("grid", k),
+            )
+            for k in _SPACING_AXES
+        }
         # A second view of the geometry fields; the fields stay authoritative.
-        # `_applying_map` is set while a map commit writes them (see wire).
+        # `_applying_map` is set while `_apply_geometry` writes them (see wire).
         self.domain_map = DomainMap(geometry=self._map_geometry())
         self._applying_map = False
+        # Set while the spacing boxes are refreshed from the fields, so that is not
+        # taken for a typed edit.
+        self._showing_spacing = False
+        self._show_spacing()
         self.scoord_chk = W.Checkbox(
             value=True,
             description=label_for(
@@ -534,23 +558,6 @@ class DomainCard:
         )
         self.dt_status = W.HTML("")
 
-        # --- grid plot ---
-        self.plot_btn = W.Button(
-            description=label_for("buttons.refresh_plot", "Refresh plot").label,
-            icon="refresh",
-            tooltip="Build the grid from current settings and render it. Updates "
-            "automatically when a domain is selected from the catalog.",
-        )
-        self.plot_status = W.HTML("Click Refresh preview to draw the grid.")
-        # width 100% of its column (400-600px): a fixed-size image would hold its
-        # column at 600px and squeeze the fields beside it
-        self.plot_img = W.Image(
-            format="png",
-            layout=W.Layout(
-                width="100%", min_width="400px", max_width="600px", display="none"
-            ),
-        )
-
         # Domain-derived properties (v_sponge, open boundaries): "touched" means a
         # manual edit (or a value restored from a loaded blueprint/DomainSpec) has
         # made this the user's authoritative value -- nothing auto-overwrites it
@@ -630,8 +637,14 @@ class DomainCard:
             self.domain_map.geometry = self._map_geometry()
 
     def _on_map_commit(self, change: Any) -> None:
-        new = _typed_map_geometry(change["new"])
-        if self._applying_map or new == self._map_geometry():
+        if not self._applying_map:
+            self._apply_geometry(_typed_map_geometry(change["new"]))
+
+    def _apply_geometry(self, new: dict[str, float | int]) -> None:
+        """Write a geometry (every `_MAP_KEYS` key) to the fields and the map with
+        one rebuild, for a map commit and a typed grid spacing alike.
+        """
+        if new == self._map_geometry():
             return
         self._applying_map = True
         try:
@@ -641,9 +654,39 @@ class DomainCard:
                 for k, v in new.items():
                     if self.grid_w[k].value != v:
                         self.grid_w[k].value = v
+            self.domain_map.geometry = self._map_geometry()
         finally:
             self._applying_map = False
+        self._show_spacing()
         self._on_grid_kwarg_change(None)
+
+    def _show_spacing(self, _change: Any = None) -> None:
+        """Show each spacing as extent / cells, in km to three decimals (left as it
+        was while a cell count is zero, an invalid grid the rebuild reports).
+        """
+        self._showing_spacing = True
+        try:
+            for k, (size, cells) in _SPACING_AXES.items():
+                if self.grid_w[cells].value:
+                    self.spacing_w[k].value = round(
+                        self.grid_w[size].value / self.grid_w[cells].value, 3
+                    )
+        finally:
+            self._showing_spacing = False
+
+    def _on_spacing_edit(self, key: str, change: Any) -> None:
+        """A typed spacing is kept exactly: the cell count rounds to fit it (two
+        at least, as on the map) and the extent becomes whole cells of it, centre
+        and rotation unchanged. A spacing that is not positive is put back.
+        """
+        if self._showing_spacing:
+            return
+        spacing = float(change["new"])
+        if spacing > 0:
+            size, cells = _SPACING_AXES[key]
+            n = max(2, round(self.grid_w[size].value / spacing))
+            self._apply_geometry({**self._map_geometry(), cells: n, size: n * spacing})
+        self._show_spacing()
 
     # ---- wiring and layout ---------------------------------------------------
     def wire(self) -> None:
@@ -653,7 +696,6 @@ class DomainCard:
         ``parent_enable``, and its rebuild on `rebuild_on` last, itself.
         """
         self.dt_btn.on_click(self._on_compute_dt)
-        self.plot_btn.on_click(self.on_plot)
         self.nest_plot_btn.on_click(self._on_nest_plot)
         self.grid_file_attach_btn.on_click(self._on_grid_file_attach)
         self.grid_file_detach_btn.on_click(self._on_grid_file_detach)
@@ -674,6 +716,12 @@ class DomainCard:
             w.observe(self._on_grid_kwarg_change, names="value")
         for k in _MAP_KEYS:
             self.grid_w[k].observe(self._on_map_field_change, names="value")
+        # Every route that changes an extent or a cell count (a map commit, a pick,
+        # a blueprint load, a grid file) moves the spacings with it.
+        for k in sum(_SPACING_AXES.values(), ()):
+            self.grid_w[k].observe(self._show_spacing, names="value")
+        for k, w in self.spacing_w.items():
+            w.observe(partial(self._on_spacing_edit, k), names="value")
         self.domain_map.observe(self._on_map_commit, names="geometry")
         # Domain-derived properties: a manual edit "touches" the property so
         # nothing auto-overwrites it again (mirrors _on_editor_edit for the
@@ -710,28 +758,39 @@ class DomainCard:
 
     def rows(self) -> list[Any]:
         """The card body's rows, in order: the Domain pick and grid name, the grid
-        file, the lock banner, the geometry with its preview, the vertical
+        file, the lock banner, the geometry with its map, the vertical
         coordinate, the bathymetry, the derived properties and the nesting pane.
         The wizard adds its error banner above them. Builds ``gridfile_accordion``.
         """
         W = self.W
         # Danger-styled destructive actions.
         self.grid_file_detach_btn.button_style = "danger"
-        geometry_rows = [
-            components.field_row(
-                W, f"grid.{k}", self.grid_w[k], width="110px", label_width="170px"
-            )
-            for k in (_GRID_INT + _GRID_FLOAT)
-        ]
-        # The stylesheet sizes the fields and the map/preview column (`forge-geo-row`
-        # in WIZARD_CSS): the fields keep their room, and in a narrow card the
-        # preview moves below them.
-        grid_plot_col = W.VBox(
-            [self.domain_map, self.plot_btn, self.plot_status, self.plot_img],
-            layout=W.Layout(padding="0 0 0 20px"),
+
+        def geo_rows(widgets: dict[str, Any], keys: tuple[str, ...]) -> list[Any]:
+            return [
+                components.field_row(
+                    W, f"grid.{k}", widgets[k], width="110px", label_width="170px"
+                )
+                for k in keys
+            ]
+
+        # The typed inputs, then the values the map holds, which only show.
+        shown_keys = tuple(k for k in _GRID_INT + _GRID_FLOAT if k in _MAP_KEYS)
+        shown_grid = components.field_grid(W, geo_rows(self.grid_w, shown_keys))
+        shown_grid.add_class("forge-geo-shown")
+        fields_col = W.VBox(
+            [
+                components.field_grid(
+                    W, geo_rows(self.spacing_w, tuple(_SPACING_AXES))
+                ),
+                *geo_rows(self.grid_w, ("N",)),
+                shown_grid,
+            ]
         )
-        geometry_grid = components.field_grid(W, geometry_rows)
-        geometry_row = W.HBox([geometry_grid, grid_plot_col])
+        fields_col.add_class("forge-geo-fields")
+        # The stylesheet sizes the two columns (`forge-geo-row` in WIZARD_CSS): the
+        # map takes the width the fields leave, and in a narrow card it moves below.
+        geometry_row = W.HBox([fields_col, self.domain_map])
         geometry_row.add_class("forge-geo-row")
         geometry_sub = components.subsection(W, "grid.geometry", geometry_row)
         vertical_sub = components.subsection(
@@ -1306,13 +1365,15 @@ class DomainCard:
 
     def _set_grid_widgets_locked(self, locked: bool) -> None:
         """Disable/re-enable every grid-generation widget a user-provided grid
-        file makes meaningless: geometry/vertical kwargs, mask/topography, and
+        file makes meaningless: grid spacing/vertical kwargs, mask/topography, and
         nesting (custom grid + nesting is unsupported -- see
         ``Domain._grid_file_excludes_generation_geometry``). Open boundaries and
         v_sponge stay editable/derivable -- both work fine off a loaded grid.
         """
+        # The map owns the seven geometry boxes, which stay read-only either way.
         for w in (
-            *self.grid_w.values(),
+            *(w for k, w in self.grid_w.items() if k not in _MAP_KEYS),
+            *self.spacing_w.values(),
             self.scoord_chk,
             self.hmin,
             self.close_narrow_chk,
@@ -1888,36 +1949,6 @@ class DomainCard:
             return True
         self._on_derive_domain_properties(None)
         return self._boundaries_derived
-
-    def on_plot(self, _):
-        """Build a roms_tools.Grid from the current grid kwargs and render it."""
-        self.plot_status.value = "<i>building grid…</i>"
-        try:
-            import io
-
-            import matplotlib.pyplot as plt
-
-            plt.ioff()
-            try:
-                grid = self.build_grid_from_widgets()
-                grid.plot()
-                fig = plt.gcf()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
-                plt.close(fig)
-            finally:
-                plt.ion()
-
-            buf.seek(0)
-            self.plot_img.value = buf.read()
-            self.plot_img.layout.display = ""
-            self.plot_status.value = components.status_span("ok", "✓") + getattr(
-                self, "_grid_build_topo_note", ""
-            )
-        except Exception as exc:
-            self.plot_status.value = components.status_span(
-                "err", f"{type(exc).__name__}: {exc}"
-            )
 
     def _on_nest_plot(self, _):
         """Build the parent+child roms_tools Grids and render ``plot_nesting``
