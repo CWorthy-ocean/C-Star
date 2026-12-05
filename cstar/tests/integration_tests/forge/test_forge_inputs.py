@@ -42,6 +42,7 @@ from cstar.tests.integration_tests.cases import (
     ROMS_REF,
     RUN_END,
     RUN_START,
+    roms_ref_reads_cppdefs,
 )
 
 if TYPE_CHECKING:
@@ -281,7 +282,11 @@ class TestBlueprint:
         assert locations
         assert all(loc.startswith("../input_data/") for loc in locations), locations
         assert raw["code"]["run_time"]["location"] == "../builds/run-time"
-        assert raw["code"]["compile_time"]["location"] == "../builds/compile-time"
+        if roms_ref_reads_cppdefs():
+            assert raw["code"]["compile_time"]["location"] == "../builds/compile-time"
+        else:
+            # a release without cppdefs.opt needs no compile-time code
+            assert raw["code"].get("compile_time") is None, raw["code"]
 
     def test_data_locations_exist_under_input_data(self, run: Run) -> None:
         bp = _load_blueprint(run.blueprint_path)
@@ -358,9 +363,21 @@ class TestNamelist:
 
 
 class TestCppdefs:
-    """The rendered ``cppdefs.opt``."""
+    """The build switches: the rendered ``cppdefs.opt``, or the namelist for a
+    ucla-roms release without one (0.17.0 on).
+    """
 
     def test_flags(self, run: Run, expect: Expectation) -> None:
+        if not roms_ref_reads_cppdefs():
+            assert not (run.working_dir / "builds" / "compile-time").exists()
+            nml = _raw_namelist(run)
+            assert "parallel_io" not in nml["pio_settings"]  # the build decides
+            assert nml["marbl_biogeochemistry_settings"]["use_marbl"] is expect.marbl
+            param = nml["param_settings"]
+            assert (param["nt_cdr_oae"] + param["nt_cdr_dor"] > 0) is expect.cdr_lite
+            for key in ("use_nhy_forcing", "use_nox_forcing"):
+                assert nml["marbl_biogeochemistry_settings"][key] is expect.nhy_nox, key
+            return
         text = _cppdefs(run)
         assert re.search(r"^#define PARALLEL_IO\b", text, re.MULTILINE)
         for keys, enabled in (
@@ -395,6 +412,10 @@ class TestCdrLite:
         assert nml["cdr_output_settings"]["do_cdr_output"] is False
 
     def test_cppdefs_cdr_forcing(self, run: Run) -> None:
+        if not roms_ref_reads_cppdefs():
+            # cdr_frc_settings.cdr_source is the switch (test_cdr_namelist_switches)
+            assert not (run.working_dir / "builds" / "compile-time").exists()
+            return
         assert re.search(r"^#define CDR_FORCING\b", _cppdefs(run), re.MULTILINE)
 
     def test_carbonate_sensitivity_left_to_directive(self, run: Run) -> None:

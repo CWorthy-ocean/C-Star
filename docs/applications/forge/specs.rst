@@ -153,12 +153,16 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``roms-marbl-0.16-default`` (ucla-roms 0.16.0) is the wizard's default. With
-ParallelIO it reads the grid and initial files directly, which shortens start-up on
-large domains: ``pio_settings.pio_direct_read`` is ``on`` (``off`` reads through
-ParallelIO, ``verify`` reads both ways and reports differing values; in the wizard,
-under Advanced settings, Physics & subgrid tuning, Parallel I/O). Older
-``roms-marbl-0.N-default`` entries pin earlier releases (``roms-marbl-0.15-default``
+``roms-marbl-0.17-default`` (ucla-roms 0.17.0) is the wizard's default. ucla-roms
+0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
+the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
+files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
+entries pin earlier releases (``roms-marbl-0.16-default`` stays for ucla-roms
+0.16.0, to reproduce 0.16.0 answers: 0.17.0 writes monthly restarts at the month
+start, puts the passive and CDR-LITE tracers in the history file and computes the
+``calc_pflx`` pressure fluxes without ``DIAGNOSTICS``; it is also the release to pin
+for a ``cppdefs.opt`` that ROMS reads;
+``roms-marbl-0.15-default``
 stays for ucla-roms 0.15.0, to reproduce 0.15.0 answers: 0.16.0 changes the 3-D
 results, the averages files and the vertical velocity output;
 ``roms-marbl-0.14-default``
@@ -177,7 +181,7 @@ constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
 ``cdr_lite`` mode's minimum), and ``pio-dev`` tracks
 ucla-roms ``main`` with PIO enabled. The bundled domains and the example
-blueprint use ``roms-marbl-0.16-default``.
+blueprint use ``roms-marbl-0.17-default``.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain
@@ -186,7 +190,7 @@ dropdown lists them only when "Show archived" is checked (loading a blueprint
 that uses one checks the box for you). ``archived`` works the same way in a
 spec of your own catalog.
 
-.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.16-default.yaml
+.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.17-default.yaml
    :language: yaml
    :lines: 1-36
 

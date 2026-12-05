@@ -410,14 +410,14 @@ Each ucla-roms release that changes ``namelist.nml`` gets its own schema
 older ROMS stops on a key it doesn't know.
 
 - **C-Star** keeps the tiers in ``cstar/roms/namelist.py`` (``RomsNamelist`` and
-  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_16_0``, each a subclass of an
+  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_17_0``, each a subclass of an
   earlier one), registered in ``NAMELIST_SCHEMA_REGISTRY``.
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
   describe``); a branch, an unresolvable hash, or a release newer than
   ``NEWEST_KNOWN_UCLA_ROMS`` gets the newest tier with a warning.
 - **Forge** mirrors the tiers in ``namelist_model.py`` (``RunTimeSettings`` through
-  ``RunTimeSettingsV0_16_0``), selected by ``run_time_settings_for_ref``. C-Star's
+  ``RunTimeSettingsV0_17_0``), selected by ``run_time_settings_for_ref``. C-Star's
   registry is the single source of the version boundaries. Forge has no ucla-roms
   clone, so ``process_forge_blueprint`` and ``configure_build`` resolve a hash pin
   to its release tag with ``release_ref_for_remote``; the resolver, called on every
@@ -433,6 +433,20 @@ older ROMS stops on a key it doesn't know.
   variable name, ``nbgc_flx``) goes in its section's ``_carried_keys``, so stored
   blueprints keep processing. ``cppdefs`` has no model: ``CPPDEFS_KEYS`` lists every
   key a ``cppdefs.opt.j2`` template has read.
+- **From ucla-roms 0.17.0 there is no ``cppdefs.opt``.** The ``cppdefs`` section
+  stays Forge's vocabulary for every tier; on a tier whose schema has
+  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0``), ``build_namelist``
+  translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``, after ucla-roms'
+  ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
+  ``configure_build`` renders no compile-time code and emits a blueprint without
+  ``code.compile_time``. Forge keeps its section and key names on every tier;
+  ``_namelist_name`` writes each one where the tier's schema keeps it, from the
+  schema's ``retired_names`` (``RETIRED_IN_0_17_0`` in ``cstar/roms/namelist.py``,
+  which mirrors ucla-roms' ``namelist_scan_mod.F90``), so ``rho0`` lands in
+  ``eos_settings`` and ``ub_tune`` is written as ``apply_sponge_tune``. The three
+  ``cdr_frc`` flags become ``cdr_forcing_type`` (``_FLAG_MODES``). Every other key
+  the tier adds is written at its schema default. A new ``CPPDEFS_KEYS`` entry
+  must be classified (translated, partner, or no effect); a test fails otherwise.
 - **Version-gated sections** (``pio_settings``, ``cdr_lite_output``,
   ``cdr_gas_exch_output``, ``cdr_lite``) exist only in some tiers.
   ``prune_version_gated_sections`` drops one the pinned release doesn't read,
@@ -482,8 +496,9 @@ diff is a behavior change to justify, not noise:
   byte, from the real ``generate_inputs()`` -> ``configure_build()`` chain with
   only the roms-tools classes mocked.
 
-Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``)
-plus a ``bgc_mode: cdr_lite`` variant, all under
+Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``;
+``-roms0160-main`` is the 0.16 spec's case on the 0.17 namelist) plus a
+``bgc_mode: cdr_lite`` variant, all under
 ``cstar/tests/unit_tests/applications/forge/fixtures/``. Regenerate one at a time
 with ``UPDATE_GOLDEN=1`` and ``-k <test name>``; the run fails after writing, and a
 rerun without the variable confirms it. The integration tests keep namelist goldens

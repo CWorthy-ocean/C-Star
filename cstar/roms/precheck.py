@@ -11,7 +11,8 @@ Rule A -- :func:`check_output_streams_divide_rst` mirrors ucla-roms'
 frequency (``nrpf * output_period``) is not positive, or does not evenly
 divide ``output_period_rst`` -- writing a restart mid-file would otherwise
 leave a partial output file. The whole check is gated on
-``basic_output_settings.wrt_file_rst``; six of the per-stream groups are
+``basic_output_settings.wrt_file_rst`` (and, from ucla-roms 0.17.0, skipped with
+``monthly_restarts``); six of the per-stream groups are
 further gated on a ucla-roms compile-time cppdef (``DIAGNOSTICS``, and the
 five MARBL/BGC-diagnostics groups: ``cdr``, the 0.7/0.8-only ``cdrtrc``,
 ``cdrgas``, ``upscale``, and ``bgc``). ucla-roms >= 0.9.0 compiles its
@@ -125,16 +126,21 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from cstar.roms.namelist import (
+    UCLA_ROMS_0_5_0,
     UCLA_ROMS_0_13_0,
-    RomsNamelist,
+    UCLA_ROMS_0_17_0,
     RomsNamelistBase,
-    RomsNamelistV0_13_0,
     is_commit_hash,
+    namelist_schema_release,
     roms_version_from_ref,
 )
 
 AVERAGES_END_ON_MARBL_STEP_MIN_ROMS: tuple[int, int, int] = UCLA_ROMS_0_13_0
 """ucla-roms release from which ROMS checks Rule C at startup (PR #400)."""
+
+ALWAYS_BUILT_CPPDEFS: tuple[str, ...] = ("cdr_forcing", "upscaling", "diagnostics")
+"""The cppdefs keys a release without ``cppdefs.opt`` always compiles in: the
+namelist gates those streams."""
 
 MAX_MARBL_TIMESTEP: float = 10800.0
 """Longest MARBL step ucla-roms accepts, in seconds (Rule I). Mirrors the limit in
@@ -213,18 +219,12 @@ def applies_to(schema: type[RomsNamelistBase]) -> bool:
     namelist schema ``schema``.
 
     ucla-roms' ``check_output_divides_rst`` (``src/precheck.F90``) was added
-    in 0.5.0: ``schema`` is checked against the legacy, unversioned
-    ``RomsNamelist`` (< 0.4.0), which ``RomsNamelistV0_4_0`` (< 0.5.0)
-    subclasses -- every >= 0.5.0 schema (``RomsNamelistV0_5_0``,
-    ``RomsNamelistV0_6_0``, ``RomsNamelistV0_7_0``, ``RomsNamelistV0_9_0``,
-    ``RomsNamelistV0_11_0``, ``RomsNamelistV0_12_0``, ``RomsNamelistV0_13_0``,
-    ``RomsNamelistV0_14_0``, ``RomsNamelistV0_15_0``, ``RomsNamelistV0_16_0``)
-    subclasses ``RomsNamelistBase`` directly (or a later version), never
-    ``RomsNamelist``, so ``issubclass`` here is exactly the >= 0.5.0 gate.
-    Rule B is ungated -- it is not version-specific (see the module
-    docstring) -- so it has no ``applies_to`` counterpart.
+    in 0.5.0, so this is true for the schema of every release from 0.5.0 on, by
+    :func:`~cstar.roms.namelist.namelist_schema_release`. Rule B is ungated -- it is
+    not version-specific (see the module docstring) -- so it has no ``applies_to``
+    counterpart.
     """
-    return not issubclass(schema, RomsNamelist)
+    return namelist_schema_release(schema) >= UCLA_ROMS_0_5_0
 
 
 def averages_end_on_marbl_step_applies_to(roms_ref: str | None) -> bool:
@@ -256,17 +256,16 @@ def averages_end_on_marbl_step_applies_to_schema(
     namelist it has resolved a commit-hash pin to a schema through the clone or
     the build record, so a hash from before 0.13.0 is not refused for a rule its
     release does not have. (Without either, a hash falls back to the newest schema
-    with a warning, as it does for Rule A.) Every schema from
-    ``RomsNamelistV0_13_0`` on subclasses it.
+    with a warning, as it does for Rule A.)
     """
-    return issubclass(schema, RomsNamelistV0_13_0)
+    return namelist_schema_release(schema) >= AVERAGES_END_ON_MARBL_STEP_MIN_ROMS
 
 
 def max_forcing_files(schema: type[RomsNamelistBase]) -> int:
     """The most ``frcfiles`` entries the ucla-roms release that reads namelist
     schema ``schema`` accepts (Rule E).
     """
-    if issubclass(schema, RomsNamelistV0_13_0):
+    if namelist_schema_release(schema) >= UCLA_ROMS_0_13_0:
         return MAX_FORCING_FILES
     return MAX_FORCING_FILES_BEFORE_0_13_0
 
@@ -318,9 +317,9 @@ class _StreamCheck:
         mapping) for ucla-roms to even compile this stream's write calls.
         ``()`` for the groups with no cppdef guard.
     since, before
-        For a row whose gate changed between releases: the namelist schema
-        must subclass ``since`` and must not subclass ``before``. ``None``
-        leaves that side open.
+        For a row whose gate or names changed between releases: the ucla-roms
+        release of the namelist schema (:func:`namelist_schema_release`) must be at
+        least ``since`` and below ``before``. ``None`` leaves that side open.
     monthly_field
         Real Fortran namelist key (on ``section``) that switches the stream to
         calendar-month averages, which ignore ``period_field`` (Rules H and K).
@@ -347,8 +346,8 @@ class _StreamCheck:
     period_field: str
     nrpf_field: str
     cppdef_guard: tuple[str, ...] = ()
-    since: type[RomsNamelistBase] | None = None
-    before: type[RomsNamelistBase] | None = None
+    since: tuple[int, int, int] | None = None
+    before: tuple[int, int, int] | None = None
     monthly_field: str | None = None
     writes_outside_period: bool = False
     period_divides_dt: bool = False
@@ -366,9 +365,10 @@ class _StreamCheck:
         """True if this row is in ``schema``'s call list; ``None`` is the newest."""
         if schema is None:
             return self.before is None
-        if self.since is not None and not issubclass(schema, self.since):
+        release = namelist_schema_release(schema)
+        if self.since is not None and release < self.since:
             return False
-        return self.before is None or not issubclass(schema, self.before)
+        return self.before is None or release < self.before
 
 
 # The `do_precheck` call list (ucla-roms `src/precheck.F90`), keyed on C-Star's
@@ -430,7 +430,7 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         ("wrt_smflx", "wrt_stflx"),
         "output_period_sflx",
         "nrpf_sflx",
-        before=RomsNamelistV0_13_0,
+        before=UCLA_ROMS_0_13_0,
     ),
     # ucla-roms >= 0.13.0 (PR #407): `do_sflx`, set by any of the four switches
     _StreamCheck(
@@ -439,7 +439,7 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         ("wrt_smflx", "wrt_stflx", "wrt_swflx", "wrt_rstflx"),
         "output_period_sflx",
         "nrpf_sflx",
-        since=RomsNamelistV0_13_0,
+        since=UCLA_ROMS_0_13_0,
     ),
     _StreamCheck(
         "particles",
@@ -509,6 +509,18 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_uscl",
         "nrpf_uscl",
         cppdef_guard=("marbl", "marbl_diags", "upscaling"),
+        before=UCLA_ROMS_0_17_0,
+        writes_outside_period=True,
+    ),
+    # ucla-roms >= 0.17.0 names the keys `*_upscale`
+    _StreamCheck(
+        "upscale",
+        "upscale_settings",
+        ("do_upscale",),
+        "output_period_upscale",
+        "nrpf_upscale",
+        cppdef_guard=("marbl", "marbl_diags", "upscaling"),
+        since=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
     ),
     _StreamCheck(
@@ -537,6 +549,20 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_bgc_his_dia",
         "nrpf_bgc_his_dia",
         cppdef_guard=("marbl_or_bec2",),
+        before=UCLA_ROMS_0_17_0,
+        writes_outside_period=True,
+        period_divides_dt=True,
+        divides_dt_cppdefs=("marbl_diags",),
+    ),
+    # ucla-roms >= 0.17.0 names the diagnostics keys `*_bgc_dia_his`/`*_bgc_dia_avg`
+    _StreamCheck(
+        "bgc_his_dia",
+        "bgc_settings",
+        ("wrt_bgc_dia_his",),
+        "output_period_bgc_dia_his",
+        "nrpf_bgc_dia_his",
+        cppdef_guard=("marbl_or_bec2",),
+        since=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
         period_divides_dt=True,
         divides_dt_cppdefs=("marbl_diags",),
@@ -548,6 +574,18 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_bgc_avg_dia",
         "nrpf_bgc_avg_dia",
         cppdef_guard=("marbl_or_bec2",),
+        before=UCLA_ROMS_0_17_0,
+        period_divides_dt=True,
+        divides_dt_cppdefs=("marbl_diags",),
+    ),
+    _StreamCheck(
+        "bgc_avg_dia",
+        "bgc_settings",
+        ("wrt_bgc_dia_avg",),
+        "output_period_bgc_dia_avg",
+        "nrpf_bgc_dia_avg",
+        cppdef_guard=("marbl_or_bec2",),
+        since=UCLA_ROMS_0_17_0,
         period_divides_dt=True,
         divides_dt_cppdefs=("marbl_diags",),
     ),
@@ -587,8 +625,7 @@ def _enabled_streams(
     compiled in: right for a rule that must not miss a write (Rule K), wrong for
     one that refuses (pass ``{}`` there).
     """
-    if schema is None and isinstance(settings, RomsNamelistBase):
-        schema = type(settings)
+    schema = _effective_schema(settings, schema)
     for check in _STREAM_CHECKS:
         if not check.applies_to(schema):
             continue
@@ -608,6 +645,30 @@ def _enabled_streams(
         # the single-gate and two-gate rows.
         if any(_section(section, f) for f in check.gate_fields):
             yield check, section
+
+
+def _effective_schema(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> type[RomsNamelistBase] | None:
+    """``schema``, or ``type(settings)`` for a live namelist when it is not given;
+    ``None`` (the newest schema) otherwise.
+    """
+    if schema is None and isinstance(settings, RomsNamelistBase):
+        return type(settings)
+    return schema
+
+
+def _skips_rst_check_with_monthly(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> bool:
+    """True if ROMS skips Rule A when ``monthly_restarts`` is on: from ucla-roms
+    0.17.0 (PR #557), where the restarts follow the calendar and not
+    ``output_period_rst``; earlier releases check it whatever the setting.
+    """
+    schema = _effective_schema(settings, schema)
+    return schema is None or namelist_schema_release(schema) >= UCLA_ROMS_0_17_0
 
 
 def check_output_streams_divide_rst(
@@ -669,6 +730,9 @@ def check_output_streams_divide_rst(
       validation upstream, not this check).
     - ``output_period_rst == 0`` (the monthly-restart convention) passes
       trivially for every stream, since ``mod(0, x) == 0``.
+    - With ``basic_output_settings.monthly_restarts`` on, ucla-roms >= 0.17.0
+      (PR #557) does not check anything, and nor does this function; earlier
+      releases check ``output_period_rst`` whatever ``monthly_restarts`` says.
     - Raises on the *first* violating stream found (in ``do_precheck``'s call
       order) -- it does not aggregate every violation.
     - This includes the ``extract`` stream (nesting extraction) like every
@@ -682,6 +746,10 @@ def check_output_streams_divide_rst(
         return
     output_period_rst = _section(basic_output, "output_period_rst")
     if output_period_rst is None:
+        return
+    if _section(basic_output, "monthly_restarts") and _skips_rst_check_with_monthly(
+        settings, schema
+    ):
         return
 
     for check, section in _enabled_streams(settings, cppdefs or {}, schema):
@@ -1095,6 +1163,16 @@ _AVERAGE_CHECKS: tuple[_AverageCheck, ...] = (
         ("wrt_bgc_dia_avg",),
         (),
         "output_period_bgc_avg_dia",
+        ("marbl", "marbl_diags"),
+    ),
+    # ucla-roms >= 0.17.0 names the key `output_period_bgc_dia_avg`. As for the two
+    # `cdrtrc` rows of `_STREAM_CHECKS`, a namelist has only one of the two, so the row for the
+    # other release finds no period and is skipped.
+    _AverageCheck(
+        "bgc_settings",
+        ("wrt_bgc_dia_avg",),
+        (),
+        "output_period_bgc_dia_avg",
         ("marbl", "marbl_diags"),
     ),
 )
