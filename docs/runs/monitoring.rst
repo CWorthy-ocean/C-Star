@@ -315,7 +315,9 @@ Cleaning up unneeded runs
 removes one run: its tracking record and its run directory. Add
 ``--dry-run`` first to see what would go. The command asks before each
 removal; ``--yes`` answers for you. A run in the shared project runs area
-keeps its directory; only your record of it is removed.
+keeps its directory; only your record of it is removed. A run whose recorded
+directory is not the run's own, such as the data home, also keeps its
+directory; the command says where to look for the run's files.
 
 ``cstar admin clean --all`` is the other choice, and should be used with caution:
 C-Star's data, state, cache and config directories are emptied, including
