@@ -20,7 +20,7 @@ import warnings
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import dask
 import numba
@@ -339,17 +339,29 @@ class InputGenerator:
         return True
 
 
+RunDate = Literal["start_date", "end_date"]
+_BOTH_RUN_DATES: tuple[RunDate, ...] = ("start_date", "end_date")
+
+
 # Input generation registry
 class InputStep:
     """Metadata for a single ROMS input generation step."""
 
-    def __init__(self, name: str, order: int, label: str, handler: Callable):
+    def __init__(
+        self,
+        name: str,
+        order: int,
+        label: str,
+        handler: Callable,
+        run_dates: tuple[RunDate, ...] = _BOTH_RUN_DATES,
+    ):
         self.name = name  # canonical key used for filenames & paths
         self.order = order  # execution order
         self.label = label  # human-readable label
         self.handler = (
             handler  # function expecting `self` (RomsInputGenerator instance)
         )
+        self.run_dates = run_dates  # the run dates the handler reads
 
 
 INPUT_REGISTRY: dict[str, InputStep] = {}
@@ -403,7 +415,12 @@ def resolve_input_selection(names: Iterable[str]) -> set[str]:
     return resolved
 
 
-def register_input(name: str, order: int, label: str | None = None):
+def register_input(
+    name: str,
+    order: int,
+    label: str | None = None,
+    run_dates: tuple[RunDate, ...] = _BOTH_RUN_DATES,
+):
     """
     Decorator to register an input-generation step.
 
@@ -416,6 +433,11 @@ def register_input(name: str, order: int, label: str | None = None):
         Execution order in `generate_all()`. Lower numbers run first.
     label : str, optional
         Human-readable label for progress messages. If omitted, `name` is used.
+    run_dates : tuple of {"start_date", "end_date"}, optional
+        The run dates the handler reads, both by default. Name fewer only when the
+        handler never reads the others: the input's settings fingerprint leaves
+        them out, so a file made under another value of them is reused. The grid
+        step reads none whatever this says.
     """
 
     def decorator(func: Callable):
@@ -425,6 +447,7 @@ def register_input(name: str, order: int, label: str | None = None):
             order=order,
             label=step_label,
             handler=func,
+            run_dates=run_dates,
         )
         return func
 
@@ -1137,7 +1160,8 @@ class RomsInputGenerator(InputGenerator):
         Computed once per step before any handler runs: handlers mutate the
         compile- and run-time settings in place, so those dicts are never hashed
         whole. Dask, chunking and partitioning settings are left out because they
-        do not change the files. No dataset or NetCDF content is read.
+        do not change the files, and so are the run dates the step does not read
+        (``InputStep.run_dates``). No dataset or NetCDF content is read.
         """
 
         def convert(obj: Any) -> Any:
@@ -1162,8 +1186,6 @@ class RomsInputGenerator(InputGenerator):
         else:
             content.update(
                 kwargs=kwargs,
-                start_date=self.start_date,
-                end_date=self.end_date,
                 model_reference_date=self.model_reference_date,
                 boundaries=self.boundaries.model_dump(),
                 has_bgc=self.has_bgc,
@@ -1174,6 +1196,7 @@ class RomsInputGenerator(InputGenerator):
                 nesting_period=self.nesting_period,
                 nesting_include_pressure_fluxes=self.nesting_include_pressure_fluxes,
             )
+            content.update({name: getattr(self, name) for name in step.run_dates})
         return canonical_hash(json.loads(json.dumps(content, default=convert)))
 
     def _inputs_on_disk(self, planned: Path) -> list[Path]:
@@ -2175,7 +2198,11 @@ class RomsInputGenerator(InputGenerator):
         )
 
     @register_input(
-        name="initial_conditions", order=20, label="Generating initial conditions"
+        name="initial_conditions",
+        order=20,
+        label="Generating initial conditions",
+        # ini_time, and a source window of start_date to start_date + 1 day
+        run_dates=("start_date",),
     )
     def _generate_initial_conditions(self, key: str = "initial_conditions", **kwargs):
         """Generate initial conditions input file.
@@ -2825,7 +2852,13 @@ class RomsInputGenerator(InputGenerator):
         for finalized in bgc_finalized:
             self._record_boundary_forcing_result("bgc", finalized)
 
-    @register_input(name="forcing.tidal", order=50, label="Generating tidal forcing")
+    @register_input(
+        name="forcing.tidal",
+        order=50,
+        label="Generating tidal forcing",
+        # tidal constituents have no time axis; only the reference date applies
+        run_dates=(),
+    )
     def _generate_tidal_forcing(self, key: str = "forcing.tidal", **kwargs):
         """Generate tidal forcing input files."""
         subkey = key.split(".", 1)[1] if "." in key else key

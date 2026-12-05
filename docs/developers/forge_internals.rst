@@ -349,8 +349,11 @@ the record stores, per file, the step that made it, its size and a fingerprint
 of the settings that made it. The fingerprint is a hash of the grid parameters
 (``Grid.grid_to_dict()``, child and parent grids included), ``use_pio`` and the
 roms-tools version, plus, for every step but the grid, the step's entry in
-``input_list``, the run dates, the model reference date, the open boundaries,
-the BGC and CDR modes and the nesting settings. It never reads NetCDF contents.
+``input_list``, the run dates the step reads, the model reference date, the open
+boundaries, the BGC and CDR modes and the nesting settings. A step reads both run
+dates unless ``register_input`` names fewer (``run_dates``): the initial
+conditions read only the start date and tidal forcing neither, so extending a run
+reuses them. It never reads NetCDF contents.
 Before any step runs, a planned file is deleted, and so regenerated, when the
 record has no entry for it (an earlier attempt stopped while writing it), when
 its size changed, or when its fingerprint differs. A user-provided file is never

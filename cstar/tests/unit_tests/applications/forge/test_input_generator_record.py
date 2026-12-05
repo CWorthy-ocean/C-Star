@@ -63,8 +63,11 @@ class Writer:
 def writer(monkeypatch: pytest.MonkeyPatch) -> Writer:
     w = Writer()
     for order, name in enumerate(["grid", "initial_conditions", "forcing.tidal"]):
+        real = INPUT_REGISTRY[name]
         monkeypatch.setitem(
-            INPUT_REGISTRY, name, InputStep(name, order, name, w.handler(name))
+            INPUT_REGISTRY,
+            name,
+            InputStep(name, order, name, w.handler(name), run_dates=real.run_dates),
         )
     return w
 
@@ -75,7 +78,7 @@ def make_generator(
     gen = RomsInputGenerator(
         domain_name="dom",
         start_date=fields.pop("start_date", datetime(2012, 1, 1)),
-        end_date=datetime(2012, 1, 2),
+        end_date=fields.pop("end_date", datetime(2012, 1, 2)),
         forcing_override={
             "initial_conditions": forge_models.InitialConditionsInput(
                 source=forge_models.SourceSpec(name="GLORYS")
@@ -175,7 +178,7 @@ def test_changed_kwargs_regenerate_only_that_input(
     assert writer.written == ["forcing.tidal"]
 
 
-def test_changed_dates_regenerate_dependents_but_not_grid(
+def test_changed_start_regenerates_only_the_inputs_that_read_it(
     tmp_path: Path, writer: Writer
 ) -> None:
     make_generator(tmp_path).generate_all()
@@ -183,7 +186,18 @@ def test_changed_dates_regenerate_dependents_but_not_grid(
 
     make_generator(tmp_path, start_date=datetime(2012, 1, 1, 6)).generate_all()
 
-    assert writer.written == ["initial_conditions", "forcing.tidal"]
+    assert writer.written == ["initial_conditions"]
+
+
+def test_extended_end_reuses_grid_initial_conditions_and_tides(
+    tmp_path: Path, writer: Writer
+) -> None:
+    make_generator(tmp_path).generate_all()
+    writer.written.clear()
+
+    make_generator(tmp_path, end_date=datetime(2012, 3, 1)).generate_all()
+
+    assert writer.written == []
 
 
 def test_changed_grid_regenerates_everything(tmp_path: Path, writer: Writer) -> None:
@@ -277,10 +291,31 @@ class TestFingerprint:
     ) -> None:
         base = self._fp(make_generator(tmp_path))
         assert base != self._fp(make_generator(tmp_path), v=2)
-        assert base != self._fp(
-            make_generator(tmp_path, start_date=datetime(2013, 1, 1))
-        )
         assert base != self._fp(make_generator(tmp_path, GRID_KWARGS | {"hc": 200.0}))
+
+    @pytest.mark.parametrize(
+        ("key", "reads"),
+        [
+            ("forcing.surface", {"start_date", "end_date"}),
+            ("initial_conditions", {"start_date"}),
+            ("forcing.tidal", set()),
+        ],
+    )
+    def test_covers_only_the_run_dates_a_step_reads(
+        self, key: str, reads: set[str], tmp_path: Path, writer: Writer
+    ) -> None:
+        base = self._fp(make_generator(tmp_path), key)
+        for name, later in [
+            ("start_date", datetime(2012, 1, 1, 6)),
+            ("end_date", datetime(2012, 3, 1)),
+        ]:
+            change: dict[str, Any] = {name: later}
+            changed = self._fp(make_generator(tmp_path, **change), key)
+            assert (changed != base) == (name in reads), name
+        # the reference date stays in every step's fingerprint but the grid's
+        assert base != self._fp(
+            make_generator(tmp_path, model_reference_date=datetime(2000, 1, 1)), key
+        )
 
     def test_grid_step_ignores_dates(self, tmp_path: Path, writer: Writer) -> None:
         a = make_generator(tmp_path)
