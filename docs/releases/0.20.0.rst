@@ -1,0 +1,135 @@
+.. _0.20.0:
+
+0.20.0
+------
+
+Breaking Changes
+~~~~~~~~~~~~~~~~
+
+- C-Star now requires roms-tools 5.5.0 or later (``roms-tools>=5.5.0,<6``); upgrade roms-tools in your environment along with C-Star. (`#978 <https://github.com/CWorthy-ocean/C-Star/pull/978>`_)
+- New namelist tier for ucla-roms >= 0.17.0, the first release without ``cppdefs.opt``: every former CPP key is a namelist setting, and several groups and keys are merged or renamed (``&EOS_SETTINGS``, ``&BOUNDARY_SETTINGS``, ``&SURFACE_RESTORING_SETTINGS``, ``&HORIZONTAL_MIXING_SETTINGS``, ``reference_date`` in ``&TIME_STEPPING``, ``cdr_forcing_type``, ``vmix_scheme``); earlier releases keep the 0.16 tier and their ``cppdefs.opt``. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+
+  - Branch pins select the newest tier, so a run pinned to a ucla-roms branch without ucla-roms #521 gets no ``cppdefs.opt`` and its build fails.
+  - A commit-hash pin resolves to its nearest release tag, so a hash between ucla-roms #521 and the 0.17.0 tag still gets the 0.16 tier and a ``cppdefs.opt``, which that ROMS refuses; pin 0.17.0 or the branch instead.
+  - A ``ucla_roms`` blueprint for 0.17.0 or later whose namelist or ``namelist_overrides`` uses a name 0.17 retired (``rho0_settings``, ``ub_tune``, ``pio_settings.parallel_io``, ...) is refused, naming the replacement; convert a namelist with ucla-roms' ``Tools-Roms/convert_cppdefs.py``.
+
+- Removed: ``cstar workplan run``; use ``cstar workplan submit``, which takes the same arguments. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+
+  - ``cstar workplan run`` and ``cstar wp run`` now stop with an error naming ``cstar workplan submit``.
+
+- Removed: ``blueprints/roms_marbl/`` in a catalog; C-Star refuses a catalog that still holds it, and ``cstar admin migrate-catalog <root>`` moves its blueprints to ``blueprints/ucla_roms/``. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+- Removed: the ``nest-from`` keys ``bry_path`` and ``rst_path``; use ``path``, and a ``continue-from`` directive with the same ``path`` for the restart. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+
+  - ``cstar workplan check`` and ``cstar workplan submit`` refuse a workplan that still uses either key, naming the replacement.
+  - The workplan builder in the wizard rewrites both keys when it loads such a workplan.
+
+- Removed: the catalog's legacy blueprint layouts (flat ``<name>.forge_blueprint.yaml`` and ``B_<name>.yaml``, and ``blueprints/<machine>/<name>/B_*.yaml``); C-Star refuses a catalog that still holds one, and ``cstar admin migrate-catalog <root>`` moves them. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+- Removed: the ``cstar workplan`` and ``cstar wp`` spellings of the run verbs (``status``, ``log``, ``gather``, ``path``, ``cd``, ``ls``, ``list``); use ``cstar run <verb>``. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+
+  - Each old spelling stops with an error naming the ``cstar run`` command.
+  - The ``cstar env shell-init`` function changes directory only for ``cstar run cd``; regenerate it after upgrading.
+
+- Removed: catalog specs outside ``specs/`` (the per-entry directories ``<Kind>/<name>/<File>.yaml`` and ``<Kind>/<name>.yaml`` at the catalog root); C-Star refuses a catalog that still holds one, listing the files, and ``cstar admin migrate-catalog <root>`` moves them. (`#999 <https://github.com/CWorthy-ocean/C-Star/pull/999>`_)
+
+Python API Changes
+~~~~~~~~~~~~~~~~~~
+
+- ``ROMSGpuExternalCodeBase()`` defaults to roms-marbl-gpu 0.2.0, which reads the ucla-roms 0.17.0 namelist: code that builds a GPU simulation without a codebase from a 0.11.0 namelist must pin ``v0.1.3-beta``. (`#994 <https://github.com/CWorthy-ocean/C-Star/pull/994>`_)
+
+Changes to Output
+~~~~~~~~~~~~~~~~~
+
+- A Forge step writes ``input_data/.forge-inputs.json``, its record of which inputs it finished and the settings that made them. (`#990 <https://github.com/CWorthy-ocean/C-Star/pull/990>`_)
+- The default ModelSpec, the wizard default, the bundled domains and the integration pin move to ``roms-marbl-0.17-default`` (ucla-roms 0.17.1), which writes different output from an unchanged setup; ``roms-marbl-0.16-default`` stays for reproducing 0.16.0 answers. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+
+  - Monthly restart files hold the last step of the month and the month start and are named by the month start, and each record of the monthly CDR averages ends at the month start instead of one step earlier, so a run continued from a monthly restart averages the next month from its first step (ucla-roms #533).
+  - ``calc_pflx`` is off in ``roms-marbl-0.17-default`` and Forge turns it on for a parent that extracts child boundaries and for sponge tuning, where its pressure fluxes ``up`` and ``vp`` are now real instead of zero; a run restarted from an older file needs about a day for them to spin up (ucla-roms #475).
+  - History files (``_his``) hold the passive tracers and the CDR-LITE tracers, unless ``ts_output.wrt_passive: false`` is set in ``namelist_overrides`` (ucla-roms #488).
+
+- The bundled OutputSpecs (``standard``, ``daily-restarts``, ``weekly-restarts``, ``monthly-restarts``) now write temperature and salinity to the history file, and to the averages file from ucla-roms 0.14.0 on, as the ucla-roms 0.17.0 namelist does: a Forge blueprint that turns on ``wrt_file_his`` or ``wrt_file_avg`` gets ``temp`` and ``salt`` in those files without editing ``ts_output``. (`#1001 <https://github.com/CWorthy-ocean/C-Star/pull/1001>`_)
+
+  - For a ModelSpec pinned to ucla-roms before 0.14.0, which cannot write them to the averages file, Forge leaves out the OutputSpec's ``wrt_avg_temp`` and ``wrt_avg_salt``; setting them in a blueprint's ``model_settings`` is still refused.
+  - Blueprints saved before this change keep their stored ``ts_output`` values.
+
+New features
+~~~~~~~~~~~~
+
+- Forge and the blueprint wizard can build inputs and a ``ucla_roms_gpu`` blueprint for roms-marbl-gpu 0.2.0, which is experimental: choose the ModelSpec ``roms-marbl-gpu-0.2.0-default`` (in the wizard, choose roms-marbl-gpu as the **Ocean model**). (`#943 <https://github.com/CWorthy-ocean/C-Star/pull/943>`_)
+
+  - The wizard's Run card sets the GPU tiles, nodes and writer ranks per node; ParallelIO and automatic tiling are not available on the GPU, and Forge refuses roms-marbl-gpu pins older than 0.2.0.
+  - A ModelSpec names the model code it runs with in ``application`` (ModelSpec schema 2.1.0); a CPU spec leaves it out.
+  - The workplan builder sizes a GPU step by its GPUs and nodes, and the forge-then-run recipe submits the GPU run.
+
+- Forge can restore sea-surface salinity to GLORYS: give a surface item ``type: restoring``, ``restoring_forces: [sss]`` and a ``GLORYS`` source, with an optional ``time_resolution`` of ``monthly`` or ``daily``. (`#978 <https://github.com/CWorthy-ocean/C-Star/pull/978>`_)
+
+  - The restoring reuses the GLORYS files staged for the run and writes ``surface-restoring-glorys*.nc``.
+
+- C-Star builds and runs ucla-roms 0.17.0, which has no ``cppdefs.opt``: MARBL and ParallelIO follow ``code.marbl`` and ``partitioning.use_pio``, and Forge writes its compile-time settings into the namelist. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+
+  - ``code.compile_time`` in a ``ucla_roms`` blueprint is optional from 0.17.0 (blueprint schema 3.4.0) and still required for earlier releases.
+  - A 0.17 namelist may leave out every group but the eight ucla-roms requires; C-Star fills the rest with the release's defaults.
+  - Before building, C-Star stops when the namelist disagrees with the blueprint (``param_settings.mpi_masking``, ``cdr_frc_settings.cdr_source``, ``use_marbl``) or the compile-time code still holds a ``cppdefs.opt``.
+
+- New bundled ModelSpec ``roms-marbl-0.17-default`` for ucla-roms 0.17.1, which has no ``cppdefs.opt``. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+- GPU runs (``ucla_roms_gpu``) use roms-marbl-gpu 0.2.0 by default, which reads the ucla-roms 0.17.0 namelist, so one namelist serves both models; pin ``v0.1.3-beta`` to keep the 0.11.0 namelist. (`#994 <https://github.com/CWorthy-ocean/C-Star/pull/994>`_)
+
+  - Surface restoring works on the GPU through ``&surface_restoring_settings`` (``restore_sss``, ``restore_sst``, ``restore_dic_alk``); a switch that is on needs its data in the forcing.
+  - ``rho0`` is read from ``&eos_settings`` at run time on 0.2.0, so changing it no longer rebuilds the GPU model.
+  - Settings the GPU model stops on (``eos``, ``vmix_scheme``, the open-boundary schemes, ...) are refused before the run; a case moved from v0.1.3-beta keeps its results only with ``numerics_settings.upstream_ts_land_curv = .true.``.
+
+- A Forge blueprint for ucla-roms 0.17.0 or later, or a ucla-roms branch, leaves out ``code.templates_compile_time``, which that code never reads, and the field is optional in ModelSpecs. (`#996 <https://github.com/CWorthy-ocean/C-Star/pull/996>`_)
+
+  - A spec or Forge blueprint pinned to an earlier ucla-roms release still needs it and is refused without it before any input is generated; the bundled ModelSpecs keep it, so an older ucla-roms version set on them still works.
+  - Forge blueprints are now version 12 and ModelSpecs schema 2.1.0; an older C-Star asks to be upgraded before it reads a version 12 Forge blueprint.
+
+Bug Fixes
+~~~~~~~~~
+
+- ``cstar admin clean --run-id`` could delete the whole data home, or another output root an older release recorded as a run's directory; it now leaves that directory alone and removes only the run's record. (`#988 <https://github.com/CWorthy-ocean/C-Star/pull/988>`_)
+
+  - ``cstar run check --repair`` rewrote links across such a root and ``cstar run gather`` replaced its ``gathered_output``; both now refuse.
+  - ``cstar run show``, ``check``, ``path``, ``promote`` and ``compress`` refuse such a run too, and say where its files are.
+
+- ``--clobber`` now empties a Forge step (its generated inputs, blueprints, build configuration and ``output/``) from ``cstar workplan``, ``cstar blueprint`` and ``cstar forge run``; workplan and blueprint runs ignored it. (`#990 <https://github.com/CWorthy-ocean/C-Star/pull/990>`_)
+
+  - ``logs/`` and the shared source-data cache are kept, and a step holding one of the blueprint's own custom input files is refused.
+  - ``cstar forge run --clobber`` is refused with ``--only-inputs``, ``--no-generate`` or ``--no-configure``, which would not recreate what it deletes.
+  - The warning at submission counts the Forge inputs a clobbered step will delete.
+
+- Forge no longer reuses an input file left truncated by a killed job, or made with settings the blueprint has changed since; it regenerates those inputs. (`#990 <https://github.com/CWorthy-ocean/C-Star/pull/990>`_)
+
+  - A failed Forge step run again keeps the inputs it finished and regenerates the rest.
+  - A Forge step directory from an earlier C-Star is reused once as it is, with a warning; pass ``--clobber`` if one of its inputs may be incomplete.
+  - Changing only a Forge blueprint's end date keeps its grid, initial conditions and tidal forcing, and regenerates the rest.
+
+- A copy of ucla-roms' ``Work/Makefile`` that C-Star made for an earlier build no longer outlives a change of the ucla-roms pin: C-Star copies the pinned release's on every build. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+- The wizard's Blueprint page was blank, with no error, when its catalog failed to load at startup (for example a ``~/cstar/catalog`` in a layout removed in 0.20.0). (`#1002 <https://github.com/CWorthy-ocean/C-Star/pull/1002>`_)
+
+Improvements
+~~~~~~~~~~~~
+
+- ``cstar blueprint submit``, ``cstar workplan submit`` and ``cstar workplan check`` now refuse a step whose blueprint ``cstar blueprint check`` rejects, before any job is queued. (`#987 <https://github.com/CWorthy-ocean/C-Star/pull/987>`_)
+
+  - With ``partitioning.use_pio: true``, ``cstar blueprint check`` and these commands report a missing ``NETCDFHOME`` or ``PNETCDFHOME``.
+  - A Forge step's settings problems now stop submission instead of failing inside its job.
+  - A step whose blueprint an upstream step writes is still checked only when it runs.
+
+- When roms-tools does not fill in default vertical parameters for a grid file that has none, Forge now stops before staging any data if the domain's ``grid_kwargs`` do not give ``theta_s``, ``theta_b``, ``hc`` and ``N``. (`#993 <https://github.com/CWorthy-ocean/C-Star/pull/993>`_)
+
+  - roms-tools 5.4 and earlier filled in ``theta_s: 5.0``, ``theta_b: 2.0``, ``hc: 300.0`` and ``N: 100``. Add these to ``grid_kwargs`` to keep the same grid with a later roms-tools.
+
+- The wizard's Output card no longer shows ``extract_root_name``, which names a parent's boundary files for its child: C-Star sets it at run time, so editing it changed nothing. (`#1000 <https://github.com/CWorthy-ocean/C-Star/pull/1000>`_)
+
+  - A blueprint saved with a value for it still loads in the wizard, which drops the value.
+
+Miscellaneous
+~~~~~~~~~~~~~
+
+- The bundled domains and the Forge example blueprints, the tutorial, the specs and contributor docs move to ``roms-marbl-0.17-default``, the weekly extended workflow tests ucla-roms 0.17.1 and ``main``, and the packaging check expects the new spec; the nesting/upscaling and WIO tutorial examples keep their pins. (`#992 <https://github.com/CWorthy-ocean/C-Star/pull/992>`_)
+- The bundled ``pio-dev`` model spec is removed; to build ucla-roms ``main``, pick ``roms-marbl-0.17-default`` and set its ucla-roms version to ``main``. (`#998 <https://github.com/CWorthy-ocean/C-Star/pull/998>`_)
+
+  - Blueprints that name ``pio-dev`` still load and run; the wizard notes that the spec is not in the catalog and keeps the blueprint's code and settings.
+
+- The ``cstar-system`` agent skill now adds parallel-netCDF, where the site has one, to the system files it writes: runs with ``partitioning.use_pio: true``, including those Forge writes with its default model, need it. (`#1003 <https://github.com/CWorthy-ocean/C-Star/pull/1003>`_)
+
+  - If your system file sets no ``PNETCDFHOME``, add it to the file or export it in your shell before submitting such runs.

@@ -1,1 +1,0 @@
-``ROMSGpuExternalCodeBase()`` defaults to roms-marbl-gpu 0.2.0, which reads the ucla-roms 0.17.0 namelist: code that builds a GPU simulation without a codebase from a 0.11.0 namelist must pin ``v0.1.3-beta``.
