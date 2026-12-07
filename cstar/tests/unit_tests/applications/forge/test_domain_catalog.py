@@ -828,11 +828,19 @@ class TestBlueprintLayout:
             _catalog(root)
 
         text = str(exc.value)
-        for entry in ("forge/old", "ucla_roms/flat", "ucla_roms/nested"):
-            assert entry in text
-        assert "ucla_roms/earlier" in text
-        assert "removed in cstar-ocean 0.20.0" in text
-        assert f"`cstar admin migrate-catalog {root.resolve()}`" in text
+        # The command first; the files, relative to the catalog, last.
+        assert text.startswith(
+            "The old catalog file layout was removed in cstar-ocean 0.20.0; use "
+            f"`cstar admin migrate-catalog {root.resolve()}` to update your catalog."
+        )
+        for entry in (
+            "blueprints/old.forge_blueprint.yaml",
+            "blueprints/B_flat.yaml",
+            "blueprints/some-machine/nested/B_nested.yaml",
+            "blueprints/roms_marbl/earlier.yaml",
+        ):
+            assert entry in text.split("Files in the old layout: ")[1]
+        assert str(root.resolve() / "blueprints") not in text
 
     @pytest.mark.parametrize(
         "relative",
@@ -850,7 +858,7 @@ class TestBlueprintLayout:
         with pytest.raises(CatalogLocationError) as exc:
             _catalog(root)
 
-        assert str(path.resolve()) in str(exc.value)
+        assert str(path.resolve().relative_to(root.resolve())) in str(exc.value)
         assert "cstar admin migrate-catalog" in str(exc.value)
 
     def test_allow_legacy_layout_records_but_does_not_serve(self, tmp_path):
@@ -911,8 +919,8 @@ class TestBlueprintLayout:
         with pytest.raises(CatalogLocationError) as exc:
             _catalog(root)
         assert (
-            f"forge/same ({old.resolve()}, same name as a blueprint in blueprints/: "
-            "move or delete it by hand)"
+            "blueprints/same.forge_blueprint.yaml (same name as a blueprint in "
+            "blueprints/: move or delete it by hand)"
         ) in str(exc.value)
 
         catalog = _catalog(root, allow_legacy_layout=True)
@@ -943,13 +951,13 @@ class TestBlueprintLayout:
         assert catalog.ucla_roms_blueprint_names == []
         with pytest.raises(CatalogLocationError) as exc:
             _catalog(root)
-        assert str(nested.resolve()) in str(exc.value)
+        assert "blueprints/m/dup/B_dup.yaml" in str(exc.value)
 
     def test_earlier_application_name_directory_is_a_removed_layout(self, tmp_path):
         root = tmp_path / "cat"
         old = _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
 
-        with pytest.raises(CatalogLocationError, match="ucla_roms/x"):
+        with pytest.raises(CatalogLocationError, match="blueprints/roms_marbl/x.yaml"):
             _catalog(root)
 
         catalog = _catalog(root, allow_legacy_layout=True)
@@ -1525,8 +1533,8 @@ class TestSpecLayout:
         message = str(exc.value)
         assert "removed in cstar-ocean 0.20.0" in message
         assert f"`cstar admin migrate-catalog {root.resolve()}`" in message
-        for kind, path in old.items():
-            assert f"{kind}/old-{kind} ({path.resolve()})" in message
+        for path in old.values():
+            assert str(path.resolve().relative_to(root.resolve())) in message
         assert "by hand" not in message
 
     @pytest.mark.parametrize("kind", list(_LEGACY_STEMS))
@@ -1541,7 +1549,7 @@ class TestSpecLayout:
         with pytest.raises(CatalogLocationError) as exc:
             _catalog(root)
 
-        assert str(path.resolve()) in str(exc.value)
+        assert str(path.resolve().relative_to(root.resolve())) in str(exc.value)
         assert "cstar admin migrate-catalog" in str(exc.value)
 
     def test_allow_legacy_layout_records_specs_but_does_not_serve_them(self, tmp_path):
@@ -1614,10 +1622,11 @@ class TestSpecLayout:
             _catalog(root)
 
         message = str(exc.value)
-        assert f"ModelSpec/dup ({loser.resolve()}, same name as a spec in specs/" in (
-            message
-        )
-        assert f"CdrSpec/only-legacy ({winner.resolve()})" in message
+        loser_file = loser.resolve().relative_to(root.resolve())
+        winner_file = winner.resolve().relative_to(root.resolve())
+        assert f"{loser_file} (same name as a spec in specs/" in message
+        assert str(winner_file) in message
+        assert f"{winner_file} (same name" not in message
 
         catalog = _catalog(root, allow_legacy_layout=True)
 
