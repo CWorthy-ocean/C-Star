@@ -574,28 +574,43 @@ class DomainCatalog:
         current_blueprints = {
             (app, name) for app, names in self._blueprints.items() for name in names
         }
-        spec_note = ", same name as a spec in specs/: move or delete it by hand"
-        bp_note = ", same name as a blueprint in blueprints/: move or delete it by hand"
+        spec_note = " (same name as a spec in specs/: move or delete it by hand)"
+        bp_note = (
+            " (same name as a blueprint in blueprints/: move or delete it by hand)"
+        )
+
+        def relative(path: Path) -> str:
+            try:
+                return str(Path(path).relative_to(self.catalog_root))
+            except ValueError:
+                return str(path)
+
         listing = [
-            f"{kind}/{name} ({path}{spec_note if (kind, name) in current_specs else ''})"
+            relative(path) + (spec_note if (kind, name) in current_specs else "")
             for kind, name, path in specs
         ] + [
-            f"{app}/{name} ({path}{bp_note if (app, name) in current_blueprints else ''})"
+            relative(path) + (bp_note if (app, name) in current_blueprints else "")
             for app, name, path in blueprints
         ]
-        what = f"The old layout of catalog {self.label} ({', '.join(listing)})"
-        mover = (
-            f"`cstar admin migrate-catalog {self.catalog_root}` moves the files"
-            if self._is_local
-            else "the owner of this catalog can move the files with "
-            "`cstar admin migrate-catalog`"
-        )
-        replacement = (
-            "specs/<Kind>/<name>.yaml and blueprints/<application>/<name>.yaml "
-            f"({mover})"
-        )
+        layout = "specs/<Kind>/<name>.yaml and blueprints/<application>/<name>.yaml"
+        # The way out comes first and the file list last: readers stop at the list.
+        if self._is_local:
+            # Not `removal_message`: its "use ... instead" reads oddly for a
+            # command that updates the catalog in place.
+            refusal = (
+                "The old catalog file layout was removed in cstar-ocean 0.20.0; "
+                f"use `cstar admin migrate-catalog {self.catalog_root}` to update "
+                f"your catalog. It moves the files to {layout}."
+            )
+        else:
+            refusal = removal_message(
+                f"The old file layout of catalog {self.label}",
+                f"{layout} (the owner of this catalog can move the files with "
+                "`cstar admin migrate-catalog`)",
+                removed_in="0.20.0",
+            )
         raise CatalogLocationError(
-            removal_message(what, replacement, removed_in="0.20.0")
+            f"{refusal} Files in the old layout: {', '.join(listing)}."
         )
 
     def _scan_blueprints(self) -> None:

@@ -109,7 +109,8 @@ def test_failed_first_load_shows_the_bar_and_the_whole_error(removed_layout_cata
     assert "forge-banner-w" in banner._dom_classes
     # The whole message, which the bar's one-line status cuts short.
     assert "removed in cstar-ocean 0.20.0" in banner.value
-    assert "cstar admin migrate-catalog " in banner.value
+    # The way out shows as code.
+    assert "<code>cstar admin migrate-catalog " in banner.value
     # Escaped, so the browser shows the layout instead of hiding it as tags.
     assert "specs/&lt;Kind&gt;/&lt;name&gt;.yaml" in banner.value
     status = app._bar._cat_status.value

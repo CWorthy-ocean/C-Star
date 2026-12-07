@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 #: Strips HTML tags from a status string to build its ``title=`` plain-text.
 _TAG_RE = re.compile(r"<[^>]+>")
 
+#: A `backticked` command in an error message, shown as code.
+_CODE_RE = re.compile(r"`([^`]+)`")
+
 #: Seconds a two-click confirm (reload, overwrite) stays armed before resetting.
 CONFIRM_TIMEOUT = 5.0
 
@@ -151,11 +154,13 @@ class CatalogBar:
     def set_error(self, val: str, exc: Exception) -> str:
         """Set the status line to a load failure for input ``val``.
 
-        Returns the message as escaped HTML, for showing it in full elsewhere:
-        the status line is cut to one line. Escaped because messages name
-        layouts like ``specs/<Kind>/<name>.yaml``, which HTML would hide.
+        Returns the message as HTML, for showing it in full elsewhere: the
+        status line is cut to one line. Escaped because messages name layouts
+        like ``specs/<Kind>/<name>.yaml``, which HTML would hide; a
+        `backticked` command, the way out, shows as code.
         """
         message = html.escape(f"Failed to load catalog {val or '(default)'!r}: {exc}")
+        message = _CODE_RE.sub(r"<code>\1</code>", message)
         self._set_status_html(components.status_span("err", message))
         return message
 
