@@ -48,9 +48,7 @@ GLORYS
    calendar month and keeps an incomplete month at either end of the window as
    daily records, or ``daily``. ``source.climatology`` must be ``false``. The
    output is ``<domain>_surface-restoring-glorys*.nc``, where a WOA or UNIFIED
-   restoring file is ``<domain>_surface-restoring*.nc``. It needs a
-   ROMS-Tools release that supports GLORYS salinity restoring;
-   ``cstar blueprint check`` names the installed version if it does not.
+   restoring file is ``<domain>_surface-restoring*.nc``.
 SRTM15
    Bathymetry from Scripps, version pinned (for example ``SRTM15_V2.7``).
 UNIFIED_BGC

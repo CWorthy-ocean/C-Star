@@ -11422,13 +11422,13 @@ def _glorys_restoring_inputs(**item):
 def test_glorys_restoring_time_resolutions_match_roms_tools():
     from typing import get_args
 
+    from roms_tools.datasets.lat_lon_datasets import GLORYS_RESTORING_TIME_RESOLUTIONS
+
     from cstar.applications.forge.blueprint import GlorysRestoringTimeResolution
 
-    lat_lon = pytest.importorskip("roms_tools.datasets.lat_lon_datasets")
-    expected = getattr(lat_lon, "GLORYS_RESTORING_TIME_RESOLUTIONS", None)
-    if expected is None:
-        pytest.skip("the installed roms-tools has no GLORYS restoring")
-    assert get_args(GlorysRestoringTimeResolution) == tuple(expected)
+    assert get_args(GlorysRestoringTimeResolution) == tuple(
+        GLORYS_RESTORING_TIME_RESOLUTIONS
+    )
 
 
 def test_unset_time_resolution_is_left_out_of_the_saved_blueprint():
@@ -11483,30 +11483,3 @@ def test_time_resolution_is_refused_on_a_glorys_initial_condition_source():
     data["initial_conditions"]["source"]["time_resolution"] = "daily"
     with pytest.raises(ValueError, match="initial_conditions"):
         _build(forcing_inputs=data)
-
-
-def test_glorys_restoring_is_refused_when_roms_tools_cannot_build_it(monkeypatch):
-    from cstar.applications.forge import namelist_model
-
-    data = _glorys_restoring_inputs()
-    monkeypatch.setattr(
-        namelist_model, "_roms_tools_has_glorys_restoring", lambda: True
-    )
-    cfg = _build(forcing_inputs=data)
-    kwargs = {
-        "cppdefs": {},
-        "marbl_code": False,
-        "open_boundaries": {"north": True},
-        "is_child": False,
-    }
-    namelist_model.check_forcing_coverage(cfg.forcing, **kwargs)
-
-    monkeypatch.setattr(
-        namelist_model, "_roms_tools_has_glorys_restoring", lambda: False
-    )
-    with pytest.raises(ValueError, match="GLORYS SSS restoring"):
-        namelist_model.check_forcing_coverage(cfg.forcing, **kwargs)
-    with pytest.raises(ValueError, match="GLORYS SSS restoring"):
-        _build(forcing_inputs=data)
-    # a blueprint without a GLORYS restoring item is unaffected
-    namelist_model.check_forcing_coverage(_build().forcing, **kwargs)
