@@ -1571,9 +1571,9 @@ def test_avg_ts_widgets_built_in_the_averages_grid_for_the_0_14_model():
     for (section, field), label in zip(
         _AVG_TS_KEYS, ("Temperature", "Salinity"), strict=True
     ):
-        assert wiz.config.model_settings[section][field] is False
+        assert wiz.config.model_settings[section][field] is True
         widget, _ = editor._widgets[(section, field)]
-        assert widget.value is False
+        assert widget.value is True
         assert widget.description == label
         assert widget.tooltip.startswith(field)
 
@@ -1594,7 +1594,7 @@ def test_avg_ts_widgets_built_in_the_averages_grid_for_the_0_14_model():
 def test_avg_ts_widgets_absent_for_the_0_13_model():
     """``roms-marbl-0.13-default`` pins a ucla-roms that stops on the unknown keys:
     the tier does not model them, so the editor builds neither widget although the
-    OutputSpec carries both (switched off).
+    OutputSpec carries both (switched on: the resolver drops them for this pin).
     """
     wiz = ForgeBlueprintWizard()
     wiz.run_card.start.value = date(2012, 1, 1)

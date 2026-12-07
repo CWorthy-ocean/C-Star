@@ -8874,8 +8874,9 @@ class TestForgeBlueprintWizard:
             "marbl_config_file" in w.config.model_settings["marbl_bgc"]
         )  # partial merge
         # edit an output section in Advanced -> override recorded; selection unchanged
-        w.editor._widgets[("ts_output", "wrt_temp")][0].value = True
-        assert w.config.composition.overrides["ts_output"]["wrt_temp"] is True
+        # (the OutputSpec writes temp, so switching it off deviates)
+        w.editor._widgets[("ts_output", "wrt_temp")][0].value = False
+        assert w.config.composition.overrides["ts_output"]["wrt_temp"] is False
         # re-selecting the output spec clears output-section overrides (the handler
         # doesn't key off which value it changed to, only that a selection happened)
         w._on_output_spec(None)

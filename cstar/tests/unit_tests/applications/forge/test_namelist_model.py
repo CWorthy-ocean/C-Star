@@ -88,6 +88,7 @@ from cstar.applications.forge.namelist_model import (
     check_river_tracer_counts,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
+    drop_shared_ts_output_keys,
     n_tracers_from_param,
     namelist_field_for,
     namelist_schema_for,
@@ -171,7 +172,11 @@ def _populated_rt_dict():
     """
     model = load_model_spec_data(_MODEL_PATH)["model"]
     rt = yaml.safe_load(yaml.safe_dump(model["model_settings"]))  # deep copy
-    output = default_catalog.output_data("standard")
+    # As the resolver does for the oldest tier, so the dict validates against
+    # every tier; tests of ucla-roms >= 0.14.0's averages switches set them.
+    output = drop_shared_ts_output_keys(
+        default_catalog.output_data("standard"), RunTimeSettings
+    )
     for k, v in output.items():
         if isinstance(v, dict) and isinstance(rt.get(k), dict):
             rt[k].update(v)
@@ -1885,8 +1890,15 @@ _AVG_TS_KEYS = ("wrt_avg_temp", "wrt_avg_salt")
 
 
 def _ts_output(**switches):
-    """The bundled ``standard`` OutputSpec's ``ts_output`` with ``switches`` set."""
-    return {**default_catalog.output_data("standard")["ts_output"], **switches}
+    """The bundled ``standard`` OutputSpec's ``ts_output`` without its averages
+    switches (as the resolver leaves it for a pre-0.14.0 pin), with ``switches``
+    set.
+    """
+    ts_output = default_catalog.output_data("standard")["ts_output"]
+    return {
+        **{k: v for k, v in ts_output.items() if k not in _AVG_TS_KEYS},
+        **switches,
+    }
 
 
 @pytest.mark.parametrize(
@@ -1945,6 +1957,42 @@ def test_pre_0_14_0_tiers_drop_a_switched_off_avg_ts_key(settings_cls, off):
         _ts_output(wrt_avg_temp=off, wrt_avg_salt=off)
     )
     assert not set(_AVG_TS_KEYS) & set(ts_output.model_dump())
+
+
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[: _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0)],
+)
+def test_shared_output_spec_avg_ts_keys_dropped_before_0_14_0(settings_cls):
+    """The bundled OutputSpec asks for temp/salt in the averages file; for a pin
+    that cannot write them they are left out, the rest of the spec untouched.
+    """
+    spec = default_catalog.output_data("standard")
+    assert all(spec["ts_output"][key] is True for key in _AVG_TS_KEYS)
+    got = drop_shared_ts_output_keys(spec, settings_cls)
+    assert not set(_AVG_TS_KEYS) & set(got["ts_output"])
+    assert got["ts_output"]["wrt_temp"] is True
+    assert {k: v for k, v in got.items() if k != "ts_output"} == {
+        k: v for k, v in spec.items() if k != "ts_output"
+    }
+    assert set(_AVG_TS_KEYS) <= set(spec["ts_output"])  # input not mutated
+    TypeAdapter(settings_cls.model_fields["ts_output"].annotation).validate_python(
+        got["ts_output"]
+    )
+
+
+@pytest.mark.parametrize(
+    "settings_cls",
+    _ALL_SETTINGS_TIERS[_ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0) :],
+)
+def test_shared_output_spec_avg_ts_keys_kept_from_0_14_0(settings_cls):
+    spec = default_catalog.output_data("standard")
+    assert drop_shared_ts_output_keys(spec, settings_cls) is spec
+
+
+def test_output_spec_without_ts_output_passes_through():
+    spec = {"ocean_vars": {"wrt_file_his": False}}
+    assert drop_shared_ts_output_keys(spec, RunTimeSettings) is spec
 
 
 def test_pre_0_14_0_tier_namelist_has_no_avg_ts_keys():

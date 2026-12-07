@@ -107,6 +107,7 @@ from cstar.applications.forge.namelist_model import (
     check_settings_supported,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
+    drop_shared_ts_output_keys,
     ensure_cdr_output_marbl_diagnostics,
     namelist_ref_for_application,
     normalize_legacy_sections,
@@ -1397,9 +1398,18 @@ def build_forge_blueprint(
         )
         settings["extract_data"] = extract
 
+    # Which run-time settings tier the pinned ucla-roms ref selects decides
+    # which OutputSpec keys apply, what gets pruned below and which prechecks
+    # apply.
+    with warnings.catch_warnings():
+        # A non-semver pin (e.g. a branch such as 'main') warns on every schema
+        # selection; this internal version probe shouldn't repeat it -- the
+        # engine/executor selection paths already surface it once per run.
+        warnings.simplefilter("ignore", UserWarning)
+        settings_cls = run_time_settings_for_ref(effective_roms_ref)
     # OutputSpec spec: deep-merge the output-settings selection over the model
     # defaults (before manual overrides, so a hand override still wins).
-    _deep_merge(settings, output_settings)
+    _deep_merge(settings, drop_shared_ts_output_keys(output_settings, settings_cls))
 
     # overrides win (mirror ForgeExecutor.configure_build precedence)
     if compile_time_overrides:
@@ -1501,15 +1511,7 @@ def build_forge_blueprint(
             marbl.get("marbl_diagnostics_to_write")
         )
 
-    # ----- schema selection + version-gated section pruning -----------------
-    # Which run-time settings tier the pinned ucla-roms ref selects decides
-    # both what gets pruned here and which prechecks below apply.
-    with warnings.catch_warnings():
-        # A non-semver pin (e.g. a branch such as 'main') warns on every schema
-        # selection; this internal version probe shouldn't repeat it -- the
-        # engine/executor selection paths already surface it once per run.
-        warnings.simplefilter("ignore", UserWarning)
-        settings_cls = run_time_settings_for_ref(effective_roms_ref)
+    # ----- version-gated section pruning ------------------------------------
     # Drop any version-gated section (e.g. cdr_lite_output, ucla-roms >= 0.7.0)
     # this pin's schema doesn't model. OutputSpecs are shared across ModelSpecs
     # pinned to different ucla-roms releases (the same "daily-restarts"

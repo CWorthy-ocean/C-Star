@@ -1,0 +1,3 @@
+The bundled OutputSpecs (``standard``, ``daily-restarts``, ``weekly-restarts``, ``monthly-restarts``) now write temperature and salinity to the history and averages files, as the ucla-roms 0.17.0 namelist does, so a Forge blueprint that turns on ``wrt_file_his`` or ``wrt_file_avg`` gets ``temp`` and ``salt`` in those files without a ``ts_output`` override.
+- For a ModelSpec pinned to ucla-roms before 0.14.0, which cannot write them to the averages file, Forge leaves out the OutputSpec's ``wrt_avg_temp`` and ``wrt_avg_salt``; turning them on yourself, as an override, is still refused.
+- Blueprints saved before this change keep their stored ``ts_output`` values.
