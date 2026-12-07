@@ -1917,18 +1917,23 @@ class TemplateRepo(CodeRepo):
     file_hashes: dict[str, str] = Field(default_factory=dict)
 
 
-def roms_pin_reads_cppdefs_opt(roms_ref: str | None) -> bool | None:
-    """Whether the ucla-roms code pinned at ``roms_ref`` reads ``cppdefs.opt``.
+def roms_pin_reads_cppdefs_opt(roms_ref: str | None, application: str) -> bool | None:
+    """Whether the model code pinned at ``roms_ref`` reads ``cppdefs.opt``.
 
-    A release before 0.17.0 does, and Forge renders it from
-    ``code.templates_compile_time``; a later release takes Forge's ``cppdefs``
+    ``roms_ref`` is a ref of the codebase ``application`` builds: ucla-roms for
+    ``ucla_roms``, roms-marbl-gpu for ``ucla_roms_gpu``. ucla-roms before 0.17.0
+    and roms-marbl-gpu before 0.2.0 read it, and Forge renders it from
+    ``code.templates_compile_time``; later releases take Forge's ``cppdefs``
     settings as namelist keys instead. A release tag selects its own namelist
     tier and a branch the newest, as in ``ForgeExecutor.configure_build``.
 
     Parameters
     ----------
     roms_ref : str or None
-        The ucla-roms ref the code is pinned to (``commit or branch``).
+        The ref ``code.roms`` is pinned to (``commit or branch``).
+    application : str
+        The application the blueprint runs with (``ucla_roms`` or
+        ``ucla_roms_gpu``), which says whose releases ``roms_ref`` names.
 
     Returns
     -------
@@ -1938,19 +1943,28 @@ def roms_pin_reads_cppdefs_opt(roms_ref: str | None) -> bool | None:
         (:func:`~cstar.applications.forge.engine.blueprint_problems`).
     """
     # Deferred: the namelist schemas are not needed to define these models.
-    from cstar.roms.namelist import is_commit_hash, namelist_schema_for_ref
+    from cstar.roms.namelist import (
+        gpu_namelist_schema_for_ref,
+        is_commit_hash,
+        namelist_schema_for_ref,
+    )
 
     if not roms_ref or is_commit_hash(roms_ref):
         return None
+    schema_for_ref = (
+        gpu_namelist_schema_for_ref
+        if application == "ucla_roms_gpu"
+        else namelist_schema_for_ref
+    )
     with warnings.catch_warnings():
         # A branch, or a release newer than C-Star knows, warns here; the step
         # that uses the pin reports it.
         warnings.simplefilter("ignore", UserWarning)
-        return namelist_schema_for_ref(roms_ref).reads_cppdefs_opt
+        return schema_for_ref(roms_ref).reads_cppdefs_opt
 
 
 def compile_time_templates_problem(
-    templates: object | None, roms_ref: str | None
+    templates: object | None, roms_ref: str | None, application: str
 ) -> str | None:
     """The refusal for leaving out the compile-time templates under ``roms_ref``.
 
@@ -1959,7 +1973,10 @@ def compile_time_templates_problem(
     templates : object or None
         The ``templates_compile_time`` entry of a ForgeBlueprint or ModelSpec.
     roms_ref : str or None
-        The ucla-roms ref the code is pinned to (``commit or branch``).
+        The ref ``code.roms`` is pinned to (``commit or branch``).
+    application : str
+        The application the blueprint runs with, as in
+        :func:`roms_pin_reads_cppdefs_opt`.
 
     Returns
     -------
@@ -1967,10 +1984,10 @@ def compile_time_templates_problem(
         The message when the templates are missing and the pinned code reads
         ``cppdefs.opt`` (:func:`roms_pin_reads_cppdefs_opt`), else ``None``.
     """
-    if templates is not None or not roms_pin_reads_cppdefs_opt(roms_ref):
+    if templates is not None or not roms_pin_reads_cppdefs_opt(roms_ref, application):
         return None
     return (
-        f"ucla-roms {roms_ref} reads a compile-time cppdefs.opt, so "
+        f"code.roms pins {roms_ref}, which reads a compile-time cppdefs.opt, so "
         "code.templates_compile_time is required"
     )
 
@@ -1980,17 +1997,10 @@ class Code(_Section):
     marbl: CodeRepo | None = None
     pio: CodeRepo | None = None
     templates_compile_time: TemplateRepo | None = None
-    """Left out when the pinned ucla-roms code reads no ``cppdefs.opt`` (0.17.0 and
-    later); see :func:`roms_pin_reads_cppdefs_opt`."""
+    """Left out when the pinned code reads no ``cppdefs.opt`` (ucla-roms 0.17.0 and
+    later, roms-marbl-gpu 0.2.0 and later); the blueprint checks it against the
+    pin (:func:`roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: TemplateRepo
-
-    @model_validator(mode="after")
-    def _require_compile_time_templates(self) -> Self:
-        if problem := compile_time_templates_problem(
-            self.templates_compile_time, self.roms.commit or self.roms.branch
-        ):
-            raise ValueError(problem)
-        return self
 
     @field_validator("roms", "marbl", "pio")
     @classmethod
@@ -2253,6 +2263,22 @@ class ForgeBlueprint(Blueprint):
                     violations.append(f"{gpu} refuses this tiling: {err}")
         if violations:
             raise ValueError("; ".join(violations))
+        return self
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> ForgeBlueprint:
+        """``code.templates_compile_time`` is present where the pinned code reads
+        ``cppdefs.opt``. Checked here, not on ``Code``, because the pin names a
+        release of the codebase ``emitted_application`` builds; a commit hash is
+        decided once resolved (:func:`~cstar.applications.forge.engine.blueprint_problems`).
+        """
+        roms = self.code.roms
+        if problem := compile_time_templates_problem(
+            self.code.templates_compile_time,
+            roms.commit or roms.branch,
+            self.emitted_application,
+        ):
+            raise ValueError(problem)
         return self
 
     @property

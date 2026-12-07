@@ -124,6 +124,8 @@ A ModelSpec file has this shape:
    template out of the blueprint. A spec pinned to such a release may omit
    ``templates_compile_time``, but keeping it lets you set an older ucla-roms
    version on that model; a spec pinned to an earlier release needs it.
+   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so
+   ``roms-marbl-gpu-0.2.0-default`` has no ``templates_compile_time``.
    Templates are pinned to a commit and, per file,
    to a checksum of its content, so a model spec always renders with the
    templates it was validated against even as C-Star's bundled copy moves on.

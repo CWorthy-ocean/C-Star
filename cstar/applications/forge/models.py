@@ -119,19 +119,12 @@ class ModelCode(BaseModel):
     pio: CodeRepo | None = None
     templates_commit: str | None = None
     templates_compile_time: ModelTemplates | None = None
-    """May be left out when the pinned ucla-roms code reads no ``cppdefs.opt``
-    (0.17.0 and later); kept, it serves a ``roms_ref`` override onto an older
-    release (see
+    """May be left out when the pinned code reads no ``cppdefs.opt`` (ucla-roms
+    0.17.0 and later, roms-marbl-gpu 0.2.0 and later); kept, it serves a
+    ``roms_ref`` override onto an older release. ``ModelSpec`` checks it against
+    the pin (see
     :func:`~cstar.applications.forge.blueprint.roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: ModelTemplates
-
-    @model_validator(mode="after")
-    def _require_compile_time_templates(self) -> ModelCode:
-        if problem := compile_time_templates_problem(
-            self.templates_compile_time, self.roms.commit or self.roms.branch
-        ):
-            raise ValueError(problem)
-        return self
 
 
 class ModelSpec(BaseModel):
@@ -182,6 +175,21 @@ class ModelSpec(BaseModel):
     use_pio: bool = False
     archived: bool = Field(default=False)
     model_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> ModelSpec:
+        """``code.templates_compile_time`` is present where the pinned code reads
+        ``cppdefs.opt``; the pin names a release of the codebase ``application``
+        builds.
+        """
+        roms = self.code.roms
+        if problem := compile_time_templates_problem(
+            self.code.templates_compile_time,
+            roms.commit or roms.branch,
+            self.application,
+        ):
+            raise ValueError(problem)
+        return self
 
     @model_validator(mode="after")
     def _validate_settings_templates_cross_ref(self) -> ModelSpec:

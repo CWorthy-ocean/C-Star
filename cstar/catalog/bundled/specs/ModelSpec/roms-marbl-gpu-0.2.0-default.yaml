@@ -20,12 +20,8 @@ code:
   # these hashes instead. Regenerate after re-pinning `templates_commit` with, from
   # a checkout of https://github.com/CWorthy-ocean/C-Star.git:
   #   git show <templates_commit>:<directory>/<file> | shasum -a 256
-  templates_compile_time:
-    directory: cstar/additional_files/templates/forge/compile-time
-    files:
-    - cppdefs.opt.j2
-    file_hashes:
-      cppdefs.opt.j2: 883be2e2a9d87837300e0b7c995e639d8edd90af1b3bd1fd03dede5c514bd004
+  # No `templates_compile_time`: roms-marbl-gpu 0.2.0 reads no cppdefs.opt, and
+  # Forge emits ucla_roms_gpu blueprints for 0.2.0 and later only.
   templates_run_time:
     directory: cstar/additional_files/templates/forge/run-time
     files:

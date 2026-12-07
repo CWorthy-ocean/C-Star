@@ -1,14 +1,16 @@
 """``code.templates_compile_time`` is optional from ucla-roms 0.17.0 on.
 
-ucla-roms before 0.17.0 reads a compile-time ``cppdefs.opt``, so a Forge blueprint,
-ModelSpec or resolved ``Code`` pinned to one of those releases must carry the
-templates; 0.17.0 and later do not read it. The resolver leaves the field out of a
-blueprint whose pin reads no ``cppdefs.opt`` and keeps the ModelSpec's otherwise,
-so a bundled spec still serves an override onto an older release. Covers
-``roms_pin_reads_cppdefs_opt``, ``compile_time_templates_problem``, ``Code`` and
-``ModelCode`` validation, the blueprint round trip and hash, a v11 file that still
-carries the field, ``blueprint_problems`` for a commit-hash pin, the resolver, and
-the ModelSpec rules.
+ucla-roms before 0.17.0 reads a compile-time ``cppdefs.opt``, so a Forge blueprint
+or ModelSpec pinned to one of those releases must carry the templates; 0.17.0 and
+later do not read it, nor does roms-marbl-gpu 0.2.0 and later (the
+``ucla_roms_gpu`` application), whose pin is judged by its own releases. The
+resolver leaves the field out of a blueprint whose pin reads no ``cppdefs.opt`` and
+keeps the ModelSpec's otherwise, so a bundled spec still serves an override onto an
+older release. Covers ``roms_pin_reads_cppdefs_opt``,
+``compile_time_templates_problem``, ``ForgeBlueprint`` and ``ModelSpec``
+validation, the blueprint round trip and hash, a v11 file that still carries the
+field, ``blueprint_problems`` for a commit-hash pin, the resolver, and the
+ModelSpec rules.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any
 import pytest
 import yaml
 from pydantic import ValidationError
+from test_forge_blueprint import _gpu_data
 
 import cstar
 import cstar.catalog
@@ -52,6 +55,9 @@ _TEMPLATES_DIR = (
 )
 
 _ROMS_URL = "https://github.com/CWorthy-ocean/ucla-roms.git"
+_GPU_URL = "https://github.com/CWorthy-ocean/roms-marbl-gpu.git"
+_CPU = "ucla_roms"
+_GPU = "ucla_roms_gpu"
 _CSTAR_URL = "https://github.com/CWorthy-ocean/C-Star.git"
 _HASH = "0123456789abcdef0123456789abcdef01234567"
 _MESSAGE = (
@@ -106,13 +112,13 @@ def _code(
 
 def test_problem_none_when_templates_present() -> None:
     """Present templates are never a problem, whatever the release."""
-    assert compile_time_templates_problem(object(), "0.16.0") is None
+    assert compile_time_templates_problem(object(), "0.16.0", _CPU) is None
 
 
 @pytest.mark.parametrize("ref", [None, ""])
 def test_problem_none_without_a_roms_ref(ref: str | None) -> None:
-    """With no ucla-roms pin there is nothing to decide."""
-    assert compile_time_templates_problem(None, ref) is None
+    """With no pin there is nothing to decide."""
+    assert compile_time_templates_problem(None, ref, _CPU) is None
 
 
 @pytest.mark.parametrize("ref", ["0.17.0", "0.18.0", "v0.17.0", "main", _HASH])
@@ -120,18 +126,26 @@ def test_problem_none_for_release_without_cppdefs_opt_or_unknown_ref(ref: str) -
     """0.17.0 and later, branches and commit hashes pass without a warning."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        assert compile_time_templates_problem(None, ref) is None
+        assert compile_time_templates_problem(None, ref, _CPU) is None
     assert not [w for w in caught if issubclass(w.category, UserWarning)]
 
 
 @pytest.mark.parametrize("ref", ["0.16.0", "v0.13.0"])
 def test_problem_message_for_release_reading_cppdefs_opt(ref: str) -> None:
     """A release that reads ``cppdefs.opt`` gets the refusal naming the ref."""
-    problem = compile_time_templates_problem(None, ref)
+    problem = compile_time_templates_problem(None, ref, _CPU)
     assert problem == (
-        f"ucla-roms {ref} reads a compile-time cppdefs.opt, "
+        f"code.roms pins {ref}, which reads a compile-time cppdefs.opt, "
         "so code.templates_compile_time is required"
     )
+
+
+@pytest.mark.parametrize(("ref", "refused"), [("0.2.0", False), ("v0.1.3-beta", True)])
+def test_problem_judges_a_gpu_pin_by_roms_marbl_gpu_releases(
+    ref: str, refused: bool
+) -> None:
+    """roms-marbl-gpu 0.2.0 reads no ``cppdefs.opt``; v0.1.3-beta does."""
+    assert bool(compile_time_templates_problem(None, ref, _GPU)) is refused
 
 
 # ---------------------------------------------------------------------------
@@ -140,18 +154,14 @@ def test_problem_message_for_release_reading_cppdefs_opt(ref: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "pin", [{"commit": "0.17.0"}, {"branch": "main"}, {"commit": _HASH}]
+    "pin",
+    [{"commit": "0.17.0"}, {"branch": "main"}, {"commit": _HASH}, {"commit": "0.16.0"}],
 )
 def test_code_loads_without_compile_time_templates(pin: dict[str, str]) -> None:
-    """``Code`` loads with no compile-time templates for 0.17.0, a branch or a hash."""
+    """``Code`` loads with no compile-time templates under any pin: the blueprint
+    checks the pin, since only it knows whose releases the pin names.
+    """
     assert _code(pin).templates_compile_time is None
-
-
-@pytest.mark.parametrize("commit", ["0.16.0", "v0.13.0"])
-def test_code_refuses_missing_templates_on_older_release(commit: str) -> None:
-    """``Code`` without compile-time templates is refused for a pre-0.17 release."""
-    with pytest.raises(ValidationError, match=_MESSAGE):
-        _code({"commit": commit})
 
 
 @pytest.mark.parametrize(
@@ -206,6 +216,26 @@ def test_blueprint_pinned_to_older_release_needs_templates() -> None:
         ForgeBlueprint.from_yaml_data(data)
 
 
+def _gpu_blueprint_data(commit: str) -> dict[str, Any]:
+    """A ``ucla_roms_gpu`` blueprint pinned to roms-marbl-gpu ``commit``, no templates."""
+    data = _gpu_data(n_procs_x=2, n_procs_y=2)
+    data["code"]["roms"] = {"location": _GPU_URL, "commit": commit}
+    data["code"].pop("templates_compile_time", None)
+    return data
+
+
+def test_gpu_blueprint_on_0_2_0_loads_without_templates() -> None:
+    """roms-marbl-gpu 0.2.0 is not read as ucla-roms 0.2.0, which reads ``cppdefs.opt``."""
+    bp = ForgeBlueprint.from_yaml_data(_gpu_blueprint_data("0.2.0"))
+    assert bp.code.templates_compile_time is None
+
+
+def test_gpu_blueprint_on_v0_1_3_beta_needs_templates() -> None:
+    """roms-marbl-gpu v0.1.3-beta reads ``cppdefs.opt``."""
+    with pytest.raises(ValidationError, match=_MESSAGE):
+        ForgeBlueprint.from_yaml_data(_gpu_blueprint_data("v0.1.3-beta"))
+
+
 # ---------------------------------------------------------------------------
 # blueprint_problems for a commit-hash pin
 # ---------------------------------------------------------------------------
@@ -241,6 +271,18 @@ def test_blueprint_problems_accepts_hash_resolving_to_0_17(
     assert not [p for p in blueprint_problems(bp) if _MESSAGE in p]
 
 
+def test_blueprint_problems_accepts_gpu_hash_resolving_to_0_2_0(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A GPU commit hash that resolves to roms-marbl-gpu 0.2.0 is not reported."""
+    bp = ForgeBlueprint.from_yaml_data(_gpu_blueprint_data(_HASH))
+    monkeypatch.setattr(
+        "cstar.applications.forge.engine.release_ref_for_remote",
+        lambda location, ref: "0.2.0",
+    )
+    assert not [p for p in blueprint_problems(bp) if _MESSAGE in p]
+
+
 # ---------------------------------------------------------------------------
 # ModelSpec
 # ---------------------------------------------------------------------------
@@ -272,6 +314,32 @@ def test_model_spec_refuses_missing_templates_on_older_release() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("commit", "refused"), [("0.2.0", False), ("v0.1.3-beta", True)]
+)
+def test_gpu_model_spec_judges_its_pin_by_roms_marbl_gpu_releases(
+    commit: str, refused: bool
+) -> None:
+    """A ``ucla_roms_gpu`` ModelSpec on roms-marbl-gpu 0.2.0 needs no templates."""
+    code = _model_code(commit).model_copy(
+        update={"roms": CodeRepo(location=_GPU_URL, commit=commit)}
+    )
+
+    def build() -> ModelSpec:
+        return ModelSpec(
+            name="gpu",
+            application=_GPU,
+            code=code,
+            model_settings={"cppdefs": {}},
+        )
+
+    if refused:
+        with pytest.raises(ValidationError, match=_MESSAGE):
+            build()
+    else:
+        assert build().code.templates_compile_time is None
+
+
 def test_model_spec_without_templates_needs_cppdefs_settings() -> None:
     """Without compile-time templates, ``model_settings`` must hold ``cppdefs``."""
     with pytest.raises(ValidationError, match="cppdefs"):
@@ -301,21 +369,29 @@ def test_model_spec_file_check_skips_absent_stage() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ref", "expected"),
+    ("ref", "application", "expected"),
     [
-        (None, None),
-        ("", None),
-        (_HASH, None),
-        ("0.16.0", True),
-        ("v0.2.0", True),
-        ("0.17.0", False),
-        ("0.18.0", False),
-        ("main", False),
+        (None, _CPU, None),
+        ("", _CPU, None),
+        (_HASH, _CPU, None),
+        ("0.16.0", _CPU, True),
+        ("v0.2.0", _CPU, True),
+        ("0.17.0", _CPU, False),
+        ("0.18.0", _CPU, False),
+        ("main", _CPU, False),
+        (_HASH, _GPU, None),
+        ("v0.1.3-beta", _GPU, True),
+        ("0.2.0", _GPU, False),
+        ("main", _GPU, False),
     ],
 )
-def test_roms_pin_reads_cppdefs_opt(ref: str | None, expected: bool | None) -> None:
-    """A tag answers for its release and a branch for the newest; a hash cannot tell."""
-    assert roms_pin_reads_cppdefs_opt(ref) is expected
+def test_roms_pin_reads_cppdefs_opt(
+    ref: str | None, application: str, expected: bool | None
+) -> None:
+    """A tag answers for its release of the application's codebase and a branch for
+    the newest; a hash cannot tell.
+    """
+    assert roms_pin_reads_cppdefs_opt(ref, application) is expected
 
 
 def _resolve(

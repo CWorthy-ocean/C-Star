@@ -540,18 +540,18 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     list[str]
         One message per problem; empty when the blueprint can be processed.
     """
-    roms_ref = cfg.code.roms.commit or cfg.code.roms.branch
-    if roms_ref:
-        roms_ref = release_ref_for_remote(cfg.code.roms.location, roms_ref)
+    pin = cfg.code.roms.commit or cfg.code.roms.branch
+    if pin:
+        pin = release_ref_for_remote(cfg.code.roms.location, pin)
     try:
-        roms_ref = namelist_ref_for_application(cfg.emitted_application, roms_ref)
+        roms_ref = namelist_ref_for_application(cfg.emitted_application, pin)
     except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
         return [str(exc)]
     problems = validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
     # Loading already refused a release tag; a commit hash is decided here, once
     # it is resolved to its release.
     if templates_problem := compile_time_templates_problem(
-        cfg.code.templates_compile_time, roms_ref
+        cfg.code.templates_compile_time, pin, cfg.emitted_application
     ):
         problems.append(templates_problem)
     try:

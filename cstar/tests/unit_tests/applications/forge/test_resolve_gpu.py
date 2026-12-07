@@ -184,3 +184,26 @@ def test_gpu_precheck_sections_are_sections_of_the_tier(gpu_bp: ForgeBlueprint) 
 
     tier = run_time_settings_for_ref("0.17.0")
     assert set(GPU_PRECHECK_SECTIONS) <= set(tier.model_fields)
+
+
+def test_gpu_spec_resolves_without_compile_time_templates() -> None:
+    """The bundled GPU spec has no compile-time templates and resolves to none."""
+    spec = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
+    assert "templates_compile_time" not in spec["code"]
+
+    assert _resolve().code.templates_compile_time is None
+
+
+def test_resolver_drops_templates_for_a_gpu_pin_that_reads_no_cppdefs_opt(
+    tmp_path: Path,
+) -> None:
+    """A GPU spec that still carries the templates resolves without them: its pin,
+    roms-marbl-gpu 0.2.0, is judged by roms-marbl-gpu's releases, not ucla-roms'.
+    """
+    data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
+    cpu = yaml.safe_load((_SPECS / f"{_CPU_MODEL}.yaml").read_text())
+    data["code"]["templates_compile_time"] = cpu["code"]["templates_compile_time"]
+    path = tmp_path / "gpu-with-templates.yaml"
+    path.write_text(yaml.safe_dump(data))
+
+    assert _resolve(path).code.templates_compile_time is None
