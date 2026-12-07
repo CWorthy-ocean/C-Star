@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cstar.applications.core import ArtifactKind
-from cstar.base.deprecation import deprecated
+from cstar.base.deprecation import removal_message
 from cstar.base.exceptions import CstarError
 from cstar.base.log import get_logger
 from cstar.base.utils import (
@@ -245,28 +245,6 @@ def resolve_step_root(workplan: "LiveWorkplan", name: str) -> Path:
         cannot be resolved.
     """
     return lookup_step(workplan, name).fsm.root_dir
-
-
-def _rst_path_continue_from_conflict_message(step_name: str) -> str:
-    """Build the error message for a conflicting `rst_path` + `continue-from`.
-
-    Shared between `NestingDirective.__call__` (runtime) and
-    `NestingDirective.validate_directives` (schedule time); both are
-    invoked with the step and so always know its name.
-
-    Parameters
-    ----------
-    step_name : str
-        The step's name.
-
-    Returns
-    -------
-    str
-    """
-    return (
-        "nest-from rst_path and continue-from both set initial conditions for "
-        f"step {step_name!r}; remove rst_path"
-    )
 
 
 def _split_sources(value: t.Any, delimiter: str) -> list[str]:
@@ -806,20 +784,13 @@ class NestingDirective(OverrideDirective):
     `step` (a step name resolved via the workplan), the same shape used by
     `ContinuanceDirective` for initial conditions -- the two directives now
     touch disjoint blueprint keys (`forcing.boundary` here vs.
-    `initial_conditions` there) and compose in any order. `path`, `bry_path`,
-    and `step` each accept several sources in one string, separated by `;`
-    (surrounding whitespace ignored); boundary files from every listed source
-    are combined, in the order given, and every listed source must contain
-    boundary files.
+    `initial_conditions` there) and compose in any order. `path` and `step`
+    each accept several sources in one string, separated by `;` (surrounding
+    whitespace ignored); boundary files from every listed source are combined,
+    in the order given, and every listed source must contain boundary files.
 
-    `bry_path` is a deprecated alias for `path` (conflicts with `path`/
-    `step` if both are supplied). `rst_path` is a deprecated, optional key
-    that restores the historical "nest-from also sets initial conditions"
-    behavior by applying a restart-file override directly; it is rejected
-    when a `continue-from` directive is also present on the step, since both
-    would set `initial_conditions`. Both deprecated keys are announced by
-    `deprecated` at check and schedule time and again where the directive is
-    applied, and stop working in 0.20.0.
+    The keys `bry_path` and `rst_path` were removed in 0.20.0; a config that
+    still uses one is refused with the edit that replaces it.
 
     Before the run starts, `verify` refuses boundary files whose records leave
     a gap or do not span the step's `start_date` to `end_date`.
@@ -835,11 +806,11 @@ class NestingDirective(OverrideDirective):
     KEY_STEP: t.Final[str] = SOURCE_KEY_STEP
     """Key used to specify a step name as the source for the boundary forcing."""
     KEY_BRY_PATH: t.Final[str] = "bry_path"
-    """Deprecated alias for `KEY_PATH`."""
+    """Removed in 0.20.0; kept to refuse a config that still uses it and for the wizard's rewrite."""
     KEY_RST_PATH: t.Final[str] = "rst_path"
-    """Deprecated key that also applies a restart-file override."""
+    """Removed in 0.20.0; kept to refuse a config that still uses it and for the wizard's rewrite."""
     SOURCE_DELIMITER: t.Final[str] = SOURCE_DELIMITER
-    """Delimiter separating multiple sources in a `path`/`bry_path`/`step` value."""
+    """Delimiter separating multiple sources in a `path`/`step` value."""
 
     @classmethod
     def key(cls) -> str:
@@ -859,25 +830,31 @@ class NestingDirective(OverrideDirective):
         list[str]
         """
         found_keys = set(config.keys())
-        boundary_keys = {cls.KEY_PATH, cls.KEY_STEP, cls.KEY_BRY_PATH}
-        supported_keys = boundary_keys | {cls.KEY_RST_PATH}
-        problems: list[str] = []
-
-        if cls.KEY_BRY_PATH in found_keys and found_keys.intersection(
-            {cls.KEY_PATH, cls.KEY_STEP}
-        ):
-            problems.append(
-                f"Invalid nesting transform configuration: {cls.KEY_BRY_PATH!r} "
-                f"conflicts with {cls.KEY_PATH!r}/{cls.KEY_STEP!r}; supply "
-                "only one boundary source."
+        supported_keys = {cls.KEY_PATH, cls.KEY_STEP}
+        removed = {
+            cls.KEY_BRY_PATH: repr(cls.KEY_PATH),
+            cls.KEY_RST_PATH: (
+                f"a {ContinuanceDirective.key()!r} directive with the same "
+                f"{ContinuanceDirective.KEY_PATH!r}"
+            ),
+        }
+        problems: list[str] = [
+            removal_message(
+                f"The {cls.key()!r} key {key!r}", replacement, removed_in="0.20.0"
             )
+            for key, replacement in removed.items()
+            if key in found_keys
+        ]
 
-        if (found_keys - supported_keys) or not found_keys.intersection(boundary_keys):
+        unknown = found_keys - supported_keys - removed.keys()
+        if unknown or (not problems and not found_keys.intersection(supported_keys)):
             problems.append(
                 "Invalid nesting transform configuration; supported configuration: "
                 f"{', '.join(sorted(supported_keys))}, provided configuration: "
                 f"{', '.join(found_keys)}"
             )
+            return problems
+        if not found_keys.intersection(supported_keys):
             return problems
 
         if {cls.KEY_PATH, cls.KEY_STEP}.issubset(found_keys):
@@ -886,7 +863,7 @@ class NestingDirective(OverrideDirective):
                 f"{cls.KEY_STEP!r} are mutually exclusive; supply only one boundary source."
             )
 
-        target_value = config.get(cls.KEY_PATH) or config.get(cls.KEY_BRY_PATH)
+        target_value = config.get(cls.KEY_PATH)
         sources = (
             list(_split_sources(target_value, cls.SOURCE_DELIMITER))
             if target_value
@@ -895,11 +872,7 @@ class NestingDirective(OverrideDirective):
         sources.extend(cls.referenced_steps(config))
 
         if not sources:
-            key = next(
-                k
-                for k in (cls.KEY_PATH, cls.KEY_BRY_PATH, cls.KEY_STEP)
-                if k in found_keys
-            )
+            key = next(k for k in (cls.KEY_PATH, cls.KEY_STEP) if k in found_keys)
             problems.append(
                 f"Invalid nesting transform configuration: no boundary source "
                 f"given in {key!r}"
@@ -908,64 +881,23 @@ class NestingDirective(OverrideDirective):
         return problems
 
     @classmethod
-    def _warn_deprecated_keys(
-        cls, config: Mapping[str, t.Any], step_name: str = ""
-    ) -> None:
-        """Announce each deprecated key `config` uses.
-
-        Parameters
-        ----------
-        config : Mapping[str, t.Any]
-            This directive's own configuration mapping.
-        step_name : str
-            The step the directive is configured on, named in the message so
-            the user knows which step to edit; empty where it is not known.
-        """
-        where = f" (step {step_name!r})" if step_name else ""
-        if cls.KEY_BRY_PATH in config:
-            deprecated(
-                f"The {cls.key()!r} key {cls.KEY_BRY_PATH!r}{where}",
-                repr(cls.KEY_PATH),
-                removal="0.20.0",
-            )
-        if cls.KEY_RST_PATH in config:
-            deprecated(
-                f"The {cls.key()!r} key {cls.KEY_RST_PATH!r}{where}",
-                f"a {ContinuanceDirective.key()!r} directive with the same "
-                f"{ContinuanceDirective.KEY_PATH!r}",
-                removal="0.20.0",
-            )
-
-    @classmethod
     def validate_directives(
         cls, config: Mapping[str, t.Any], step: LiveStep
     ) -> Sequence[str]:
         """Validate a `nest-from` directive's config at schedule time.
-
-        In addition to the config-shape rules in `_config_problems`, rejects
-        a `rst_path` config combined with a `continue-from` directive on the
-        same step (both would set `initial_conditions`), a conflict that
-        would otherwise only surface on the compute node. Announces the
-        deprecated keys, so `cstar workplan check` reports them too.
 
         Parameters
         ----------
         config : Mapping[str, t.Any]
             This directive's own configuration mapping.
         step : LiveStep
-            The step the directive is configured on; `step.directives`
-            carries its full directives mapping (this directive's key
-            included).
+            The step the directive is configured on.
 
         Returns
         -------
         Sequence[str]
         """
-        cls._warn_deprecated_keys(config, step.name)
-        problems = list(cls._config_problems(config))
-        if cls.KEY_RST_PATH in config and ContinuanceDirective.key() in step.directives:
-            problems.append(_rst_path_continue_from_conflict_message(step.name))
-        return problems
+        return cls._config_problems(config)
 
     @classmethod
     def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
@@ -984,40 +916,11 @@ class NestingDirective(OverrideDirective):
             return ()
         return _split_sources(value, cls.SOURCE_DELIMITER)
 
-    @t.override
-    def __call__(self, step: LiveStep) -> Sequence[LiveStep]:
-        """Reject a conflicting `rst_path` + `continue-from` combination, then transform.
-
-        Parameters
-        ----------
-        step : LiveStep
-            The step to be transformed.
-
-        Returns
-        -------
-        Sequence[LiveStep]
-            Zero-to-many steps resulting from applying the transform.
-
-        Raises
-        ------
-        ValueError
-            If the deprecated `rst_path` key is set alongside a
-            `continue-from` directive on the same step; both would set
-            `initial_conditions`.
-        """
-        if (
-            self.KEY_RST_PATH in self._config
-            and ContinuanceDirective.key() in step.directives
-        ):
-            raise ValueError(_rst_path_continue_from_conflict_message(step.name))
-        return super().__call__(step)
-
     def _generate_overrides(self) -> dict[str, t.Any]:
         """Create an overrides dictionary that will result in the modified blueprint.
 
         NestingDirective creates overrides that set the step's boundary
-        forcing, and -- only when the deprecated `rst_path` key is present
-        -- its initial conditions as well.
+        forcing.
 
         Returns
         -------
@@ -1026,39 +929,27 @@ class NestingDirective(OverrideDirective):
         Raises
         ------
         NotImplementedError
-            If the supplied configuration is not supported, or if the
-            deprecated `bry_path` key conflicts with `path`/`step`, or the
-            value is empty after splitting.
-        ValueError
-            If `rst_path` is supplied and no restart file can be located.
+            If the supplied configuration is not supported, uses a removed
+            key, or its value is empty after splitting.
         FileNotFoundError
             If a listed source contains no boundary files, or a listed step
             has no `output` directory.
         CstarError
             If a file a listed step's record lists is missing.
         """
-        self._warn_deprecated_keys(self._config)
         if problems := self._config_problems(self._config):
             raise NotImplementedError("; ".join(problems))
 
         self._boundary_files = collect_output_files(
             BoundaryFile,
             ArtifactKind.boundary_forcing,
-            self._config.get(self.KEY_PATH) or self._config.get(self.KEY_BRY_PATH),
+            self._config.get(self.KEY_PATH),
             self.referenced_steps(self._config),
             self._workplan,
             role=EXTRACT_ROLE,
         )
 
         overrides = BoundaryFileTrxAdapter.adapt(self._boundary_files)
-
-        if rst_path := self._config.get(self.KEY_RST_PATH):
-            rst_search_path = Path(rst_path)
-            if restart_file := RestartFile.find(rst_search_path, notfound_ok=False):
-                overrides = {**overrides, **RestartFileTrxAdapter.adapt(restart_file)}
-            else:
-                msg = f"No restart file located in search path: {rst_search_path!r}"
-                raise ValueError(msg)
 
         return overrides
 

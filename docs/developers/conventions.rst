@@ -101,8 +101,8 @@ Never substitute a default with only a log line.
   allocation.
 - *Where:* invalid resource or compute settings stop SLURM submission (#646);
   ``NestingDirective.validate_directives`` runs at schedule time, so a
-  conflicting ``rst_path`` and ``continue-from`` are reported before the job
-  starts.
+  ``nest-from`` directive that gives both ``path`` and ``step`` is reported
+  before the job starts.
 
 One source for each default and each derived name
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -4,7 +4,7 @@ Each generator builds the `Step` objects (and any external `runs`) for one
 shape -- time-chunked runs, a spin-up ramp, forge-then-run, an upscaling chain
 -- without reading blueprints or touching the file system, so a UI can drive it
 and show the result before anything is written. `normalize_legacy` rewrites
-deprecated or path-based spellings of an existing workplan into their current
+removed or path-based spellings of an existing workplan into their current
 form and reports every rewrite.
 """
 
@@ -731,7 +731,7 @@ def _normalize_step(
                 field,
                 value,
                 f"directives.{cont_key}.{ContinuanceDirective.KEY_PATH}",
-                f"{NestingDirective.KEY_RST_PATH} is deprecated; the restart moved to {cont_key}",
+                f"{NestingDirective.KEY_RST_PATH} was removed in 0.20.0; the restart moved to {cont_key}",
             )
             if not nest:
                 del directives[nest_key]
@@ -753,7 +753,7 @@ def _normalize_step(
             f"directives.{nest_key}.{NestingDirective.KEY_BRY_PATH}",
             nest[NestingDirective.KEY_PATH],
             f"directives.{nest_key}.{NestingDirective.KEY_PATH}",
-            f"{NestingDirective.KEY_BRY_PATH} is a deprecated alias of {NestingDirective.KEY_PATH}",
+            f"{NestingDirective.KEY_BRY_PATH} was removed in 0.20.0; use {NestingDirective.KEY_PATH}",
         )
 
     def legacy(field: str, before: str, after: str) -> None:
@@ -881,7 +881,7 @@ def _normalize_step(
 def normalize_legacy(
     wp: Workplan, *, run_root: Path | None = None
 ) -> tuple[Workplan, list[Change]]:
-    """Rewrite deprecated and path-based spellings of a workplan.
+    """Rewrite removed and path-based spellings of a workplan.
 
     The rewrites are: a `nest-from` `rst_path` becomes a `continue-from`
     `path`; `bry_path` becomes `path`; the legacy `joined_output` directory
@@ -890,10 +890,10 @@ def normalize_legacy(
     restart file named by a `continue-from` path); and a blueprint file that
     adds nothing beyond the step's overrides becomes `inline`.
 
-    This is the wizard's rewrite on loading a workplan, and the migration that
-    the deprecation warnings for `rst_path` and `bry_path` point to. The CLI
-    never rewrites a workplan file: `cstar workplan check` warns about those
-    keys (`NestingDirective`) and leaves the edit to the user.
+    This is the wizard's rewrite on loading a workplan, and the migration for
+    the `rst_path` and `bry_path` keys that 0.20.0 removed. The CLI never
+    rewrites a workplan file: `cstar workplan check` refuses those keys
+    (`NestingDirective`) and leaves the edit to the user.
 
     Parameters
     ----------

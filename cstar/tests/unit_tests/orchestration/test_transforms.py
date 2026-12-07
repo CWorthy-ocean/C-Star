@@ -28,7 +28,6 @@ from cstar.applications.ucla_roms.transforms import (
 from cstar.applications.ucla_roms.transforms import (
     log as transforms_log,
 )
-from cstar.base.deprecation import CstarDeprecationWarning
 from cstar.base.env import ENV_CSTAR_PROJECT_HOME, ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
@@ -2231,169 +2230,113 @@ def test_nesting_directive_path_allows_partitioned(
     )
 
 
-def test_nesting_directive_bry_path_deprecated_matches_path(
-    single_step_workplan: Workplan,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
+REMOVED_NEST_FROM_KEYS: t.Final[list[tuple[str, str]]] = [
+    (
+        NestingDirective.KEY_BRY_PATH,
+        "The 'nest-from' key 'bry_path' was removed in cstar-ocean 0.20.0; use 'path' instead.",
+    ),
+    (
+        NestingDirective.KEY_RST_PATH,
+        "The 'nest-from' key 'rst_path' was removed in cstar-ocean 0.20.0; use a 'continue-from' directive with the same 'path' instead.",
+    ),
+]
+"""Each removed `nest-from` key with the refusal the user sees for it."""
+
+
+@pytest.mark.parametrize(("key", "message"), REMOVED_NEST_FROM_KEYS)
+def test_nesting_directive_refuses_removed_key(
+    key: str, message: str, tmp_path: Path
 ) -> None:
-    """Verify the deprecated `bry_path` key warns (`FutureWarning` and a log
-    warning) and produces the same boundary override as the equivalent
-    `path` config.
+    """Verify a removed key alone is refused with its removal message, not the
+    generic configuration line, and with no "no boundary source" noise.
 
     Parameters
     ----------
-    single_step_workplan : Workplan
-        A workplan with a valid blueprint file on disk.
+    key : str
+        The removed key.
+    message : str
+        The refusal expected for it.
     tmp_path : Path
-        Temporary directory used to hold a mocked boundary file.
-    caplog : pytest.LogCaptureFixture
-        Captures log records emitted during the test.
+        Temporary directory used as the key's value.
     """
-    bry_dir = tmp_path / "bry"
-    bry_dir.mkdir()
-    (bry_dir / "parent_bry.20230201003000.nc").write_text("mock boundary data")
+    with pytest.raises(NotImplementedError) as excinfo:
+        NestingDirective({key: str(tmp_path)})
 
-    step = single_step_workplan.steps[0]
-    step.blueprint_overrides.clear()
-
-    path_transform = NestingDirective({NestingDirective.KEY_PATH: str(bry_dir)})
-    bp_via_path = deserialize(path_transform(step)[0].blueprint_path, UclaRomsBlueprint)
-
-    with (
-        caplog.at_level(logging.WARNING),
-        pytest.warns(FutureWarning, match="bry_path"),
-    ):
-        bry_transform = NestingDirective({NestingDirective.KEY_BRY_PATH: str(bry_dir)})
-
-    assert any(
-        "bry_path" in r.getMessage() and "0.20.0" in r.getMessage()
-        for r in caplog.records
-    )
-
-    bp_via_bry = deserialize(bry_transform(step)[0].blueprint_path, UclaRomsBlueprint)
-
-    assert bp_via_bry.forcing.boundary == bp_via_path.forcing.boundary
+    assert str(excinfo.value) == message
 
 
-def test_nesting_directive_rst_path_deprecated_still_applies_restart(
-    single_step_workplan: Workplan,
-    mocked_simulation_outputs: tuple[Path, Path, Path],
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(("key", "message"), REMOVED_NEST_FROM_KEYS)
+def test_nesting_directive_refuses_removed_key_beside_path(
+    key: str, message: str, tmp_path: Path
 ) -> None:
-    """Verify the deprecated `rst_path` key warns (`FutureWarning` and a log
-    warning) and still applies the restart override (regression guard for
-    the deprecation period).
+    """Verify a removed key beside a valid `path` is still refused, and only
+    for the removed key.
 
     Parameters
     ----------
-    single_step_workplan : Workplan
-        A workplan with a valid blueprint file on disk.
-    mocked_simulation_outputs : tuple[Path, Path, Path]
-        Paths to mocked simulation outputs; the latest restart there is dated
-        2012-01-01T00:20:00.
+    key : str
+        The removed key.
+    message : str
+        The refusal expected for it.
     tmp_path : Path
-        Temporary directory used to hold a mocked boundary file.
-    caplog : pytest.LogCaptureFixture
-        Captures log records emitted during the test.
+        Temporary directory used as the keys' value.
     """
-    _, rst_dir, _ = mocked_simulation_outputs
+    with pytest.raises(NotImplementedError) as excinfo:
+        NestingDirective({NestingDirective.KEY_PATH: str(tmp_path), key: str(tmp_path)})
 
-    bry_dir = tmp_path / "bry"
-    bry_dir.mkdir()
-    (bry_dir / "parent_bry.20230201003000.nc").write_text("mock boundary data")
+    assert str(excinfo.value) == message
 
-    step = single_step_workplan.steps[0]
-    step.blueprint_overrides.clear()
 
-    with (
-        caplog.at_level(logging.WARNING),
-        pytest.warns(FutureWarning, match="rst_path"),
-    ):
-        transform = NestingDirective(
+def test_nesting_directive_refuses_both_removed_keys(tmp_path: Path) -> None:
+    """Verify each removed key is named when a config carries both.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory used as the keys' value.
+    """
+    with pytest.raises(NotImplementedError) as excinfo:
+        NestingDirective(
             {
-                NestingDirective.KEY_RST_PATH: str(rst_dir),
-                NestingDirective.KEY_PATH: str(bry_dir),
+                NestingDirective.KEY_BRY_PATH: str(tmp_path),
+                NestingDirective.KEY_RST_PATH: str(tmp_path),
             }
         )
 
-    assert any(
-        "rst_path" in r.getMessage() and "0.20.0" in r.getMessage()
-        for r in caplog.records
-    )
-
-    steps = transform(step)
-    bp_after = deserialize(steps[0].blueprint_path, UclaRomsBlueprint)
-
-    assert bp_after.runtime_params.start_date == datetime(2012, 1, 1, 0, 20, 0)
-    assert Path(bp_after.forcing.boundary.data[0].location).name == (
-        "parent_bry.20230201003000.nc"
-    )
+    assert str(excinfo.value) == "; ".join(m for _, m in REMOVED_NEST_FROM_KEYS)
 
 
-def test_nesting_directive_rst_path_conflicts_with_continue_from(
-    single_step_workplan: Workplan,
-    mocked_simulation_outputs: tuple[Path, Path, Path],
+def test_nesting_directive_removed_key_beside_unknown_key_gets_both_lines(
     tmp_path: Path,
 ) -> None:
-    """Verify a `nest-from` `rst_path` combined with a `continue-from`
-    directive on the same step raises `ValueError` at call time.
+    """Verify a removed key does not hide a genuinely unknown one.
 
     Parameters
     ----------
-    single_step_workplan : Workplan
-        A workplan with a valid blueprint file on disk.
-    mocked_simulation_outputs : tuple[Path, Path, Path]
-        Paths to mocked simulation outputs; used as both the (unused)
-        continue-from source and the nest-from rst_path source.
     tmp_path : Path
-        Temporary directory used to hold a mocked boundary file.
+        Temporary directory used as the key's value.
     """
-    _, rst_dir, _ = mocked_simulation_outputs
-
-    bry_dir = tmp_path / "bry"
-    bry_dir.mkdir()
-    (bry_dir / "parent_bry.20230201003000.nc").write_text("mock boundary data")
-
-    step = single_step_workplan.steps[0]
-    step.blueprint_overrides.clear()
-    step.directives[ContinuanceDirective.key()] = {
-        ContinuanceDirective.KEY_PATH: str(rst_dir)
-    }
-
-    with pytest.warns(FutureWarning):
-        transform = NestingDirective(
+    with pytest.raises(NotImplementedError) as excinfo:
+        NestingDirective(
             {
-                NestingDirective.KEY_RST_PATH: str(rst_dir),
-                NestingDirective.KEY_PATH: str(bry_dir),
+                NestingDirective.KEY_PATH: str(tmp_path),
+                NestingDirective.KEY_BRY_PATH: str(tmp_path),
+                "unknown-key": "value",
             }
         )
 
-    with pytest.raises(ValueError, match="continue-from"):
-        transform(step)
+    text = str(excinfo.value)
+    assert (
+        "The 'nest-from' key 'bry_path' was removed in cstar-ocean 0.20.0; use 'path' instead."
+        in text
+    )
+    assert "supported configuration: path, step" in text
 
 
 def test_nesting_directive_no_boundary_source_raises() -> None:
-    """Verify configuration lacking `path`, `step`, and `bry_path` is rejected."""
+    """Verify configuration lacking `path` and `step` is rejected."""
     with pytest.raises(NotImplementedError, match="supported"):
         NestingDirective({"not-a-boundary-key": "value"})
-
-
-def test_nesting_directive_bry_path_conflicts_with_path(tmp_path: Path) -> None:
-    """Verify supplying `bry_path` alongside `path` is rejected."""
-    bry_dir = tmp_path / "bry"
-    bry_dir.mkdir()
-
-    with (
-        pytest.warns(FutureWarning),
-        pytest.raises(NotImplementedError, match="conflicts"),
-    ):
-        NestingDirective(
-            {
-                NestingDirective.KEY_PATH: str(bry_dir),
-                NestingDirective.KEY_BRY_PATH: str(bry_dir),
-            }
-        )
 
 
 def test_nesting_directive_path_and_step_are_mutually_exclusive(tmp_path: Path) -> None:
@@ -2418,23 +2361,6 @@ def test_nesting_directive_extra_unknown_key_rejected(tmp_path: Path) -> None:
                 "unknown-key": "value",
             }
         )
-
-
-def test_nesting_directive_rst_path_alone_has_no_boundary_source(
-    tmp_path: Path,
-) -> None:
-    """Verify `rst_path` alone (a recognized key, but not itself a boundary
-    source) is rejected for lacking a boundary source, not treated as an
-    unrecognized key. The deprecated key is still announced.
-    """
-    rst_dir = tmp_path / "rst"
-    rst_dir.mkdir()
-
-    with (
-        pytest.raises(NotImplementedError, match="supported"),
-        pytest.warns(FutureWarning, match="rst_path"),
-    ):
-        NestingDirective({NestingDirective.KEY_RST_PATH: str(rst_dir)})
 
 
 @pytest.mark.parametrize(
@@ -2923,41 +2849,6 @@ def test_nesting_directive_empty_sources_raises() -> None:
     """Verify a `path` value that is empty after splitting is rejected."""
     with pytest.raises(NotImplementedError, match="no boundary source"):
         NestingDirective({NestingDirective.KEY_PATH: " ; "})
-
-
-def test_nesting_directive_bry_path_multiple_paths(
-    single_step_workplan: Workplan,
-    tmp_path: Path,
-) -> None:
-    """Verify the deprecated `bry_path` key also accepts multiple
-    `;`-delimited sources, combining boundary files from each.
-
-    Parameters
-    ----------
-    single_step_workplan : Workplan
-        A workplan with a valid blueprint file on disk.
-    tmp_path : Path
-        Temporary directory used to hold two mocked boundary sources.
-    """
-    dir_a = tmp_path / "a"
-    dir_a.mkdir()
-    (dir_a / "parent_bry.20230201003000.nc").write_text("mock boundary data")
-
-    dir_b = tmp_path / "b"
-    dir_b.mkdir()
-    (dir_b / "sibling_bry.20230301003000.nc").write_text("mock boundary data")
-
-    step = single_step_workplan.steps[0]
-    step.blueprint_overrides.clear()
-
-    with pytest.warns(FutureWarning, match="bry_path"):
-        transform = NestingDirective(
-            {NestingDirective.KEY_BRY_PATH: f"{dir_a} ; {dir_b}"}
-        )
-
-    steps = transform(step)
-    bp_after = deserialize(steps[0].blueprint_path, UclaRomsBlueprint)
-    assert len(bp_after.forcing.boundary.data) == 2
 
 
 def test_boundary_file_pattern_alias() -> None:
@@ -3804,7 +3695,7 @@ def test_carbonate_sensitivity_directive_step_requires_workplan() -> None:
             id="unknown key beside path",
         ),
         pytest.param(
-            {"bry_path": "somewhere"}, "supported", id="nest-from alias not accepted"
+            {"bry_path": "somewhere"}, "supported", id="nest-from key not accepted"
         ),
         pytest.param(
             {"path": "somewhere", "step": "outer"},
@@ -4005,48 +3896,12 @@ def test_package_runtime_overrides_orders_apply_overrides_first(
     ]
 
 
-def test_collect_directive_problems_rejects_nest_from_rst_path_with_continue_from(
+def test_collect_directive_problems_allows_nest_from_beside_continue_from(
     tmp_path: Path,
     hello_world_bp_path: Path,
 ) -> None:
-    """Verify `collect_directive_problems` reports a `nest-from` `rst_path`
-    combined with `continue-from` on the same step at schedule time, before
-    the workplan is submitted (rather than failing later on the compute
-    node).
-
-    Parameters
-    ----------
-    tmp_path : Path
-        The pytest-provided temporary directory.
-    hello_world_bp_path : Path
-        Fixture returning the path to a blueprint file; `collect_directive_problems`
-        never reads it, so any existing file works.
-    """
-    step = LiveStep(
-        name="ordering-step",
-        application="roms_marbl",
-        blueprint=hello_world_bp_path.as_posix(),
-        working_dir=tmp_path / "step-root",
-        directives={
-            ContinuanceDirective.key(): {"path": "prior/run"},
-            NestingDirective.key(): {
-                NestingDirective.KEY_RST_PATH: "prior/run",
-                NestingDirective.KEY_BRY_PATH: "prior/bry",
-            },
-        },
-    )
-
-    problems = collect_directive_problems([step])
-
-    assert any("continue-from" in problem for problem in problems)
-
-
-def test_collect_directive_problems_allows_boundary_only_nest_from(
-    tmp_path: Path,
-    hello_world_bp_path: Path,
-) -> None:
-    """Verify a boundary-only `nest-from` (no `rst_path`) passes schedule-time
-    validation even when `continue-from` is also present on the step.
+    """Verify a `nest-from` with a `path` passes schedule-time validation even
+    when `continue-from` is also present on the step.
 
     Parameters
     ----------
@@ -4070,38 +3925,16 @@ def test_collect_directive_problems_allows_boundary_only_nest_from(
     assert collect_directive_problems([step]) == []
 
 
-@pytest.mark.parametrize(
-    ("config", "expected"),
-    [
-        pytest.param(
-            {NestingDirective.KEY_BRY_PATH: "prior/bry"},
-            "The 'nest-from' key 'bry_path' (step 'nested-step') is deprecated and "
-            "stops working in "
-            "cstar-ocean 0.20.0; use 'path' instead.",
-            id="bry_path",
-        ),
-        pytest.param(
-            {
-                NestingDirective.KEY_PATH: "prior/bry",
-                NestingDirective.KEY_RST_PATH: "prior/run",
-            },
-            "The 'nest-from' key 'rst_path' (step 'nested-step') is deprecated and "
-            "stops working in "
-            "cstar-ocean 0.20.0; use a 'continue-from' directive with the same "
-            "'path' instead.",
-            id="rst_path",
-        ),
-    ],
-)
-def test_collect_directive_problems_announces_deprecated_nest_from_keys(
+@pytest.mark.parametrize(("key", "message"), REMOVED_NEST_FROM_KEYS)
+def test_collect_directive_problems_refuses_removed_nest_from_keys(
     tmp_path: Path,
     hello_world_bp_path: Path,
-    config: dict[str, str],
-    expected: str,
+    key: str,
+    message: str,
 ) -> None:
-    """Verify a deprecated `nest-from` key is announced at check and schedule
-    time (`collect_directive_problems`), naming its replacement and removal
-    release, while the workplan is still accepted.
+    """Verify a removed `nest-from` key is refused at check and schedule time
+    (`collect_directive_problems`) with its removal message, without a
+    deprecation warning.
 
     Parameters
     ----------
@@ -4110,24 +3943,30 @@ def test_collect_directive_problems_announces_deprecated_nest_from_keys(
     hello_world_bp_path : Path
         Fixture returning the path to a blueprint file; `collect_directive_problems`
         never reads it, so any existing file works.
-    config : dict[str, str]
-        The `nest-from` configuration.
-    expected : str
-        The deprecation message.
+    key : str
+        The removed key.
+    message : str
+        The refusal expected for it.
     """
     step = LiveStep(
         name="nested-step",
         application="roms_marbl",
         blueprint=hello_world_bp_path.as_posix(),
         working_dir=tmp_path / "step-root",
-        directives={NestingDirective.key(): config},
+        directives={
+            ContinuanceDirective.key(): {"path": "prior/run"},
+            NestingDirective.key(): {
+                NestingDirective.KEY_PATH: "prior/bry",
+                key: "prior/run",
+            },
+        },
     )
 
-    with pytest.warns(CstarDeprecationWarning) as record:
-        problems = collect_directive_problems([step])
+    problems = collect_directive_problems([step])
 
-    assert problems == []
-    assert [str(w.message) for w in record] == [expected]
+    assert len(problems) == 1
+    assert problems[0].endswith(message)
+    assert "nested-step" in problems[0]
 
 
 def test_collect_directive_problems_rejects_malformed_continue_from_timestamp(
