@@ -314,19 +314,19 @@ def test_generated_chunk_chain_runs_in_order(
         kill_run(state_home, run_id, chain)
 
 
-def test_run_alias_launches_and_reenters(shape_root: Path, cstar_shim: Path) -> None:
-    """``workplan run``, the deprecated name of ``workplan submit``, still launches a
-    run and re-enters it through the run's transformed workplan, after one line
-    naming ``submit``, and ``workplan log`` still prints a step's log.
+def test_submit_launches_and_reenters(shape_root: Path, cstar_shim: Path) -> None:
+    """``workplan submit`` launches a run and re-enters it through the run's
+    transformed workplan, ``run log`` prints a step's log, and the removed
+    ``workplan run`` is refused, naming ``workplan submit``.
 
     The re-entry finds every step ``Done`` and launches none of them, so each step
     prints its hello once.
     """
     shape = {"A": [], "B": ["A"]}
-    run_id = "shape-run-alias"
+    run_id = "shape-submit-reenter"
     workplan = write_workplan(shape_root, shape)
     env = make_cli_env(shape_root, cstar_shim)
-    proc = run_cstar(env, "workplan", "run", "--run-id", run_id, str(workplan))
+    proc = run_cstar(env, "workplan", "submit", "--run-id", run_id, str(workplan))
     run = ShapeRun(
         run_id=run_id,
         env=env,
@@ -346,16 +346,13 @@ def test_run_alias_launches_and_reenters(shape_root: Path, cstar_shim: Path) -> 
         )
         if proc.returncode != 0:
             tails = run_log_tails(run.data_home, run_id)
-            pytest.fail(f"workplan run exited {proc.returncode}\n{output}\n{tails}")
+            pytest.fail(f"workplan submit exited {proc.returncode}\n{output}\n{tails}")
         assert SCHEDULED_MESSAGE in proc.stdout, output
-        notice = "`cstar workplan run` is deprecated and stops working in cstar-ocean"
-        assert proc.stderr.count(notice) == 1, output
-        assert "use `cstar workplan submit` instead" in proc.stderr, output
-        assert "CstarDeprecationWarning" not in proc.stderr, output
+        assert "was removed" not in proc.stderr, output
 
         run_dir = run.data_home / "workplan_runs" / run_id
         (transformed,) = run_dir.glob("*_transformed.yaml")
-        reentry = run_cstar(env, "workplan", "run", str(transformed))
+        reentry = run_cstar(env, "workplan", "submit", str(transformed))
         output = f"stdout:\n{reentry.stdout}\nstderr:\n{reentry.stderr}"
         assert reentry.returncode == 0, output
         assert SCHEDULED_MESSAGE in reentry.stdout, output
@@ -365,10 +362,16 @@ def test_run_alias_launches_and_reenters(shape_root: Path, cstar_shim: Path) -> 
         for step in shape:
             assert run.log_text(step).count(f"Hello, {step}") == 1, step
 
-        # `workplan log` is the deprecated spelling of `run log`
-        log = run_cstar(env, "workplan", "log", run_id, "A")
+        log = run_cstar(env, "run", "log", run_id, "A")
         assert log.returncode == 0, log.stderr
         assert "Hello, A" in log.stdout, log.stdout
+
+        removed = run_cstar(env, "workplan", "run", str(transformed))
+        assert removed.returncode == 2, removed.stderr
+        assert (
+            "`cstar workplan run` was removed in cstar-ocean 0.20.0; "
+            "use `cstar workplan submit` instead."
+        ) in removed.stderr
     finally:
         kill_run(run.state_home, run_id, run.steps)
 

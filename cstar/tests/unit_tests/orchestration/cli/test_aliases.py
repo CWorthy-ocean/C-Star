@@ -1,6 +1,7 @@
-"""Tests for the CLI command aliases (`wp`, `bp`, `list`, `run`) and the `run` group."""
+"""Tests for the CLI command aliases (`wp`, `bp`, `list`), the `run` group and the
+refusal of the removed `cstar workplan` spellings.
+"""
 
-import inspect
 import logging
 import warnings
 from collections.abc import Callable, Generator
@@ -38,7 +39,6 @@ from cstar.cli.workplan.run import ALIAS as ALIAS_SUBMIT
 from cstar.cli.workplan.run import COMMAND_SUBMIT
 from cstar.cli.workplan.run import app as app_workplan_run
 from cstar.cli.workplan.status import app as app_status
-from cstar.entrypoint.utils import ARG_RUN_ID, ARG_VAR_LONG, ARG_VARFILE_LONG
 from cstar.orchestration.orchestration import LiveWorkplan
 from cstar.orchestration.tracking import WorkplanRun
 from cstar.tests.unit_tests.orchestration.cli.conftest import FakeEntryPoint
@@ -103,8 +103,7 @@ def test_help_text_advertises_the_registered_alias(build_app, primary, alias):
     registered rather than a stale copy of it.
     """
     root = get_command(build_app())
-    workplan = root.commands["workplan"]
-    group = workplan if primary == "ls" else root
+    group = root.commands[NAME_RUN] if primary == "ls" else root
     command = group.commands[primary]
 
     assert f"(alias: {alias})" in (command.help or "")
@@ -127,25 +126,9 @@ def test_ls_alias_is_the_same_command():
     assert not registered["ls"].hidden
 
 
-def test_submit_alias_is_the_same_command():
-    """`run` is a second registration of `submit`, wrapped only to announce its
-    deprecation, so `--run-id`, `--resume` and the re-entry forms work under both
-    names.
-    """
-    (listed,) = app_workplan_run.registered_commands
-    alias = next(c for c in app_workplan.registered_commands if c.name == ALIAS_SUBMIT)
-
-    assert listed.name == COMMAND_SUBMIT
-    assert alias.callback is not None
-    assert inspect.unwrap(alias.callback) is listed.callback
-    assert inspect.signature(alias.callback) == inspect.signature(listed.callback)
-    assert alias.hidden
-    assert not listed.hidden
-
-
 @pytest.mark.parametrize(
     "argv",
-    [["workplan", "ls"], ["workplan", "list"], ["wp", "ls"], ["wp", "list"]],
+    [["run", "ls"], ["run", "list"]],
     ids=lambda argv: " ".join(argv),
 )
 @pytest.mark.filterwarnings("ignore::cstar.base.deprecation.CstarDeprecationWarning")
@@ -193,29 +176,9 @@ def test_run_attaches_the_run_level_sub_apps():
     assert set(RUN_LEVEL_APPS) <= attached(app_run)
 
 
-@pytest.mark.parametrize("verb", sorted(RUN_LEVEL_VERBS))
-def test_workplan_spelling_of_a_run_level_verb_is_the_same_command(verb):
-    """`cstar workplan <verb>` runs the very callback `cstar run <verb>` does, with
-    the same help, so the two spellings cannot drift apart.
-    """
-    run_command = get_command(app_run).commands[verb]
-    workplan_command = get_command(app_workplan).commands[verb]
-
-    assert workplan_command.callback is not None
-    assert run_command.callback is not None
-    assert inspect.unwrap(workplan_command.callback) is inspect.unwrap(
-        run_command.callback
-    )
-    assert workplan_command.help == run_command.help
-    assert [p.name for p in workplan_command.params] == [
-        p.name for p in run_command.params
-    ]
-
-
 def test_workplan_lists_only_its_own_commands():
-    """`cstar workplan --help` lists `submit` and `check`; the run-level verbs and
-    the `run` alias stay registered but unlisted, while `cstar run` lists the
-    verbs.
+    """`cstar workplan --help` lists `submit` and `check`; each removed spelling is
+    registered only to refuse it, hidden, while `cstar run` lists the verbs.
     """
     workplan = get_command(app_workplan).commands
     run = get_command(app_run).commands
@@ -223,19 +186,21 @@ def test_workplan_lists_only_its_own_commands():
 
     assert {COMMAND_SUBMIT, "check"} <= listed
     assert listed.isdisjoint(RUN_LEVEL_VERBS | {ALIAS_SUBMIT})
+    assert all(workplan[name].hidden for name in RUN_LEVEL_VERBS | {ALIAS_SUBMIT})
     assert {name for name in RUN_LEVEL_VERBS if not run[name].hidden} == (
         RUN_LEVEL_VERBS - {ALIAS_LS}
     )
 
 
-def test_workplan_help_output_omits_the_hidden_spellings(build_app):
+def test_workplan_help_output_omits_the_removed_spellings(build_app):
     """The rendered `cstar workplan --help` names the listed commands only."""
     result = CliRunner().invoke(build_app(), ["workplan", "--help"])
 
     assert result.exit_code == 0, result.output
     assert COMMAND_SUBMIT in result.output
-    for hidden in ("status", "gather", "log", "ls"):
-        assert f" {hidden} " not in result.output
+    listed = result.output.split("Commands")[-1]
+    for hidden in (*RUN_LEVEL_VERBS, ALIAS_SUBMIT):
+        assert f" {hidden} " not in listed
 
 
 def test_run_attaches_check_but_not_the_workplan_verbs():
@@ -249,8 +214,8 @@ def test_run_attaches_check_but_not_the_workplan_verbs():
 
 
 def test_run_level_verbs_are_what_the_groups_attach():
-    """The constant the workplan group warns on is exactly the verbs `run` serves
-    besides `check` and `show`, and `workplan` still serves each of them.
+    """The constant the workplan group refuses is exactly the verbs `run` serves
+    besides the run-only commands; `workplan` keeps each name to refuse it.
     """
     run_commands = set(get_command(app_run).commands)
     workplan_commands = set(get_command(app_workplan).commands)
@@ -328,45 +293,42 @@ def test_run_level_verbs_are_silent_under_run(invoke, argv, caplog):
     assert not caplog.records
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [[group, *verb] for group in ("workplan", "wp") for verb in RUN_LEVEL_ARGV],
-    ids=" ".join,
+REFUSAL_ARGS: tuple[list[str], ...] = (
+    [],
+    ["x"],
+    ["myrun", "--json"],
+    ["x", "--help"],
+    ["--help"],
 )
-def test_workplan_spelling_of_a_run_level_verb_is_deprecated(invoke, argv, caplog):
-    """`cstar workplan <verb>` still runs the command, after one warning that names
-    the spelling typed, `cstar run <verb>` and the removal release.
-    """
-    group, verb = argv[:2]
-    with pytest.warns(CstarDeprecationWarning), caplog.at_level(logging.WARNING):
-        result = invoke(argv)
+"""Arguments a removed spelling may be typed with; every form reaches the refusal."""
 
-    assert result.exit_code == 0, result.output
-    [record] = caplog.records
-    assert record.getMessage() == (
-        f"`cstar {group} {verb}` is deprecated and stops working in cstar-ocean "
-        f"0.20.0; use `cstar run {verb}` instead."
+
+@pytest.mark.parametrize("args", REFUSAL_ARGS, ids=" ".join)
+@pytest.mark.parametrize("verb", sorted(RUN_LEVEL_VERBS))
+@pytest.mark.parametrize("group", ["workplan", "wp"])
+def test_workplan_spelling_of_a_run_level_verb_is_refused(build_app, group, verb, args):
+    """`cstar workplan <verb>` exits 2 with the removal message naming the
+    spelling typed and `cstar run <verb>`, whatever follows it.
+    """
+    result = CliRunner().invoke(build_app(), [group, verb, *args])
+
+    assert result.exit_code == 2, result.output
+    assert result.output == (
+        f"`cstar {group} {verb}` was removed in cstar-ocean 0.20.0; "
+        f"use `cstar run {verb}` instead.\n"
     )
 
 
+@pytest.mark.parametrize("args", [["x.yaml"], ["x.yaml", "--help"], []], ids=" ".join)
 @pytest.mark.parametrize("group", ["workplan", "wp"])
-def test_run_alias_of_submit_is_deprecated(build_app, group, tmp_path, caplog):
-    """`cstar workplan run` names `cstar workplan submit` before `submit` runs (here
-    to its first check, which refuses `--var` with `--varfile`).
-    """
-    varfile = tmp_path / "vars.env"
-    varfile.write_text("a=b\n")
-    argv = [group, ALIAS_SUBMIT, ARG_RUN_ID, "x", ARG_VAR_LONG, "a=b"]
-    argv += [ARG_VARFILE_LONG, str(varfile)]
-    with pytest.warns(CstarDeprecationWarning), caplog.at_level(logging.WARNING):
-        result = CliRunner().invoke(build_app(), argv)
+def test_run_spelling_of_submit_is_refused(build_app, group, args):
+    """`cstar workplan run` exits 2 and names `cstar workplan submit`."""
+    result = CliRunner().invoke(build_app(), [group, ALIAS_SUBMIT, *args])
 
-    assert result.exit_code == 2
-    assert "must not be supplied together" in result.output
-    [record] = caplog.records
-    assert record.getMessage() == (
-        f"`cstar {group} {ALIAS_SUBMIT}` is deprecated and stops working in "
-        f"cstar-ocean 0.20.0; use `cstar workplan {COMMAND_SUBMIT}` instead."
+    assert result.exit_code == 2, result.output
+    assert result.output == (
+        f"`cstar {group} {ALIAS_SUBMIT}` was removed in cstar-ocean 0.20.0; "
+        f"use `cstar workplan {COMMAND_SUBMIT}` instead.\n"
     )
 
 

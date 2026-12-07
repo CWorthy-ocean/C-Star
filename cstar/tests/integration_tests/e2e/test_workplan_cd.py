@@ -217,10 +217,9 @@ def test_path_unknown_run_prints_nothing_on_stdout(finished_run: FinishedRun) ->
     assert "no-such-run" in proc.stderr
 
 
-@pytest.mark.parametrize("alias", ["workplan", "wp"])
 @pytest.mark.parametrize("with_step", [False, True])
 def test_shell_function_changes_directory(
-    finished_run: FinishedRun, shell: str, alias: str, with_step: bool
+    finished_run: FinishedRun, shell: str, with_step: bool
 ) -> None:
     """The generated function ends the shell in the run (or step) directory,
     even with debug logging exported, which would otherwise pollute the path.
@@ -229,12 +228,32 @@ def test_shell_function_changes_directory(
     target = f"{RUN_ID} {STEP}" if with_step else RUN_ID
     script = (
         f'eval "$(cstar env shell-init {shell})"\n'
-        f'cd /\ncstar {alias} cd {target}\necho "rc=$?"\npwd -P\n'
+        f'cd /\ncstar run cd {target}\necho "rc=$?"\npwd -P\n'
     )
 
     proc = run_shell(shell, finished_run, script)
 
     assert proc.stdout.splitlines() == ["rc=0", os.path.realpath(expected)], proc.stderr
+
+
+@pytest.mark.parametrize("group", ["workplan", "wp"])
+def test_shell_function_leaves_the_removed_cd_spelling_to_the_executable(
+    finished_run: FinishedRun, shell: str, group: str
+) -> None:
+    """`cstar workplan cd` is not intercepted: the executable refuses it, naming
+    `cstar run cd`, and the shell stays where it was.
+    """
+    script = (
+        f'eval "$(cstar env shell-init {shell})"\n'
+        f'cd /\ncstar {group} cd {RUN_ID}; echo "rc=$?"\npwd -P\n'
+    )
+
+    proc = run_shell(shell, finished_run, script)
+
+    assert proc.stdout.splitlines() == ["rc=2", os.path.realpath("/")], proc.stderr
+    assert "was removed in cstar-ocean 0.20.0; use `cstar run cd` instead" in (
+        proc.stderr
+    )
 
 
 def test_shell_function_stays_put_when_the_run_is_unknown(
@@ -243,7 +262,7 @@ def test_shell_function_stays_put_when_the_run_is_unknown(
     """A failed lookup returns its status without changing directory."""
     script = (
         f'eval "$(cstar env shell-init {shell})"\n'
-        'cd /\ncstar wp cd no-such-run\necho "rc=$?"\npwd -P\n'
+        'cd /\ncstar run cd no-such-run\necho "rc=$?"\npwd -P\n'
     )
 
     proc = run_shell(shell, finished_run, script)
@@ -283,7 +302,7 @@ def test_installed_shell_function_changes_directory(
 
     expected = finished_run.step_dir if with_step else finished_run.run_dir
     target = f"{RUN_ID} {STEP}" if with_step else RUN_ID
-    script = f'cd /\n. "{rc}"\ncstar wp cd {target}\necho "rc=$?"\npwd -P\n'
+    script = f'cd /\n. "{rc}"\ncstar run cd {target}\necho "rc=$?"\npwd -P\n'
 
     proc = run_shell(shell, finished_run, script, sandbox)
 
