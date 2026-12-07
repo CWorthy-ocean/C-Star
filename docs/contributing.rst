@@ -52,7 +52,8 @@ for this; a tier is selected by path.
    Runs the forge application with real ``roms-tools`` against the pinned
    source data, without building ROMS. It checks the generated input
    files (classic-format netCDF that ParallelIO can read), the emitted
-   ``ucla_roms`` blueprint, the rendered namelist and ``cppdefs``, and
+   ``ucla_roms`` blueprint, the rendered namelist (and ``cppdefs.opt``
+   when the ucla-roms release under test is older than 0.17), and
    compares the namelist to a golden file. It takes about a minute (about
    ten seconds per case after the first fetch) and runs on Ubuntu and
    macOS for every pull request::
@@ -347,7 +348,11 @@ ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a
 ``cstar/applications/forge/migration.py``, a major bump of that kind in
 ``SPEC_SCHEMA_VERSIONS`` (``cstar/catalog/spec_schema.py``), and the bundled
 specs restamped. The adapter must leave content that is already current
-unchanged. An additive optional key is a minor bump with no adapter.
+unchanged. An additive optional key is a minor bump with no adapter. So is
+relaxing a field, as ModelSpec 2.1.0 lets ``code.templates_compile_time`` be
+left out. An older build refuses a newer-minor spec, asking for an upgrade,
+only when it holds a top-level key that build does not know; a spec that leaves
+out a relaxed nested field fails that build's own validation instead.
 
 **Deprecating.** The old form keeps working, and the code that detects it
 calls ``cstar.base.deprecation.deprecated``:

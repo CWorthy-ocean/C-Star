@@ -162,8 +162,13 @@ take no values from another machine.
 
 The build needs a Fortran compiler, MPI, HDF5, netCDF-C, netCDF-Fortran, and
 CMake (the ParallelIO build calls it, and the HPC conda environment has none).
-Add parallel-netCDF when the site has one built with the same MPI: it lets
-C-Star build ParallelIO.
+Add parallel-netCDF too, built with the same MPI. A run with
+`partitioning.use_pio: true` builds ParallelIO, which links it, and the
+blueprints Forge writes with its default model set `use_pio: true`. When
+neither the toolchain nor the shell sets `PNETCDFHOME`, `cstar blueprint check`
+and `cstar blueprint submit` refuse such a run before a job is queued. If the
+site has no parallel-netCDF, tell the user that their runs need
+`use_pio: false`.
 
 1. Start from what is loaded at login (the probe's `module list`, or the
    modules marked `(L)` and `(D)`). List each one you need explicitly, with
@@ -346,7 +351,9 @@ again:
 - `permissions`: run `chmod o-w <name>.yaml`.
 
 `NOT CHECKED` for `pnetcdf` means the toolchain sets no `PNETCDFHOME`, which
-only ParallelIO runs need. `NOT CHECKED` for detection means C-Star will not
+runs with `partitioning.use_pio: true` need (section 6): add parallel-netCDF
+if the site has one, and if not, tell the user those runs need
+`use_pio: false`. `NOT CHECKED` for detection means C-Star will not
 pick the system by itself here; `cstar init` sets `CSTAR_SYSTEM`. When the
 check passes, add a dated comment near the top of the file, for example:
 
@@ -367,8 +374,10 @@ It asks for the account and queue, copies the file into their catalog and
 sets `CSTAR_SYSTEM` when C-Star does not recognise the machine.
 
 **Level 2, a ROMS build.** Ask first: it downloads the example blueprint into
-the current directory, then clones and compiles UCLA-ROMS, MARBL and
-ParallelIO for a few minutes in a new run directory under `CSTAR_DATA_HOME`. Use the small example blueprint of the installed version
+the current directory, then clones and compiles UCLA-ROMS and MARBL for a few
+minutes in a new run directory under `CSTAR_DATA_HOME`. The example does not
+use ParallelIO, so levels 2 and 3 do not show that a ParallelIO run builds:
+list that as unverified (section 9). Use the small example blueprint of the installed version
 (`<version>` is the number on the `C-Star version:` line of `cstar --version`;
 for a development install, whose version holds `dev` or is `0.0.0`, use
 `main`):
