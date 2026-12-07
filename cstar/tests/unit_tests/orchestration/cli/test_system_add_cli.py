@@ -19,13 +19,11 @@ BUNDLED_SYSTEMS = BUNDLED_CATALOG_ROOT / SYSTEMS_DIR_NAME
 
 
 @pytest.fixture(autouse=True)
-def isolated(
-    isolate_user_config: Path,
-    system_file_layers: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Read the layers from the `CSTAR_CATALOG` a test sets, with no config file."""
-    monkeypatch.delenv(ENV_CSTAR_CATALOG, raising=False)
+def isolated(isolate_user_config: Path, system_file_layers: None) -> None:
+    """Read the layers from `CSTAR_CATALOG`, with no config file.
+
+    The variable names an empty catalog unless the test sets it.
+    """
     reload_system_files()
 
 
@@ -97,6 +95,7 @@ def test_the_default_catalog_is_used_when_the_variable_is_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With `CSTAR_CATALOG` unset your own catalog is ~/cstar/catalog."""
+    monkeypatch.delenv(ENV_CSTAR_CATALOG)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     result = add(draft())
@@ -160,6 +159,7 @@ def test_a_catalog_outside_the_stack_says_how_to_add_it(
 def test_the_default_catalog_is_first_in_the_line_when_the_variable_is_unset(
     tmp_path: Path, draft: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv(ENV_CSTAR_CATALOG)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     group = tmp_path / "group"
 
