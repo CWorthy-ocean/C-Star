@@ -1144,13 +1144,26 @@ class RomsInputGenerator(InputGenerator):
         return {
             "roms_tools": importlib.metadata.version("roms-tools"),
             "grid": self._grid_parameters(self.grid),
-            "grid_child": (
-                self._grid_parameters(self.grid_child) if self.grid_child else None
-            ),
             "grid_parent": (
                 self._grid_parameters(self.grid_parent) if self.grid_parent else None
             ),
             "use_pio": self.use_pio,
+        }
+
+    def _nesting_fingerprint(self) -> dict[str, Any] | None:
+        """The inputs of the child grid and ``nesting.nc``, which the grid step writes.
+
+        ``None`` when this grid has no child. Every argument of
+        ``rt.make_nesting_info`` but the parent grid, which is in every step's
+        fingerprint, belongs here.
+        """
+        if self.grid_child is None:
+            return None
+        return {
+            "grid_child": self._grid_parameters(self.grid_child),
+            "period": self.nesting_period,
+            "include_bgc": self.has_bgc,
+            "include_pressure_fluxes": self.nesting_include_pressure_fluxes,
         }
 
     def _input_fingerprint(
@@ -1178,12 +1191,8 @@ class RomsInputGenerator(InputGenerator):
 
         content: dict[str, Any] = {"step": step.name, **shared}
         if step.name == "grid":
-            # nesting.nc is written by the grid step and depends on these.
-            if self.grid_child is not None:
-                content["nesting"] = [
-                    self.nesting_period,
-                    self.nesting_include_pressure_fluxes,
-                ]
+            if (nesting := self._nesting_fingerprint()) is not None:
+                content["nesting"] = nesting
         else:
             content.update(
                 kwargs=kwargs,
