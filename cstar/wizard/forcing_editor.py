@@ -191,6 +191,12 @@ _STATIC_BGC_SOURCES = frozenset(
         BgcBoundarySource.GLODAP.value,
     }
 )
+# Sources whose climatology checkbox is hidden and never written: the static BGC
+# sources above, and GLORYS, which as a surface source serves only SSS restoring
+# from daily files and which Forge refuses as a climatology. Every bundled
+# restoring preset is WOA with climatology on, so without this a row switched to
+# GLORYS would carry the tick into a refused blueprint.
+_NO_CLIMATOLOGY_SOURCES = _STATIC_BGC_SOURCES | {RestoringSurfaceSource.GLORYS.value}
 # Derived/inline pseudo-sources computed at generation time (no dataset, no
 # path, no regridding knobs): gates both which per-row widgets are shown
 # (`_apply_row_visibility`) and which keys `_gather_item` emits, so the two
@@ -1242,7 +1248,7 @@ class _ForcingEditor:
         if "climatology" in w:
             show(
                 w["climatology"],
-                name not in _STATIC_BGC_SOURCES
+                name not in _NO_CLIMATOLOGY_SOURCES
                 and name != RiverSource.CUSTOM_FILE.value,
             )
         for key in (
@@ -1763,6 +1769,10 @@ class _ForcingEditor:
         # Same reason: `prefill_kwargs`/`extrap_kwargs` have no widget.
         if carried := _carried_fields(item):
             w["_carried"] = carried
+        if cat == "surface" and src.get("time_resolution"):
+            # A GLORYS restoring source's `time_resolution` has no widget yet;
+            # carried opaquely so editing a blueprint keeps it.
+            w["_time_resolution"] = src["time_resolution"]
         if cat == "surface":
             # Carried like `_serialize_dask` (and for the same reason: after the
             # observe loop, since neither is a widget): the blend fallback's
@@ -2074,17 +2084,19 @@ class _ForcingEditor:
         # selected source (see `_apply_row_visibility`).
         is_derived_bgc = name_val in _DERIVED_BGC_SOURCES
         src: dict[str, Any] = {"name": name_val}
-        # The checkbox is hidden rather than destroyed when a static source is
-        # picked, so a value left over from a previously selected source would
-        # otherwise leak into the blueprint and trip roms-tools' ValueError.
+        # The checkbox is hidden rather than destroyed when a static source or
+        # GLORYS is picked, so a value left over from a previously selected source
+        # would otherwise leak into the blueprint and be refused.
         if (
             "climatology" in w
             and w["climatology"].value
-            and name_val not in _STATIC_BGC_SOURCES
+            and name_val not in _NO_CLIMATOLOGY_SOURCES
         ):
             src["climatology"] = True
         if "glorys_layout" in w and w["glorys_layout"].value:  # Dropdown: "" = omit
             src["glorys_layout"] = w["glorys_layout"].value
+        if w.get("_time_resolution") and name_val == "GLORYS":
+            src["time_resolution"] = w["_time_resolution"]
         if (
             "path" in w and w["path"].value.strip() and name_val != "constants"
         ):  # blank = derive default path; a 'constants' source takes no path
