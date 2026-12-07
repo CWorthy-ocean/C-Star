@@ -2,6 +2,12 @@
 Blueprint page the shell builds around it (``cstar.wizard.ui.shell.blueprint_app``).
 """
 
+import shutil
+from pathlib import Path
+
+import pytest
+
+from cstar.base.env import BUNDLED_CATALOG_ROOT
 from cstar.wizard.app import ForgeBlueprintWizardApp
 from cstar.wizard.review_card import WorkplanHooks
 from cstar.wizard.wizard import ForgeBlueprintWizard
@@ -74,3 +80,79 @@ def test_open_in_builder_is_hidden_without_hooks(tmp_path):
     app._load(str(tmp_path / "catalog"))
     assert app.inner.review_card._workplan_hooks is hooks
     assert app.inner.review_card.open_workplan_btn.layout.display == ""
+
+
+@pytest.fixture
+def removed_layout_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A catalog holding a spec in the layout removed in 0.20.0, set as ``CSTAR_CATALOG``.
+
+    The default catalog stack, which a blank catalog bar loads, refuses it.
+    """
+    root = tmp_path / "old-catalog"
+    (root / "ForcingSpec").mkdir(parents=True)
+    shutil.copy(
+        BUNDLED_CATALOG_ROOT / "specs" / "ForcingSpec" / "glorys-era5-physics.yaml",
+        root / "ForcingSpec" / "test.yaml",
+    )
+    monkeypatch.setenv("CSTAR_CATALOG", str(root))
+    return root
+
+
+def test_failed_first_load_shows_the_bar_and_the_whole_error(removed_layout_catalog):
+    app = ForgeBlueprintWizardApp()
+
+    assert app.inner is None
+    style, bar, banner = app.widget.children
+    # Styled, though the stylesheet usually comes in the wizard's own widget.
+    assert "forge-style" in style._dom_classes
+    assert bar is app._bar.widget
+    assert "forge-banner-w" in banner._dom_classes
+    # The whole message, which the bar's one-line status cuts short.
+    assert "removed in cstar-ocean 0.20.0" in banner.value
+    assert "cstar admin migrate-catalog " in banner.value
+    # Escaped, so the browser shows the layout instead of hiding it as tags.
+    assert "specs/&lt;Kind&gt;/&lt;name&gt;.yaml" in banner.value
+    status = app._bar._cat_status.value
+    assert "specs/&lt;Kind&gt;/&lt;name&gt;.yaml" in status
+    assert "&amp;lt;" not in status  # the hover text is escaped once, not twice
+
+
+def test_reload_after_a_failed_first_load_shows_the_wizard(
+    removed_layout_catalog, tmp_path
+):
+    app = ForgeBlueprintWizardApp()
+    app._bar._cat_input.value = str(tmp_path / "catalog")
+    app._bar._on_reload_click(None)  # arms the reload
+    app._bar._on_reload_click(None)  # confirms it
+
+    assert app.inner is not None
+    assert list(app.widget.children) == [app._bar.widget, app.inner.widget]
+
+
+def test_shell_connects_the_wizard_loaded_after_a_failed_first_load(
+    removed_layout_catalog, tmp_path
+):
+    from cstar.wizard.ui.shell import app as shell_app
+
+    shell = shell_app()
+    blueprint = shell.pages[0][1]
+    assert blueprint.inner is None
+    assert shell.stack.children[0] is blueprint.widget
+
+    blueprint._load(str(tmp_path / "catalog"))
+
+    assert blueprint.inner is not None
+    assert blueprint.inner.review_card._workplan_hooks is not None
+    assert shell.stack.children[0] is blueprint.widget
+
+
+def test_failed_reload_keeps_the_loaded_wizard(removed_layout_catalog, tmp_path):
+    app = ForgeBlueprintWizardApp(str(tmp_path / "catalog"))
+    inner = app.inner
+    children = app.widget.children
+
+    app._load(str(removed_layout_catalog))
+
+    assert app.inner is inner
+    assert app.widget.children == children
+    assert "removed in cstar-ocean 0.20.0" in app._bar._cat_status.value

@@ -94,7 +94,8 @@ class CatalogBar:
         for hover -- CSS truncates the rendered line with an ellipsis when it
         doesn't fit on one line.
         """
-        plain = _TAG_RE.sub("", html_value)
+        # Unescaped first so an escaped "<Kind>" hovers as itself, not "&lt;Kind&gt;".
+        plain = html.unescape(_TAG_RE.sub("", html_value))
         self._cat_status.value = (
             f'<span title="{html.escape(plain, quote=True)}">{html_value}</span>'
         )
@@ -147,14 +148,16 @@ class CatalogBar:
             + ro_note
         )
 
-    def set_error(self, val: str, exc: Exception) -> None:
-        """Set the status line to a load failure for input ``val``."""
-        self._set_status_html(
-            components.status_span(
-                "err",
-                f"Failed to load catalog {val or '(default)'!r}: {exc}",
-            )
-        )
+    def set_error(self, val: str, exc: Exception) -> str:
+        """Set the status line to a load failure for input ``val``.
+
+        Returns the message as escaped HTML, for showing it in full elsewhere:
+        the status line is cut to one line. Escaped because messages name
+        layouts like ``specs/<Kind>/<name>.yaml``, which HTML would hide.
+        """
+        message = html.escape(f"Failed to load catalog {val or '(default)'!r}: {exc}")
+        self._set_status_html(components.status_span("err", message))
+        return message
 
     def _reset_confirm(self) -> None:
         """Restore the reload button to its unarmed state."""
