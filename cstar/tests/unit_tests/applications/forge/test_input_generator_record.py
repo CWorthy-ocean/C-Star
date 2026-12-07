@@ -36,6 +36,11 @@ GRID_KWARGS: dict[str, Any] = {
     "theta_b": 2.0,
     "hc": 250.0,
 }
+CHILD_GRID_KWARGS: dict[str, Any] = GRID_KWARGS | {
+    "size_x": 100,
+    "size_y": 200,
+    "rot": 0,
+}
 
 
 class Writer:
@@ -322,16 +327,58 @@ class TestFingerprint:
         b = make_generator(tmp_path, start_date=datetime(2013, 1, 1))
         assert self._fp(a, "grid") == self._fp(b, "grid")
 
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"has_bgc": True},
+            {"nesting_period": 7200.0},
+            {"nesting_include_pressure_fluxes": True},
+            {"grid_child": CHILD_GRID_KWARGS | {"N": 4}},
+        ],
+        ids=lambda change: next(iter(change)),
+    )
+    def test_grid_step_covers_every_nesting_input(
+        self, change: dict[str, Any], tmp_path: Path, writer: Writer
+    ) -> None:
+        """nesting.nc is written by the grid step: any input of it must change
+        the grid step's fingerprint, or the record vouches for a stale file.
+        """
+
+        def parent(**fields: Any) -> RomsInputGenerator:
+            child = rt.Grid(**fields.pop("grid_child", CHILD_GRID_KWARGS))
+            return make_generator(tmp_path, grid_child=child, **fields)
+
+        assert self._fp(parent(), "grid") != self._fp(parent(**change), "grid")
+
+    def test_grid_step_without_child_ignores_bgc(
+        self, tmp_path: Path, writer: Writer
+    ) -> None:
+        a = make_generator(tmp_path)
+        b = make_generator(tmp_path, has_bgc=True)
+        assert self._fp(a, "grid") == self._fp(b, "grid")
+
+    def test_child_grid_stays_out_of_other_steps(
+        self, tmp_path: Path, writer: Writer
+    ) -> None:
+        a = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS))
+        b = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS | {"N": 4}))
+        assert self._fp(a) == self._fp(b)
+
     def test_ignores_dask_settings(self, tmp_path: Path, writer: Writer) -> None:
         a = make_generator(tmp_path, dask_num_workers=2)
         b = make_generator(tmp_path, dask_num_workers=16)
         assert self._fp(a) == self._fp(b)
 
+    @pytest.mark.parametrize("key", ["forcing.tidal", "grid"])
     def test_never_touches_grid_dataset(
-        self, tmp_path: Path, writer: Writer, monkeypatch: pytest.MonkeyPatch
+        self,
+        key: str,
+        tmp_path: Path,
+        writer: Writer,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        gen = make_generator(tmp_path)
-        expected = self._fp(gen)
+        gen = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS))
+        expected = self._fp(gen, key)
 
         def boom(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("grid.ds was copied")
@@ -339,7 +386,7 @@ class TestFingerprint:
         monkeypatch.setattr("dataclasses.asdict", boom)
         monkeypatch.setattr(type(gen.grid), "ds", property(boom), raising=False)
 
-        assert self._fp(gen) == expected
+        assert self._fp(gen, key) == expected
 
     def test_grid_parameters_match_grid_to_dict(
         self, tmp_path: Path, writer: Writer

@@ -465,7 +465,7 @@ model_settings:
 code:
   roms:
     location: https://github.com/CWorthy-ocean/ucla-roms.git
-    commit: 0.17.0
+    commit: 0.17.1
     branch: null
   marbl:
     location: https://github.com/CWorthy-ocean/MARBL.git
@@ -521,5 +521,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:89ba5cf2f6f007f9f846e65aaecb81b8fa46357fcf4250ebb3ec7b4b82f4bebf
+  content_hash: bp-v2:c6241cec22ca1eb8cbcffb77d75e27983d07e5f0cf7d78c4cef4fcc404d46d67
   notes: null

@@ -832,11 +832,8 @@ def test_extract_data_is_built_only_for_a_parent_with_nesting_owned_fields_hidde
 
     parent = _output_editor(is_parent=True)
     built = {field for section, field in parent._widgets if section == "extract_data"}
-    assert built == {"nrpf", "extract_root_name"}
-    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == [
-        "nrpf",
-        "extract_root_name",
-    ]
+    assert built == {"nrpf"}
+    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == ["nrpf"]
     note = next(
         w.value
         for w in _descendants(parent.output_box)

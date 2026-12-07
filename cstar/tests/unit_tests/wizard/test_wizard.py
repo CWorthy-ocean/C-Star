@@ -3095,10 +3095,7 @@ def test_output_editor_follows_the_nesting_toggles():
     parent = wiz.editor
     assert parent is not plain
     assert wiz.output_editor_box.children == (parent.output_box,)
-    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == [
-        "nrpf",
-        "extract_root_name",
-    ]
+    assert parent._group_fields[_OUTPUT_CARD]["extract_data"] == ["nrpf"]
     wiz.domain_card.nest_enable.value = False
     assert "extract_data" not in _built_fields(wiz.editor)
 
@@ -3287,6 +3284,37 @@ def test_extract_data_nesting_fields_never_become_overrides():
     wiz2._populate_from(cfg.model_copy(update={"model_settings": settings}))
     assert ("extract_data", "n_chd") not in wiz2._overrides
     assert wiz2._overrides[("extract_data", "nrpf")] == 48
+
+
+def test_an_older_files_extract_root_name_override_loads_and_saves(tmp_path):
+    """C-Star sets extract_root_name when it runs the model, so the Output card no
+    longer edits it. A file saved with an override for it still loads and saves;
+    the override is dropped, with no widget left to show or clear it.
+    """
+    cfg = _nested_config_at_1800()
+    settings = copy.deepcopy(cfg.model_settings)
+    settings["extract_data"]["extract_root_name"] = "my_child"
+    composition = cfg.composition.model_copy(
+        update={"overrides": {"extract_data": {"extract_root_name": "my_child"}}}
+    )
+    older = tmp_path / "older.yaml"
+    cfg.model_copy(
+        update={"model_settings": settings, "composition": composition}
+    ).to_yaml(older)
+
+    wiz2 = _new_wizard()
+    wiz2.load_path.value = str(older)
+    wiz2._on_load_path(None)
+
+    assert not wiz2._load_status_is_error, wiz2.load_status.value
+    assert ("extract_data", "extract_root_name") not in wiz2._overrides
+    assert ("extract_data", "extract_root_name") not in wiz2.editor._widgets
+    assert wiz2.config is not None, wiz2.review_card.derived.value
+    saved = tmp_path / "saved.yaml"
+    wiz2.config.to_yaml(saved)
+    data = yaml.safe_load(saved.read_text())
+    assert "extract_data" not in data["composition"]["overrides"]
+    assert data["model_settings"]["extract_data"]["extract_root_name"] == "child"
 
 
 def test_the_specs_the_wizard_saves_have_only_known_keys():

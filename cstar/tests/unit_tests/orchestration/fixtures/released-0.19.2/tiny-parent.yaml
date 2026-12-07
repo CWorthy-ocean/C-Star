@@ -1,0 +1,45 @@
+schema_version: 1.0.0
+description: 'Tiny nesting example, parent: 24x24 cells over 400 km north-west of
+  Scotland; extracts boundary data for the child'
+grid_name: tiny-parent
+start_time: '2012-01-01T00:00:00'
+end_time: '2012-01-03T07:00:00'
+grid_kwargs:
+  nx: 24
+  ny: 24
+  size_x: 400.0
+  size_y: 400.0
+  center_lon: -7.5
+  center_lat: 60.0
+  N: 10
+  rot: 0.0
+  theta_s: 5.0
+  theta_b: 2.0
+  hc: 300.0
+  hmin: 5.0
+open_boundaries:
+  north: true
+  south: true
+  east: true
+  west: true
+partitioning:
+  n_procs_x: 2
+  n_procs_y: 2
+grid_kwargs_child:
+  nx: 24
+  ny: 24
+  size_x: 100.0
+  size_y: 100.0
+  center_lon: -6.5
+  center_lat: 60.4
+  N: 10
+  rot: 0.0
+  theta_s: 5.0
+  theta_b: 2.0
+  hc: 300.0
+  hmin: 5.0
+metadata_child:
+  period: 3600.0
+nesting_include_pressure_fluxes: true
+v_sponge: 1666.6666666666667
+dt: 60.0

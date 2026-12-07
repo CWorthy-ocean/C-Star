@@ -118,10 +118,11 @@ Output
 
    Two streams depend on nesting. **Child-grid boundary extraction**
    (``extract_data``) appears only while *This grid is a parent* is on in the
-   Grid section; there only the records per file and the extraction root name
-   are edited here, while the child grid, extraction period and file come from
-   the nesting options. **Upscaled output** (``upscale_output``) is a main
-   stream while *This is a child grid* is on, because its ``_uscl`` files feed
+   Grid section; there only the records per file are edited here. The child
+   grid, extraction period and file come from the nesting options, and C-Star
+   names the child's boundary files when it runs the model. **Upscaled
+   output** (``upscale_output``) is a main stream while *This is a child grid*
+   is on, because its ``_uscl`` files feed
    the parent's upscaled-CDR run (see the
    :doc:`nesting and upscaling tutorial <../tutorials/nesting_upscaling>`), and otherwise sits under **More output streams**.
 
