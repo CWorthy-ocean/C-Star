@@ -235,19 +235,6 @@ def _yaml_files(files: Iterable[Path]) -> list[Path]:
     return sorted(by_stem.values())
 
 
-def _in_earlier_name_dir(entry: tuple[str, str, Path]) -> bool:
-    """Return whether a removed-layout ``(application, name, path)`` entry sits in
-    ``blueprints/<earlier application name>/``.
-    """
-    application, _, path = entry
-    directory = path.parent
-    return (
-        directory.parent.name.lower() == "blueprints"
-        and directory.name != application
-        and canonical_application(directory.name) == application
-    )
-
-
 class DomainCatalog:
     """C-Star DomainCatalog manages the hierarchical system of validated/registered "domains."
 
@@ -577,16 +564,23 @@ class DomainCatalog:
         blueprints = self.legacy_blueprints
         if not (specs or blueprints):
             return
-        # A spec file whose name the current layout already has stays where it
-        # is when migrating: the user moves or deletes it by hand.
-        current = {
+        # A file whose name the current layout already has stays where it is
+        # when migrating: the user moves or deletes it by hand.
+        current_specs = {
             (kind, name) for kind, names in self._specs.items() for name in names
         }
-        note = ", same name as a spec in specs/: move or delete it by hand"
+        current_blueprints = {
+            (app, name) for app, names in self._blueprints.items() for name in names
+        }
+        spec_note = ", same name as a spec in specs/: move or delete it by hand"
+        bp_note = ", same name as a blueprint in blueprints/: move or delete it by hand"
         listing = [
-            f"{kind}/{name} ({path}{note if (kind, name) in current else ''})"
+            f"{kind}/{name} ({path}{spec_note if (kind, name) in current_specs else ''})"
             for kind, name, path in specs
-        ] + [f"{app}/{name} ({path})" for app, name, path in blueprints]
+        ] + [
+            f"{app}/{name} ({path}{bp_note if (app, name) in current_blueprints else ''})"
+            for app, name, path in blueprints
+        ]
         what = f"The old layout of catalog {self.label} ({', '.join(listing)})"
         mover = (
             f"`cstar admin migrate-catalog {self.catalog_root}` moves the files"
@@ -616,11 +610,10 @@ class DomainCatalog:
 
         A subdirectory of ``blueprints/`` holding subdirectories is a removed
         machine directory; any other is an application directory. Hidden names
-        are skipped. A current-layout entry shadows a removed-form one of the same
-        application and name (debug log only, not recorded). Among removed forms a flat file
-        wins over one in a directory, and of two directories the first by name
-        does; a removed-form file that loses is still recorded in ``legacy_blueprints``
-        (after the winners) so the migration reports it. Each directory is
+        are skipped. Among removed forms a flat file wins over one in a directory,
+        and of two directories the first by name does. A removed-form file whose
+        name the current layout or a winning removed-form file already has is
+        recorded after the winners, so the refusal and the migration report it. Each directory is
         listed once and a failure in one directory is logged without abandoning
         its siblings.
         """
@@ -666,16 +659,10 @@ class DomainCatalog:
         winners: list[tuple[str, str, Path]] = []
         losers: list[tuple[str, str, Path]] = []
         for application, name, path in legacy:
-            if name in current.get(application, {}):
-                logger.debug(
-                    "Legacy blueprint %s/%s (%s) shadowed by blueprints/%s/%s.yaml",
-                    application,
-                    name,
-                    path,
-                    application,
-                    name,
-                )
-            elif (application, name) in claimed:
+            # A name the current layout (or an earlier removed-form file) has
+            # already taken: recorded after the winners, so migrate-catalog
+            # reports it as a collision and leaves it in place.
+            if name in current.get(application, {}) or (application, name) in claimed:
                 losers.append((application, name, path))
             else:
                 claimed.add((application, name))
@@ -1150,7 +1137,6 @@ class DomainCatalog:
                 allow_unicode=True,
             )
         self._scan_specs(kind)
-        self._refuse_legacy_layout()
 
     def _put_spec_file(self, kind: CatalogSpecKind, name: str, src: Path) -> None:
         """Copy the spec file *src* in as ``specs/<kind>/<name>.yaml``, replacing
@@ -1161,7 +1147,6 @@ class DomainCatalog:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
         self._scan_specs(kind)
-        self._refuse_legacy_layout()
 
     def register_model(self, model_path: Path | str) -> None:
         """Register a model by copying its spec file into specs/ModelSpec/ and rescanning.

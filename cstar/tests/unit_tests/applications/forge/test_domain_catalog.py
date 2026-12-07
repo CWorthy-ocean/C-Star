@@ -900,18 +900,26 @@ class TestBlueprintLayout:
 
         assert _catalog(root).legacy_blueprints == []
 
-    def test_current_layout_shadows_legacy_entry(self, tmp_path, caplog):
+    def test_a_removed_blueprint_with_a_current_name_is_marked_for_hand_removal(
+        self, tmp_path
+    ):
         root = tmp_path / "cat"
         new = _write_bp(root / "blueprints" / "forge" / "same.yaml", "forge")
-        _write_bp(root / "blueprints" / "same.forge_blueprint.yaml", "forge")
+        old = _write_bp(root / "blueprints" / "same.forge_blueprint.yaml", "forge")
 
-        with caplog.at_level(logging.DEBUG, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+        assert (
+            f"forge/same ({old.resolve()}, same name as a blueprint in blueprints/: "
+            "move or delete it by hand)"
+        ) in str(exc.value)
+
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.blueprint_path("forge", "same").samefile(new)
-        assert catalog.legacy_blueprints == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert "shadowed" in caplog.text
+        [(application, name, path)] = catalog.legacy_blueprints
+        assert (application, name) == ("forge", "same")
+        assert path.samefile(old)
 
     def test_flat_legacy_file_wins_and_loser_is_still_recorded(self, tmp_path):
         root = tmp_path / "cat"
@@ -956,22 +964,23 @@ class TestBlueprintLayout:
             catalog.blueprint_dir("roms_marbl") == catalog.blueprints_dir / "ucla_roms"
         )
 
-    def test_current_layout_shadows_earlier_application_name_directory(
-        self, tmp_path, caplog
+    def test_an_earlier_name_directory_beside_its_current_entry_is_refused(
+        self, tmp_path
     ):
         root = tmp_path / "cat"
         new = _write_bp(root / "blueprints" / "ucla_roms" / "x.yaml")
-        _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
+        old = _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
 
-        with caplog.at_level(logging.DEBUG, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError, match="move or delete it by hand"):
+            _catalog(root)
+
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.blueprint_names("ucla_roms") == ["x"]
         assert catalog.blueprint_path("ucla_roms", "x").samefile(new)
         assert catalog.blueprint_path("roms_marbl", "x").samefile(new)
-        assert catalog.legacy_blueprints == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert "shadowed" in caplog.text
+        [(_, _, path)] = catalog.legacy_blueprints
+        assert path.samefile(old)
 
     def test_earlier_application_name_directory_loses_to_a_flat_legacy_file(
         self, tmp_path
@@ -1542,13 +1551,21 @@ class TestSpecLayout:
         assert "cstar admin migrate-catalog`" in message
         assert f"migrate-catalog {root.resolve()}" not in message
 
-    def test_a_rescan_after_a_write_keeps_the_rule(self, tmp_path):
+    def test_a_write_neither_serves_nor_refuses_a_file_that_appeared_later(
+        self, tmp_path
+    ):
+        # The refusal belongs to loading: a write that has already happened is
+        # not failed after the fact. The next load refuses the catalog.
         root = tmp_path / "cat"
         catalog = _catalog(root)
         _write_legacy(root, "OutputSpec", "late")
 
+        catalog.register_output("o", {})
+
+        assert "late" not in catalog.output_names
+        assert "o" in catalog.output_names
         with pytest.raises(CatalogLocationError, match="OutputSpec/late"):
-            catalog.register_output("o", {})
+            _catalog(root)
 
     def test_a_removed_spec_with_a_current_name_is_marked_for_hand_removal(
         self, tmp_path

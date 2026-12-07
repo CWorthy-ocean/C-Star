@@ -846,16 +846,16 @@ class NestingDirective(OverrideDirective):
             if key in found_keys
         ]
 
-        unknown = found_keys - supported_keys - removed.keys()
-        if unknown or (not problems and not found_keys.intersection(supported_keys)):
-            problems.append(
-                "Invalid nesting transform configuration; supported configuration: "
-                f"{', '.join(sorted(supported_keys))}, provided configuration: "
-                f"{', '.join(found_keys)}"
-            )
-            return problems
-        if not found_keys.intersection(supported_keys):
-            return problems
+        unsupported = (
+            "Invalid nesting transform configuration; supported configuration: "
+            f"{', '.join(sorted(supported_keys))}, provided configuration: "
+            f"{', '.join(found_keys)}"
+        )
+        if found_keys - supported_keys - removed.keys():
+            return [*problems, unsupported]
+        if not found_keys & supported_keys:
+            # a removed key alone is answered by its removal message
+            return problems or [unsupported]
 
         if {cls.KEY_PATH, cls.KEY_STEP}.issubset(found_keys):
             problems.append(
