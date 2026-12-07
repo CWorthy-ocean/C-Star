@@ -43,6 +43,27 @@ def deprecation_message(what: str, replacement: str, *, removal: str) -> str:
     )
 
 
+def removal_message(what: str, replacement: str, *, removed_in: str) -> str:
+    """Return the sentence refusing a form that a release removed.
+
+    The code that still detects a removed form raises or prints this, so every
+    refusal reads the same way. ``ci/check_deprecations.py`` does not scan it:
+    the form is already gone.
+
+    Parameters
+    ----------
+    what : str
+        The removed form as the user wrote it, e.g. "The 'nest-from' key
+        'bry_path'".
+    replacement : str
+        What to use instead, or the command that migrates, completing
+        "use ... instead".
+    removed_in : str
+        The release that removed `what`, e.g. "0.20.0".
+    """
+    return f"{what} was removed in cstar-ocean {removed_in}; use {replacement} instead."
+
+
 def deprecated(what: str, replacement: str, *, removal: str) -> None:
     """Announce, once per process, that `what` is deprecated.
 

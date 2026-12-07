@@ -6511,14 +6511,13 @@ def test_resolver_renames_legacy_run_time_overrides(caplog):
     assert "run_time_overrides" in caplog.text
 
 
-def test_resolver_names_a_model_by_its_catalog_entry_in_either_layout(tmp_path):
+def test_resolver_names_a_model_by_its_catalog_entry(tmp_path):
     """The model's name in the composition and the default blueprint name is
     its catalog entry name: the file's stem, or the directory of a ModelSpec
-    still in the legacy ``ModelSpec/<name>/model.yaml`` layout.
+    file in the removed ``ModelSpec/<name>/model.yaml`` layout.
     """
     import shutil
 
-    from cstar.base.deprecation import CstarDeprecationWarning
     from cstar.catalog.domain_catalog import DomainCatalog
 
     legacy = tmp_path / "ModelSpec" / "legacy-model" / "model.yaml"
@@ -6527,11 +6526,15 @@ def test_resolver_names_a_model_by_its_catalog_entry_in_either_layout(tmp_path):
     flat = tmp_path / "specs" / "ModelSpec" / "flat-model.yaml"
     flat.parent.mkdir(parents=True)
     shutil.copy2(_MODEL_PATH, flat)
-    with pytest.warns(CstarDeprecationWarning):
-        catalog = DomainCatalog(tmp_path, suppress_validation=True)
+    catalog = DomainCatalog(
+        tmp_path, suppress_validation=True, allow_legacy_layout=True
+    )
 
-    for name in ("flat-model", "legacy-model"):
-        cfg = _build(model_path=catalog.model_path(name), name=None)
+    for name, path in (
+        ("flat-model", catalog.model_path("flat-model")),
+        ("legacy-model", legacy),
+    ):
+        cfg = _build(model_path=path, name=None)
         assert cfg.composition.model.name == name
         assert cfg.name.startswith(f"{name}_test-tiny_")
 

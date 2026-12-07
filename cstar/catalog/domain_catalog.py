@@ -14,7 +14,7 @@ import fsspec
 import yaml
 
 from cstar.base.application_names import canonical_application
-from cstar.base.deprecation import deprecated
+from cstar.base.deprecation import removal_message
 from cstar.base.env import (
     BUNDLED_CATALOG_ROOT,
     ENV_CSTAR_CATALOG,
@@ -50,11 +50,11 @@ _LEGACY_CATALOG_ROOT = Path.home() / "cstar-forge-data" / "catalog"
 # that calls it repeatedly (it has no other caching) logs the hint only once.
 _legacy_catalog_hint_logged = False
 
-# Registered application names the *legacy* blueprint layouts implied (flat
+# Registered application names the removed blueprint layouts implied (flat
 # ``*.forge_blueprint.yaml`` = forge; flat ``B_*.yaml`` and
 # ``<machine>/<name>/B_*.yaml`` = the application then called ``roms_marbl``,
 # filed under its current name). The catalog stays import-light and does not
-# import the applications, so these name the legacy layouts only; the current
+# import the applications, so these name the removed layouts only; the current
 # layout takes its application from the directory name.
 _FORGE = "forge"
 _UCLA_ROMS = canonical_application("roms_marbl")
@@ -63,9 +63,9 @@ _UCLA_ROMS = canonical_application("roms_marbl")
 _SPECS_SUBDIR = "specs"
 
 # Each spec kind (its directory under ``specs/``) -> the file name, minus its
-# extension, an entry had in the legacy per-entry directory layout
-# ``<Kind>/<name>/<File>.yaml`` at the catalog root, read until 0.20.0. The
-# current layout is ``specs/<Kind>/<name>.yaml``.
+# extension, an entry has in the removed per-entry directory layout
+# ``<Kind>/<name>/<File>.yaml`` at the catalog root, which the scan still
+# detects. The current layout is ``specs/<Kind>/<name>.yaml``.
 _SPEC_KINDS: dict[CatalogSpecKind, str] = {
     "ModelSpec": "model",
     "DomainSpec": "Domain",
@@ -78,9 +78,9 @@ _SPEC_KINDS: dict[CatalogSpecKind, str] = {
 def spec_entry_name(path: Path) -> str:
     """Return the catalog entry name a spec file stands for.
 
-    That is the file's stem, except for a file in the legacy
-    ``<Kind>/<name>/<File>.yaml`` layout, which is named by its directory;
-    that exception goes with the legacy layout in 0.20.0.
+    That is the file's stem, except for a file in the removed
+    ``<Kind>/<name>/<File>.yaml`` layout, which is named by its directory (the
+    scan needs that name to detect and report the file).
     """
     if any(
         path.parent.parent.name == kind and path.stem == stem
@@ -235,19 +235,6 @@ def _yaml_files(files: Iterable[Path]) -> list[Path]:
     return sorted(by_stem.values())
 
 
-def _in_earlier_name_dir(entry: tuple[str, str, Path]) -> bool:
-    """Return whether a legacy ``(application, name, path)`` entry sits in
-    ``blueprints/<earlier application name>/``.
-    """
-    application, _, path = entry
-    directory = path.parent
-    return (
-        directory.parent.name.lower() == "blueprints"
-        and directory.name != application
-        and canonical_application(directory.name) == application
-    )
-
-
 class DomainCatalog:
     """C-Star DomainCatalog manages the hierarchical system of validated/registered "domains."
 
@@ -287,6 +274,18 @@ class DomainCatalog:
         Human-readable name for this store, used in error messages and by
         ``LayeredCatalog``. Defaults to ``"bundled"`` for the packaged catalog
         root, the URL for a remote store, else ``str(catalog_root)``.
+    allow_legacy_layout : bool
+        Record the files of a removed layout (for ``legacy_specs`` and
+        ``legacy_blueprints``) instead of refusing the catalog. Such files are
+        never served. For ``cstar admin migrate-catalog`` only, which has to
+        load the catalog it is about to repair.
+
+    Raises
+    ------
+    CatalogLocationError
+        If the catalog holds a spec or blueprint in a layout removed in 0.20.0
+        (specs outside ``specs/``; flat, per-machine or earlier-application-name
+        blueprints) and ``allow_legacy_layout`` is false.
     """
 
     def __init__(
@@ -299,7 +298,9 @@ class DomainCatalog:
         *,
         read_only: bool = False,
         label: str | None = None,
+        allow_legacy_layout: bool = False,
     ) -> None:
+        self._allow_legacy_layout = allow_legacy_layout
         _using_default = catalog_root is None
         # Where a remote store's files are downloaded from (`_remote_file_url`).
         self._url_base = ""
@@ -377,8 +378,8 @@ class DomainCatalog:
         # Internal registries
         # kind -> entry name -> spec file
         self._specs: dict[CatalogSpecKind, dict[str, Path]] = {}
-        # kind -> ((name, file) read from the legacy layout, (name, file) ignored
-        # there because a current-layout file has the same name)
+        # kind -> ((name, file) found in a removed layout, (name, file) found
+        # there whose name an earlier form already has)
         self._legacy_specs: dict[
             CatalogSpecKind, tuple[list[tuple[str, Path]], list[tuple[str, Path]]]
         ] = {}
@@ -386,13 +387,13 @@ class DomainCatalog:
         self._model_applications: dict[str, str] | None = None
         # application -> entry name -> blueprints/<application>/<name>.yaml file
         self._blueprints: dict[str, dict[str, Path]] = {}
-        # (application, name, file) for entries found in a legacy layout
+        # (application, name, file) for entries found in a removed layout
         self._legacy_blueprints: list[tuple[str, str, Path]] = []
 
         for kind in _SPEC_KINDS:
             self._scan_specs(kind)
-        self._warn_legacy_specs()
         self._scan_blueprints()
+        self._refuse_legacy_layout()
 
         # Validate non-default catalogs that weren't just initialized.
         if (
@@ -507,16 +508,16 @@ class DomainCatalog:
         """Scan ``specs/<kind>/`` for spec files.
 
         An entry is ``specs/<kind>/<name>.yaml`` (or ``.yml``; ``.yaml`` wins
-        when a name has both). Two legacy forms at the catalog root stay
-        readable until 0.20.0 and are recorded in ``_legacy_specs``:
+        when a name has both). Two removed forms at the catalog root are
+        detected, recorded in ``_legacy_specs`` and never served:
         ``<kind>/<name>.yaml`` and the per-entry directory
         ``<kind>/<name>/<File>.yaml`` (``File`` from ``_SPEC_KINDS``), in that
-        order of precedence. A legacy file whose name an earlier form already
-        has is ignored, and recorded apart so the deprecation warning and the
-        migration report it. Hidden names (``.ipynb_checkpoints``, dotfiles) are
-        skipped.
+        order of precedence. A removed-form file whose name an earlier form
+        already has is recorded apart, so the refusal and the migration report
+        it. Hidden names (``.ipynb_checkpoints``, dotfiles) are skipped.
         """
         entries: dict[str, Path] = {}
+        seen: set[str] = set()
         found: list[tuple[str, Path]] = []
         ignored: list[tuple[str, Path]] = []
         legacy_dir = self.catalog_root / kind
@@ -537,36 +538,64 @@ class DomainCatalog:
                 name = spec_entry_name(f)
                 if name.startswith("."):
                     continue
-                if name in entries:
-                    ignored.append((name, f))
+                if name in seen:
+                    if legacy:
+                        ignored.append((name, f))
                     continue
-                entries[name] = f
+                seen.add(name)
                 if legacy:
                     found.append((name, f))
+                else:
+                    entries[name] = f
         self._specs[kind] = entries
         self._legacy_specs[kind] = (found, ignored)
         if kind == "ModelSpec":
             self._archived_model_names = None
             self._model_applications = None
 
-    def _warn_legacy_specs(self) -> None:
-        """Announce, in one warning, every spec the scan found in a legacy layout."""
-        ignored = {
-            path for _, losers in self._legacy_specs.values() for _, path in losers
-        }
-        if not (legacy := self.legacy_specs):
+    def _refuse_legacy_layout(self) -> None:
+        """Raise ``CatalogLocationError`` if the scans found a file in a removed layout.
+
+        Detection stays so that such a file is reported with the way out
+        instead of vanishing from listings. ``allow_legacy_layout`` skips the
+        refusal.
+        """
+        if self._allow_legacy_layout:
             return
-        listing = ", ".join(
-            f"{kind}/{name} ({path}{', ignored: duplicate' if path in ignored else ''})"
-            for kind, name, path in legacy
+        specs = self.legacy_specs
+        blueprints = self.legacy_blueprints
+        if not (specs or blueprints):
+            return
+        # A file whose name the current layout already has stays where it is
+        # when migrating: the user moves or deletes it by hand.
+        current_specs = {
+            (kind, name) for kind, names in self._specs.items() for name in names
+        }
+        current_blueprints = {
+            (app, name) for app, names in self._blueprints.items() for name in names
+        }
+        spec_note = ", same name as a spec in specs/: move or delete it by hand"
+        bp_note = ", same name as a blueprint in blueprints/: move or delete it by hand"
+        listing = [
+            f"{kind}/{name} ({path}{spec_note if (kind, name) in current_specs else ''})"
+            for kind, name, path in specs
+        ] + [
+            f"{app}/{name} ({path}{bp_note if (app, name) in current_blueprints else ''})"
+            for app, name, path in blueprints
+        ]
+        what = f"The old layout of catalog {self.label} ({', '.join(listing)})"
+        mover = (
+            f"`cstar admin migrate-catalog {self.catalog_root}` moves the files"
+            if self._is_local
+            else "the owner of this catalog can move the files with "
+            "`cstar admin migrate-catalog`"
         )
-        # On removal, keep this detection and raise an error naming
-        # `cstar admin migrate-catalog`: a legacy file must never just vanish.
-        deprecated(
-            f"The legacy spec layout in catalog {self.catalog_root} ({listing})",
-            "specs/<Kind>/<name>.yaml (`cstar admin "
-            f"migrate-catalog {self.catalog_root}` moves the files)",
-            removal="0.20.0",
+        replacement = (
+            "specs/<Kind>/<name>.yaml and blueprints/<application>/<name>.yaml "
+            f"({mover})"
+        )
+        raise CatalogLocationError(
+            removal_message(what, replacement, removed_in="0.20.0")
         )
 
     def _scan_blueprints(self) -> None:
@@ -574,20 +603,19 @@ class DomainCatalog:
 
         The layout is ``blueprints/<application>/<name>.yaml``: the directory
         is the registered application name, the file (minus its final
-        ``.yaml``/``.yml``) the entry name. Four legacy forms stay readable
-        until 0.20.0 and are recorded in ``legacy_blueprints``: flat
+        ``.yaml``/``.yml``) the entry name. Four removed forms are detected,
+        recorded in ``legacy_blueprints`` and never served: flat
         ``<name>.forge_blueprint.yaml`` (forge), flat ``B_<name>.yaml`` and
         ``<machine>/<name>/B_*.yaml`` (ucla_roms), and
         ``roms_marbl/<name>.yaml`` (ucla_roms, under the application's earlier
-        name). One deprecation warning lists the first three, another the last.
+        name).
 
-        A subdirectory of ``blueprints/`` holding subdirectories is a legacy
+        A subdirectory of ``blueprints/`` holding subdirectories is a removed
         machine directory; any other is an application directory. Hidden names
-        are skipped. A current-layout entry shadows a legacy one of the same
-        application and name (debug log only). Among legacy forms a flat file
-        wins over one in a directory, and of two directories the first by name
-        does; a legacy file that loses is still recorded in ``legacy_blueprints``
-        (after the winners) so the migration reports it. Each directory is
+        are skipped. Among removed forms a flat file wins over one in a directory,
+        and of two directories the first by name does. A removed-form file whose
+        name the current layout or a winning removed-form file already has is
+        recorded after the winners, so the refusal and the migration report it. Each directory is
         listed once and a failure in one directory is logged without abandoning
         its siblings.
         """
@@ -629,51 +657,19 @@ class DomainCatalog:
                     )
 
         self._blueprints = {app: dict(entries) for app, entries in current.items()}
+        claimed: set[tuple[str, str]] = set()
         winners: list[tuple[str, str, Path]] = []
         losers: list[tuple[str, str, Path]] = []
         for application, name, path in legacy:
-            if name in current.get(application, {}):
-                logger.debug(
-                    "Legacy blueprint %s/%s (%s) shadowed by blueprints/%s/%s.yaml",
-                    application,
-                    name,
-                    path,
-                    application,
-                    name,
-                )
-            elif name in self._blueprints.get(application, {}):
+            # A name the current layout (or an earlier removed-form file) has
+            # already taken: recorded after the winners, so migrate-catalog
+            # reports it as a collision and leaves it in place.
+            if name in current.get(application, {}) or (application, name) in claimed:
                 losers.append((application, name, path))
             else:
-                self._blueprints.setdefault(application, {})[name] = path
+                claimed.add((application, name))
                 winners.append((application, name, path))
         self._legacy_blueprints = [*winners, *losers]
-
-        def listing(entries: list[tuple[str, str, Path]]) -> str:
-            return ", ".join(
-                f"{application}/{name} ({path}"
-                f"{', ignored: duplicate' if (application, name, path) in losers else ''})"
-                for application, name, path in entries
-            )
-
-        # On removal, keep this detection and raise an error naming
-        # `cstar admin migrate-catalog`: a legacy file must never just vanish.
-        renamed = [e for e in self._legacy_blueprints if _in_earlier_name_dir(e)]
-        if others := [e for e in self._legacy_blueprints if e not in renamed]:
-            deprecated(
-                f"The legacy blueprint layout in catalog {self.catalog_root} "
-                f"({listing(others)})",
-                "blueprints/<application>/<name>.yaml (`cstar admin "
-                f"migrate-catalog {self.catalog_root}` moves the files)",
-                removal="0.20.0",
-            )
-        if renamed:
-            deprecated(
-                f"An application's earlier name as a blueprint directory in "
-                f"catalog {self.catalog_root} ({listing(renamed)})",
-                "blueprints/<application>/ under its current name (`cstar admin "
-                f"migrate-catalog {self.catalog_root}` moves the files)",
-                removal="0.20.0",
-            )
 
     def _scan_blueprint_dir(
         self,
@@ -683,17 +679,17 @@ class DomainCatalog:
     ) -> None:
         """Classify one ``blueprints/<dir>/`` and record its entries.
 
-        A directory with subdirectories is a legacy ``<machine>/`` of
+        A directory with subdirectories is a removed ``<machine>/`` of
         ``<name>/B_*.yaml`` directories (files sitting directly in it are
         ignored); any other is an application directory. One named for an
-        application's earlier name is legacy too: its entries are recorded as
+        application's earlier name is removed too: its entries are recorded as
         the current application's.
         """
         subdirs, files = self._fs_list(directory)
         if not subdirs:
             application = canonical_application(directory.name)
             entries = [(f.name.removesuffix(f.suffix), f) for f in _yaml_files(files)]
-            if application != directory.name:  # an earlier name: a legacy form
+            if application != directory.name:  # an earlier name: a removed form
                 legacy.extend((application, name, f) for name, f in entries)
                 return
             for name, f in entries:
@@ -876,15 +872,19 @@ class DomainCatalog:
 
     @property
     def legacy_blueprints(self) -> list[tuple[str, str, Path]]:
-        """Return ``(application, name, path)`` for each entry found in a legacy layout."""
+        """Return ``(application, name, path)`` for each blueprint found in a removed layout.
+
+        These are detected and never served; ``cstar admin migrate-catalog``
+        moves them.
+        """
         return list(self._legacy_blueprints)
 
     @property
     def legacy_specs(self) -> list[tuple[CatalogSpecKind, str, Path]]:
         """Return ``(kind, name, path)`` for each spec found outside ``specs/``
         (``<Kind>/<name>.yaml`` or ``<Kind>/<name>/<File>.yaml`` at the catalog
-        root): those read from there, then those ignored because a file in an
-        earlier form has the same name.
+        root), never served: first those whose name no earlier form has, then
+        those whose name an earlier form already has.
         """
         found = [
             (kind, name, path)

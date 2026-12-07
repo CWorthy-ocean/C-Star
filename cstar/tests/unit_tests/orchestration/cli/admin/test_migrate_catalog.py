@@ -219,23 +219,11 @@ def test_migrated_catalog_reloads_without_legacy_entries(legacy_root: Path) -> N
     assert reloaded.blueprint_path("ucla_roms", "messy").read_text() == "roms-messy"
 
 
-def test_migrate_catalog_layout_collision_is_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A destination that already exists is never overwritten and its source stays.
-
-    The catalog's own shadowing rule hides a legacy entry whose current-layout
-    twin it can see, so this guard is exercised by feeding the plan an entry
-    directly (e.g. a destination that appeared after the scan).
-    """
+def test_migrate_catalog_layout_collision_is_skipped(tmp_path: Path) -> None:
+    """A destination that already exists is never overwritten and its source stays."""
     root = tmp_path.resolve()
     src = _write(root / "blueprints" / "B_dup.yaml", "legacy-dup")
     dst = _write(root / "blueprints" / "ucla_roms" / "dup.yaml", "current-dup")
-    monkeypatch.setattr(
-        DomainCatalog,
-        "legacy_blueprints",
-        property(lambda self: [("ucla_roms", "dup", src)]),
-    )
     snapshot = _tree(root)
 
     report = migrate_catalog_layout(root)

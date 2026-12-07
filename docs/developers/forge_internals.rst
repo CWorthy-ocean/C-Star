@@ -329,7 +329,7 @@ The shared source-data cache (``DirectoryManager.source_data_home()``) is never
 part of a step.
 
 **Clobber.** ``--clobber`` reaches Forge from ``cstar forge run``,
-``cstar blueprint run``/``submit`` and ``cstar workplan run``/``submit``:
+``cstar blueprint run``/``submit`` and ``cstar workplan submit``:
 ``ForgeRunner.run`` passes ``RunnerRequest.clobber`` to ``process_forge_blueprint``.
 After its blueprint refusals it calls ``ForgeFileSystemManager.refuse_clear()``,
 and it calls ``clear()`` only once the executor is built and the source data is

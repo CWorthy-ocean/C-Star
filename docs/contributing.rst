@@ -384,6 +384,21 @@ which warns once per process::
 **Removing.** When the removal release comes, delete the code that still
 honors the old form, but keep the code that detects it, and raise an error
 naming the migration command, or the edit to make if there is no command.
+Word the error with ``cstar.base.deprecation.removal_message``:
+
+.. code:: python
+
+   removal_message(
+       f"The {cls.key()!r} key {cls.KEY_BRY_PATH!r}",
+       repr(cls.KEY_PATH),
+       removed_in="0.20.0",
+   )
+
+which reads::
+
+   The 'nest-from' key 'bry_path' was removed in cstar-ocean 0.20.0; use
+   'path' instead.
+
 Never let an old form silently stop meaning anything: a catalog file in a
 removed layout must not just disappear from listings, and an unknown key
 must not be ignored. Add a ``breaking`` release note:

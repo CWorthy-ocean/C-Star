@@ -11,7 +11,11 @@ import pytest
 from packaging.version import InvalidVersion, Version
 
 import cstar
-from cstar.base.deprecation import CstarDeprecationWarning, deprecated
+from cstar.base.deprecation import (
+    CstarDeprecationWarning,
+    deprecated,
+    removal_message,
+)
 
 REPO_ROOT = Path(cstar.__file__).parent.parent
 """The checkout: the guard and the release notes are not part of the package."""
@@ -166,3 +170,20 @@ def test_deprecated_logs_before_an_error_filter_raises(
         deprecated("The 'x' key", "'y'", removal="0.20.0")
 
     assert len(caplog.records) == 1
+
+
+def test_removal_message_names_the_release_and_the_replacement() -> None:
+    """Verify the refusal of a removed form names its release and what to use."""
+    assert removal_message("The 'x' key", "'y'", removed_in="0.20.0") == (
+        "The 'x' key was removed in cstar-ocean 0.20.0; use 'y' instead."
+    )
+
+
+def test_guard_does_not_scan_removal_messages(tmp_path: Path) -> None:
+    """Verify a removed form's refusal does not hold up the release it names."""
+    pkg = tmp_path / "cstar"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text(
+        'removal_message("The \'x\' key", "\'y\'", removed_in="0.20.0")\n'
+    )
+    assert check_deprecations.deprecation_calls(pkg) == []

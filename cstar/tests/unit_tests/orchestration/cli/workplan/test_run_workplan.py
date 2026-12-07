@@ -4457,7 +4457,7 @@ class _Records(logging.Handler):
 
 @pytest.fixture
 def run_log() -> "Generator[list[logging.LogRecord]]":
-    """Fixture providing the records `cstar workplan run` logs.
+    """Fixture providing the records `cstar workplan submit` logs.
 
     `get_logger` holds the root's handlers, pytest's included, at WARNING, so
     the records are read from a handler on the command's own logger.
@@ -4550,7 +4550,7 @@ def test_workplan_run_failure_is_one_message(
     error: Exception,
     exit_code: int,
 ) -> None:
-    """Verify each failure `cstar workplan run` reports is printed once, with its
+    """Verify each failure `cstar workplan submit` reports is printed once, with its
     exit code, and its traceback is not logged at the default log level.
 
     Parameters
