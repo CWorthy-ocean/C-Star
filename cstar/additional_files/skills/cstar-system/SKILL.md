@@ -351,11 +351,10 @@ again:
 - `permissions`: run `chmod o-w <name>.yaml`.
 
 `NOT CHECKED` for `pnetcdf` means the toolchain sets no `PNETCDFHOME`, which
-runs with `partitioning.use_pio: true` need (section 6): add parallel-netCDF
-if the site has one, and if not, tell the user those runs need
-`use_pio: false`. `NOT CHECKED` for detection means C-Star will not
-pick the system by itself here; `cstar init` sets `CSTAR_SYSTEM`. When the
-check passes, add a dated comment near the top of the file, for example:
+runs with `partitioning.use_pio: true` need; see section 6. `NOT CHECKED` for
+detection means C-Star will not pick the system by itself here; `cstar init`
+sets `CSTAR_SYSTEM`. When the check passes, add a dated comment near the top of
+the file, for example:
 
 ```
 # cstar system check passed on <host>, <date> (C-Star <version>).
@@ -376,11 +375,12 @@ sets `CSTAR_SYSTEM` when C-Star does not recognise the machine.
 **Level 2, a ROMS build.** Ask first: it downloads the example blueprint into
 the current directory, then clones and compiles UCLA-ROMS and MARBL for a few
 minutes in a new run directory under `CSTAR_DATA_HOME`. The example does not
-use ParallelIO, so levels 2 and 3 do not show that a ParallelIO run builds:
-list that as unverified (section 9). Use the small example blueprint of the installed version
-(`<version>` is the number on the `C-Star version:` line of `cstar --version`;
-for a development install, whose version holds `dev` or is `0.0.0`, use
-`main`):
+use ParallelIO, so levels 2 and 3 do not test a ParallelIO build; report that
+under what is unverified (section 9).
+
+Use the small example blueprint of the installed version (`<version>` is the
+number on the `C-Star version:` line of `cstar --version`; for a development
+install, whose version holds `dev` or is `0.0.0`, use `main`):
 
 ```
 <activate>

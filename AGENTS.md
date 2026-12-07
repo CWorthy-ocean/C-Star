@@ -107,7 +107,7 @@ variable. Deprecations: "Deprecations and compatibility" in
 - **Editing the ucla-roms 0.17.0 tier also changes the GPU namelist.**
   `RomsGpuNamelistV0_2_0` subclasses `RomsNamelistV0_17_0`, Forge writes the
   0.17.0 vocabulary for roms-marbl-gpu 0.2.0, and the GPU model stops on keys
-  it does not know. See "The GPU target" in
+  it does not know. See "The GPU target (experimental)" in
   `docs/developers/forge_internals.rst`.
 - Build verification fails on mixed conda and module toolchains;
   `CSTAR_DISABLE_BUILD_VERIFICATION=1` skips it. roms-tools YAML is
@@ -138,11 +138,11 @@ files, even to start fresh. Do not run `--clobber`, `cstar run compress`,
 the user's explicit OK; give them the exact command instead.
 
 `cstar run show`, `check`, `path`, `gather`, `promote` and `compress` refuse a
-run whose recorded directory is not the run's own, such as a record from an
-older release that names the data home, and `cstar admin clean --run-id` then
-removes only the record. `not_own_reason` in `cstar/orchestration/tracking.py`
-decides. The refusal protects data: do not edit the record or move files to
-get past it; tell the user what it said.
+run whose recorded directory is not the run's own (`not_own_reason` in
+`cstar/orchestration/tracking.py`), such as one an older release recorded as
+the data home; in that case `cstar admin clean --run-id` removes only the
+record. The refusal protects data: never edit the record or move files to get
+past it; tell the user what it said.
 
 ## Pull requests
 

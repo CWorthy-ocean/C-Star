@@ -453,12 +453,15 @@ currently on the model, so bump ``schema_version`` first. Add the new file to
 What Users See
 ~~~~~~~~~~~~~~
 
-``cstar blueprint check`` reports a file that is too new (a newer major, or a
-newer minor that sets a field this build does not know or otherwise fails this
-build's validation), or an older major that
-needs migration (with the ``cstar blueprint migrate`` command to run), or an older
-major that cannot be migrated (with your ``guidance()``), and exits non-zero in
-each case; a compatible file is validated normally. ``cstar blueprint migrate``
+``cstar blueprint check`` exits non-zero, saying why, for a file that is:
+
+- too new: a newer major, or a newer minor that sets a field this build does not
+  know or otherwise fails this build's validation;
+- an older major that needs migration, with the ``cstar blueprint migrate``
+  command to run;
+- an older major that cannot be migrated, with your ``guidance()``.
+
+A compatible file is validated normally. ``cstar blueprint migrate``
 reports that a compatible file needs nothing and writes nothing. ``cstar blueprint
 run`` and ``cstar workplan submit`` migrate automatically, and only when adapters
 are needed; a workplan reports every step it cannot migrate at once and refuses
