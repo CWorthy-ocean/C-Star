@@ -230,8 +230,8 @@ _FORCED_ON_BY_BGC_MODE: dict[str, dict[tuple[str, str], str]] = {
 # (``roms-marbl-0.8-default``, ``roms-marbl-0.9-default``, ``roms-marbl-0.10-default``,
 # ``roms-marbl-0.11-default``, ``roms-marbl-0.12-default``, ``roms-marbl-0.13-default``,
 # ``roms-marbl-0.14-default``, ``roms-marbl-0.15-default``, ``roms-marbl-0.16-default``,
-# ``pio-dev``) -- the editor type-infers a checkbox from the composed bool, so a spec
-# that omits the key shows no widget for it.
+# ``roms-marbl-0.17-default``, ``pio-dev``) -- the editor type-infers a checkbox from
+# the composed bool, so a spec that omits the key shows no widget for it.
 #
 # ``bgc``/``marbl_bgc`` are SPLIT at field granularity along the existing
 # ``PARTIAL_OUTPUT_SECTIONS`` seam (the same split the OutputSpec dropdown seeds):
@@ -795,7 +795,22 @@ def _build_output_table(
         symbols = " · ".join(
             k for k in (write_key, period_key, records_key) if k and k in built
         )
-        label_cell = W.HTML(f"{row['label']}<span class='sym'>{symbols}</span>")
+        cell_tips = "\n".join(
+            built[k].tooltip
+            for k in (period_key, records_key)
+            if k and k in built and (built[k].tooltip or "").strip()
+        )
+        label_cell = W.HTML(
+            components.titled(
+                f"{row['label']}<span class='sym'>{symbols}</span>",
+                cell_tips,
+                tag="div",
+            )
+        )
+        # The widget that shows these cells' tooltips; test_tooltips follows it.
+        for k in (period_key, records_key):
+            if k and k in built:
+                built[k].forge_label_widget = label_cell
         label_cell.add_class("forge-out-label")
         cells.append(label_cell)
 

@@ -65,6 +65,7 @@ from cstar.applications.forge.blueprint import (
     TopographySource,
     UserProvidedFile,
     infer_cdr_mode,
+    require_grid_file_vertical_coordinate,
     sanitize_name,
     split_child_nesting_metadata,
     vert_kwargs_from_grid_kwargs,
@@ -986,7 +987,11 @@ def build_forge_blueprint(
     ``dt``/``v_sponge`` are not supplied explicitly, ``size_x``/``size_y`` for
     their derivation -- which raises a clear ``ValueError`` if the file lacks
     those attrs (a hand-made file roms-tools never wrote), since there is then
-    no way to derive them and an explicit value must be passed instead.
+    no way to derive them and an explicit value must be passed instead. A grid
+    that loads with no vertical coordinate (a file without the vertical attrs,
+    under a roms-tools that no longer fills in defaults) raises a
+    ``ValueError`` unless ``grid_kwargs`` supplies all four vertical-coord keys
+    (:func:`require_grid_file_vertical_coordinate`).
     ``grid_kwargs`` itself must then carry only the vertical-coord keys (the
     schema validator rejects generation-geometry keys and nesting alongside
     ``grid_file`` -- see ``Domain._grid_file_excludes_generation_geometry``).
@@ -1136,15 +1141,18 @@ def build_forge_blueprint(
     if grid_file is not None:
         grid_file_obj = _normalize_user_file(grid_file, label="grid_file")
 
-        if grid is not None:
+        vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
+        if grid is not None and not vert:
             # A caller (the wizard, rebuilding on every widget edit) may pass the
             # already-loaded grid to avoid re-reading the netCDF each rebuild.
+            # Vertical keys in grid_kwargs win over however that grid was loaded:
+            # the executor loads the file with them, so the namelist's N must too.
             loaded_grid = grid
         else:
-            vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
             import roms_tools as rt
 
             loaded_grid = rt.Grid(filename=grid_file_obj.location, **vert)
+        require_grid_file_vertical_coordinate(loaded_grid, grid_file_obj.location)
 
     if loaded_grid is not None:
         nx = loaded_grid.nx
@@ -1393,7 +1401,7 @@ def build_forge_blueprint(
         )
 
     # After the override merge, so an explicit override can't win.
-    force_switches_without_input_off(
+    force_run_time_switches(
         settings,
         is_child=grid_kwargs_parent is not None,
         has_tidal_forcing=bool(tidal_items),
@@ -1624,7 +1632,9 @@ def build_forge_blueprint(
             check_output_streams_divide_rst(
                 canonical_output_sections_for_precheck(precheck_settings, settings_cls),
                 cppdefs_for_precheck(
-                    settings.get("cppdefs", {}), settings.get("upscale_output", {})
+                    settings.get("cppdefs", {}),
+                    settings.get("upscale_output", {}),
+                    settings_cls,
                 ),
                 settings_cls=settings_cls,
             )
@@ -2186,14 +2196,14 @@ def _compute_v_sponge_default(grid_kwargs: dict[str, Any], grid: Any = None) -> 
     return compute_v_sponge_from_grid(grid_kwargs["size_x"], grid_kwargs["nx"])
 
 
-def force_switches_without_input_off(
+def force_run_time_switches(
     settings: dict[str, Any], *, is_child: bool, has_tidal_forcing: bool
 ) -> None:
-    """Turn off, in place, the run-time switches that would make ROMS read input
-    this blueprint never generates.
+    """Set, in place, the run-time switches the blueprint's inputs decide: off where
+    ROMS would read input this blueprint never generates, on where ROMS needs them.
 
     Applied last, over every override, by the resolver and by the wizard's
-    override layer, so no explicit value can switch one back on.
+    override layer, so no explicit value can switch one back.
 
     - A child grid (one with a parent) gets its boundaries from the parent's
       ``nesting.nc`` extraction: no boundary tides and no sponge ``ub_tune``.
@@ -2202,6 +2212,11 @@ def force_switches_without_input_off(
       attribute), so the ModelSpec's defaults would send ROMS looking for tidal
       input that was never generated -- except with ``ana_tides``, which
       computes tides analytically and needs no input file.
+    - ``calc_pflx`` goes on for a parent that extracts its children's boundaries
+      (``extract_data.do_extract``) and for sponge tuning (``sponge_tune.ub_tune``
+      with ``cppdefs.sponge_tune``): ucla-roms >= 0.17.0 stops without the
+      pressure fluxes there, and computes them every step when on, so a ModelSpec
+      may leave it off for every other run.
     """
     if is_child:
         settings.setdefault("tides", {})["bry_tides"] = False
@@ -2210,6 +2225,12 @@ def force_switches_without_input_off(
         tides_settings = settings.setdefault("tides", {})
         tides_settings["bry_tides"] = False
         tides_settings["pot_tides"] = False
+    extracts = bool((settings.get("extract_data") or {}).get("do_extract"))
+    tunes_sponge = bool((settings.get("sponge_tune") or {}).get("ub_tune")) and bool(
+        (settings.get("cppdefs") or {}).get("sponge_tune")
+    )
+    if extracts or tunes_sponge:
+        settings.setdefault("calc_pflx", {})["calc_pflx"] = True
 
 
 def cfl_dt(grid_kwargs: dict[str, Any], loaded_grid: Any = None) -> float:

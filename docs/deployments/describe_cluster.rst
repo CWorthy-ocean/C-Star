@@ -161,12 +161,12 @@ Copy the file to the cluster and run, on the login node:
    $ cstar system check ./mycluster.yaml
 
 It prints one line per step, each ``PASS``, ``FAIL`` or ``NOT CHECKED``: the
-file's schema, whether each module loads, whether the prefix variables point
-at real directories, whether the scheduler's commands work, and each queue's
-walltime. Fix every ``FAIL`` and run it again. ``NOT CHECKED`` marks a step
-that cannot run from here, and the last lines name what the check cannot test:
-anything inside a job, a build, and a run. Try a small blueprint with
-``cstar blueprint run`` once the check is clean.
+file's schema, whether git is on ``PATH``, whether each module loads, whether
+the prefix variables point at real directories, whether the scheduler's
+commands work, and each queue's walltime. Fix every ``FAIL`` and run it again.
+``NOT CHECKED`` marks a step that cannot run from here, and the last lines name
+what the check cannot test: anything inside a job, a build, and a run. Try a
+small blueprint with ``cstar blueprint run`` once the check is clean.
 
 Install it
 ----------

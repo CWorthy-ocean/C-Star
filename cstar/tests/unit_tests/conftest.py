@@ -433,6 +433,19 @@ def complete_blueprint_path(tests_path: Path) -> Path:
 
 
 @pytest.fixture
+def no_pnetcdf() -> Generator[None]:
+    """Fixture that looks up ParallelIO's dependencies as on a machine that sets
+    NETCDFHOME but no PNETCDFHOME, in its system env or its shell.
+    """
+    with mock.patch.object(
+        PIOExternalCodeBase,
+        "_get_dependency_root",
+        side_effect=lambda var: None if var == "PNETCDFHOME" else "/netcdf/home",
+    ):
+        yield
+
+
+@pytest.fixture
 def copies_dir(tmp_path: Path) -> Path:
     """Fixture to return a re-usable directory path for copying modified templates."""
     bp_copies_dir = (tmp_path / "input-copies").expanduser().resolve()
@@ -1432,7 +1445,7 @@ def romsexternalcodebase(
     Patches `SourceData` calls to avoid network and filesystem interaction.
     """
     location = "https://github.com/roms/repo.git"
-    identifier = "roms_branch"
+    identifier = "0.16.0"
     source_data = mocksourcedata_remote_repo(location=location, identifier=identifier)
     patch_source_data = mock.patch(
         "cstar.base.external_codebase.SourceData", return_value=source_data

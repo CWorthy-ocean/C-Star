@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from cstar.roms.namelist import RomsNamelistV0_15_0
+from cstar.roms.namelist import (
+    RomsNamelistV0_15_0,
+    RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
+)
 from cstar.roms.precheck import (
     _STREAM_CHECKS,
     MAX_MARBL_TIMESTEP,
@@ -54,6 +58,11 @@ def _settings(*, dt=960.0, ntimes=90, **groups):
             "wrt_bgc_dia_avg": False,
             "output_period_bgc_avg_dia": 86400.0,
             "nrpf_bgc_avg_dia": 1,
+            # the names of ucla-roms >= 0.17.0
+            "output_period_bgc_dia_his": 86400.0,
+            "nrpf_bgc_dia_his": 1,
+            "output_period_bgc_dia_avg": 86400.0,
+            "nrpf_bgc_dia_avg": 1,
         },
         "cdr_gas_exch_output_settings": {
             "do_cdr_gas_exch_output": False,
@@ -121,25 +130,37 @@ class TestOutputPeriodsDivisibleByDt:
         check_output_periods_divisible_by_dt(settings)
 
     @pytest.mark.parametrize(
-        "switch, key",
+        "schema, switch, key",
         [
-            ("wrt_bgc_his", "output_period_bgc_his"),
-            ("wrt_bgc_avg", "output_period_bgc_avg"),
-            ("wrt_bgc_dia_his", "output_period_bgc_his_dia"),
-            ("wrt_bgc_dia_avg", "output_period_bgc_avg_dia"),
+            (RomsNamelistV0_16_0, "wrt_bgc_his", "output_period_bgc_his"),
+            (RomsNamelistV0_16_0, "wrt_bgc_avg", "output_period_bgc_avg"),
+            (RomsNamelistV0_16_0, "wrt_bgc_dia_his", "output_period_bgc_his_dia"),
+            (RomsNamelistV0_16_0, "wrt_bgc_dia_avg", "output_period_bgc_avg_dia"),
+            (RomsNamelistV0_17_0, "wrt_bgc_his", "output_period_bgc_his"),
+            (RomsNamelistV0_17_0, "wrt_bgc_avg", "output_period_bgc_avg"),
+            (RomsNamelistV0_17_0, "wrt_bgc_dia_his", "output_period_bgc_dia_his"),
+            (RomsNamelistV0_17_0, "wrt_bgc_dia_avg", "output_period_bgc_dia_avg"),
         ],
     )
-    def test_bgc_streams_raise_in_a_marbl_build(self, switch, key):
+    def test_bgc_streams_raise_in_a_marbl_build(self, schema, switch, key):
         settings = _settings(bgc_settings={switch: True, key: 3600.0})
         with pytest.raises(NamelistConsistencyError, match=key):
-            check_output_periods_divisible_by_dt(settings, MARBL)
+            check_output_periods_divisible_by_dt(settings, MARBL, schema=schema)
         # not compiled without MARBL, so not checked
-        check_output_periods_divisible_by_dt(settings, {})
+        check_output_periods_divisible_by_dt(settings, {}, schema=schema)
+        # the other release's name for a diagnostics period is not read here
+        if "dia" in switch:
+            other = (
+                RomsNamelistV0_17_0
+                if schema is RomsNamelistV0_16_0
+                else RomsNamelistV0_16_0
+            )
+            check_output_periods_divisible_by_dt(settings, MARBL, schema=other)
 
     def test_bgc_diagnostics_need_marbl_diags(self):
         """`wrt_bgc_diags` checks its periods only in a MARBL_DIAGS build."""
         settings = _settings(
-            bgc_settings={"wrt_bgc_dia_his": True, "output_period_bgc_his_dia": 3600.0}
+            bgc_settings={"wrt_bgc_dia_his": True, "output_period_bgc_dia_his": 3600.0}
         )
         check_output_periods_divisible_by_dt(settings, {"marbl": True})
 
@@ -173,8 +194,11 @@ def test_rule_h_rows_mirror_the_fortran_checks():
         "output_period_avg": (),
         "output_period_bgc_his": (),
         "output_period_bgc_avg": (),
+        # ucla-roms before 0.17.0, then from it on
         "output_period_bgc_his_dia": ("marbl_diags",),
         "output_period_bgc_avg_dia": ("marbl_diags",),
+        "output_period_bgc_dia_his": ("marbl_diags",),
+        "output_period_bgc_dia_avg": ("marbl_diags",),
     }
 
 

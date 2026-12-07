@@ -1225,12 +1225,15 @@ fields:
   settings.cppdefs.sponge_tune:
     label: Enable sponge tuning
     symbol: sponge_tune
+    hint: 'Compiles UCLA-ROMS with SPONGE_TUNE: tunes the sponge near the open boundaries to match the incoming baroclinic wave flux from the parent domain. Needs boundary files that carry the parent''s pressure fluxes (from a parent run with calc_pflx); the Sponge tuning section names those variables.'
   settings.cppdefs.nhy_forcing:
     label: Hydrological forcing (NHY)
     symbol: nhy_forcing
+    hint: 'Compiles UCLA-ROMS with NHY_FORCING: passes atmospheric NHy (reduced-nitrogen) deposition from the surface BGC forcing to MARBL. Off: no NHy deposition.'
   settings.cppdefs.nox_forcing:
     label: NOx deposition forcing
     symbol: nox_forcing
+    hint: 'Compiles UCLA-ROMS with NOX_FORCING: passes atmospheric NOx (oxidized-nitrogen) deposition from the surface BGC forcing to MARBL. Off: no NOx deposition.'
   settings.cppdefs.parabolic_splines:
     label: Parabolic-spline vertical tracer advection
     symbol: parabolic_splines

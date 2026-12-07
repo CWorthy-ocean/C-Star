@@ -13,7 +13,7 @@ import threading
 import time
 import typing as t
 import uuid
-from collections.abc import AsyncGenerator, Generator, Iterator
+from collections.abc import AsyncGenerator, Generator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +33,7 @@ from cstar.base.env import (
     get_env_item,
     hpc_data_directory,
 )
-from cstar.base.exceptions import CstarError
+from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import LoggingMixin, get_logger
 from cstar.base.utils import _run_cmd, slugify
 
@@ -372,6 +372,35 @@ class JobFileSystemManager(LoggingMixin):
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True)
+
+    def _refuse_unclearable(self, directories: Sequence[Path]) -> None:
+        """Refuse to clear when a directory to be removed cannot be cleared safely.
+
+        Parameters
+        ----------
+        directories : Sequence[Path]
+            The directories a `clear` is about to remove or empty.
+
+        Raises
+        ------
+        CstarExpectationFailed
+            If one is a symbolic link or exists but is not a directory.
+        """
+        # the root is resolved, so only these can lead the removal elsewhere
+        for directory in directories:
+            if directory.is_symlink():
+                msg = (
+                    f"{directory} is a link to {os.readlink(directory)}, and "
+                    "C-Star does not clear a linked directory. Remove the link "
+                    "(or empty its target yourself) and run again."
+                )
+                raise CstarExpectationFailed(msg)
+            if directory.exists() and not directory.is_dir():
+                msg = (
+                    f"{directory} is not a directory, so C-Star cannot clear it. "
+                    "Move it aside and run again."
+                )
+                raise CstarExpectationFailed(msg)
 
     def clear_prior(self) -> None:
         """Ensure the job's working directories are empty."""

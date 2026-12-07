@@ -44,9 +44,18 @@ from cstar.applications.forge.blueprint import (
     emitted_blueprint_filename,
     grid_build_kwargs,
     infer_cdr_mode,
+    require_grid_file_vertical_coordinate,
     vert_kwargs_from_grid_kwargs,
 )
 from cstar.applications.forge.engine import check_derived_overrides
+from cstar.applications.forge.file_system import (
+    BLUEPRINTS_DIR_NAME,
+    BUILDS_DIR_NAME,
+    COMPILE_TIME_DIR_NAME,
+    INPUT_DATA_DIR_NAME,
+    RUN_TIME_DIR_NAME,
+    TEMPLATES_DIR_NAME,
+)
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
     bgc_mode_from_cppdefs,
@@ -74,6 +83,7 @@ from cstar.applications.forge.namelist_model import (
     cppdefs_for_precheck,
     ensure_cdr_output_marbl_diagnostics,
     n_tracers_from_param,
+    namelist_schema_for,
     normalize_legacy_sections,
     output_precheck_applies_to,
     prune_version_gated_sections,
@@ -100,21 +110,6 @@ from cstar.orchestration.serialization import (
 from cstar.roms.namelist import is_commit_hash, release_ref_for_remote
 
 log = logging.getLogger(__name__)
-
-INPUT_DATA_DIR_NAME = "input_data"
-"""The directory under the working directory that holds the generated input NetCDF files."""
-
-BLUEPRINTS_DIR_NAME = "blueprints"
-"""The directory under the working directory that holds the emitted blueprint and its sidecars."""
-
-BUILDS_DIR_NAME = "builds"
-"""The directory under the working directory that holds the rendered build templates."""
-
-COMPILE_TIME_DIR_NAME = "compile-time"
-"""The directory under the builds directory that holds the rendered compile-time templates."""
-
-RUN_TIME_DIR_NAME = "run-time"
-"""The directory under the builds directory that holds the rendered run-time templates."""
 
 
 def _schedule_coroutine(coro):
@@ -749,6 +744,7 @@ class ForgeExecutor(BaseModel):
                 self.grid = rt.Grid(
                     filename=str(resolved_grid_path), **vert, verbose=self.verbose
                 )
+            require_grid_file_vertical_coordinate(self.grid, resolved_grid_path)
         else:
             # Topography is a prerequisite of grid construction: roms-tools requires a
             # staged 'path' for any non-ETOPO5 source and silently falls back to ETOPO5
@@ -1482,7 +1478,7 @@ class ForgeExecutor(BaseModel):
         hash bump until a commit is pinned. Tracked in docs/dev-notes/executor-portability-plan.md.
         """
         repo = getattr(self.code_spec, f"templates_{stage}")
-        dest = self._require_host().working_dir / "templates" / stage
+        dest = self._require_host().working_dir / TEMPLATES_DIR_NAME / stage
         if dest.exists():
             shutil.rmtree(dest)
 
@@ -2790,12 +2786,15 @@ class ForgeExecutor(BaseModel):
         # can't reuse an object built later in this method.)
         if output_precheck_applies_to(settings_cls):
             rt = settings_cls.model_validate(self._settings_run_time)
-            nml = build_namelist(rt, n_tracers)
+            nml = build_namelist(
+                rt, n_tracers, self._settings_compile_time.get("cppdefs", {})
+            )
             check_output_streams_divide_rst(
                 nml.model_dump(),
                 cppdefs_for_precheck(
                     self._settings_compile_time.get("cppdefs", {}),
                     self._settings_run_time.get("upscale_output", {}),
+                    settings_cls,
                 ),
                 settings_cls=settings_cls,
             )
@@ -2823,28 +2822,32 @@ class ForgeExecutor(BaseModel):
             log.warning(message)
 
         # Ensure build output directories exist before writing files.
-        self.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
         self.run_time_code_dir.mkdir(parents=True, exist_ok=True)
 
         # ------------------------------------------------------------------
-        # 1. Compile-time: render cppdefs.opt from its Jinja2 template.
-        #    All other former *.opt outputs are now handled by the namelist.
+        # 1. Compile-time: render cppdefs.opt from its Jinja2 template, on a
+        #    release that reads one. A release without it (ucla-roms >= 0.17.0)
+        #    takes the cppdefs settings from the namelist (step 3) and needs no
+        #    compile-time code at all. All other former *.opt outputs are
+        #    already handled by the namelist.
         #    The template may reference run-time namelist sections (e.g.
         #    cdr_frc, upscale_output) to gate CPP flags, so we merge the
         #    run-time settings into the render context alongside the
         #    compile-time settings. Extra keys are ignored by the template.
         # ------------------------------------------------------------------
-        cppdefs_render_dict = {
-            **self._settings_compile_time,
-            **self._settings_run_time,
-        }
-        compile_time_code = render_roms_settings(
-            template_files=["cppdefs.opt.j2"],
-            template_dir=self._stage_templates("compile_time"),
-            settings_dict=cppdefs_render_dict,
-            code_output_dir=self.compile_time_code_dir,
-            n_tracers=n_tracers,
-        )
+        compile_time_code: dict[str, Any] | None = None
+        if namelist_schema_for(settings_cls).reads_cppdefs_opt:
+            self.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
+            compile_time_code = render_roms_settings(
+                template_files=["cppdefs.opt.j2"],
+                template_dir=self._stage_templates("compile_time"),
+                settings_dict={
+                    **self._settings_compile_time,
+                    **self._settings_run_time,
+                },
+                code_output_dir=self.compile_time_code_dir,
+                n_tracers=n_tracers,
+            )
 
         # ------------------------------------------------------------------
         # 2. Run-time static files: copy any non-template files listed in the
@@ -2867,7 +2870,8 @@ class ForgeExecutor(BaseModel):
         # ------------------------------------------------------------------
         # 3. Run-time namelist: write namelist.nml from merged settings.
         #    This replaces the former roms.in template output and absorbs
-        #    all former *.opt parameters (except cppdefs.opt).
+        #    all former *.opt parameters, and on a release without cppdefs.opt
+        #    the cppdefs settings too.
         # ------------------------------------------------------------------
         write_roms_namelist(
             settings_run_time=self._settings_run_time,
@@ -2876,6 +2880,7 @@ class ForgeExecutor(BaseModel):
             # Selects the namelist schema variant; None (code_spec unset) keeps
             # the legacy (< 0.4.0) schema.
             roms_ref=effective_roms_ref,
+            cppdefs=self._settings_compile_time.get("cppdefs", {}),
         )
 
         # Build the run-time code descriptor: namelist + any copied static files.
@@ -2890,8 +2895,10 @@ class ForgeExecutor(BaseModel):
             ucla_roms_blueprint_dict = self.ucla_roms_blueprint.model_dump(mode="json")
             code_dict = ucla_roms_blueprint_dict["code"]
             # Convert dicts from render_roms_settings / write_roms_namelist to CodeRepository objects
-            code_dict["compile_time"] = cstar_models.CodeRepository.model_construct(
-                **compile_time_code
+            code_dict["compile_time"] = (
+                None
+                if compile_time_code is None
+                else cstar_models.CodeRepository.model_construct(**compile_time_code)
             )
             code_dict["run_time"] = cstar_models.CodeRepository.model_construct(
                 **run_time_code

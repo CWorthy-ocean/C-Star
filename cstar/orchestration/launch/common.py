@@ -13,6 +13,7 @@ import time
 import typing as t
 from pathlib import Path
 
+from cstar.applications.core import get_application
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_RESUME
@@ -150,6 +151,17 @@ def waits_on_replaced_dependency(
     )
 
 
+def _clobbers_after_failure(application: str) -> bool:
+    """Whether a step of `application` is clobbered when its failed attempt re-runs.
+
+    An application that is not registered keeps the clobber, the safe default.
+    """
+    try:
+        return get_application(application).clobber_after_failure
+    except ValueError:
+        return True
+
+
 def resolve_prior_attempt(
     step: "LiveStep",
     prior_status: Status,
@@ -165,7 +177,9 @@ def resolve_prior_attempt(
     step : LiveStep
         The step being (re-)launched. When the prior attempt failed and the
         step is not marked for resume, this mutates `step.workflow_overrides`
-        to force a clobbered re-run; when the prior attempt was a completed
+        to force a clobbered re-run, unless its application sets
+        `clobber_after_failure` to `False` (or is not registered, which
+        keeps the clobber); when the prior attempt was a completed
         pre-run and this launch is not, it marks the step for resume so the
         step attaches to the prepared working directory.
     prior_status : Status
@@ -240,9 +254,15 @@ def resolve_prior_attempt(
                 step.name,
                 prior_status.name,
             )
-        else:
+        elif _clobbers_after_failure(step.application):
             log.debug("Prior run of %r in fail state. Re-running.", step.name)
             step.workflow_overrides[KEY_CLOBBER] = True
+        else:
+            log.debug(
+                "Prior run of %r in fail state. Re-running without clobber: its "
+                "application reuses only complete work.",
+                step.name,
+            )
         reuse = False
     elif prior_status is Status.Submitted and replaced_dependency:
         log.debug(
@@ -392,4 +412,64 @@ def build_attempt_log_header(
     return (
         f"re-running step {step_name!r} for run {run_id!r}; "
         f"prior log: {rotated_log.name}\n"
+    )
+
+
+def warn_of_clobbered_output(
+    step: "LiveStep", handle: "ProcessHandle", cancel: str
+) -> None:
+    """Warn that a freshly submitted attempt will delete an earlier attempt's files.
+
+    A clobbered step empties the directories its application names
+    (`ApplicationDefinition.clobbered_dirs`) when its job starts, which can be
+    well after submission. The warning names what will go and how to stop the
+    job first. It is a diagnostic and never raises, so it cannot fail a
+    submission.
+
+    Parameters
+    ----------
+    step : LiveStep
+        The step that was just submitted.
+    handle : ProcessHandle
+        The handle of the new attempt.
+    cancel : str
+        The command that stops the new attempt before it starts.
+    """
+    if not step.clobber:
+        return
+
+    # the job is already submitted: a failure here must not lose its handle
+    try:
+        app = get_application(step.application)
+        counts = {
+            d: sum(1 for _ in d.iterdir())
+            for d in app.clobbered_dirs(step.fsm.root_dir)
+            if d.is_dir()
+        }
+        resumable = app.resumable
+    except (OSError, ValueError) as ex:
+        log.debug("Cannot count the files of step %r: %s", step.name, ex)
+        return
+    count = sum(counts.values())
+    if not count:
+        return
+
+    where = ", ".join(str(d) for d, n in counts.items() if n)
+    # a plain submit after the cancel clobbers the cancelled step again
+    if resumable:
+        advice = (
+            f"To keep them, cancel the job first ({cancel}) and submit again "
+            f"with {ARG_RESUME}; submitting again without {ARG_RESUME} runs the "
+            "step from scratch again."
+        )
+    else:
+        advice = f"To keep them, cancel the job first ({cancel})."
+    log.warning(
+        "Step '%s' runs again from scratch: when its job (%s) starts, the %d "
+        "files in %s from an earlier attempt are deleted. %s",
+        step.name,
+        handle.pid,
+        count,
+        where,
+        advice,
     )

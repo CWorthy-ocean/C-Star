@@ -16,10 +16,14 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from cstar.base.env import ENV_CSTAR_STATE_HOME
+from cstar.base.env import ENV_CSTAR_PROJECT_HOME, ENV_CSTAR_STATE_HOME
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.utils import slugify
-from cstar.execution.file_system import LockTimeoutError, StateDirectoryManager
+from cstar.execution.file_system import (
+    DirectoryManager,
+    LockTimeoutError,
+    StateDirectoryManager,
+)
 from cstar.orchestration.manifest import (
     RUN_MANIFEST_NAME,
     Attempt,
@@ -52,12 +56,18 @@ from cstar.orchestration.tracking import (
     TrackingRepository,
     WorkplanRun,
     _replacing,
+    _resolved,
     measure_step_sizes,
+    not_own_reason,
     read_run_record,
     require_relaunchable,
     require_writable,
 )
 from cstar.system.migration import CstarSchemaTooNewError
+from cstar.tests.unit_tests.orchestration.manifest_runs import (
+    track_old_root_run,
+    write_identity,
+)
 
 if t.TYPE_CHECKING:
     from cstar.orchestration.index import RunRecord
@@ -2141,3 +2151,158 @@ def test_reanchored_workplanrun_derives_the_transformed_workplan_from_the_new_di
     assert moved.name == run_id
     assert moved.trx_workplan_path == current / "plan_transformed.yaml"
     assert moved.workplan_path == Path("/some/where/plan.yaml")
+
+
+def _track(run_id: str, directory: Path) -> WorkplanRun:
+    """Track `run_id` at `directory`."""
+    record = WorkplanRun(output_path=directory, run_id=run_id)
+    TrackingRepository().put_workplan_run_sync(record)
+    return record
+
+
+def test_require_writable_refuses_an_output_root(hello_world_bp_path: Path) -> None:
+    """Verify a writer refuses an old record that names the data home."""
+    root = DirectoryManager.data_home()
+    track_old_root_run(root, "old", hello_world_bp_path)
+    record = TrackingRepository().get_workplan_run_sync("old")
+    assert record is not None
+
+    with pytest.raises(CstarError, match="which is the C-Star data home, so C-Star"):
+        require_writable(record, action="gather")
+
+
+def _data_home_run(run_id: str) -> Path:
+    runs = StateDirectoryManager.workplan_runs_dir() / run_id
+    write_identity(runs, run_id)
+    _track(run_id, runs)
+    return runs
+
+
+def _pre_manifest_run(run_id: str) -> Path:
+    directory = DirectoryManager.data_home() / run_id
+    (directory / "tasks").mkdir(parents=True)
+    _track(run_id, directory)
+    return directory
+
+
+def _attached_run(run_id: str) -> Path:
+    directory = DirectoryManager.data_home().parent / "colleague" / "pacific-2009"
+    write_identity(directory, run_id)
+    _track(run_id, directory)
+    return directory
+
+
+def _project_runs() -> Path:
+    runs = DirectoryManager.project_runs_home()
+    assert runs is not None
+    return runs
+
+
+def _promoted_copy(run_id: str) -> Path:
+    directory = _project_runs() / run_id
+    write_identity(directory, run_id)
+    _track(run_id, directory)
+    return directory
+
+
+def _promoted_link(run_id: str) -> Path:
+    target = _data_home_run(run_id)
+    link = _project_runs() / run_id
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    return link
+
+
+def _absent_run(run_id: str) -> Path:
+    return DirectoryManager.data_home() / "elsewhere"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _data_home_run,
+        _pre_manifest_run,
+        _attached_run,
+        _promoted_copy,
+        _promoted_link,
+        _absent_run,
+    ],
+    ids=lambda build: build.__name__.strip("_"),
+)
+def test_not_own_reason_accepts_every_shape_a_run_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build: t.Callable[[str], Path]
+) -> None:
+    """Verify the directory of each kind of run today is its own."""
+    monkeypatch.setenv(ENV_CSTAR_PROJECT_HOME, str(tmp_path / "project"))
+    run_id = "pac" if build is _attached_run else "run-1"
+
+    assert not_own_reason(build(run_id), run_id) == ""
+
+
+@pytest.mark.parametrize(
+    ("directory", "why"),
+    [
+        ("data home", "is the C-Star data home"),
+        ("another parent", "is not named for the run and holds no run manifest"),
+        ("holder", "holds run 'other'"),
+    ],
+)
+def test_not_own_reason_refuses_a_directory_that_is_not_the_runs(
+    tmp_path: Path, directory: str, why: str
+) -> None:
+    """Verify a shared root, an unnamed parent and a holder of another run are refused."""
+    parent = tmp_path / "cstar"
+    parent.mkdir()
+    other = tmp_path / "holder" / "other"
+    write_identity(other, "other")
+    _track("other", other)
+    chosen = {
+        "data home": DirectoryManager.data_home(),
+        "another parent": parent,
+        "holder": tmp_path / "holder",
+    }[directory]
+
+    assert why in not_own_reason(chosen, "run-1")
+
+
+def test_not_own_reason_refuses_a_directory_it_cannot_inspect(tmp_path: Path) -> None:
+    """Verify a check that fails on the file system refuses with the reason,
+    rather than raising out of every command that reads a run.
+    """
+    directory = tmp_path / "run-1"
+    directory.mkdir()
+    stale = OSError(errno.ESTALE, "Stale file handle")
+
+    with mock.patch.object(
+        TrackingRepository, "list_latest_runs_sync", side_effect=stale
+    ):
+        why = not_own_reason(directory, "run-1")
+
+    assert why == f"cannot be inspected ({stale})"
+
+
+def test_resolved_keeps_a_path_that_cannot_be_resolved() -> None:
+    """Verify a directory whose links cannot be resolved is still compared, as
+    an absolute path.
+    """
+    with mock.patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
+        assert _resolved(Path("relative/run")) == Path.cwd() / "relative" / "run"
+
+
+def test_not_own_reason_without_other_runs_reads_no_record(tmp_path: Path) -> None:
+    """Verify a check that leaves other runs out never lists the tracking
+    records, and so accepts a directory holding another run's.
+    """
+    other = tmp_path / "holder" / "other"
+    write_identity(other, "other")
+    _track("other", other)
+    holder = tmp_path / "holder"
+    write_identity(holder, "holder")
+
+    with mock.patch.object(
+        TrackingRepository,
+        "list_latest_runs_sync",
+        side_effect=AssertionError("listed every tracking record"),
+    ):
+        assert not_own_reason(holder, "holder", other_runs=False) == ""
+    assert "holds run 'other'" in not_own_reason(holder, "holder")

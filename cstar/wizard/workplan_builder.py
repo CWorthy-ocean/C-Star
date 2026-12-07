@@ -90,13 +90,12 @@ from cstar.roms.namelist import namelist_schema_for_ref
 from cstar.system.manager import get_registered_sys_contexts, get_sysmgr
 from cstar.system.scheduler import SlurmScheduler
 from cstar.wizard.fields import (
-    _STREAM_READ_SIZE,
     _base_type,
-    _drain_stream_buffer,
     _make_field_widget,
     _read_field_widget,
-    _schedule_coroutine,
 )
+from cstar.wizard.review_card import SaveRefused
+from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
 from cstar.wizard.ui import components
 from cstar.wizard.ui.catalog_bar import schedule_confirm_reset
 from cstar.wizard.ui.labels import label_for, section_for
@@ -1120,9 +1119,10 @@ class _StepPane:
                 "warn", "The Blueprint page has no valid configuration to use."
             )
             return
-        # the Blueprint page's own Save/Run guard: never persist the provisional
-        # open-boundary defaults of a grid whose boundaries were never derived
-        if not wizard.domain_card.ensure_boundaries_derived():
+        # the Blueprint page's own save, as its Save and Run make it: it derives
+        # the open boundaries first, so it never writes the provisional defaults
+        saved = wizard.save_blueprint(wizard.save_target)
+        if saved is SaveRefused.BOUNDARIES:
             self.current_note.value = components.banner(
                 "err",
                 "Open boundaries could not be derived from the Blueprint page's "
@@ -1130,15 +1130,12 @@ class _StepPane:
                 "them manually there, then choose this source again.",
             )
             return
-        config = wizard.config  # the derivation rebuilds the configuration
-        if config is None:
+        if saved is SaveRefused.INVALID:  # the derivation rebuilds the config
             self.current_note.value = components.banner(
                 "warn", "The Blueprint page has no valid configuration to use."
             )
             return
-        target = wizard.review_card.save_target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        self._current_path = str(wizard._save_config(target))
+        self._current_path = str(saved)
         self.current_note.value = (
             f"Saved the Blueprint page's configuration to "
             f"<code>{_esc(self._current_path)}</code>"
@@ -3757,22 +3754,7 @@ class WorkplanBuilderPage:
         )
         self.run_status = W.HTML("")
         self._run_id_touched = False
-        # same log styling and bottom-pinned scrolling as the Blueprint page's Run
-        self.run_output = W.Output(
-            layout=W.Layout(
-                padding="6px",
-                max_height="380px",
-                overflow="auto",
-                display="flex",
-                flex_flow="column-reverse",
-            )
-        )
-        self.run_output.add_class("forge-run-log")
-        self.run_output.add_class("forge-log")
-        self._run_log_style = W.HTML(
-            "<style>.forge-run-log > .jp-OutputArea "
-            "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
-        )
+        self._run_log_style, self.run_output = components.run_log(W)
         self.run_id.observe(self._on_run_id, names="value")
         self.check_btn.on_click(lambda _b: self._start_run(CHECK))
         self.run_btn.on_click(lambda _b: self._start_run(SUBMIT))
@@ -3858,14 +3840,7 @@ class WorkplanBuilderPage:
             )
             stream = proc.stdout
             assert stream is not None  # PIPE was requested
-            buf = b""
-            while chunk := await stream.read(_STREAM_READ_SIZE):
-                lines, buf = _drain_stream_buffer(buf + chunk)
-                for line in lines:
-                    self.run_output.append_stdout(line)
-            lines, buf = _drain_stream_buffer(buf, at_eof=True)
-            for line in lines:
-                self.run_output.append_stdout(line)
+            await pump_stream(stream, functools.partial(show_log_text, self.run_output))
             code = await proc.wait()
             self.run_status.value = self._finished_html(action, path, code)
         except Exception as ex:

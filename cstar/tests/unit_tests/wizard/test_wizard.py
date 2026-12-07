@@ -26,7 +26,7 @@ from cstar.applications.forge.blueprint import ForgeBlueprint, ForgeProvenance
 from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
     RunTimeSettingsV0_14_0,
-    RunTimeSettingsV0_16_0,
+    RunTimeSettingsV0_17_0,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint, cfl_dt
 from cstar.catalog.spec_schema import known_spec_keys
@@ -54,7 +54,7 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _write_tiny_netcdf,
 )
 from cstar.wizard.fields import _dd_options, _dd_values
-from cstar.wizard.review_card import WIZARD_TOOL
+from cstar.wizard.review_card import WIZARD_TOOL, SaveRefused
 from cstar.wizard.settings_editor import (
     _ACCORDION_EXCLUDED_FIELDS,
     _OUTPUT_CARD,
@@ -439,6 +439,23 @@ def test_rebuild_error_status_points_at_the_preview_only_when_truncated(
     assert (
         "full message in the preview below" in wiz.review_card.derived.value
     ) is suffixed
+
+
+def test_gather_raises_the_model_cards_error_before_the_run_cards():
+    """With both cards unable to gather, `_gather` raises the Model card's error:
+    it gathers the cards in page order, and the Model card comes before the Run
+    card. A rebuild never sees the pair, since it stops at a cleared date first.
+    """
+    wiz = _cdr_lite_wizard()
+    wiz.model_card.cs_source_dd.value = "path"  # nothing attached
+    wiz.run_card.end.value = None
+    with pytest.raises(TypeError):
+        wiz.run_card.gather()
+
+    with pytest.raises(ValueError, match="attach a directory of ROMS _cdrgas"):
+        wiz._gather()
+    # The rebuild the cleared date ran stopped before gathering.
+    assert wiz.review_card.derived.value == "<i>Set start and end dates…</i>"
 
 
 class TestBgcModeForcingDefault:
@@ -1012,11 +1029,11 @@ def test_output_spec_defaults_to_daily_restarts():
 
 
 def test_default_model_uses_latest_settings_schema():
-    """The default catalog model (``roms-marbl-0.16-default``) is pinned to
-    ucla-roms ``0.16.0`` -- the newest registered schema boundary, which both
+    """The default catalog model (``roms-marbl-0.17-default``) is pinned to
+    ucla-roms ``0.17.0`` -- the newest registered schema boundary, which both
     the wizard and the executor (``write_roms_namelist`` ->
     ``run_time_settings_for_ref``) resolve to the *latest* known schema
-    (currently ``RunTimeSettingsV0_16_0``), not the legacy one. This is an
+    (currently ``RunTimeSettingsV0_17_0``), not the legacy one. This is an
     intentional behavior change from before this ref-awareness was added (the
     editor used to hardcode legacy ``RunTimeSettings``) -- it pins that the
     wizard now agrees with what the executor will actually write. (The tests in tests/test_forge_blueprint.py
@@ -1027,7 +1044,7 @@ def test_default_model_uses_latest_settings_schema():
     wiz.run_card.start.value = date(2012, 1, 1)
     wiz.run_card.end.value = date(2012, 1, 2)
     wiz._rebuild()
-    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_16_0
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_17_0
     assert ("ocean_vars", "nrpf_rst") not in wiz.editor._widgets
 
 
@@ -1337,6 +1354,10 @@ def test_wizard_editor_cdr_output_streams_gated_by_model_spec_pin():
         ),
         (
             "roms-marbl-0.16-default",
+            {"cdr_carbonate_sensitivity_time_interpolation": True},
+        ),
+        (
+            "roms-marbl-0.17-default",
             {"cdr_carbonate_sensitivity_time_interpolation": True},
         ),
     ):
@@ -3283,6 +3304,59 @@ def test_the_specs_the_wizard_saves_have_only_known_keys():
     assert set(domain) <= known_spec_keys("DomainSpec")
     forcing = {"description", *wiz._forcing_editor.gather()}
     assert forcing <= known_spec_keys("ForcingSpec")
+
+
+# ---------------------------------------------------------------------------
+# save_blueprint: the one save the user asks for (Save, Run Forge here, the
+# Workplan page). It derives the open boundaries before it writes anything.
+# ---------------------------------------------------------------------------
+
+
+def _must_not_write(_path):
+    raise AssertionError("save_blueprint must not write")
+
+
+def test_save_blueprint_writes_nothing_when_boundaries_cannot_be_derived(
+    monkeypatch, tmp_path
+):
+    target = tmp_path / "sub" / "bp.yaml"
+    wiz = _saving_wizard(target)
+    monkeypatch.setattr(wiz.domain_card, "ensure_boundaries_derived", lambda: False)
+    monkeypatch.setattr(wiz, "_save_config", _must_not_write)
+
+    assert wiz.save_blueprint(wiz.save_target) is SaveRefused.BOUNDARIES
+    assert not target.parent.exists()
+
+
+def test_save_blueprint_checks_the_config_the_derivation_leaves(monkeypatch, tmp_path):
+    """Deriving the boundaries rebuilds the config, so the check comes after it."""
+    target = tmp_path / "sub" / "bp.yaml"
+    wiz = _saving_wizard(target)
+
+    def _derive_into_an_invalid_config():
+        wiz.config = None
+        return True
+
+    monkeypatch.setattr(
+        wiz.domain_card, "ensure_boundaries_derived", _derive_into_an_invalid_config
+    )
+    monkeypatch.setattr(wiz, "_save_config", _must_not_write)
+
+    assert wiz.save_blueprint(wiz.save_target) is SaveRefused.INVALID
+    assert not target.parent.exists()
+
+
+def test_save_blueprint_makes_the_directory_and_writes_the_stamped_file(tmp_path):
+    target = tmp_path / "sub" / "bp.yaml"
+    wiz = _saving_wizard(target)
+    assert wiz.save_target == target
+
+    written = wiz.save_blueprint(wiz.save_target)
+
+    assert written == target
+    saved = ForgeBlueprint.from_yaml(target).provenance
+    assert saved.generated_by.tool == WIZARD_TOOL
+    assert wiz._carried_provenance == saved
 
 
 # ---------------------------------------------------------------------------

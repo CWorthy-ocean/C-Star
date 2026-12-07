@@ -21,10 +21,10 @@ from cstar.roms.file_system import BUILD_RECORD_NAME, ROMS_EXECUTABLE_NAME
 from cstar.roms.input_dataset import ROMSInputDataset, ROMSPartitioning
 from cstar.roms.namelist import (
     NAMELIST_SCHEMA_REGISTRY,
-    UCLA_ROMS_0_16_0,
+    UCLA_ROMS_0_17_0,
     CdrLiteSettingsV0_12_0,
     RomsNamelistV0_11_0,
-    RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
     namelist_schema_for_ref,
 )
 from cstar.roms.simulation import ROMSSimulation
@@ -32,14 +32,14 @@ from cstar.system.manager import registered_context
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-UCLA_ROMS_NEXT = (0, 17, 0)
+UCLA_ROMS_NEXT = (0, 18, 0)
 
 
 class _CdrLiteSettingsNext(CdrLiteSettingsV0_12_0):
     cdr_next_release_switch: bool = Field(default=True)
 
 
-class _RomsNamelistNext(RomsNamelistV0_16_0):
+class _RomsNamelistNext(RomsNamelistV0_17_0):
     """A schema for a ucla-roms release after the newest one C-Star has, adding
     one always-written key, as a C-Star upgrade would.
     """
@@ -51,7 +51,7 @@ class _RomsNamelistNext(RomsNamelistV0_16_0):
 
 REGISTRY_WITH_NEXT_TIER = (
     *NAMELIST_SCHEMA_REGISTRY[:-1],
-    (UCLA_ROMS_0_16_0, UCLA_ROMS_NEXT, RomsNamelistV0_16_0),
+    (UCLA_ROMS_0_17_0, UCLA_ROMS_NEXT, RomsNamelistV0_17_0),
     (UCLA_ROMS_NEXT, None, _RomsNamelistNext),
 )
 
@@ -81,24 +81,29 @@ def _write_record(sim: ROMSSimulation, content: str) -> None:
 
 @pytest.fixture
 def staged_sim(stub_romssimulation: ROMSSimulation) -> Iterator[ROMSSimulation]:
-    """`stub_romssimulation` with a working directory a previous attempt staged,
-    built and partitioned, its runtime namelist a real 0.16.0 one, and the
+    """`stub_romssimulation` pinned to a ucla-roms branch (so the newest release,
+    which has no `cppdefs.opt` and needs no compile-time code), with a working
+    directory a previous attempt staged, built and partitioned, its runtime
+    namelist a real 0.17.0 one that agrees with the stub's build flags, and the
     codebase and linkage checks of `attach()` patched out.
     """
     sim = stub_romssimulation
-    assert sim.compile_time_code is not None
+    sim.codebase.source._identifier = "roms_branch"
+    sim.compile_time_code = None
     np_xi, np_eta = sim.discretization.n_procs_x, sim.discretization.n_procs_y
     assert np_xi is not None and np_eta is not None
 
-    for code, target in (
-        (sim.compile_time_code, sim.fs_manager.compile_time_code_dir),
-        (sim.runtime_code, sim.fs_manager.runtime_code_dir),
-    ):
-        target.mkdir(parents=True, exist_ok=True)
-        for f in code.source:
-            (target / f.basename).write_text("x")
+    sim.fs_manager.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
+    sim.fs_manager.runtime_code_dir.mkdir(parents=True, exist_ok=True)
+    for f in sim.runtime_code.source:
+        (sim.fs_manager.runtime_code_dir / f.basename).write_text("x")
     (sim.fs_manager.runtime_code_dir / sim._namelist_file).write_text(
-        (FIXTURES / "example_namelist_v0_16_0.nml").read_text()
+        (FIXTURES / "example_namelist_v0_17_0.nml")
+        .read_text()
+        .replace("cdr_source = .false.", "cdr_source = .true.")
+        .replace("cdr_forcing_type = ''", "cdr_forcing_type = 'parameterized'")
+        .replace("use_marbl = .false.", "use_marbl = .true.")
+        .replace("wrt_file_rst = .false.", "wrt_file_rst = .true.")
     )
     (sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME).write_text("binary")
 
@@ -131,10 +136,12 @@ def build(
     the ucla-roms clone at commit ``abc123``.
     """
     sim = staged_sim
-    assert sim.compile_time_code is not None
-    build_dir = sim.fs_manager.compile_time_code_dir
-    sim.compile_time_code._working_copy = stageddatacollection_remote_files(
-        paths=[build_dir / f.basename for f in sim.compile_time_code.source]
+    sim.runtime_code._working_copy = stageddatacollection_remote_files(
+        paths=[
+            sim.fs_manager.runtime_code_dir / f.basename
+            for f in sim.runtime_code.source
+        ],
+        sources=sim.runtime_code.source,
     )
     with tempfile.TemporaryDirectory() as tmpdir:
         (Path(tmpdir) / "Work").mkdir()
@@ -221,12 +228,12 @@ def test_a_failed_record_write_warns_and_leaves_no_stale_record(
 def test_resume_writes_the_recorded_schema_after_a_newer_one_is_added(
     staged_sim: ROMSSimulation, registry_with_next_tier, tmp_path: Path
 ):
-    """A branch pin built under 0.16.0's schema resumes with it, though this
+    """A branch pin built under 0.17.0's schema resumes with it, though this
     C-Star would now select a newer one, and the written namelist lacks the
     newer schema's key.
     """
     sim = staged_sim
-    _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_16_0"}))
+    _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_17_0"}))
     with pytest.warns(UserWarning, match="not a release tag"):
         assert namelist_schema_for_ref(sim.codebase.source.checkout_target) is (
             _RomsNamelistNext
@@ -235,7 +242,7 @@ def test_resume_writes_the_recorded_schema_after_a_newer_one_is_added(
     sim.attach()
     nml = sim.roms_runtime_settings
 
-    assert type(nml) is RomsNamelistV0_16_0
+    assert type(nml) is RomsNamelistV0_17_0
     written = tmp_path / "roms.nml"
     nml.write(written)
     assert "implicit_fs" in written.read_text()
@@ -301,9 +308,9 @@ def test_resume_refuses_a_schema_this_cstar_does_not_have(
     rebuild, and drops the schema an earlier attach adopted.
     """
     sim = staged_sim
-    _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_16_0"}))
+    _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_17_0"}))
     sim.attach()
-    assert sim._namelist_schema is RomsNamelistV0_16_0
+    assert sim._namelist_schema is RomsNamelistV0_17_0
     _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_99_0"}))
 
     with pytest.raises(CstarExpectationFailed) as exc_info:

@@ -59,6 +59,7 @@ from cstar.orchestration.dag_runner import (
     refresh_run_manifest,
     refuse_edited_steps,
     run_dag,
+    unfinished_dependencies,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
 from cstar.orchestration.launch.slurm import SlurmLauncher
@@ -722,6 +723,107 @@ async def test_apply_resume_overrides_no_failed_steps_logs_info(
     assert resumed == []
     assert step_done.workflow_overrides == {}
     assert "no failed steps" in caplog.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_skips_steps_that_never_started(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify only the failed step that started is marked for resume when its
+    dependents were stopped before they started.
+
+    The scheduler cancels a SLURM step whose dependency failed, and the local
+    proxy marks it failed: neither started, so neither is resumed, and both are
+    named in a warning instead.
+    """
+    step_one = _make_step(tmp_path, "Segment One")
+    step_two = _make_step(tmp_path, "Segment Two", depends_on=[step_one.name])
+    step_three = _make_step(tmp_path, "Segment Three", depends_on=[step_two.name])
+    wp = _make_workplan([step_one, step_two, step_three])
+
+    status = DagStatus(
+        {
+            step_one.name: Status.Failed,
+            step_two.name: Status.Cancelled,
+            step_three.name: Status.Failed,
+        }
+    )
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_application",
+            return_value=mock.Mock(resumable=True),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        resumed = await apply_resume_overrides(wp, status)
+
+    by_name = {step.name: step for step in wp.steps}
+
+    assert resumed == [step_one.name]
+    assert by_name[step_one.name].workflow_overrides[KEY_RESUME] is True
+    assert KEY_RESUME not in by_name[step_two.name].workflow_overrides
+    assert KEY_RESUME not in by_name[step_three.name].workflow_overrides
+
+    assert "never started" in caplog.text
+    assert f"{step_two.name!r} (after {step_one.name!r})" in caplog.text
+    assert f"{step_three.name!r} (after {step_two.name!r})" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_resumes_cancelled_step_after_done_dependency(
+    tmp_path: Path,
+) -> None:
+    """Verify a cancelled step whose dependency is `Done` is marked for resume.
+
+    A SLURM step that ran out of walltime is `Cancelled` too; it started, so it
+    is resumed.
+    """
+    step_one = _make_step(tmp_path, "Segment One")
+    step_two = _make_step(tmp_path, "Segment Two", depends_on=[step_one.name])
+    wp = _make_workplan([step_one, step_two])
+
+    status = DagStatus({step_one.name: Status.Done, step_two.name: Status.Cancelled})
+
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        resumed = await apply_resume_overrides(wp, status)
+
+    by_name = {step.name: step for step in wp.steps}
+
+    assert resumed == [step_two.name]
+    assert by_name[step_two.name].workflow_overrides[KEY_RESUME] is True
+    assert by_name[step_one.name].workflow_overrides == {}
+
+
+@pytest.mark.parametrize(
+    ("local_status", "expected"),
+    [
+        (Status.Done, []),
+        (Status.Failed, ["Local Step"]),
+        (Status.Cancelled, ["Local Step"]),
+        (Status.Submitted, ["Local Step"]),
+    ],
+)
+def test_unfinished_dependencies_lists_only_recorded_local_steps(
+    tmp_path: Path,
+    local_status: Status,
+    expected: list[str],
+) -> None:
+    """Verify only a dependency of this run with a recorded state other than
+    `Done` is unfinished: one on another run, or with no recorded state, is not.
+    """
+    step = _make_step(
+        tmp_path,
+        "Downstream Step",
+        depends_on=["Local Step", "Unrecorded Step", "Upstream Step@other"],
+    )
+    status = DagStatus({"Local Step": local_status, "Upstream Step": Status.Failed})
+
+    assert unfinished_dependencies(step, status) == expected
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
@@ -2610,6 +2712,33 @@ async def test_drop_spent_clobbers_leaves_steps_without_clobber_alone(
 
     assert await drop_spent_clobbers(wp, wp_run) == []
     assert [step.workflow_overrides for step in wp.steps] == [{}, {}, {}]
+
+
+@pytest.mark.asyncio
+async def test_resume_after_cancelling_a_clobbered_job_does_not_clobber(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify the way out the clobber warning gives keeps the output: a step whose
+    clobbered job was cancelled before it started is resumed, not cleared again,
+    when the run is submitted again with `--resume`.
+    """
+    authored, wp = _clobber_plans(hello_world_bp_path, selected=["B"])
+    wp_run = await _clobbered_run(
+        tmp_path / "run", mock_run_id, authored, [(T1, ["B"])], {"B": T2}
+    )
+
+    # the order of the `--resume` reload in `cstar workplan submit`
+    assert await drop_spent_clobbers(wp, wp_run) == ["B"]
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        resumed = await apply_resume_overrides(wp, DagStatus({"B": Status.Cancelled}))
+
+    step = next(step for step in wp.steps if step.name == "B")
+    assert resumed == ["B"]
+    assert step.resume
+    assert not step.clobber
 
 
 @pytest.mark.asyncio

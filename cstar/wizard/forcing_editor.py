@@ -42,6 +42,7 @@ from cstar.applications.forge.blueprint import (
 )
 from cstar.base.digest import hash_netcdf_contents
 from cstar.wizard.fields import (
+    _PATH_PLACEHOLDER,
     _RIVER_CUSTOM_FILE_HINT,
     _parse_optional_number,
     _same_attached_file,
@@ -450,9 +451,7 @@ def _add_bgc_source_widgets(W, w: dict[str, Any], cat: str, src: dict[str, Any],
 # small JSON editor per item — visible and round-tripped — rather than hidden. This is
 # the advanced/transitional hatch; promoting a knob to a typed field gives it a proper
 # widget above.
-# What an empty optional box shows, by what blank means there. Grey text reading
-# "(default)" looked like a value already filled in.
-_PATH_PLACEHOLDER = "Leave blank to use the default"
+# What an empty blend-depth box shows: a sentence, like `_PATH_PLACEHOLDER`'s.
 _BLEND_M_PLACEHOLDER = "Leave blank for the default depth"
 
 _OPTIONS_PLACEHOLDER = (
@@ -549,6 +548,7 @@ def _options_editor(
         value=_dump_options(value),
         description=description,
         placeholder=_OPTIONS_PLACEHOLDER,
+        tooltip=_tip("forcing", "options"),
         style={"description_width": "initial"},
         layout=W.Layout(width="420px", height=height),
     )
@@ -1064,6 +1064,7 @@ class _ForcingEditor:
         self.co2_mode = W.RadioButtons(
             options=_CO2_MODE_OPTS,
             value=_CO2_TIME_VARYING if item is not None else _CO2_STATIC,
+            tooltip=_tip("surface", "co2_mode"),
             layout=W.Layout(width="auto"),
         )
         self._co2_static_box = W.VBox(

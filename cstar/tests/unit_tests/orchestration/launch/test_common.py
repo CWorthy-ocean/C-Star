@@ -5,10 +5,12 @@ import re
 import typing as t
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from cstar.base.exceptions import CstarExpectationFailed
+from cstar.entrypoint.utils import ARG_RESUME
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
@@ -17,6 +19,7 @@ from cstar.orchestration.launch.common import (
     prior_of_this_run,
     resolve_prior_attempt,
     waits_on_replaced_dependency,
+    warn_of_clobbered_output,
 )
 from cstar.orchestration.models import (
     KEY_CLOBBER,
@@ -311,6 +314,42 @@ def test_resolve_prior_attempt_foreign_done_reused(tmp_path: Path) -> None:
     step = _live_step(tmp_path)
 
     assert resolve_prior_attempt(step, Status.Done, prior_untracked=UNDER_SLURM) is True
+
+
+def test_resolve_prior_attempt_failed_without_clobber_keeps_the_work(
+    tmp_path: Path,
+) -> None:
+    """A failed attempt of an application that sets `clobber_after_failure` to
+    `False` re-runs without a clobber, and is not adopted.
+    """
+    step = _live_step(tmp_path)
+
+    with mock.patch(
+        "cstar.orchestration.launch.common.get_application",
+        return_value=mock.Mock(clobber_after_failure=False),
+    ):
+        reuse = resolve_prior_attempt(step, Status.Failed)
+
+    assert reuse is False
+    assert KEY_CLOBBER not in step.workflow_overrides
+
+
+def test_resolve_prior_attempt_failed_unknown_application_clobbers(
+    tmp_path: Path,
+) -> None:
+    """A failed attempt of an application the registry cannot find keeps the
+    clobber, the safe default.
+    """
+    step = _live_step(tmp_path)
+
+    with mock.patch(
+        "cstar.orchestration.launch.common.get_application",
+        side_effect=ValueError("no such application"),
+    ):
+        reuse = resolve_prior_attempt(step, Status.Failed)
+
+    assert reuse is False
+    assert step.workflow_overrides[KEY_CLOBBER] is True
 
 
 def test_resolve_prior_attempt_foreign_failed_clobbers(tmp_path: Path) -> None:
@@ -665,3 +704,187 @@ async def test_cancel_prior_attempt_leaves_a_foreign_job_alone(
     assert "777" in warnings[0]
     assert "slurm" in warnings[0]
     assert "'test step'" in warnings[0]
+
+
+def _populated_output(step: LiveStep, files: int) -> Path:
+    output_dir = step.fsm.output_dir
+    output_dir.mkdir(parents=True)
+    for i in range(files):
+        (output_dir / f"file{i}.nc").touch()
+    return output_dir
+
+
+def _new_handle() -> ProcessHandle:
+    return ProcessHandle(
+        pid="12345",
+        name="test step",
+        run_id="run",
+        status=Status.Submitted,
+    )
+
+
+@pytest.fixture
+def resumable_application() -> t.Iterator[None]:
+    """Give every step a resumable application whose clobber empties `output/`."""
+    with mock.patch(
+        "cstar.orchestration.launch.common.get_application",
+        return_value=mock.Mock(
+            resumable=True, clobbered_dirs=lambda root: (root / "output",)
+        ),
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("resumable_application")
+def test_warn_of_clobbered_output_names_what_is_deleted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify the warning names the step, count, directory, job and the way out."""
+    step = _live_step(tmp_path, clobber=True)
+    output_dir = _populated_output(step, 3)
+
+    with caplog.at_level(logging.WARNING):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert caplog.messages == [
+        (
+            f"Step 'test step' runs again from scratch: when its job (12345) starts, "
+            f"the 3 files in {output_dir} from an earlier attempt are deleted. To "
+            f"keep them, cancel the job first (scancel 12345) and submit again with "
+            f"{ARG_RESUME}; submitting again without {ARG_RESUME} runs the step "
+            f"from scratch again."
+        )
+    ]
+
+
+@pytest.mark.usefixtures("resumable_application")
+@pytest.mark.parametrize("populate", [False, True], ids=["missing", "empty"])
+def test_warn_of_clobbered_output_silent_without_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, populate: bool
+) -> None:
+    """Verify a missing or empty output directory raises no warning."""
+    step = _live_step(tmp_path, clobber=True)
+    if populate:
+        _populated_output(step, 0)
+
+    with caplog.at_level(logging.WARNING):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert not caplog.records
+
+
+@pytest.mark.usefixtures("resumable_application")
+def test_warn_of_clobbered_output_silent_when_not_clobbered(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a step that is not clobbered raises no warning."""
+    step = _live_step(tmp_path)
+    _populated_output(step, 2)
+
+    with caplog.at_level(logging.WARNING):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert not caplog.records
+
+
+def test_warn_of_clobbered_output_silent_when_nothing_is_clobbered(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an application that names no clobbered directories raises no warning."""
+    step = _live_step(tmp_path, clobber=True)
+    _populated_output(step, 2)
+
+    with caplog.at_level(logging.WARNING):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert not caplog.records
+
+
+def test_warn_of_clobbered_output_counts_every_named_directory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a non-resumable application's warning counts each directory it
+    names and does not advise `--resume`.
+    """
+    step = _live_step(tmp_path, clobber=True)
+    root = step.fsm.root_dir
+    for name, n in (("input_data", 2), ("output", 3)):
+        (root / name).mkdir(parents=True)
+        for i in range(n):
+            (root / name / f"f{i}").touch()
+    app = mock.Mock(
+        resumable=False,
+        clobbered_dirs=lambda r: (r / "input_data", r / "output", r / "missing"),
+    )
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_application", return_value=app
+        ),
+    ):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert caplog.messages == [
+        (
+            f"Step 'test step' runs again from scratch: when its job (12345) starts, "
+            f"the 5 files in {root / 'input_data'}, {root / 'output'} from an "
+            f"earlier attempt are deleted. To keep them, cancel the job first "
+            f"(scancel 12345)."
+        )
+    ]
+    assert ARG_RESUME not in caplog.messages[0]
+
+
+def test_applications_name_what_their_clobber_empties(tmp_path: Path) -> None:
+    """Verify each shipped application's `clobbered_dirs` names its manager's
+    directories.
+    """
+    from cstar.applications.forge.app import ForgeApplication
+    from cstar.applications.ucla_roms.app import UclaRomsApplication
+    from cstar.applications.ucla_roms_gpu.app import UclaRomsGpuApplication
+
+    assert ForgeApplication().clobbered_dirs(tmp_path) == (
+        tmp_path / "input_data",
+        tmp_path / "output",
+    )
+    for app in (UclaRomsApplication(), UclaRomsGpuApplication()):
+        assert app.clobbered_dirs(tmp_path) == (tmp_path / "output",)
+
+
+@pytest.mark.usefixtures("resumable_application")
+def test_warn_of_clobbered_output_survives_an_unreadable_directory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an OSError while counting is logged at debug and never raised."""
+    step = _live_step(tmp_path, clobber=True)
+    _populated_output(step, 2)
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch("pathlib.Path.iterdir", side_effect=PermissionError("denied")),
+    ):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert not caplog.records
+
+
+def test_warn_of_clobbered_output_survives_an_unknown_application(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an application the registry cannot find raises nothing: the job
+    is already submitted when the warning runs.
+    """
+    step = _live_step(tmp_path, clobber=True)
+    _populated_output(step, 2)
+
+    with (
+        caplog.at_level(logging.WARNING),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_application",
+            side_effect=ValueError("no such application"),
+        ),
+    ):
+        warn_of_clobbered_output(step, _new_handle(), "scancel 12345")
+
+    assert not caplog.records

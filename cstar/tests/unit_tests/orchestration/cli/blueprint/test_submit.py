@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from cstar.applications.core import get_application
@@ -175,6 +176,38 @@ def test_conflicting_flags_are_all_reported(
     build_and_run_dag.assert_not_awaited()
     run_dag.assert_not_awaited()
     assert not StateDirectoryManager.composed_workplans_dir().exists()
+
+
+@pytest.mark.usefixtures("no_pnetcdf")
+@pytest.mark.parametrize("flags", [(), (ARG_PRE_RUN,)], ids=["submit", "pre-run"])
+def test_a_run_this_machine_cannot_build_is_refused_before_scheduling(
+    tmp_path: Path,
+    complete_blueprint_path: Path,
+    flatten_cli_output: Callable[[str], str],
+    flags: tuple[str, ...],
+) -> None:
+    """Verify a ParallelIO blueprint on a machine that sets no PNETCDFHOME is
+    refused with the build's message before the DAG runner is reached, so no
+    job is queued and no pre-run starts building.
+    """
+    data = yaml.safe_load(complete_blueprint_path.read_text())
+    data["partitioning"]["use_pio"] = True
+    blueprint_path = tmp_path / "pio.yaml"
+    blueprint_path.write_text(yaml.safe_dump(data))
+
+    with (
+        mock.patch(RUN_LOOKUP, mock.AsyncMock(return_value=None)),
+        mock.patch("cstar.orchestration.dag_runner.run_dag") as run_dag,
+    ):
+        result = _submit(blueprint_path, *flags)
+
+    assert result.exit_code == 2, result.output
+    output = flatten_cli_output(result.output)
+    assert "cannot run" in output
+    assert "Cannot build ParallelIO: PNETCDFHOME not set" in output
+    run_dag.assert_not_called()
+    # nothing is recorded, so submitting again once it is set starts afresh
+    assert not StateDirectoryManager.data_dir(os.environ[ENV_CSTAR_RUNID]).exists()
 
 
 def test_a_workplan_is_pointed_to_workplan_submit(

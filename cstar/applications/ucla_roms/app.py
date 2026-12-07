@@ -41,6 +41,7 @@ from cstar.orchestration.transforms import (
     DirectiveConfig,
 )
 from cstar.roms.file_system import (
+    CPPDEFS_FILE_NAME,
     GENERATED_NAMELIST_NAME,
     ROMS_EXECUTABLE_NAME,
     RomsFileSystemManager,
@@ -405,6 +406,47 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
     )
 
     @override
+    def clobbered_dirs(self, root: Path) -> "Sequence[Path]":
+        """Name the directory a clobbered ROMS step empties.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The step's `output/` directory.
+        """
+        return (RomsFileSystemManager(root).output_dir,)
+
+    @override
+    def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
+        """Name what this machine lacks for a UCLA-ROMS run of `blueprint`.
+
+        Parameters
+        ----------
+        blueprint : UclaRomsBlueprint
+            The blueprint to check.
+
+        Returns
+        -------
+        Sequence[str]
+            The missing NETCDFHOME or PNETCDFHOME a ParallelIO build needs, when
+            `partitioning.use_pio` is true (see
+            `PIOExternalCodeBase.dependency_problem`); otherwise empty.
+        """
+        if not blueprint.partitioning.use_pio:
+            return ()
+
+        # deferred: the codebase modules are only needed when ParallelIO is on
+        from cstar.pio.external_codebase import PIOExternalCodeBase
+
+        problem = PIOExternalCodeBase.dependency_problem()
+        return (problem,) if problem else ()
+
+    @override
     def artifacts(self, blueprint: UclaRomsBlueprint) -> "Sequence[ArtifactSpec]":
         """Declare the files a UCLA-ROMS run leaves in its step root.
 
@@ -422,7 +464,7 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         """
         # a manager on a placeholder root only spells the layout; it touches no disk
         fs = RomsFileSystemManager(Path("/"))
-        cppdefs = fs.compile_time_code_dir / "cppdefs.opt"
+        cppdefs = fs.compile_time_code_dir / CPPDEFS_FILE_NAME
         return roms_artifacts(
             fs,
             executable=fs.compile_time_code_dir / ROMS_EXECUTABLE_NAME,

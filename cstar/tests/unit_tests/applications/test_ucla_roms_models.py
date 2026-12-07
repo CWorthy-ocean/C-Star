@@ -9,6 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 import cstar
+from cstar.applications.core import get_application
 from cstar.applications.ucla_roms.adapter import (
     AddtlCodeAdapter,
     BoundaryForcingAdapter,
@@ -18,6 +19,7 @@ from cstar.applications.ucla_roms.adapter import (
     PIOAdapter,
 )
 from cstar.applications.ucla_roms.models import (
+    APP_NAME,
     ForcingConfiguration,
     PartitioningParameterSet,
     RuntimeParameterSet,
@@ -242,7 +244,7 @@ class TestNamelistOverrides:
     ):
         """Test that a `pio_settings` override validates silently for an
         unpinned `code.roms` ref: the fallback schema for an unpinned ref is
-        the latest (`RomsNamelistV0_16_0`), which inherits `&pio_settings`
+        the latest (`RomsNamelistV0_17_0`), which inherits `&pio_settings`
         from `RomsNamelistV0_6_0`.
         """
         complete_blueprint_dict["namelist_overrides"] = {
@@ -271,7 +273,7 @@ class TestNamelistOverrides:
     ):
         """Test that a `cdr_lite_output_settings` override validates silently
         for an unpinned `code.roms` ref: the fallback schema for an unpinned
-        ref is the latest (`RomsNamelistV0_16_0`), which has
+        ref is the latest (`RomsNamelistV0_17_0`), which has
         `&cdr_lite_output_settings`.
         """
         complete_blueprint_dict["namelist_overrides"] = {
@@ -286,7 +288,7 @@ class TestNamelistOverrides:
         self, complete_blueprint_dict
     ):
         """Test that a `cdr_tracer_output_settings` override only warns for an
-        unpinned `code.roms` ref: the latest schema (`RomsNamelistV0_16_0`)
+        unpinned `code.roms` ref: the latest schema (`RomsNamelistV0_17_0`)
         renamed it to `&cdr_lite_output_settings`.
         """
         complete_blueprint_dict["namelist_overrides"] = {
@@ -345,6 +347,45 @@ class TestNamelistOverrides:
         }
         with pytest.raises(ValidationError, match="cdr_tracer_output_settings"):
             UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+
+class TestCompileTimeCode:
+    """`code.compile_time` is required where the pinned release reads `cppdefs.opt`."""
+
+    @pytest.mark.parametrize(
+        ("pin", "valid"),
+        [
+            ("0.16.0", False),
+            ("v0.11.0", False),
+            ("0.17.0", True),
+            ("main", True),
+            ("a" * 40, True),
+        ],
+    )
+    def test_required_for_a_release_that_reads_cppdefs_opt(
+        self, complete_blueprint_dict, pin: str, valid: bool
+    ):
+        """An old release tag needs it; `0.17.0`, a branch and a hash do not (the
+        build checks the last two once the pin is resolved).
+        """
+        complete_blueprint_dict["code"]["roms"]["branch"] = pin
+        complete_blueprint_dict["code"].pop("compile_time")
+
+        if valid:
+            assert UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+        else:
+            with pytest.raises(
+                ValidationError, match="code.compile_time is required"
+            ) as exc:
+                UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+            assert pin in str(exc.value)
+
+    def test_given_for_an_old_release_is_valid(self, complete_blueprint_dict):
+        """An old release tag with compile-time code validates."""
+        complete_blueprint_dict["code"]["roms"]["branch"] = "0.16.0"
+        assert complete_blueprint_dict["code"]["compile_time"]
+
+        assert UclaRomsBlueprint.model_validate(complete_blueprint_dict)
 
 
 class TestPartitioningParameterSet:
@@ -742,6 +783,51 @@ class TestCarbonateSensitivity:
         ]
 
 
+class TestBlueprintProblems:
+    """`UclaRomsApplication.blueprint_problems` names what a ParallelIO build lacks."""
+
+    @pytest.mark.usefixtures("no_pnetcdf")
+    def test_use_pio_without_pnetcdf_is_a_problem(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """With ParallelIO on, a missing PNETCDFHOME is reported with the message
+        the build would raise.
+        """
+        complete_blueprint_dict["partitioning"]["use_pio"] = True
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        problems = get_application(APP_NAME).blueprint_problems(bp)
+        expected = PIOExternalCodeBase.dependency_problem()
+
+        assert expected is not None
+        assert "PNETCDFHOME not set" in expected
+        assert list(problems) == [expected]
+
+    def test_use_pio_with_dependencies_has_no_problem(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """With both locations set, a ParallelIO blueprint has no problem."""
+        complete_blueprint_dict["partitioning"]["use_pio"] = True
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        with mock.patch.object(
+            PIOExternalCodeBase, "_get_dependency_root", return_value="/prefix"
+        ):
+            assert not get_application(APP_NAME).blueprint_problems(bp)
+
+    def test_without_pio_nothing_is_looked_up(
+        self, complete_blueprint_dict: dict[str, Any]
+    ) -> None:
+        """Without ParallelIO, PnetCDF is not needed, so it is not looked up."""
+        complete_blueprint_dict["partitioning"]["use_pio"] = False
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+
+        with mock.patch.object(PIOExternalCodeBase, "dependency_problem") as lookup:
+            assert not get_application(APP_NAME).blueprint_problems(bp)
+
+        lookup.assert_not_called()
+
+
 class TestCodebaseLocations:
     """Only the codebases C-Star clones must be remote repository URLs."""
 
@@ -771,4 +857,5 @@ class TestCodebaseLocations:
         bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
 
         assert str(bp.code.run_time.location) == str(tmp_path)
+        assert bp.code.compile_time is not None
         assert str(bp.code.compile_time.location) == str(tmp_path)

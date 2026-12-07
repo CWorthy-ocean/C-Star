@@ -94,6 +94,11 @@ _HOST_COLORS: dict[str, tuple[str, str]] = {
     **{name: (value, value) for name, value in _WIDGET_COLORS.items()},
 }
 
+#: Class on the ``<span>``/``<div>`` :func:`titled` emits around a label.
+TIP_CLASS = "forge-tip"
+#: Class :func:`show_tooltips` puts on a widget whose label carries its tooltip.
+TIP_HOST_CLASS = "forge-tip-host"
+
 #: The wizard's stylesheet (no leading/trailing ``<style>`` tags -- wrap it with
 #: :func:`style_widget`, which also installs the number-box mouse-wheel guard that
 #: a bare ``f"<style>{WIZARD_CSS}</style>"`` would lack).
@@ -212,6 +217,9 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
 .forge-app .forge-banner-w .widget-html-content {{ display: block; }}
 
 /* field rows: label column is an HTML widget, the input itself has description='' */
+/* ipywidgets copies a labelled checkbox's raw description onto the box's title;
+   the box sits inside a <label>, so clicks still toggle it. */
+.{TIP_HOST_CLASS}.widget-checkbox input[type="checkbox"] {{ pointer-events: none; }}
 .forge-app .forge-field .flab .widget-html-content {{ padding-top: 5px; line-height: 1.25; }}
 .forge-app .forge-field .w {{ font-size: 13px; font-weight: 500; }}
 .forge-app .forge-field .w .req {{ color: var(--forge-red); font-weight: 700; margin-left: 4px; }}
@@ -900,6 +908,55 @@ def style_widget(W: Any) -> Any:
     return widget
 
 
+def run_log(W: Any) -> tuple[Any, Any]:
+    """The log a page streams a subprocess into, as ``(style_html, output)``.
+
+    Place both in the pane; the ``<style>`` widget must sit beside the output.
+    Fill the output only with :func:`cstar.wizard.streaming.show_log_text`: the log
+    is a single stdout stream output, hidden until it has text.
+
+    - The height is fixed, not a ``max_height``. On every update the frontend's
+      output area removes its content and measures itself before re-rendering,
+      which forces a layout with the log empty. A log that shrank there would
+      shorten the page, and Firefox would clamp a reader near the bottom of the
+      page upward by the log's height on each update.
+    - ``display=flex`` + ``column-reverse`` on the output anchors its scroll
+      position at the flex start, which ``column-reverse`` puts at the bottom, so
+      a long log stays on its latest lines. ``margin-bottom: auto`` on the inner
+      area puts a short log at the top; flexbox ignores auto margins once the
+      content overflows, so the pinning still holds.
+    - The stylesheet stops the inner ``.jp-OutputArea`` from being its own scroll
+      container: JupyterLab CSS bounds its height and gives it ``overflow: auto``,
+      so it would do the scrolling (resetting to the top on each update) while the
+      output node never overflows. ``flex: 0 0 auto`` lets it grow to its content
+      so the output node scrolls instead. (A ``Layout`` styles only the output
+      node itself, hence a real stylesheet.)
+    - ``overflow-anchor: none`` because the log's content is replaced on every
+      push, so the browser must not pick a node inside it as the page's scroll
+      anchor.
+    - A second output type (stderr, ``display_data``) would render above the
+      stream, reversed.
+    """
+    output = W.Output(
+        layout=W.Layout(
+            padding="6px",
+            height="380px",
+            overflow="auto",
+            display="none",  # show_log_text shows it (flex) once there is text
+            flex_flow="column-reverse",
+        )
+    )
+    output.add_class("forge-run-log")
+    output.add_class("forge-log")
+    style = W.HTML(
+        "<style>.forge-run-log { overflow-anchor: none; } "
+        ".forge-run-log > .jp-OutputArea "
+        "{ flex: 0 0 auto; height: auto; max-height: none; margin-bottom: auto; }"
+        "</style>"
+    )
+    return style, output
+
+
 def chip(text: str, kind: str, *, title: str = "") -> str:
     """An inline ``<span class='forge-chip {kind}'>`` HTML chip; ``title`` is its tooltip."""
     title_attr = f" title='{title}'" if title else ""
@@ -950,6 +1007,83 @@ def banner_widget(W: Any, kind: str, html: str) -> Any:
     return widget
 
 
+def titled(inner_html: str, tip: str | None, *, tag: str = "span") -> str:
+    """``inner_html`` wrapped in an element whose ``title`` is ``tip``.
+
+    ``inner_html`` is already HTML (callers escape plain text themselves). A
+    blank ``tip`` returns it unchanged.
+    """
+    if not tip or not tip.strip():
+        return inner_html
+    return (
+        f'<{tag} class="{TIP_CLASS}" title="{html.escape(tip, quote=True)}">'
+        f"{inner_html}</{tag}>"
+    )
+
+
+def show_tooltips(W: Any, root: Any) -> None:
+    """Make every widget's ``tooltip`` visible, now and for widgets added later.
+
+    ipywidgets 8.1 / controls 5 shows a Text, Textarea, Dropdown, Select,
+    SelectMultiple or Checkbox tooltip only when its description is empty, and
+    never on a Box (a Box with a tooltip fails to render). So for those input
+    kinds with a label, the label moves into an HTML description carrying the
+    tooltip as a ``title`` (see :func:`titled`); the plain label stays in
+    ``widget.forge_label``. Boxes are watched, so rows inserted later are
+    converted on insertion.
+    """
+    kinds = (W.Text, W.Textarea, W.Dropdown, W.Select, W.SelectMultiple, W.Checkbox)
+
+    def render(widget: Any) -> None:
+        label = widget.forge_label
+        tip = (widget.tooltip or "").strip()
+        if not label.strip() or not tip:
+            rendered, as_html = label, widget._forge_orig_html
+            widget.remove_class(TIP_HOST_CLASS)
+        else:
+            rendered = titled(
+                label if widget._forge_orig_html else html.escape(label), tip
+            )
+            as_html = True
+            widget.add_class(TIP_HOST_CLASS)
+        widget._forge_rendered = rendered
+        with widget.hold_sync():
+            widget.description = rendered
+            widget.description_allow_html = as_html
+
+    def on_description(change: dict) -> None:
+        widget = change["owner"]
+        if change["new"] == widget._forge_rendered:
+            return
+        widget.forge_label = change["new"]
+        render(widget)
+
+    def on_tooltip(change: dict) -> None:
+        render(change["owner"])
+
+    def visit(widget: Any) -> None:
+        if getattr(widget, "_forge_tips_watched", False):
+            return
+        if isinstance(widget, W.Box):
+            widget._forge_tips_watched = True
+            widget.observe(on_children, names="children")
+            for child in widget.children:
+                visit(child)
+        elif isinstance(widget, kinds):
+            widget._forge_tips_watched = True
+            widget.forge_label = widget.description
+            widget._forge_orig_html = bool(widget.description_allow_html)
+            widget.observe(on_tooltip, names="tooltip")
+            widget.observe(on_description, names="description")
+            render(widget)
+
+    def on_children(change: dict) -> None:
+        for child in change["new"]:
+            visit(child)
+
+    visit(root)
+
+
 def _field_label_html(label) -> str:
     """The label-column HTML for one :func:`field_row` (word + symbol + experimental chip)."""
     req = "<span class='req'>*</span>" if label.required else ""
@@ -978,7 +1112,9 @@ def field_row(
     ``label_width`` sets the label column (default 200px; dense grids such as
     the grid-geometry block pass a narrower value).
 
-    ``widget.description`` is cleared (the label column replaces it). The
+    ``widget.description`` is cleared (the label column replaces it), so the
+    label column carries ``widget.tooltip`` as a hover ``title`` (kept in sync
+    with later tooltip changes); ipywidgets would hide it otherwise. The
     label, symbol, unit, and required marker come from
     :func:`cstar.wizard.ui.labels.label_for`, plus an "Experimental" chip
     for an entry flagged ``experimental``; ``hint`` falls back to
@@ -994,8 +1130,15 @@ def field_row(
     if width is not None:
         widget.layout.width = width
 
-    label_widget = W.HTML(_field_label_html(label))
+    label_widget = W.HTML(titled(_field_label_html(label), widget.tooltip, tag="div"))
     label_widget.add_class("flab")
+    # The widget that shows this one's tooltip; test_tooltips follows this link.
+    widget.forge_label_widget = label_widget
+
+    def _sync_tip(change: dict) -> None:
+        label_widget.value = titled(_field_label_html(label), change["new"], tag="div")
+
+    widget.observe(_sync_tip, names="tooltip")
 
     input_row = [widget]
     if label.unit:

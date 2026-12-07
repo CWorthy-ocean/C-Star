@@ -60,6 +60,7 @@ from cstar.applications.forge.resolve import (
     _warn_user_files_need_pio_conversion,
     build_forge_blueprint,
     default_blueprint_description,
+    force_run_time_switches,
 )
 from cstar.applications.forge.settings import render_roms_settings
 from cstar.base.env import BUNDLED_CATALOG_ROOT, ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
@@ -1764,6 +1765,85 @@ def test_build_forge_blueprint_grid_file_partial_vert_kwargs_raises(tmp_path):
     with pytest.raises(ValueError, match="theta_s"):
         _build(
             grid_file=str(grid_path),
+            grid_kwargs={"theta_s": 5.0},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
+def test_build_forge_blueprint_grid_file_without_vertical_coordinate_raises(
+    monkeypatch, tmp_path
+):
+    """A grid file with no vertical coordinate, and none in grid_kwargs, loads
+    with ``N`` unset; the resolver refuses it instead of writing ``n: None``.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    fake_grid = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    monkeypatch.setattr("roms_tools.Grid", lambda **kw: fake_grid)
+
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(grid_file=str(grid_path), grid_kwargs={}, dt=7200, v_sponge=1.0)
+
+
+def test_build_forge_blueprint_preloaded_grid_without_vertical_coordinate_raises(
+    tmp_path,
+):
+    """The wizard passes the grid it already loaded; one with ``N`` unset is
+    refused like a grid the resolver loads itself. ``rt.Grid`` is not stubbed:
+    loading the stand-in netCDF would fail differently, so this also pins that
+    the preloaded grid is the one checked.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
+            grid_kwargs={},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
+def test_build_forge_blueprint_preloaded_grid_yields_to_vert_kwargs(
+    monkeypatch, tmp_path
+):
+    """A caller's already-loaded grid stands in only while grid_kwargs has no
+    vertical keys. With them the file is reloaded, so the namelist's ``n`` is the
+    ``N`` the executor builds, not whatever the preloaded grid had.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    captured = {}
+
+    def _stub(**kwargs):
+        captured.update(kwargs)
+        return _FakeLoadedGrid(nx=5, ny=5, N=kwargs["N"], size_x=100.0, size_y=100.0)
+
+    monkeypatch.setattr("roms_tools.Grid", _stub)
+
+    cfg = _build(
+        grid_file=str(grid_path),
+        grid=preloaded,
+        grid_kwargs={"theta_s": 5.0, "theta_b": 2.0, "hc": 250.0, "N": 12},
+        dt=7200,
+        v_sponge=1.0,
+    )
+    assert captured["N"] == 12
+    assert cfg.model_settings["param"]["n"] == 12
+
+
+def test_build_forge_blueprint_preloaded_grid_partial_vert_kwargs_raises(tmp_path):
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    with pytest.raises(ValueError, match="all-or-none"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
             grid_kwargs={"theta_s": 5.0},
             dt=7200,
             v_sponge=1.0,
@@ -4753,6 +4833,7 @@ def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
         "roms-marbl-0.14-default",
         "roms-marbl-0.15-default",
         "roms-marbl-0.16-default",
+        "roms-marbl-0.17-default",
     ],
 )
 def test_model_spec_streams_satisfy_roms_divides_rst_precheck(
@@ -6790,6 +6871,40 @@ def test_no_tidal_item_forces_runtime_tide_switches_off():
     assert cfg_ana.model_settings["tides"]["pot_tides"] is True
 
 
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"extract_data": {"do_extract": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": False}}, False),
+        ({"sponge_tune": {"ub_tune": False}, "cppdefs": {"sponge_tune": True}}, False),
+    ],
+)
+def test_calc_pflx_forced_on_where_roms_needs_the_pressure_fluxes(settings, expected):
+    """ucla-roms >= 0.17.0 stops when a parent extracts its children's boundaries,
+    or sponge tuning runs, without calc_pflx, and pays for the fluxes every step
+    when it is on: roms-marbl-0.17-default leaves it off and Forge turns it on
+    only there, past an explicit override.
+    """
+    settings = {"calc_pflx": {"calc_pflx": False, "timescale": 86400}, **settings}
+    force_run_time_switches(settings, is_child=False, has_tidal_forcing=True)
+    assert settings["calc_pflx"]["calc_pflx"] is expected
+
+
+def test_the_0_17_default_spec_leaves_calc_pflx_off():
+    """roms-marbl-0.17-default leaves calc_pflx off; Forge turns it on where needed."""
+    spec = yaml.safe_load(
+        (
+            BUNDLED_CATALOG_ROOT
+            / "specs"
+            / "ModelSpec"
+            / "roms-marbl-0.17-default.yaml"
+        ).read_text()
+    )
+    assert spec["model_settings"]["calc_pflx"]["calc_pflx"] is False
+
+
 def test_cppdefs_sponge_tune_defaults_false_and_is_overridable():
     """SPONGE_TUNE has no per-run resolver kwarg -- it's a plain ModelSpec default
     (False) only reachable via compile_time_overrides (the wizard's advanced
@@ -7051,6 +7166,7 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.14-default", True),
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
+        ("roms-marbl-0.17-default", True),
         ("pio-dev", True),
     ],
 )
@@ -7163,7 +7279,7 @@ def test_committed_example_validates():
     if not example.exists():
         pytest.skip("example file not present")
     cfg = ForgeBlueprint.from_yaml(example)
-    assert cfg.composition.model.name == "roms-marbl-0.16-default"
+    assert cfg.composition.model.name == "roms-marbl-0.17-default"
     assert cfg.composition.model.origin == "catalog"
 
 

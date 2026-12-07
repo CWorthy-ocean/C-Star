@@ -111,7 +111,9 @@ def test_forge_namelist_for_an_unresolved_hash_is_refused_by_ucla_roms(
     pin = info["hash_0_4_2"]
 
     with pytest.warns(UserWarning, match="not a release tag"):
-        write_roms_namelist(_base_settings(), tmp_path, n_tracers=34, roms_ref=pin)
+        write_roms_namelist(
+            _base_settings(), tmp_path, n_tracers=34, roms_ref=pin, cppdefs={}
+        )
 
     schema = namelist_schema_for_ref(pin, repo_path=info["repo"])
     with pytest.raises(ValidationError):

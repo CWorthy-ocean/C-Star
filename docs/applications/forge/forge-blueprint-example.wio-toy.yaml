@@ -324,7 +324,7 @@ model_settings:
   flux_frc:
     interp_flux_frc: true
   calc_pflx:
-    calc_pflx: true
+    calc_pflx: false
     timescale: 86400
   pipe_frc:
     pipe_source: false
@@ -543,7 +543,7 @@ model_settings:
 code:
   roms:
     location: https://github.com/CWorthy-ocean/ucla-roms.git
-    commit: 0.16.0
+    commit: 0.17.0
     branch: null
   marbl:
     location: https://github.com/CWorthy-ocean/MARBL.git
@@ -573,7 +573,7 @@ code:
       marbl_in: 218976e818e81001b798c1eecbbc2f659c6e3f311db24da50d990cd69c300f8f
 composition:
   model:
-    name: roms-marbl-0.16-default
+    name: roms-marbl-0.17-default
     origin: catalog
     modified: false
   domain:
@@ -608,5 +608,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:29dfac88b7f65ad73a9902294a5edcf74414314966226dd9791385872555bc54
+  content_hash: bp-v2:bf92542edf54de585f62c3909e5844118064631210a96c731aaaadf0497c95b8
   notes: null

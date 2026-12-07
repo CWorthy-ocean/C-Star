@@ -34,6 +34,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
 )
 from cstar.roms.precheck import (
     _STREAM_CHECKS,
@@ -60,6 +61,7 @@ V0_13_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_13_
 V0_14_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_14_0.nml"
 V0_15_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_15_0.nml"
 V0_16_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_16_0.nml"
+V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 
 
 def _base_settings(**overrides):
@@ -551,6 +553,7 @@ def test_every_guarded_row_skipped_when_cppdef_inactive(row):
         (RomsNamelistV0_14_0, True),
         (RomsNamelistV0_15_0, True),
         (RomsNamelistV0_16_0, True),
+        (RomsNamelistV0_17_0, True),
         (None, True),
     ],
 )
@@ -582,11 +585,14 @@ def test_sflx_gate_counts_every_switch_from_0_13_0(switch, schema, checked):
         (RomsNamelistV0_14_0, V0_14_0_NAMELIST, True),
         (RomsNamelistV0_15_0, V0_15_0_NAMELIST, True),
         (RomsNamelistV0_16_0, V0_16_0_NAMELIST, True),
+        (RomsNamelistV0_17_0, V0_17_0_NAMELIST, True),
     ],
 )
 def test_live_namelist_sflx_gate_follows_its_schema(schema, fixture, checked):
     """A live namelist selects its rows by its own type."""
     nml = schema.read(fixture)
+    nml.basic_output_settings.wrt_file_rst = True
+    nml.basic_output_settings.output_period_rst = 86400
     nml.surf_flx_output_settings.wrt_swflx = True
     nml.surf_flx_output_settings.nrpf_sflx = 3
     nml.surf_flx_output_settings.output_period_sflx = 1000
@@ -730,6 +736,7 @@ def test_applies_to_v0_4_0_schema_is_false():
         RomsNamelistV0_14_0,
         RomsNamelistV0_15_0,
         RomsNamelistV0_16_0,
+        RomsNamelistV0_17_0,
     ],
 )
 def test_applies_to_versioned_schemas_is_true(schema):
@@ -887,6 +894,7 @@ def test_averages_check_applies_from_0_13_0(roms_ref, applies):
         (RomsNamelistV0_14_0, True),
         (RomsNamelistV0_15_0, True),
         (RomsNamelistV0_16_0, True),
+        (RomsNamelistV0_17_0, True),
     ],
 )
 def test_averages_check_schema_gate_applies_from_0_13_0(schema, applies):
@@ -1029,8 +1037,136 @@ def test_forcing_file_count_checks_a_live_namelist():
         (RomsNamelistV0_14_0, MAX_FORCING_FILES),
         (RomsNamelistV0_15_0, MAX_FORCING_FILES),
         (RomsNamelistV0_16_0, MAX_FORCING_FILES),
+        (RomsNamelistV0_17_0, MAX_FORCING_FILES),
     ],
 )
 def test_max_forcing_files_follows_the_schema(schema, expected):
     assert max_forcing_files(schema) == expected
     assert (MAX_FORCING_FILES, MAX_FORCING_FILES_BEFORE_0_13_0) == (10000, 360)
+
+
+# ---- ucla-roms 0.17.0: renamed stream keys and monthly restarts ----
+
+_V0_17_0_STREAM_NAMES = {
+    "upscale_settings": (
+        {"do_upscale": True, "output_period_upscale": 7200, "nrpf_upscale": 5},
+        ("nrpf_upscale", "output_period_upscale"),
+    ),
+    "bgc_his_dia": (
+        {
+            "wrt_bgc_dia_his": True,
+            "output_period_bgc_dia_his": 7200,
+            "nrpf_bgc_dia_his": 5,
+        },
+        ("nrpf_bgc_dia_his", "output_period_bgc_dia_his"),
+    ),
+    "bgc_avg_dia": (
+        {
+            "wrt_bgc_dia_avg": True,
+            "output_period_bgc_dia_avg": 7200,
+            "nrpf_bgc_dia_avg": 5,
+        },
+        ("nrpf_bgc_dia_avg", "output_period_bgc_dia_avg"),
+    ),
+}
+_ALL_ON = {"marbl": True, "marbl_diags": True, "upscaling": True, "cdr_forcing": True}
+
+
+@pytest.mark.parametrize("stream", list(_V0_17_0_STREAM_NAMES))
+def test_v0_17_0_stream_rows_use_the_new_key_names(stream):
+    """Rule A reads `*_upscale` and `*_bgc_dia_*` from 0.17.0 on (5 x 7200 s does
+    not divide a day), where the older names belong to the older releases.
+    """
+    keys, expected = _V0_17_0_STREAM_NAMES[stream]
+    group = "upscale_settings" if stream == "upscale_settings" else "bgc_settings"
+    settings = _base_settings()
+    settings["upscale_settings"] = {"do_upscale": False}
+    settings["bgc_settings"] = {}
+    settings[group] = keys
+    with pytest.raises(NamelistConsistencyError) as info:
+        check_output_streams_divide_rst(
+            settings, cppdefs=_ALL_ON, schema=RomsNamelistV0_17_0
+        )
+    assert info.value.keys == expected
+    # The older schemas read the older names: these keys mean nothing there.
+    check_output_streams_divide_rst(
+        settings, cppdefs=_ALL_ON, schema=RomsNamelistV0_16_0
+    )
+
+
+def test_pre_0_17_0_stream_rows_keep_the_old_key_names():
+    settings = _base_settings()
+    settings["upscale_settings"] = {
+        "do_upscale": True,
+        "output_period_uscl": 7200,
+        "nrpf_uscl": 5,
+    }
+    with pytest.raises(NamelistConsistencyError) as info:
+        check_output_streams_divide_rst(
+            settings, cppdefs=_ALL_ON, schema=RomsNamelistV0_16_0
+        )
+    assert info.value.keys == ("nrpf_uscl", "output_period_uscl")
+    check_output_streams_divide_rst(
+        settings, cppdefs=_ALL_ON, schema=RomsNamelistV0_17_0
+    )
+
+
+def test_v0_17_0_average_check_reads_the_new_diagnostics_period():
+    settings = _averaging_settings(
+        bgc={"wrt_bgc_dia_avg": True, "output_period_bgc_dia_avg": 60.0}
+    )
+    settings["bgc_settings"].pop("output_period_bgc_avg_dia")
+    with pytest.raises(NamelistConsistencyError) as excinfo:
+        check_averages_end_on_marbl_step(settings, {"marbl": True, "marbl_diags": True})
+    assert excinfo.value.keys == ("output_period_bgc_dia_avg",)
+
+
+@pytest.mark.parametrize(
+    ("schema", "raises"),
+    [
+        (RomsNamelistV0_16_0, True),
+        (RomsNamelistV0_13_0, True),
+        (RomsNamelistV0_17_0, False),
+        (None, False),
+    ],
+)
+def test_monthly_restarts_skip_rule_a_from_0_17_0(schema, raises):
+    """ROMS 0.17.0 (PR #557) does not check the streams against
+    `output_period_rst` with `monthly_restarts`; earlier releases do.
+    """
+    settings = _base_settings()
+    settings["basic_output_settings"]["monthly_restarts"] = True
+    settings["frc_output_settings"] = {
+        "wrt_frc": True,
+        "output_period_frc": 7000,
+        "nrpf_frc": 3,
+    }
+    if raises:
+        with pytest.raises(NamelistConsistencyError, match="frc_output_settings"):
+            check_output_streams_divide_rst(settings, cppdefs={}, schema=schema)
+    else:
+        check_output_streams_divide_rst(settings, cppdefs={}, schema=schema)
+
+
+def test_monthly_restarts_of_a_live_0_17_0_namelist_skip_rule_a():
+    nml = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST)
+    basic = nml.basic_output_settings
+    basic.wrt_file_rst = True
+    basic.output_period_rst = 86400
+    nml.frc_output_settings.wrt_frc = True
+    nml.frc_output_settings.output_period_frc = 7000
+    nml.frc_output_settings.nrpf_frc = 3
+    with pytest.raises(NamelistConsistencyError, match="frc_output_settings"):
+        check_output_streams_divide_rst(nml, cppdefs={})
+    basic.monthly_restarts = True
+    check_output_streams_divide_rst(nml, cppdefs={})
+
+
+def test_stream_rows_gate_on_release_not_on_inheritance():
+    """A row's `since`/`before` are release tuples, so a schema that does not
+    subclass the earlier ones (0.17.0) still sorts after them.
+    """
+    sflx_rows = [row for row in _STREAM_CHECKS if row.label == "sflx"]
+    for schema in (RomsNamelistV0_12_0, RomsNamelistV0_13_0, RomsNamelistV0_17_0):
+        assert sum(row.applies_to(schema) for row in sflx_rows) == 1
+    assert all(row.applies_to(RomsNamelistV0_17_0) for row in sflx_rows if row.since)

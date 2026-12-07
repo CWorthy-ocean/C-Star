@@ -129,8 +129,10 @@ A blueprint you submitted resumes the same way, in a new scheduler job:
    cstar blueprint submit my_blueprint.yaml --resume
 
 Failed steps whose application supports resume continue from their last
-usable restart; failed steps of other applications are run again from
-scratch, with a warning; completed steps are reused.
+usable restart. Failed steps of other applications, and steps that never
+started because a step they depend on failed, are cleared and run again from
+scratch, with a warning; a failed Forge step keeps the inputs it finished.
+Completed steps are reused.
 
 Resume and clobber are the two ways to handle a failed step when a run is
 re-entered, and they cannot be combined on one step. The default, without

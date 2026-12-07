@@ -31,7 +31,7 @@ import re
 import warnings
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, cast
 
 from pydantic import (
     AliasChoices,
@@ -54,12 +54,8 @@ from cstar.roms.namelist import (
     UCLA_ROMS_0_13_0,
     UCLA_ROMS_0_14_0,
     UCLA_ROMS_0_16_0,
-    ForcingFiles,
     FsMode,
-    Gamma2Settings,
-    LateralViscSettings,
     PioDirectRead,
-    Rho0Settings,
     RomsNamelist,
     RomsNamelistBase,
     RomsNamelistV0_4_0,
@@ -73,16 +69,13 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
-    SimulationNameSettings,
-    SurfFrcSettings,
-    TracerDiff2,
-    UbindSettings,
-    VerticalMixingSettings,
+    RomsNamelistV0_17_0,
     format_roms_version,
     is_commit_hash,
     namelist_schema_for_ref,
     roms_version_from_ref,
 )
+from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
 from cstar.roms.precheck import NamelistConsistencyError as NamelistConsistencyError
 from cstar.roms.precheck import applies_to as _output_precheck_applies_to
 from cstar.roms.precheck import (
@@ -865,7 +858,9 @@ def check_rst_period_divisible(
 
 
 def cppdefs_for_precheck(
-    cppdefs: dict[str, Any] | None, upscale_output: Any
+    cppdefs: dict[str, Any] | None,
+    upscale_output: Any,
+    settings_cls: type[_RunTimeSettingsCommon],
 ) -> dict[str, Any]:
     """Build the cppdef-activity mapping :func:`cstar.roms.precheck.check_output_streams_divide_rst`
     expects, from forge's resolved ``cppdefs`` section plus ``upscale_output``.
@@ -891,6 +886,11 @@ def cppdefs_for_precheck(
     ``cppdefs`` is an unvalidated dict, so a hand-edited/legacy blueprint could
     carry a stale ``"upscaling"``/``"marbl_diags"`` key that must never mask
     the real, template-derived value.
+
+    On a tier whose release reads no ``cppdefs.opt`` (``settings_cls``) the build
+    compiles in every stream that the namelist gates, so the keys of
+    :data:`~cstar.roms.precheck.ALWAYS_BUILT_CPPDEFS` are on whatever ``cppdefs``
+    says.
     """
 
     def _get(section: Any, key: str) -> Any:
@@ -905,6 +905,8 @@ def cppdefs_for_precheck(
     result = dict(cppdefs or {})
     result["marbl_diags"] = bool(result.get("marbl", False))
     result["upscaling"] = bool(_get(upscale_output, "do_upscale"))
+    if not _NAMELIST_SCHEMA_BY_RUN_TIME_SETTINGS[settings_cls].reads_cppdefs_opt:
+        result.update(dict.fromkeys(ALWAYS_BUILT_CPPDEFS, True))
     return result
 
 
@@ -963,7 +965,9 @@ def check_marbl_step_averages(
     }
     _check_averages_end_on_marbl_step(
         canonical,
-        cppdefs_for_precheck(settings.get("cppdefs"), settings.get("upscale_output")),
+        cppdefs_for_precheck(
+            settings.get("cppdefs"), settings.get("upscale_output"), settings_cls
+        ),
     )
 
 
@@ -997,7 +1001,7 @@ def check_output_cadence(
     }
     canonical["time_stepping"] = {"dt": dt}
     cppdefs = cppdefs_for_precheck(
-        settings.get("cppdefs"), settings.get("upscale_output")
+        settings.get("cppdefs"), settings.get("upscale_output"), settings_cls
     )
     schema = _NAMELIST_SCHEMA_BY_RUN_TIME_SETTINGS[settings_cls]
     _check_output_periods_divisible_by_dt(canonical, cppdefs, schema=schema)
@@ -2808,8 +2812,9 @@ class _RunTimeSettingsCommon(_SettingsSection):
     (0.12.0 <= ucla-roms < 0.13.0), :class:`RunTimeSettingsV0_13_0`
     (0.13.0 <= ucla-roms < 0.14.0), :class:`RunTimeSettingsV0_14_0`
     (0.14.0 <= ucla-roms < 0.15.0), :class:`RunTimeSettingsV0_15_0`
-    (0.15.0 <= ucla-roms < 0.16.0), or :class:`RunTimeSettingsV0_16_0`
-    (>= 0.16.0), or select one with :func:`run_time_settings_for_ref`.
+    (0.15.0 <= ucla-roms < 0.16.0), :class:`RunTimeSettingsV0_16_0`
+    (0.16.0 <= ucla-roms < 0.17.0), or :class:`RunTimeSettingsV0_17_0`
+    (>= 0.17.0), or select one with :func:`run_time_settings_for_ref`.
     """
 
     title: TitleCfg
@@ -3036,6 +3041,19 @@ class RunTimeSettingsV0_16_0(RunTimeSettingsV0_15_0):
     pio_settings: PioSettingsCfgV0_16_0 = Field(default_factory=PioSettingsCfgV0_16_0)
 
 
+class RunTimeSettingsV0_17_0(RunTimeSettingsV0_16_0):
+    """Forge's run-time settings dict for ucla-roms >= 0.17.0, typed + validated.
+
+    Mirrors C-Star's ``RomsNamelistV0_17_0``, the first release without
+    ``cppdefs.opt``. It adds no settings section: Forge keeps its own names, and
+    :func:`build_namelist` writes them where the 0.17 schema keeps them, by the
+    schema's ``retired_names`` (:data:`~cstar.roms.namelist.RETIRED_IN_0_17_0`),
+    with the ``cppdefs`` section (:data:`_CPPDEFS_TO_NAMELIST`) as namelist keys
+    and the three ``cdr_frc`` flags as ``cdr_forcing_type``. The keys the schema
+    gains are written at their defaults.
+    """
+
+
 # Maps each namelist schema class (C-Star, keyed by ucla-roms version range) to
 # the matching run-time settings class (forge's settings vocabulary).
 _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: dict[
@@ -3053,6 +3071,7 @@ _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: dict[
     RomsNamelistV0_14_0: RunTimeSettingsV0_14_0,
     RomsNamelistV0_15_0: RunTimeSettingsV0_15_0,
     RomsNamelistV0_16_0: RunTimeSettingsV0_16_0,
+    RomsNamelistV0_17_0: RunTimeSettingsV0_17_0,
 }
 
 # The inverse of _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: the namelist schema a
@@ -3268,7 +3287,8 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         :class:`RunTimeSettingsV0_13_0` for 0.13.0 <= ucla-roms < 0.14.0;
         :class:`RunTimeSettingsV0_14_0` for 0.14.0 <= ucla-roms < 0.15.0;
         :class:`RunTimeSettingsV0_15_0` for 0.15.0 <= ucla-roms < 0.16.0;
-        :class:`RunTimeSettingsV0_16_0` for ucla-roms >= 0.16.0.
+        :class:`RunTimeSettingsV0_16_0` for 0.16.0 <= ucla-roms < 0.17.0;
+        :class:`RunTimeSettingsV0_17_0` for ucla-roms >= 0.17.0.
 
     Warns
     -----
@@ -3320,7 +3340,9 @@ _FORCING_LIST_KEYS = frozenset(
 # field for field (the ``serialization_alias`` on each renamed field supplies the
 # namelist key). build_namelist builds every one of these groups from this
 # table. A section whose group was renamed between ucla-roms releases lists each
-# name; the namelist schema of the tier carries exactly one of them.
+# name; the namelist schema of the tier carries at most one of them. A section
+# whose group the tier retired (lin_rho_eos, sss_correction, ...) names the old
+# group, and :func:`_namelist_name` moves each key.
 _ONE_TO_ONE_GROUPS: dict[str, tuple[str, ...]] = {
     "time_stepping": ("time_stepping",),
     "reference_date_settings": ("reference_date_settings",),
@@ -3386,6 +3408,161 @@ _STRUCTURAL_FIELDS: dict[tuple[str, str], tuple[str, str]] = {
 }
 
 
+# Forge writes the namelist names of the oldest tier that has a setting (its
+# vocabulary stays the same on every tier). A tier that moved or renamed one
+# says so in its schema's ``retired_names``, which :func:`_namelist_name` reads;
+# this module keeps no second list of the moves. A switch that became a value of
+# another key (``RetiredName.new_value``) is a flag: see :func:`_mode_flags`.
+
+# The ucla-roms >= 0.17.0 namelist replaces cppdefs.opt, so Forge's ``cppdefs``
+# section (its compile-time-feature vocabulary, unchanged on every tier) is
+# translated into namelist keys: cppdefs key -> (namelist group, key). After
+# ``Tools-Roms/convert_cppdefs.py`` in ucla-roms, whose SWITCHES/MARBL_SWITCHES
+# tables name each pair: a key defined in cppdefs.opt writes ``.true.`` and an
+# absent one ``.false.``, which is how the template read ``cppdefs`` too. The
+# obc_* sides are always written: the Fortran default is open, so an omitted
+# side would run open. MARBL and ParallelIO are also ``make`` options, which
+# C-Star's build passes from the same blueprint fields. The targets are the
+# names of the older tiers; :func:`_namelist_name` moves them to where the tier
+# keeps them (``sal_restore`` to ``surface_restoring_settings.restore_sss``).
+_CPPDEFS_TO_NAMELIST: dict[str, tuple[str, str]] = {
+    "obc_east": ("open_boundary_settings", "obc_east"),
+    "obc_west": ("open_boundary_settings", "obc_west"),
+    "obc_north": ("open_boundary_settings", "obc_north"),
+    "obc_south": ("open_boundary_settings", "obc_south"),
+    "auto_tiling": ("param_settings", "mpi_masking"),
+    "marbl": ("marbl_biogeochemistry_settings", "use_marbl"),
+    "nhy_forcing": ("bgc_settings", "use_nhy_forcing"),
+    "nox_forcing": ("bgc_settings", "use_nox_forcing"),
+    "co2_tvarying": ("bgc_settings", "use_xco2air_forcing"),
+    "sal_restore": ("surf_frc_settings", "sflx_corr"),
+    "upstream_ts_land_curv": ("numerics_settings", "upstream_ts_land_curv"),
+    "parabolic_splines": ("numerics_settings", "parabolic_splines"),
+}
+
+# cppdefs keys that gated a namelist switch Forge writes from its own section
+# (convert_cppdefs.py "Partner" keys): off forces the switch(es) off, on keeps
+# the section's own value. See :func:`_cppdefs_namelist_values`.
+_CPPDEFS_PARTNERS: frozenset[str] = frozenset({"diagnostics", "sponge_tune"})
+
+# cppdefs keys with no namelist effect: another setting already switches the
+# feature, which is what the namelist reads.
+#   tides:       TIDAL_FRC_SETTINGS' bry_tides/pot_tides switch tides on.
+#   cdr_forcing: cdr_frc.cdr_source is the switch. The template defined
+#                CDR_FORCING when cdr_forcing or cdr_frc.cdr_source, so
+#                cdr_source stands.
+#   cdr_lite:    the CDR-lite tracer counts (nt_cdr_oae/nt_cdr_dor) switch it;
+#                Forge already refuses counts without cdr_lite from 0.9.0.
+#   do_upscale:  upscale_output.do_upscale is the switch (not a real cpp key).
+#   use_pio:     the build decides (``make PIO=yes``, from partitioning.use_pio);
+#                the namelist has no parallel_io.
+_CPPDEFS_NO_NAMELIST_EFFECT: frozenset[str] = frozenset(
+    {"tides", "cdr_forcing", "cdr_lite", "do_upscale", "use_pio"}
+)
+
+
+def _namelist_name(
+    namelist_cls: type[RomsNamelistBase], group: str, key: str
+) -> tuple[str, str] | None:
+    """``(group, key)`` as ``namelist_cls`` names it, or ``None`` when it no
+    longer exists.
+
+    ``(group, key)`` itself when the schema has that group and key. Otherwise the
+    move its ``retired_names`` records for the key, or for the whole group (whose
+    keys keep their names unless the entry gives one); ``None`` when the entry
+    has no replacement. A name the schema does not know and does not list
+    is returned as given, for the group's constructor to refuse.
+    """
+    info = namelist_cls.model_fields.get(group)
+    if info is not None and key in info.annotation.model_fields:  # type: ignore[union-attr]
+        return group, key
+    moved = namelist_cls.retired_names.get(
+        (group, key)
+    ) or namelist_cls.retired_names.get((group, None))
+    if moved is None:
+        return group, key
+    if moved.new_group is None:
+        return None
+    return moved.new_group, moved.new_key or key
+
+
+class _ModeFlag(NamedTuple):
+    """A Forge switch that a tier took into a value of one namelist key."""
+
+    field: str
+    """The Forge settings field."""
+    target: tuple[str, str]
+    """The ``(group, key)`` that takes the value."""
+    value: str
+    """What the key is set to when the switch is on."""
+
+
+def _mode_flags(
+    namelist_cls: type[RomsNamelistBase], section: str, cfg_cls: type[BaseModel]
+) -> dict[str, _ModeFlag]:
+    """The switches of ``section`` that ``namelist_cls`` folded into one key, by the
+    namelist name each has on an older tier (empty when the tier keeps them).
+    """
+    group = _one_to_one_group(namelist_cls, section)
+    flags = {}
+    for field, info in cfg_cls.model_fields.items():
+        key = info.serialization_alias or field
+        target = _namelist_name(namelist_cls, group, key)
+        entry = namelist_cls.retired_entry(group, key)
+        if (
+            target is not None
+            and target != (group, key)
+            and entry is not None
+            and entry.new_value is not None
+        ):
+            flags[key] = _ModeFlag(field, target, entry.new_value)
+    return flags
+
+
+def _several_flags_problem(
+    section: str,
+    namelist_cls: type[RomsNamelistBase],
+    target: tuple[str, str],
+    on: Sequence[str],
+) -> str:
+    """The refusal for more than one switch of ``section`` being on, where
+    ``namelist_cls`` takes one key (``target``) for them.
+    """
+    return (
+        f"{section}: more than one of {', '.join(on)} is on, but "
+        f"{namelist_cls.__name__} takes one ({target[1]}): turn off the others "
+        f"(e.g. {on[-1]}: false)"
+    )
+
+
+def _cppdefs_namelist_values(
+    rt: _RunTimeSettingsCommon,
+    cppdefs: Mapping[str, Any],
+    namelist_cls: type[RomsNamelistBase],
+) -> dict[str, dict[str, bool]]:
+    """The namelist values a ``cppdefs`` section sets on a tier without
+    ``cppdefs.opt``: ``{group: {key: value}}`` from :data:`_CPPDEFS_TO_NAMELIST`
+    (an absent key is off, each at the name ``namelist_cls`` gives it) and
+    :data:`_CPPDEFS_PARTNERS`.
+    """
+    values: dict[str, dict[str, bool]] = {}
+    for cpp_key, (group, key) in _CPPDEFS_TO_NAMELIST.items():
+        if (target := _namelist_name(namelist_cls, group, key)) is not None:
+            values.setdefault(target[0], {})[target[1]] = _flag_requested(
+                cppdefs.get(cpp_key)
+            )
+    if not _flag_requested(cppdefs.get("diagnostics")):
+        values["diagnostics_settings"] = {"diag_uv": False, "diag_trc": False}
+    if (
+        target := _namelist_name(namelist_cls, "sponge_tune_settings", "ub_tune")
+    ) is not None:
+        values[target[0]] = {
+            target[1]: rt.sponge_tune.ub_tune
+            and _flag_requested(cppdefs.get("sponge_tune"))
+        }
+    return values
+
+
 def namelist_schema_for(
     settings_cls: type[_RunTimeSettingsCommon],
 ) -> type[RomsNamelistBase]:
@@ -3394,11 +3571,12 @@ def namelist_schema_for(
 
 
 def _one_to_one_group(namelist_cls: type[RomsNamelistBase], section: str) -> str:
-    """The name ``namelist_cls`` gives the 1:1 group for ``section``."""
-    (group,) = (
-        g for g in _ONE_TO_ONE_GROUPS[section] if g in namelist_cls.model_fields
-    )
-    return group
+    """The name ``namelist_cls`` gives the 1:1 group for ``section``: the listed
+    one it has, else the first (a group the tier retired, whose keys
+    :func:`_namelist_name` moves one by one).
+    """
+    groups = _ONE_TO_ONE_GROUPS[section]
+    return next((g for g in groups if g in namelist_cls.model_fields), groups[0])
 
 
 def namelist_field_for(
@@ -3412,25 +3590,33 @@ def namelist_field_for(
     Returns ``None`` for anything that is not a namelist field of this tier:
     sections ``settings_cls`` lacks (``cppdefs`` and the other non-namelist
     sections of the settings dict, version-gated sections of other tiers) and
-    keys its Cfg class does not type.
+    keys its Cfg class does not type, and for a key the tier retired with no
+    replacement.
     """
     section_info = settings_cls.model_fields.get(section)
     if section_info is None:
         return None
+    namelist_cls = namelist_schema_for(settings_cls)
     if (section, field) in _STRUCTURAL_FIELDS:
-        return _STRUCTURAL_FIELDS[(section, field)]
+        return _namelist_name(namelist_cls, *_STRUCTURAL_FIELDS[(section, field)])
     if section in _STRUCTURAL_GROUPS:
         group = _STRUCTURAL_GROUPS[section]
     else:
-        group = _one_to_one_group(namelist_schema_for(settings_cls), section)
+        group = _one_to_one_group(namelist_cls, section)
     cfg_fields = getattr(section_info.annotation, "model_fields", None)
     if cfg_fields is None:  # a scalar section (gamma2, ubind)
-        return group, field
+        return _namelist_name(namelist_cls, group, field)
     info = cfg_fields.get(field)
-    return None if info is None else (group, info.serialization_alias or field)
+    if info is None:
+        return None
+    return _namelist_name(namelist_cls, group, info.serialization_alias or field)
 
 
-def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBase:
+def build_namelist(
+    rt: _RunTimeSettingsCommon,
+    n_tracers: int,
+    cppdefs: Mapping[str, Any] | None = None,
+) -> RomsNamelistBase:
     """The settings -> namelist transform.
 
     Most groups map 1:1 from a settings section via ``model_dump(by_alias=True)``
@@ -3454,8 +3640,35 @@ def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBa
     ``cdr_gas_exch_output``) only reach the namelist schemas that accept them;
     ``cdr_lite_output`` is written as ``&CDR_TRACER_OUTPUT_SETTINGS`` on the
     0.7/0.8 schema and ``&CDR_LITE_OUTPUT_SETTINGS`` on 0.9+.
+
+    ``cppdefs`` is Forge's ``cppdefs`` section. A schema that reads
+    ``cppdefs.opt`` (:attr:`RomsNamelistBase.reads_cppdefs_opt`) ignores it; one
+    that does not takes every former CPP key from the namelist, so
+    :func:`_cppdefs_namelist_values` translates the section into the keys it
+    names and ``None`` is refused there (it would silently close every open
+    boundary). Every group and key is written at the name the schema gives it
+    (:func:`_namelist_name`, from its ``retired_names``), so settings that land in
+    one group are merged; Forge's three ``cdr_frc`` flags become the one
+    ``cdr_forcing_type`` (a ``ValueError`` when more than one is on).
     """
     namelist_cls = namelist_schema_for(type(rt))
+    if namelist_cls.reads_cppdefs_opt:
+        overrides: dict[str, dict[str, bool]] = {}
+    elif cppdefs is None:
+        raise ValueError(
+            f"{namelist_cls.__name__} takes the cppdefs settings in the namelist: "
+            f"pass the cppdefs section to build_namelist."
+        )
+    else:
+        overrides = _cppdefs_namelist_values(rt, cppdefs, namelist_cls)
+
+    # Every value, by the group and key the tier names it; two settings that
+    # land in one group (rho0 and the linear-EOS coefficients) are built together.
+    fields: dict[str, dict[str, Any]] = {}
+
+    def put(group: str, key: str, value: Any) -> None:
+        if (target := _namelist_name(namelist_cls, group, key)) is not None:
+            fields.setdefault(target[0], {})[target[1]] = value
 
     def grp(section) -> dict:
         return section.model_dump(by_alias=True)
@@ -3473,34 +3686,85 @@ def build_namelist(rt: _RunTimeSettingsCommon, n_tracers: int) -> RomsNamelistBa
         elif v is not None:
             frc.append(v)
 
-    kwargs: dict[str, Any] = dict(
-        # ---- structural transforms (regroup / computed / cross-section) ----
-        simulation_name_settings=SimulationNameSettings(
-            **grp(rt.output_root_name), **grp(rt.title)
-        ),  # regroup
-        forcing_files=ForcingFiles(frcfiles=frc),  # 6 *_path -> frcfiles list
-        tracer_diff2=TracerDiff2(tnu2=[rt.tracer_diff2.tnu2_default] * n_tracers),
-        vertical_mixing_settings=VerticalMixingSettings(
-            **rt.vertical_mixing.model_dump(by_alias=True, exclude={"akt_default"}),
-            akt_bak=[rt.vertical_mixing.akt_default] * n_tracers,
-        ),
-        rho0_settings=Rho0Settings(rho0=rt.lateral_visc.rho0),  # cross-section
-        gamma2_settings=Gamma2Settings(gamma2=rt.gamma2),
-        ubind_settings=UbindSettings(ubind=rt.ubind),
-        lateral_visc_settings=LateralViscSettings(
-            **rt.lateral_visc.model_dump(by_alias=True, exclude={"rho0"})
-        ),
-        surf_frc_settings=SurfFrcSettings(**{**grp(rt.blk_frc), **grp(rt.flux_frc)}),
+    # ---- structural transforms (regroup / computed / cross-section) ----
+    for key, value in {**grp(rt.output_root_name), **grp(rt.title)}.items():  # regroup
+        put("simulation_name_settings", key, value)
+    put("forcing_files", "frcfiles", frc)  # 6 *_path -> frcfiles list
+    put("tracer_diff2", "tnu2", [rt.tracer_diff2.tnu2_default] * n_tracers)
+    for key, value in rt.vertical_mixing.model_dump(
+        by_alias=True, exclude={"akt_default"}
+    ).items():
+        put("vertical_mixing_settings", key, value)
+    put(
+        "vertical_mixing_settings",
+        "akt_bak",
+        [rt.vertical_mixing.akt_default] * n_tracers,
     )
+    put("rho0_settings", "rho0", rt.lateral_visc.rho0)  # cross-section
+    put("gamma2_settings", "gamma2", rt.gamma2)
+    put("ubind_settings", "ubind", rt.ubind)
+    for key, value in rt.lateral_visc.model_dump(
+        by_alias=True, exclude={"rho0"}
+    ).items():
+        put("lateral_visc_settings", key, value)
+    for key, value in {**grp(rt.blk_frc), **grp(rt.flux_frc)}.items():
+        put("surf_frc_settings", key, value)
     # ---- 1:1 groups (aliases handle the renames) ----
     for section in _ONE_TO_ONE_GROUPS:
         if section not in type(rt).model_fields:
             continue
         group = _one_to_one_group(namelist_cls, section)
-        kwargs[group] = namelist_cls.model_fields[group].annotation(
-            **grp(getattr(rt, section))
+        section_obj = getattr(rt, section)
+        flags = _mode_flags(namelist_cls, section, type(section_obj))
+        on: dict[tuple[str, str], list[str]] = {}
+        for key, value in grp(section_obj).items():
+            if (flag := flags.get(key)) is None:
+                put(group, key, value)
+                continue
+            on.setdefault(flag.target, [])
+            if value:
+                on[flag.target].append(flag.field)
+        for target, fields_on in on.items():
+            if len(fields_on) > 1:
+                raise ValueError(
+                    _several_flags_problem(section, namelist_cls, target, fields_on)
+                )
+            value = next((f.value for f in flags.values() if f.field in fields_on), "")
+            put(*target, value)
+    # The cppdefs values are already at the tier's names and win over the sections.
+    for group, values in overrides.items():
+        fields.setdefault(group, {}).update(values)
+    return namelist_cls(
+        **{
+            group: namelist_cls.model_fields[group].annotation(**values)  # type: ignore[misc,operator]
+            for group, values in fields.items()
+        }
+    )
+
+
+def _several_flags_problems(
+    settings: Mapping[str, Any], settings_cls: type[_RunTimeSettingsCommon]
+) -> list[str]:
+    """One :func:`_several_flags_problem` for each group of switches that the tier
+    takes as one key and ``settings`` turns more than one of on.
+    """
+    namelist_cls = namelist_schema_for(settings_cls)
+    problems: list[str] = []
+    for section in _ONE_TO_ONE_GROUPS:
+        info = settings_cls.model_fields.get(section)
+        values = settings.get(section)
+        if info is None or not isinstance(values, dict):
+            continue
+        on: dict[tuple[str, str], list[str]] = {}
+        for flag in _mode_flags(namelist_cls, section, info.annotation).values():  # type: ignore[arg-type]
+            if values.get(flag.field):
+                on.setdefault(flag.target, []).append(flag.field)
+        problems.extend(
+            _several_flags_problem(section, namelist_cls, target, fields_on)
+            for target, fields_on in on.items()
+            if len(fields_on) > 1
         )
-    return namelist_cls(**kwargs)
+    return problems
 
 
 def settings_support_problems(
@@ -3509,7 +3773,9 @@ def settings_support_problems(
     """Settings a Forge build cannot honor, found before any input is generated:
     unknown keys (:func:`check_settings_keys`), pipe forcing
     (:func:`check_pipe_forcing`) and tiles with no grid points
-    (:func:`check_tile_sizes`). Each message is one list entry.
+    (:func:`check_tile_sizes`), and, on a tier that takes several switches as one
+    key, more than one of them on (:func:`_several_flags_problem`). Each message
+    is one list entry.
     """
     problems = []
     try:
@@ -3527,6 +3793,7 @@ def settings_support_problems(
         )
     except ValueError as exc:
         problems.append(str(exc))
+    problems += _several_flags_problems(settings, settings_cls)
     return problems
 
 
@@ -3760,5 +4027,8 @@ def canonical_output_sections_for_precheck(
             continue
         cfg_cls = cast("type[_SettingsSection]", info.annotation)
         group = _one_to_one_group(namelist_cls, section_name)
-        out[group] = cfg_cls.model_validate(section).model_dump(by_alias=True)
+        dumped = cfg_cls.model_validate(section).model_dump(by_alias=True)
+        for key, value in dumped.items():
+            if (target := _namelist_name(namelist_cls, group, key)) is not None:
+                out.setdefault(target[0], {})[target[1]] = value
     return out

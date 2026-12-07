@@ -420,7 +420,7 @@ class RunCard:
         )
         # The mode apply_cdr_mode() last actually applied -- lets it detect a
         # real transition (for leaving-mode cleanup) whether invoked via the
-        # dropdown's own .observe or a direct call (e.g. from populate_cdr,
+        # dropdown's own .observe or a direct call (e.g. from _populate_cdr,
         # which must call it explicitly since suspended observers are no-ops).
         self._cdr_mode_active: str | None = None
 
@@ -428,15 +428,23 @@ class RunCard:
         # release, compiled into a roms-tools CDRForcing kwargs dict at gather
         # time (see _simple_cdr_forcing_dict). Laid out as field rows (labels and
         # units from the glossary) in cdr_simple_box below. ---
-        self.cdr_simple_name = W.Text(value="my_cdr", layout=W.Layout(width="220px"))
-        self.cdr_simple_lat = W.FloatText(value=0.0)
-        self.cdr_simple_lon = W.FloatText(value=0.0)
-        self.cdr_simple_depth = W.FloatText(value=1.0)
-        self.cdr_simple_hsc = W.FloatText(value=10.0)
-        self.cdr_simple_vsc = W.FloatText(value=10.0)
-        self.cdr_simple_flux = W.FloatText(value=2 * 10**6)
-        self.cdr_simple_start = W.DatePicker()
-        self.cdr_simple_end = W.DatePicker()
+        self.cdr_simple_name = W.Text(
+            value="my_cdr",
+            layout=W.Layout(width="220px"),
+            tooltip=_tip("cdr", "simple_name"),
+        )
+        self.cdr_simple_lat = W.FloatText(value=0.0, tooltip=_tip("cdr", "simple_lat"))
+        self.cdr_simple_lon = W.FloatText(value=0.0, tooltip=_tip("cdr", "simple_lon"))
+        self.cdr_simple_depth = W.FloatText(
+            value=1.0, tooltip=_tip("cdr", "simple_depth")
+        )
+        self.cdr_simple_hsc = W.FloatText(value=10.0, tooltip=_tip("cdr", "simple_hsc"))
+        self.cdr_simple_vsc = W.FloatText(value=10.0, tooltip=_tip("cdr", "simple_vsc"))
+        self.cdr_simple_flux = W.FloatText(
+            value=2 * 10**6, tooltip=_tip("cdr", "simple_flux")
+        )
+        self.cdr_simple_start = W.DatePicker(tooltip=_tip("cdr", "simple_start"))
+        self.cdr_simple_end = W.DatePicker(tooltip=_tip("cdr", "simple_end"))
         self.cdr_simple_fields = (
             self.cdr_simple_name,
             self.cdr_simple_lat,
@@ -490,7 +498,7 @@ class RunCard:
 
         # --- CDR mode "yaml": an uploaded roms-tools CDRForcing.to_yaml() dump.
         # Parsed dict lives on the instance (not a widget) since FileUpload can't
-        # be repopulated with the original file on load; cdr()/populate_cdr
+        # be repopulated with the original file on load; cdr()/_populate_cdr
         # read and write this directly. ---
         self._cdr_forcing: dict[str, Any] | None = None
         self.cdr_upload = W.FileUpload(
@@ -644,7 +652,7 @@ class RunCard:
     # ---- wiring and layout ---------------------------------------------------
     def wire(self) -> None:
         """Register the card's own observers. The wizard calls this from its
-        ``_wire``, before it registers its rebuild on the card's widgets, so the
+        ``_wire``, before it registers its rebuild on `rebuild_on`, so the
         auto-tiling sync runs before the rebuild.
         """
         self.cdr_dd.observe(self._on_cdr_spec, names="value")
@@ -660,6 +668,25 @@ class RunCard:
         self.cdr_plot_release_dd.observe(self._on_cdr_plot_option_change, names="value")
         self.cdr_simple_replace_btn.on_click(self._on_cdr_simple_replace)
         self.auto_tiling_chk.observe(self._sync_auto_tiling, names="value")
+
+    @property
+    def rebuild_on(self) -> tuple[Any, ...]:
+        """The widgets whose every change re-resolves the blueprint: the run window,
+        the processor layout and the simple CDR release's fields. The wizard
+        registers its rebuild on them last in its ``_wire``, after the card's own
+        observers.
+        """
+        return (
+            self.npx,
+            self.npy,
+            self.use_pio_chk,
+            self.auto_tiling_chk,
+            self.n_cores,
+            self.start,
+            self.end,
+            self.model_ref_date,
+            *self.cdr_simple_fields,
+        )
 
     def rows(self) -> list[Any]:
         """The card body's rows, in order: the run window, the processor layout and
@@ -755,7 +782,26 @@ class RunCard:
         """The run's end (see `_run_datetime`)."""
         return self._run_datetime("end", self.end.value)
 
-    def model_reference_date(self) -> datetime | None:
+    def gather(self) -> dict[str, Any]:
+        """The card's resolver kwargs: ``partitioning``, ``start_date``,
+        ``end_date``, ``use_pio``, ``model_reference_date`` while it is set and not
+        the resolver's default, and ``cdr``.
+
+        Raises ``TypeError`` while a run date is cleared; the wizard's rebuild
+        checks `has_run_dates` first.
+        """
+        kw: dict[str, Any] = dict(
+            partitioning=self._partitioning(),
+            start_date=self.start_datetime(),
+            end_date=self.end_datetime(),
+            use_pio=self.use_pio,
+        )
+        if (ref := self._model_reference_date()) is not None:
+            kw["model_reference_date"] = ref
+        kw["cdr"] = self.cdr()
+        return kw
+
+    def _model_reference_date(self) -> datetime | None:
         """The model reference date for the resolver, or ``None`` while it is unset
         or 2000-01-01, the resolver's own default.
         """
@@ -764,7 +810,7 @@ class RunCard:
         ref = self._run_datetime("model_reference_date", self.model_ref_date.value)
         return ref if ref != datetime(2000, 1, 1) else None
 
-    def partitioning(self) -> dict[str, Any]:
+    def _partitioning(self) -> dict[str, Any]:
         """The resolver's ``partitioning``: the MPI rank count under auto tiling,
         otherwise the tiling itself.
         """
@@ -879,10 +925,20 @@ class RunCard:
             f"embed: {len(cdr_forcing.get('releases', []))} release(s)",
         )
 
-    def populate_window(self, cfg: ForgeBlueprint) -> None:
-        """Set the run window from a loaded blueprint, keeping its times of day
-        (the wizard holds it suspended).
+    def populate(self, cfg: ForgeBlueprint) -> None:
+        """Set the card from a loaded blueprint (the wizard holds it suspended,
+        after the Model card's BGC mode is set): the run window, the processor
+        layout and ParallelIO, the CDR mode and panel, then the CdrSpec selection.
+        A loaded simple release is compared with what the fields compile at the
+        loaded run times and, through ``cdr_lite``, under the BGC mode.
         """
+        self._populate_window(cfg)
+        self._populate_layout(cfg)
+        self._populate_cdr(cfg)
+        self._select_cdr_spec(cfg)
+
+    def _populate_window(self, cfg: ForgeBlueprint) -> None:
+        """Set the run window from a loaded blueprint, keeping its times of day."""
         self.start.value = cfg.run.start_date.date()
         self.end.value = cfg.run.end_date.date()
         self.model_ref_date.value = cfg.run.model_reference_date.date()
@@ -892,10 +948,8 @@ class RunCard:
             "model_reference_date": cfg.run.model_reference_date,
         }
 
-    def populate_layout(self, cfg: ForgeBlueprint) -> None:
-        """Set the processor layout and ParallelIO from a loaded blueprint (the
-        wizard holds it suspended).
-        """
+    def _populate_layout(self, cfg: ForgeBlueprint) -> None:
+        """Set the processor layout and ParallelIO from a loaded blueprint."""
         if cfg.domain.partitioning.n_procs_x is not None:
             self.npx.value = cfg.domain.partitioning.n_procs_x
         if cfg.domain.partitioning.n_procs_y is not None:
@@ -913,10 +967,8 @@ class RunCard:
         # call again explicitly for robustness in case that ever changes.
         self._sync_auto_tiling()
 
-    def populate_cdr(self, cfg: ForgeBlueprint) -> None:
-        """Set the CDR mode and its panel from a loaded blueprint, after the grid
-        and the BGC mode are set (the wizard holds it suspended).
-        """
+    def _populate_cdr(self, cfg: ForgeBlueprint) -> None:
+        """Set the CDR mode and its panel from a loaded blueprint."""
         # CDR: a top-level, independently composable section (CdrSpec) -- see
         # ``self.cdr_mode_dd``/``apply_cdr_mode``. FileUpload can't be
         # repopulated with the original file, but the parsed dict persists on
@@ -961,10 +1013,9 @@ class RunCard:
                 self.cdr_file_path.value = ""
                 self.cdr_file_status.value = _CDR_FILE_HINT
 
-    def select_cdr_spec(self, cfg: ForgeBlueprint) -> None:
+    def _select_cdr_spec(self, cfg: ForgeBlueprint) -> None:
         """Select a loaded blueprint's CdrSpec, or "<custom>" when the catalog
-        lacks it, and seed ``modified`` from the catalog spec (the wizard holds it
-        suspended, after `populate_cdr`).
+        lacks it, and seed ``modified`` from the catalog spec.
         """
         # CDR spec selection: unlike forcing/output, "<custom>" (no catalog
         # entry) is a normal, common state (mode="none" is the default) --
@@ -1118,7 +1169,7 @@ class RunCard:
 
         Called both from ``cdr_mode_dd``'s own ``.observe`` (via
         ``_on_cdr_mode_change``) and directly wherever ``cdr_mode_dd.value`` is
-        set programmatically under the wizard's suspend (e.g. `populate_cdr`,
+        set programmatically under the wizard's suspend (e.g. `_populate_cdr`,
         `_on_cdr_spec`) -- suspended observers are no-ops, so those callers must
         invoke this themselves. The wizard calls it once at the end of its
         construction.
@@ -1210,11 +1261,12 @@ class RunCard:
         rather than onto each individual CDR/grid widget -- the least-invasive
         idiom for "any of several unrelated inputs invalidates this": ``_rebuild()`` already
         fires on every CDR-panel edit, every mode switch (via ``apply_cdr_mode``),
-        and every grid-geometry edit (``watched``/``_on_grid_kwarg_change`` both
-        end in a rebuild). Because ``_rebuild()`` ALSO fires for edits that can't
-        affect the plot (e.g. the description field), the fingerprint check below
-        skips the clear when nothing plot-affecting changed -- an already-rendered
-        plot survives unrelated edits instead of silently blanking.
+        and every grid-geometry edit (the Grid card's ``rebuild_on`` and
+        ``_on_grid_kwarg_change`` both end in a rebuild). Because ``_rebuild()``
+        ALSO fires for edits that can't affect the plot (e.g. the description
+        field), the fingerprint check below skips the clear when nothing
+        plot-affecting changed -- an already-rendered plot survives unrelated
+        edits instead of silently blanking.
         """
         fingerprint = self._cdr_plot_inputs_fingerprint()
         if fingerprint == getattr(self, "_cdr_plot_fingerprint", None):

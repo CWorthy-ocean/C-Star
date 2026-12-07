@@ -11,15 +11,20 @@ card 7's status chip.
 
 `ForgeBlueprintWizard` places the cards' rows, adds the "Save specs" pane to card 8,
 calls the card at each step of a rebuild, and otherwise reads and sets the card
-only through its methods and properties. Every write of the blueprint goes through
-the wizard's ``_save_config``, which tells the card with `ReviewCard.record_save`.
-The card reaches back only through the callables it is given.
+only through its methods and properties. The card's Save and Run save the blueprint
+through the wizard's ``save_blueprint``, which derives the open boundaries first
+and answers with the file written or a `SaveRefused`. Every write of the blueprint
+goes through the wizard's ``_save_config``, which tells the card with
+`ReviewCard.record_save`. The card reaches back only through the callables it is
+given.
 """
 
 from __future__ import annotations
 
 import base64
 import html
+from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -28,12 +33,8 @@ from cstar.applications.forge.blueprint import (
     PLACEHOLDER_DESCRIPTION,
 )
 from cstar.applications.forge.resolve import default_blueprint_description
-from cstar.wizard.fields import (
-    _STREAM_READ_SIZE,
-    _drain_stream_buffer,
-    _schedule_coroutine,
-    _tip,
-)
+from cstar.wizard.fields import _tip
+from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
 from cstar.wizard.ui import components
 from cstar.wizard.ui.catalog_bar import schedule_confirm_reset
 from cstar.wizard.ui.labels import section_for
@@ -46,6 +47,21 @@ if TYPE_CHECKING:
 
 WIZARD_TOOL: Final[str] = "wizard"
 """The ``provenance.generated_by.tool`` of a blueprint the wizard writes."""
+
+
+class SaveRefused(Enum):
+    """Why the wizard's ``save_blueprint`` wrote nothing. Each caller says so in
+    its own words.
+    """
+
+    BOUNDARIES = "boundaries"
+    """The open boundaries are still the provisional defaults, and deriving them
+    from the grid failed (the Grid card's derive status says why)."""
+
+    INVALID = "invalid"
+    """The blueprint's inputs are invalid, so there is no config to save."""
+
+
 # What the Download links say while they wait (see ReviewCard.refresh_download_links).
 _DOWNLOAD_WAITS_FOR_BOUNDARIES: Final[str] = (
     "The download is ready once the open boundaries are derived from the grid: "
@@ -85,11 +101,11 @@ class ReviewCard:
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
     whether one is open, ``config`` reads the resolved blueprint (``None`` while the
-    inputs are invalid), ``save_config`` writes it to a path through the wizard's
-    one write path, ``ensure_boundaries_derived`` derives the open boundaries before
-    a save or run (``False`` when that failed), and ``boundaries_pending`` says
-    whether they are still the provisional defaults. Construction builds the
-    widgets but registers no observers: the wizard calls `wire` once it is built.
+    inputs are invalid), ``save_blueprint`` saves it to a path, deriving the open
+    boundaries first, and returns the file written or why nothing was
+    (`SaveRefused`), and ``boundaries_pending`` says whether the boundaries are
+    still the provisional defaults. Construction builds the widgets but registers
+    no observers: the wizard calls `wire` once it is built.
     """
 
     def __init__(
@@ -101,8 +117,7 @@ class ReviewCard:
         suspend: Callable[[], AbstractContextManager[Any]],
         is_suspended: Callable[[], bool],
         config: Callable[[], ForgeBlueprint | None],
-        save_config: Callable[[Path], Path],
-        ensure_boundaries_derived: Callable[[], bool],
+        save_blueprint: Callable[[Path], Path | SaveRefused],
         boundaries_pending: Callable[[], bool],
     ) -> None:
         self.W = W
@@ -111,16 +126,19 @@ class ReviewCard:
         self._suspend = suspend
         self._is_suspended = is_suspended
         self._get_config = config
-        self._save_config = save_config
-        self._ensure_boundaries_derived = ensure_boundaries_derived
+        self._save_blueprint = save_blueprint
         self._boundaries_pending = boundaries_pending
 
         self.derived = W.HTML("")
         self.validation = W.HTML("")
+        # A fixed height, not a max_height: every rebuild (each keystroke in a
+        # field) clears and re-prints the preview, and the frontend lays the page
+        # out with it empty in between (see components.run_log), which would
+        # shorten the page and scroll a Firefox reader near the bottom upward.
         self.preview = W.Output(
             layout=W.Layout(
                 padding="6px",
-                max_height="380px",
+                height="380px",
                 overflow="auto",
             )
         )
@@ -203,34 +221,7 @@ class ReviewCard:
         self._workplan_confirm_timer: Any = None
         self._saved_blueprint: _SavedBlueprint | None = None
 
-        # Keep the run log pinned to the LATEST lines instead of snapping to the
-        # top on every append. Two cooperating pieces (verified live in voila):
-        # 1. display=flex + column-reverse on this node anchors its scroll
-        #    position at the flex start, which column-reverse puts at the bottom.
-        # 2. The stylesheet below stops the inner .jp-OutputArea from being its
-        #    own scroll container: JupyterLab CSS bounds its height and gives it
-        #    overflow auto, so IT would do the scrolling (resetting to the top on
-        #    each append) while this node never overflows. flex: 0 0 auto lets it
-        #    grow to its content so the scrolling happens on this node instead.
-        #    (Layout can only style this node itself, hence a real stylesheet.)
-        # Safe because _run_async only ever calls append_stdout, and the frontend
-        # merges consecutive same-stream outputs into a single block -- a second
-        # output type (stderr, display_data) would render above it, reversed.
-        self.run_output = W.Output(
-            layout=W.Layout(
-                padding="6px",
-                max_height="380px",
-                overflow="auto",
-                display="flex",
-                flex_flow="column-reverse",
-            )
-        )
-        self.run_output.add_class("forge-run-log")
-        self.run_output.add_class("forge-log")
-        self._run_log_style = W.HTML(
-            "<style>.forge-run-log > .jp-OutputArea "
-            "{ flex: 0 0 auto; height: auto; max-height: none; }</style>"
-        )
+        self._run_log_style, self.run_output = components.run_log(W)
 
         # A second, plain HTML mirror of `download_link` for the Review card --
         # `download_link` itself lives once, in the wizard's sticky bar (see its
@@ -259,6 +250,15 @@ class ReviewCard:
         self.run_btn.on_click(self._on_run)
         self.save_workplan_btn.on_click(self._on_save_workplan)
         self.open_workplan_btn.on_click(self._on_open_workplan)
+
+    @property
+    def rebuild_on(self) -> tuple[Any, ...]:
+        """None: ``name`` and ``description`` rebuild from their own handlers (see
+        `wire`), which first mark the field as typed so the rebuild does not fill it
+        back in; listing them here would rebuild twice. ``save_path`` changes no
+        blueprint.
+        """
+        return ()
 
     def rows(self) -> list[Any]:
         """Card 7's body rows, in order."""
@@ -360,15 +360,15 @@ class ReviewCard:
         self._save_path_touched = True
 
     def clear_results(self) -> None:
-        """Clear the preview and the validation banner at the start of a rebuild.
+        """Clear the preview at the start of a rebuild (when its next output comes).
 
-        The validation banner reflects the *last successful* resolve; every early
-        return of a rebuild (missing dates, a build/validation exception) would leave
-        a stale ✓/⚠ message sitting under the summary's fresh error otherwise -- clear
-        it once up front so only `show_resolved` sets it again.
+        The validation banner is not blanked here: a rebuild runs on every
+        keystroke, and blanking it until the rebuild resolves would make the page
+        below it jump twice per key. ``show_unresolved`` (every early return of a
+        rebuild) clears it, and ``show_resolved`` replaces it, unchanged text
+        sending nothing to the browser.
         """
         self.preview.clear_output(wait=True)
-        self.validation.value = ""
 
     def show_summary(self, summary: str) -> None:
         """Set the summary line under the validation banner (an error, or what the
@@ -377,11 +377,13 @@ class ReviewCard:
         self.derived.value = summary
 
     def show_unresolved(self, summary: str, error: str | None = None) -> None:
-        """Show that the blueprint does not resolve: withdraw both download links,
-        print ``error`` (the full message) in the preview and show ``summary``.
+        """Show that the blueprint does not resolve: withdraw both download links
+        and the validation banner (it reflects the last successful resolve), print
+        ``error`` (the full message) in the preview and show ``summary``.
         """
         self.download_link.value = ""
         self.download_link_review.value = ""
+        self.validation.value = ""
         if error is not None:
             with self.preview:
                 print(error)
@@ -438,20 +440,22 @@ class ReviewCard:
         (``notes``), the summary line, and its YAML in the preview.
         """
         if problems:
-            self.validation.value = components.banner(
+            banners = components.banner(
                 "err",
                 "<b>Settings validation:</b><br>"
                 + "<br>".join(f"&nbsp;&nbsp;{p}" for p in problems[:10]),
             )
         else:
-            self.validation.value = components.banner(
+            banners = components.banner(
                 "ok", "<b>Blueprint is valid.</b> All settings pass validation."
             )
         if notes:
-            self.validation.value += components.banner(
+            banners += components.banner(
                 "warn",
                 "<br>".join(f"<b>Warning:</b> {html.escape(note)}" for note in notes),
             )
+        # one assignment: an unchanged banner then sends nothing to the browser
+        self.validation.value = banners
         comp = cfg.composition
         self.show_summary(
             f"<b>name</b>: <code>{cfg.name}</code> &nbsp; "
@@ -485,7 +489,7 @@ class ReviewCard:
 
     def _on_description_change(self, _change):
         # Mirrors _on_name_change: the backfill in _rebuild runs under _suspend().
-        # Not in _rebuild's watched list, so the flag is set before the rebuild
+        # Not in `rebuild_on`, so the flag is set before the rebuild
         # that would otherwise backfill over the user's first keystroke.
         if self._is_suspended():
             return
@@ -542,7 +546,7 @@ class ReviewCard:
 
         While the open boundaries are the provisional checkbox defaults (neither
         touched nor derived from the grid), the links are withheld: Save and Run
-        derive them first (`_ensure_boundaries_derived`), but a link has no click
+        derive them first (the wizard's ``save_blueprint``), but a link has no click
         hook to do that, and building a grid on every rebuild would stall typing.
         """
         if self._boundaries_pending():
@@ -586,7 +590,14 @@ class ReviewCard:
         )
 
     def _on_save(self, _):
-        if not self._ensure_boundaries_derived():
+        try:
+            saved = self._save_blueprint(self.save_target)
+        except Exception as exc:
+            self.save_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        if saved is SaveRefused.BOUNDARIES:
             self.save_status.value = components.status_span(
                 "err",
                 "Save aborted — open boundaries could "
@@ -594,21 +605,12 @@ class ReviewCard:
                 "status above). A save must never ship provisional defaults; fix "
                 "the grid or set boundaries manually, then retry.",
             )
-            return
-        if self.config is None:
+        elif saved is SaveRefused.INVALID:
             self.save_status.value = components.status_span(
                 "err", "Nothing to save — config is invalid."
             )
-            return
-        try:
-            save_path = Path(self.save_path.value)
-            save_path.parent.mkdir(parents=True, exist_ok=True)
-            p = self._save_config(save_path)
-            self.save_status.value = components.status_span("ok", f"Saved {p}")
-        except Exception as exc:
-            self.save_status.value = components.status_span(
-                "err", f"{type(exc).__name__}: {exc}"
-            )
+        else:
+            self.save_status.value = components.status_span("ok", f"Saved {saved}")
 
     # ---- card 8: next steps ----------------------------------------------------
     def _saved_path(self) -> Path | None:
@@ -778,7 +780,27 @@ class ReviewCard:
         return [sys.executable, "-m", "cstar.cli.cli", "forge", "run", blueprint_path]
 
     def _on_run(self, _):
-        if not self._ensure_boundaries_derived():
+        _schedule_coroutine(self._run_async())
+
+    async def _run_async(self):
+        """Save the current blueprint through the wizard's ``save_blueprint``, then
+        launch the C-Star CLI as a subprocess and stream its combined stdout/stderr
+        into ``run_output``; the log updates as output arrives, at most twice a second.
+
+        A save that is refused or fails is reported in ``run_status`` and starts
+        nothing, so the previous run's log stays.
+        """
+        import asyncio
+
+        self.run_status.value = "<i>saving blueprint…</i>"
+        try:
+            saved = self._save_blueprint(self.save_target)
+        except Exception as exc:
+            self.run_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        if saved is SaveRefused.BOUNDARIES:
             self.run_status.value = components.status_span(
                 "err",
                 "Run aborted — open boundaries could "
@@ -787,54 +809,25 @@ class ReviewCard:
                 "retry.",
             )
             return
-        if self.config is None:
+        if saved is SaveRefused.INVALID:
             self.run_status.value = components.status_span(
                 "err", "Nothing to run — config is invalid."
             )
             return
-        _schedule_coroutine(self._run_async())
-
-    async def _run_async(self):
-        """Save the current blueprint, then launch the C-Star CLI as a subprocess
-        and stream its combined stdout/stderr into ``run_output`` line by line as
-        it arrives (not all at once at the end).
-        """
-        import asyncio
 
         self._run_in_progress = True
         self.run_btn.disabled = True
         self.run_output.clear_output(wait=True)
-        self.run_status.value = "<i>saving blueprint…</i>"
         cmd: list[str] | None = None
         try:
-            save_path = Path(self.save_path.value)
-            save_path.parent.mkdir(parents=True, exist_ok=True)
-            path = self._save_config(save_path)
-            cmd = self._build_run_command(str(path))
+            cmd = self._build_run_command(str(saved))
             self.run_status.value = f"<i>running: {' '.join(cmd)}</i>"
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
-            # Read fixed-size chunks and reassemble lines ourselves rather than
-            # `async for line in proc.stdout` (StreamReader.readline), which raises
-            # ValueError, "Separator is not found, and chunk exceed the limit", when a
-            # child emits 64 KiB without a newline -- e.g. a \r-redrawn progress bar.
-            # append_stdout (not `with self.run_output: print(...)`) appends directly
-            # to the widget's output list, so lines land in the log whether or not a
-            # live Jupyter kernel is routing stdout via iopub messaging.
-            buf = b""
-            while True:
-                chunk = await proc.stdout.read(_STREAM_READ_SIZE)
-                if not chunk:
-                    break
-                lines, buf = _drain_stream_buffer(buf + chunk)
-                for line in lines:
-                    self.run_output.append_stdout(line)
-            lines, buf = _drain_stream_buffer(buf, at_eof=True)
-            for line in lines:
-                self.run_output.append_stdout(line)
+            await pump_stream(proc.stdout, partial(show_log_text, self.run_output))
             code = await proc.wait()
             # On success the log above names the emitted ucla_roms blueprint (the
             # runner logs where it published it). Point at it rather than restating
@@ -849,7 +842,7 @@ class ReviewCard:
             )
         except Exception as exc:
             # Name the command in the status so a failure isn't a context-free
-            # error string (cmd is None only if saving the blueprint threw first).
+            # error string (cmd is None only if building the command threw).
             where = f" while running: {' '.join(cmd)}" if cmd else ""
             self.run_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}{where}"

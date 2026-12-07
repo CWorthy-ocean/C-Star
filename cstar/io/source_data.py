@@ -7,7 +7,11 @@ from urllib.parse import urlparse
 import charset_normalizer
 import requests
 
-from cstar.base.gitutils import _get_hash_from_checkout_target, git_location_to_raw
+from cstar.base.gitutils import (
+    _get_hash_from_checkout_target,
+    git_location_to_raw,
+    require_git,
+)
 from cstar.base.utils import _run_cmd
 from cstar.io.constants import (
     FileEncoding,
@@ -145,11 +149,18 @@ class _SourceInspector:
                     self._source_type = SourceType.DIRECTORY
 
         if not self._source_type:
-            raise ValueError(
+            msg = (
                 f"{self.location} does not appear to point to a valid source type. "
                 "Valid source types: \n"
                 + ("\n".join([value.value for value in SourceType]))
             )
+            # without git, `_is_repository` cannot tell a repository URL apart
+            if not self.suffix and self.location_type is LocationType.HTTP:
+                try:
+                    require_git()
+                except RuntimeError as ex:
+                    msg += f"\nIt may be a git repository, but {ex}"
+            raise ValueError(msg)
 
         return self._source_type
 

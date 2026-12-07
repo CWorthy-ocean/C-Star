@@ -95,6 +95,7 @@ jobs:
               "roms-marbl-0.14-default",
               "roms-marbl-0.15-default",
               "roms-marbl-0.16-default",
+              "roms-marbl-0.17-default",
           }
           missing_specs = expected_specs - found_specs
           assert not missing_specs, f"missing bundled ModelSpecs: {sorted(missing_specs)}"

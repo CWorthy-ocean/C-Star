@@ -6,6 +6,7 @@ saved blueprint (the workplan row and Run Forge here).
 from datetime import date
 from pathlib import Path
 
+import pytest
 import yaml
 
 from cstar.tests.unit_tests.wizard.helpers import (
@@ -76,6 +77,66 @@ def test_on_run_guards_on_invalid_config(monkeypatch):
     wiz.review_card._on_run(None)
     assert "invalid" in wiz.review_card.run_status.value
     assert wiz.review_card.run_output.outputs == ()
+    # a fixed-height log stays hidden until a run gives it text
+    assert wiz.review_card.run_output.layout.display == "none"
+
+
+def _wizard_whose_boundaries_cannot_be_derived(monkeypatch, tmp_path):
+    """A valid wizard set to save to ``tmp_path/sub/bp.yaml``, whose open
+    boundaries are the provisional defaults and cannot be derived.
+    """
+    import asyncio
+
+    wiz = ForgeBlueprintWizard()
+    wiz.run_card.start.value = date(2012, 1, 1)
+    wiz.run_card.end.value = date(2012, 1, 2)
+    wiz._rebuild()
+    assert wiz.config is not None
+    wiz.review_card.save_path.value = str(tmp_path / "sub" / "bp.yaml")
+    monkeypatch.setattr(wiz.domain_card, "ensure_boundaries_derived", lambda: False)
+
+    def _boom(*a, **kw):
+        raise AssertionError("must not spawn a subprocess without a saved blueprint")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _boom)
+    return wiz
+
+
+def test_save_writes_nothing_when_boundaries_cannot_be_derived(monkeypatch, tmp_path):
+    wiz = _wizard_whose_boundaries_cannot_be_derived(monkeypatch, tmp_path)
+    wiz.review_card._on_save(None)
+    assert "Save aborted — open boundaries could not be derived" in (
+        wiz.review_card.save_status.value
+    )
+    assert not (tmp_path / "sub").exists()
+
+
+def test_run_writes_nothing_when_boundaries_cannot_be_derived(monkeypatch, tmp_path):
+    wiz = _wizard_whose_boundaries_cannot_be_derived(monkeypatch, tmp_path)
+    wiz.review_card.run_output.append_stdout("previous run\n")
+    wiz.review_card._on_run(None)
+    assert "Run aborted — open boundaries could not be derived" in (
+        wiz.review_card.run_status.value
+    )
+    assert not (tmp_path / "sub").exists()
+    # a run that started would have cleared the previous run's log
+    assert [o["text"] for o in wiz.review_card.run_output.outputs] == ["previous run\n"]
+
+
+def test_run_coroutine_saves_only_through_the_boundary_guard(monkeypatch, tmp_path):
+    """The coroutine Run Forge here schedules makes its own guarded save, so even
+    called on its own it cannot write the provisional boundaries.
+    """
+    import asyncio
+
+    wiz = _wizard_whose_boundaries_cannot_be_derived(monkeypatch, tmp_path)
+    wiz.review_card.run_output.append_stdout("previous run\n")
+    asyncio.run(wiz.review_card._run_async())
+    assert "Run aborted — open boundaries could not be derived" in (
+        wiz.review_card.run_status.value
+    )
+    assert not (tmp_path / "sub").exists()
+    assert [o["text"] for o in wiz.review_card.run_output.outputs] == ["previous run\n"]
 
 
 def test_on_run_streams_subprocess_output_and_reports_success(monkeypatch, tmp_path):
@@ -112,11 +173,66 @@ def test_on_run_streams_subprocess_output_and_reports_success(monkeypatch, tmp_p
     text = "".join(o["text"] for o in wiz.review_card.run_output.outputs)
     assert "line one" in text
     assert "line two" in text
+    # shown once it has text, at a fixed height an update can't collapse
+    assert wiz.review_card.run_output.layout.display == "flex"
+    assert wiz.review_card.run_output.layout.height == "380px"
     assert "✓ finished" in wiz.review_card.run_status.value
     # ...and the success message hands the user their next command, since the
     # app-framework path prints no "run it with" trailer of its own
     assert "cstar blueprint run" in wiz.review_card.run_status.value
     assert wiz.review_card.run_btn.disabled is False
+
+
+def _resolved_wizard() -> ForgeBlueprintWizard:
+    wiz = ForgeBlueprintWizard()
+    wiz.run_card.start.value = date(2012, 1, 1)
+    wiz.run_card.end.value = date(2012, 1, 2)
+    wiz._rebuild()
+    assert "Blueprint is valid" in wiz.review_card.validation.value
+    return wiz
+
+
+def test_typing_a_name_leaves_the_validation_banner_alone():
+    """Each keystroke rebuilds; blanking the banner until the rebuild resolved made
+    the page below it jump twice per key. An unchanged banner sends nothing.
+    """
+    wiz = _resolved_wizard()
+    sent: list[str] = []
+    wiz.review_card.validation.observe(lambda ch: sent.append(ch["new"]), "value")
+
+    wiz.review_card.name.value = "renamed"  # a user edit: rebuilds
+
+    assert wiz.config is not None and wiz.config.name == "renamed"
+    assert sent == []
+    # and the preview, re-printed on each rebuild, cannot shrink the page
+    assert wiz.review_card.preview.layout.height == "380px"
+
+
+def test_unresolved_rebuild_clears_the_validation_banner():
+    """The banner reflects the last successful resolve, so a rebuild that stops
+    early (here: no end date) must not leave it standing.
+    """
+    wiz = _resolved_wizard()
+    wiz.run_card.end.value = None
+    wiz._rebuild()
+    assert wiz.review_card.validation.value == ""
+
+
+def test_rebuild_failing_past_the_resolve_clears_the_validation_banner(monkeypatch):
+    """An unexpected error after the blueprint resolved must not leave the last
+    rebuild's "Blueprint is valid" standing over a rebuild that failed.
+    """
+    import cstar.wizard.wizard as wizard_mod
+
+    wiz = _resolved_wizard()
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(wizard_mod, "resolver_warnings", _boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        wiz._rebuild()
+    assert wiz.review_card.validation.value == ""
 
 
 def test_on_run_reports_nonzero_exit_code(monkeypatch, tmp_path):
@@ -147,10 +263,11 @@ def test_on_run_survives_line_longer_than_stream_limit(monkeypatch, tmp_path):
     r"""A child that emits far more than 64 KiB with no newline (the classic
     \r-less/progress-less long line) must NOT raise the asyncio StreamReader
     "Separator is not found, and chunk exceed the limit" ValueError that the old
-    ``async for line in proc.stdout`` loop did -- the content still lands, split
-    across multiple appends by the memory-bounding flush.
+    ``async for line in proc.stdout`` loop did -- the content still lands, in the
+    log's single output. (The memory bound is ``_drain_stream_buffer``'s, covered in
+    test_streaming.)
     """
-    from cstar.wizard.fields import _STREAM_MAX_LINE
+    from cstar.wizard.streaming import _STREAM_MAX_LINE
 
     giant = b"x" * (_STREAM_MAX_LINE * 3 + 17) + b"\ndone\n"
     # Read in chunks well below the flush threshold and unaligned to it, so the
@@ -163,18 +280,17 @@ def test_on_run_survives_line_longer_than_stream_limit(monkeypatch, tmp_path):
     text = "".join(o["text"] for o in wiz.review_card.run_output.outputs)
     assert text.count("x") == _STREAM_MAX_LINE * 3 + 17  # every byte preserved
     assert "done\n" in text
-    # bounded memory => the giant run was flushed as several appends, not held whole
-    assert len(wiz.review_card.run_output.outputs) > 3
+    assert len(wiz.review_card.run_output.outputs) == 1
 
 
 def test_on_run_splits_carriage_return_progress_into_lines(monkeypatch, tmp_path):
     r"""\r-redrawn progress (git clone / tqdm) surfaces as successive log lines
-    instead of one accumulating line.
+    instead of one accumulating line, all in the log's single output.
     """
     wiz = _run_wiz_with_output(monkeypatch, tmp_path, b"10%\r20%\r30%\n")
 
     texts = [o["text"] for o in wiz.review_card.run_output.outputs]
-    assert texts == ["10%\n", "20%\n", "30%\n"]
+    assert texts == ["10%\n20%\n30%\n"]
 
 
 def test_on_run_error_status_names_the_command(monkeypatch, tmp_path):

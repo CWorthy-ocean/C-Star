@@ -252,6 +252,27 @@ class TestRemoteRepositoryRetriever:
         with pytest.raises(ValueError):
             r._save(tmp_path)
 
+    def test_save_raises_at_once_without_git(
+        self,
+        mocksourcedata_remote_repo: SourceDataFactory,
+        working_dir: Path,
+    ) -> None:
+        """Test that a missing git is reported before any clone attempt or delay."""
+        source = mocksourcedata_remote_repo()
+        with (
+            mock.patch(
+                "cstar.io.retriever.require_git",
+                side_effect=RuntimeError("git is not on PATH"),
+            ),
+            mock.patch("cstar.io.retriever._clone") as mock_clone,
+            mock.patch("cstar.io.retriever.time.sleep") as mock_sleep,
+            pytest.raises(RuntimeError, match="git is not on PATH"),
+        ):
+            retriever.RemoteRepositoryRetriever(source)._save(working_dir)
+
+        mock_clone.assert_not_called()
+        mock_sleep.assert_not_called()
+
     def test_save_retries_a_failed_clone(
         self,
         mocksourcedata_remote_repo: SourceDataFactory,

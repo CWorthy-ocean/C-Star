@@ -159,11 +159,25 @@ state, launches nothing and skips post-run. Only then does ``--pre-run`` on
 the CLI rejects the flag for a blueprint run, and a workplan pre-run skips the
 application's steps and reports why.
 
+A step whose prior attempt failed is clobbered, emptied, when it runs again, unless it
+is resumed. An application whose runner reuses only work it can vouch for sets
+``clobber_after_failure = False``, so a retry keeps that work; an explicit
+``--clobber`` still empties the step. When a clobber deletes files, the launcher warns
+at submit about the directories the application's ``clobbered_dirs(root)`` returns;
+the default returns none, so no warning.
+
 An application whose runner refuses some schema-valid blueprints before it starts
-work overrides ``blueprint_problems`` to return one message per problem, so that
-``cstar blueprint check`` reports them too; the default returns none. Check only what
-the blueprint itself decides, without staging or generating data. Forge returns the
-settings problems its runner refuses before staging source data.
+work overrides ``blueprint_problems`` to return one message per problem; the default
+returns none. ``cstar blueprint check`` reports them, and scheduling a workplan
+(``cstar workplan submit``, ``cstar blueprint submit``, ``cstar workplan check``)
+refuses a step whose merged blueprint has any, before a job is queued. A deferred
+step, whose blueprint an upstream step writes, is checked only when it runs. Check
+what the blueprint decides and what the machine must provide for it, without staging
+or generating data: the job inherits the environment of the process that submits it,
+so a check of the system's env and ``os.environ`` at submission sees what the job
+will see. Forge returns the settings problems its runner refuses before staging
+source data; ``ucla_roms`` returns a missing ``NETCDFHOME`` or ``PNETCDFHOME`` when
+``partitioning.use_pio`` is true.
 
 Declaring Products
 ------------------

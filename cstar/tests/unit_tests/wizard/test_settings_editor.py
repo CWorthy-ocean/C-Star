@@ -1051,3 +1051,18 @@ def test_hosted_field_edits_are_recorded_under_their_real_keys():
         widget = editor._widgets[key][0]
         widget.value = not widget.value
     assert edits == [("ts_output", "wrt_temp"), ("cppdefs", "diagnostics")]
+
+
+@pytest.mark.parametrize(
+    ("field", "cppdef"),
+    [
+        ("sponge_tune", "SPONGE_TUNE"),
+        ("nhy_forcing", "NHY_FORCING"),
+        ("nox_forcing", "NOX_FORCING"),
+    ],
+)
+def test_cppdefs_flags_have_glossary_tooltips(field, cppdef):
+    import ipywidgets as W
+
+    editor = _SettingsEditor(W, {"cppdefs": {field: True}})
+    assert cppdef in editor._widgets[("cppdefs", field)][0].tooltip

@@ -99,6 +99,14 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "for ETOPO5.",
     (
         "grid",
+        "topography_source",
+    ): "Bathymetry the grid's depths come from. ETOPO5 (default): 5-arc-minute "
+    "global relief, fetched when the grid is built. SRTM15: Scripps SRTM15+ global "
+    "bathymetry at 15 arc-seconds; Forge downloads the pinned version. EMOD: EMODnet "
+    "bathymetry for European seas; export a file for your region from the EMODnet "
+    "viewer into <source_data>/EMOD/.",
+    (
+        "grid",
         "grid_file",
     ): "Attach a pre-made grid netCDF instead of generating one from the kwargs "
     "above. Locks the grid/topography/nesting fields (their values are read from "
@@ -110,6 +118,56 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     ): "Attach a pre-made CDR-forcing netCDF instead of building one from the "
     "uploaded roms-tools YAML above. Mutually exclusive with it; the file must "
     "exist at this exact path on the machine that runs the executor.",
+    (
+        "cdr",
+        "mode",
+    ): "Where the CDR forcing comes from. None: no release. Simple perturbation: one "
+    "alkalinity (ALK) release set by the fields below. Import ROMS-tools YAML: a "
+    "CDRForcing saved with to_yaml(). Import netCDF: a CDR forcing file already in "
+    "ROMS format. Upscaled CDR forcing: ROMS reads a child domain's upscaled signal, "
+    "which C-Star supplies when the workplan runs.",
+    (
+        "cdr",
+        "simple_name",
+    ): "Unique name for this release; roms-tools labels the release with it in the "
+    "forcing file and plots.",
+    (
+        "cdr",
+        "simple_lat",
+    ): "Latitude of the release center, in degrees North. Follows the grid center "
+    "until you edit it.",
+    (
+        "cdr",
+        "simple_lon",
+    ): "Longitude of the release center, in degrees East. Follows the grid center "
+    "until you edit it.",
+    (
+        "cdr",
+        "simple_depth",
+    ): "Depth of the release center below the sea surface, in meters (0 or more).",
+    (
+        "cdr",
+        "simple_hsc",
+    ): "Horizontal spread of the release: the standard deviation of its Gaussian "
+    "footprint, in meters.",
+    (
+        "cdr",
+        "simple_vsc",
+    ): "Vertical spread of the release: the standard deviation of its Gaussian "
+    "profile around the release depth, in meters.",
+    (
+        "cdr",
+        "simple_flux",
+    ): "Rate of alkalinity (ALK) added, in meq/s, held constant from release start "
+    "to release end.",
+    (
+        "cdr",
+        "simple_start",
+    ): "First day of the release. Follows the run's start date until you edit it.",
+    (
+        "cdr",
+        "simple_end",
+    ): "Last day of the release. Follows the run's end date until you edit it.",
     # ---- nesting ---------------------------------------------------------------
     (
         "nesting",
@@ -199,6 +257,9 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "nutrients, DIC above ALK), then dilute ALK and DIC back to the model salinity. "
     "Forge downloads the one WOA23 file this needs. Requires the CWorthy PyESPER fork "
     "(tag v1.1.1+cworthy.1 or later).",
+    "options": "Extra roms-tools keyword arguments for this item, as a JSON object, "
+    "for settings the wizard has no control for. They go to roms-tools as written; "
+    "the wizard only checks that the text is valid JSON.",
     # ---- IC BGC sources (row list) ----------------------------------------------
     (
         "ic_bgc",
@@ -212,6 +273,14 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
         "climatology",
     ): "Use this BGC source as a climatology (annual-mean repeated each year) "
     "rather than a time-varying dataset.",
+    # ---- boundary BGC sources (row list) ----------------------------------------
+    (
+        "boundary_bgc",
+        "name",
+    ): "Logical BGC source name for this boundary-forcing contributor, e.g. "
+    "'UNIFIED', 'GLODAP', 'WOA_BGC', 'constants', or 'ESPER'. Add multiple rows to "
+    "combine sources (down-select each via use_vars). 'WOA_BGC' supplies only "
+    "NO3/PO4/SiO3/O2, so pair it with a source for DIC/ALK/Fe.",
     # ---- IC --------------------------------------------------------------------
     (
         "ic",
@@ -296,6 +365,12 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "domains, especially on a grid much finer than its source. '0' takes the neighbour's "
     "value at once; 'inf' copies each column's bottom value down.",
     # ---- surface forcing -------------------------------------------------------
+    (
+        "surface",
+        "co2_mode",
+    ): "Atmospheric CO2 MARBL uses for air-sea gas exchange. Static: one constant "
+    "xCO2 for the whole run, set below. Time-varying: the NOAA marine boundary layer "
+    "CO2 record, read as surface forcing.",
     (
         "surface",
         "name",
@@ -777,6 +852,11 @@ def _parse_optional_number(text: str, base: type) -> Any:
         return text
 
 
+# What an empty optional path box shows: blank means the default. Grey text
+# reading "(default)" looked like a value already filled in.
+_PATH_PLACEHOLDER = "Leave blank to use the default"
+
+
 # ===========================================================================
 # Catalog dropdowns: the spec pickers of every card (model, domain, forcing, ...)
 # ===========================================================================
@@ -945,60 +1025,3 @@ def _stage_uploaded_netcdf(filename: str, content: bytes) -> Path:
     dest = dest_dir / filename
     dest.write_bytes(content)
     return dest
-
-
-def _schedule_coroutine(coro):
-    """Schedule a coroutine on the running loop (returns a Task), or run it to
-    completion directly if there is no running loop. Mirrors
-    ``cstar.applications.forge.executor._schedule_coroutine`` -- needed for seamless
-    execution of async code (like streaming a subprocess) from a synchronous
-    ipywidgets ``on_click`` handler, both inside and outside Jupyter.
-    """
-    import asyncio
-
-    try:
-        return asyncio.get_running_loop().create_task(coro)
-    except RuntimeError:
-        return asyncio.run(coro)
-
-
-_STREAM_READ_SIZE = 2**16  # bytes per subprocess read; also bounds the flush below
-# A run whose child never emits a newline for a long stretch -- classically a
-# ``\r``-redrawn progress bar (git clone, tqdm, download progress) -- would grow an
-# unbounded "line". Flush an unterminated run once it reaches this so memory stays
-# bounded and the log still updates. (This is also what a line-oriented reader could
-# not survive: asyncio's StreamReader.readline() raises ValueError, "Separator is not
-# found, and chunk exceed the limit", at its 64 KiB default -- the bug this avoids.)
-_STREAM_MAX_LINE = 2**16
-
-
-def _drain_stream_buffer(
-    buf: bytes, *, at_eof: bool = False
-) -> tuple[list[str], bytes]:
-    r"""Split accumulated subprocess bytes into display lines, returning
-    ``(lines, remainder)``.
-
-    Segments are cut on ``\r\n``, ``\r`` or ``\n`` and each terminator is normalised
-    to a single trailing ``\n``, so ``\r``-only progress redraws surface as successive
-    log lines instead of one ever-growing line. A lone trailing ``\r`` is held back in
-    the remainder (unless at EOF) so a ``\r\n`` split across two reads is not mistaken
-    for a bare ``\r`` plus a spurious blank line. When not at EOF, an unterminated
-    remainder that reaches ``_STREAM_MAX_LINE`` is emitted as a partial line to keep
-    memory bounded; at EOF any remainder is flushed.
-    """
-    held = b""
-    if not at_eof and buf.endswith(b"\r"):
-        buf, held = buf[:-1], b"\r"
-    tokens = re.split(rb"(\r\n|\r|\n)", buf)
-    remainder = tokens.pop() + held
-    lines = [
-        tokens[i].decode(errors="replace") + "\n" for i in range(0, len(tokens), 2)
-    ]
-    if at_eof:
-        if remainder:
-            lines.append(remainder.decode(errors="replace"))
-        remainder = b""
-    elif len(remainder) >= _STREAM_MAX_LINE:
-        lines.append(remainder.decode(errors="replace"))
-        remainder = b""
-    return lines, remainder

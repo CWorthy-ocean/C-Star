@@ -21,6 +21,7 @@ Tests cover:
 import asyncio
 import contextlib
 import copy
+import io
 import logging
 import os
 import re
@@ -90,6 +91,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
 )
 from cstar.system.scheduler import SCHEDULER_PBS, SCHEDULER_SLURM
 
@@ -288,7 +290,15 @@ def mock_grid():
     """Autouse: the executor still builds the grid in model_post_init via rt.Grid,
     so keep it mocked. Tests that need the mock can request it by name.
     """
-    with patch("cstar.applications.forge.executor.rt.Grid") as mg:
+    # The input record fingerprints a real rt.Grid's dataclass fields, which a
+    # MagicMock does not have; the record has its own tests.
+    with (
+        patch("cstar.applications.forge.executor.rt.Grid") as mg,
+        patch(
+            "cstar.applications.forge.input_generator.RomsInputGenerator._grid_parameters",
+            return_value={},
+        ),
+    ):
         mg.return_value = _create_grid_mock()
         yield mg
 
@@ -937,6 +947,27 @@ class TestForgeExecutorModelPostInitGridFile:
         tmp = Path(tempfile.mkdtemp(prefix="forge-test-gridfile-missing-"))
         host = HostPaths(working_dir=tmp, source_data_cache=tmp, system="test")
         with pytest.raises(FileNotFoundError, match="grid"):
+            ForgeExecutor.from_forge_blueprint(cfg, host=host)
+
+    def test_grid_file_without_vertical_coordinate_raises(
+        self, minimal_cstar_spec_builder_args, mock_grid, tmp_path
+    ):
+        from cstar.applications.forge.blueprint import UserProvidedFile
+        from cstar.applications.forge.user_files import hash_netcdf_contents
+
+        grid_path = self._write_tiny_netcdf(tmp_path)
+        gf = UserProvidedFile(
+            location=str(grid_path), content_hash=hash_netcdf_contents(grid_path)
+        )
+        cfg = self._cfg_with_grid_file(minimal_cstar_spec_builder_args, tmp_path, gf)
+        mock_grid.return_value.N = None
+
+        host = HostPaths(
+            working_dir=tmp_path / "work",
+            source_data_cache=tmp_path / "cache",
+            system="test",
+        )
+        with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
             ForgeExecutor.from_forge_blueprint(cfg, host=host)
 
     def test_grid_file_hash_mismatch_warns(
@@ -3444,6 +3475,19 @@ class TestCaptureOutput:
         assert "Traceback (most recent call last)" in content
         assert "ValueError: boom" in content
 
+    def test_bar_cut_off_by_a_failure_is_logged_before_the_traceback(self, tmp_path):
+        """A download that fails mid-bar never closes it; the log keeps the bar's
+        last state, ahead of the traceback.
+        """
+        with pytest.raises(ValueError, match="boom"):
+            with forge_run._capture_output(tmp_path) as log_path:
+                sys.stderr.write("\r 10%")
+                sys.stderr.write("\r 47%")  # held: well inside the interval
+                raise ValueError("boom")
+
+        content = log_path.read_text()
+        assert " 10%\n 47%\nTraceback (most recent call last)" in content
+
     def test_logging_handler_created_during_capture_survives_exit(
         self, tmp_path, capsys
     ):
@@ -3467,6 +3511,136 @@ class TestCaptureOutput:
         finally:
             if handler is not None:
                 logger.removeHandler(handler)
+
+
+class _FakeClock:
+    """A clock the test advances by hand."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class TestProgressLines:
+    """``_ProgressLines`` turns progress-bar redraws into throttled lines."""
+
+    def test_throttles_redraws_and_keeps_final_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+
+        assert lines.feed("\r 10%  ") == " 10%\n"
+        clock.now += 1
+        assert lines.feed("\r 20%  ") == ""
+        assert lines.feed("\r 30%  ") == ""
+        clock.now += forge_run._REDRAW_INTERVAL_S
+        assert lines.feed("\r 40%  ") == " 40%\n"
+        clock.now += 1
+        assert lines.feed("\r100%  ") == ""
+        # The closing newline writes the held final state once, with no blank line.
+        assert lines.feed("\n") == "100%\n"
+        assert lines.feed("after\n") == "after\n"
+
+    def test_ordinary_text_passes_through(self) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed("hello\n") == "hello\n"
+        assert lines.feed("\n") == "\n"
+        assert lines.feed("") == ""
+
+    def test_next_bar_emits_first_redraw_at_once(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        assert lines.feed("\r1/2") == "1/2\n"
+        assert lines.feed("\n") == ""
+        clock.now += 1
+        assert lines.feed("\rnew 0%") == "new 0%\n"
+
+    @pytest.mark.parametrize("blank", ["\r", "\r    "])
+    def test_blank_redraw_emits_nothing(self, blank: str) -> None:
+        lines = forge_run._ProgressLines(_FakeClock())
+        assert lines.feed(blank) == ""
+        assert lines.feed("\n") == ""
+
+    def test_clearing_a_bar_drops_the_held_state(self) -> None:
+        clock = _FakeClock()
+        lines = forge_run._ProgressLines(clock)
+        lines.feed("\r50%")
+        clock.now += 1
+        lines.feed("\r60%")
+        assert lines.feed("\r      ") == ""
+        assert lines.feed("done\n") == "done\n"
+
+
+class TestTeeProgress:
+    """``_Tee`` sends live bars to a terminal and throttled lines everywhere else."""
+
+    @staticmethod
+    def _write_bar(tee: forge_run._Tee, clock: _FakeClock) -> None:
+        tee.write("start\n")
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r20%")
+        tee.write("\r30%")
+        tee.write("\n")
+        tee.write("end\n")
+
+    def test_non_tty_screen_and_file_get_throttled_text(self) -> None:
+        clock = _FakeClock()
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        expected = "start\n10%\n30%\nend\n"
+        assert screen.getvalue() == expected
+        assert fh.getvalue() == expected
+
+    def test_tty_screen_gets_raw_redraws(self) -> None:
+        clock = _FakeClock()
+        screen, fh = _TtyStringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+
+        self._write_bar(tee, clock)
+
+        assert screen.getvalue() == "start\n\r10%\r20%\r30%\nend\n"
+        assert fh.getvalue() == "start\n10%\n30%\nend\n"
+
+    def test_write_returns_length_of_input(self) -> None:
+        tee = forge_run._Tee(io.StringIO(), io.StringIO())
+        assert tee.write("\r50%   ") == len("\r50%   ")
+
+    @pytest.mark.parametrize("tty", [False, True])
+    def test_finish_writes_a_cut_off_bars_last_state(self, tty: bool) -> None:
+        """A bar that never writes its closing newline (gdown on a failed download)
+        still leaves its last state in the log; a terminal already shows it.
+        """
+        clock = _FakeClock()
+        screen = _TtyStringIO() if tty else io.StringIO()
+        fh = io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=clock)
+        tee.write("\r10%")
+        clock.now += 1
+        tee.write("\r47%")
+
+        tee.finish()
+        tee.finish()  # nothing left the second time
+
+        assert fh.getvalue() == "10%\n47%\n"
+        assert screen.getvalue() == ("\r10%\r47%" if tty else "10%\n47%\n")
+
+    def test_finish_after_a_closed_bar_writes_nothing(self) -> None:
+        screen, fh = io.StringIO(), io.StringIO()
+        tee = forge_run._Tee(screen, fh, clock=_FakeClock())
+        tee.write("\r100%")
+        tee.write("\n")
+        tee.finish()
+        assert screen.getvalue() == fh.getvalue() == "100%\n"
 
 
 class TestProcessCapturesRunOutput:
@@ -4188,6 +4362,7 @@ class TestGoldenNamelist:
         carbonate_sensitivity: Any = None,
         capture: dict[str, Any] | None = None,
         run_time_overrides: dict[str, Any] | None = None,
+        roms_ref: str | None = None,
     ) -> str:
         """Shared body for the golden namelist tests: drives the real
         ``generate_inputs()`` -> ``configure_build()`` chain against ``model_path``
@@ -4216,7 +4391,8 @@ class TestGoldenNamelist:
         receives the run's objects -- ``cfg`` (the resolved ForgeBlueprint),
         ``builder`` (the ForgeExecutor) and ``emitted`` (the ucla_roms blueprint
         ``generate_inputs`` returned) -- for assertions beyond the namelist.
-        ``run_time_overrides`` is handed to ``build_forge_blueprint`` as is.
+        ``run_time_overrides`` and ``roms_ref`` (a per-run override of the spec's
+        ucla-roms pin) are handed to ``build_forge_blueprint`` as is.
         """
         mode_kwargs: dict[str, Any] = (
             {
@@ -4240,6 +4416,7 @@ class TestGoldenNamelist:
             output_settings=_OUTPUT_SETTINGS,
             carbonate_sensitivity=carbonate_sensitivity,
             run_time_overrides=run_time_overrides,
+            roms_ref=roms_ref,
             **mode_kwargs,
             # Explicit False (matches cson_roms-marbl_v0.1's own default) so both
             # golden cases stay decoupled from PIO: roms-marbl-0.5-default bakes in
@@ -5384,12 +5561,16 @@ class TestGoldenNamelist:
         Test name note: contains ``roms0160`` so the legacy golden's ``-k``
         selector (``... and not roms0160``) excludes it, like the other tiers.
         """
+        capture: dict[str, Any] = {}
         normalized = self._run_golden_namelist_case(
             mock_grid,
             tmp_path,
             _MODEL_PATH_ROMS0160,
             "golden_namelist_test-tiny-roms0160.nml",
+            capture=capture,
         )
+        # A release that reads cppdefs.opt still renders compile-time code.
+        assert capture["builder"].ucla_roms_blueprint.code.compile_time is not None
 
         pio_settings = normalized.split("&pio_settings")[1].split("/", 1)[0]
         assert "pio_direct_read = 'on'" in pio_settings
@@ -5399,6 +5580,63 @@ class TestGoldenNamelist:
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_16_0.read(namelist_path)
         assert nml.pio_settings.pio_direct_read == "on"
+
+    def test_golden_namelist_test_tiny_roms0160_main(self, mock_grid, tmp_path):
+        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.17.0, no
+        ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
+        compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
+
+        Differs from the roms0160 golden by the 0.17.0 namelist: the groups and
+        keys the schema renamed or moved (``RETIRED_IN_0_17_0``) are written at
+        their new names, the keys it adds at their defaults except the ones the
+        case's ``cppdefs`` set, and ``parallel_io`` is gone (the build decides).
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0160,
+            "golden_namelist_test-tiny-roms0160-main.nml",
+            roms_ref="main",
+            capture=capture,
+        )
+        builder = capture["builder"]
+        assert "ub_tune" not in normalized
+        assert not builder.compile_time_code_dir.exists()
+        assert not list((tmp_path / "run").rglob("cppdefs.opt"))
+        # The emitted blueprint is a valid ucla_roms blueprint without it.
+        validated = builder._validated_ucla_roms_blueprint()
+        assert validated.code.compile_time is None
+        assert builder.ucla_roms_blueprint.code.compile_time is None
+
+        namelist_path = tmp_path / "golden_roms0160_main.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_17_0.read(namelist_path)
+        assert not hasattr(nml.pio_settings, "parallel_io")
+        assert nml.sponge_tune_settings.apply_sponge_tune is False
+        assert nml.cdr_frc_settings.cdr_forcing_type == "parameterized"
+        assert nml.eos_settings.rho0 == 1000.0
+        assert (nml.boundary_settings.obc_east, nml.boundary_settings.obc_west) == (
+            True,
+            False,
+        )
+        assert nml.surface_restoring_settings.restore_sss is True
+        for retired in (
+            "rho0_settings",
+            "ubind_settings",
+            "sss_correction",
+            "reference_date_settings",
+            "stdout_diag_settings",
+            "lateral_visc_settings",
+            "tracer_diff2",
+            "gamma2_settings",
+        ):
+            assert retired not in normalized
+        assert nml.reference_date == [2000, 1, 1]
+        assert nml.time_stepping.code_check_mode is False
+        assert nml.horizontal_mixing_settings.gamma2 == 1.0
+        assert nml.horizontal_mixing_settings.visc2 == 0.0
+        assert len(nml.horizontal_mixing_settings.tnu2) == 34
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

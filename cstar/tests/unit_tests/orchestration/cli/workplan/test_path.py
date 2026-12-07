@@ -12,6 +12,7 @@ from cstar.orchestration.models import Step
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import serialize
 from cstar.orchestration.tracking import WorkplanRun
+from cstar.tests.unit_tests.orchestration.manifest_runs import write_identity
 
 STEP_NAMES: t.Final[tuple[str, ...]] = ("Spin Up", "run")
 LOOKUP: t.Final[str] = (
@@ -30,8 +31,8 @@ class PreparedRun(t.NamedTuple):
 
 @pytest.fixture
 def prepared(tmp_path: Path, hello_world_bp_path: Path) -> PreparedRun:
-    """A run record, its serialized transformed workplan, and the directories
-    for the run and each of its steps.
+    """A run record, its serialized transformed workplan and manifest, and the
+    directories for the run and each of its steps.
     """
     output = tmp_path / "run output"
     step_dirs = {name: output / "tasks" / name.replace(" ", "_") for name in STEP_NAMES}
@@ -53,6 +54,8 @@ def prepared(tmp_path: Path, hello_world_bp_path: Path) -> PreparedRun:
     assert serialize(
         trx_path, LiveWorkplan(name="paths", description="step paths", steps=steps)
     )
+    # every run directory holds its manifest; this one is not named for the run
+    write_identity(output, "my-run")
     run = WorkplanRun(
         output_path=output,
         run_id="my-run",

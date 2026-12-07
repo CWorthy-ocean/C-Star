@@ -35,13 +35,60 @@ class PIOExternalCodeBase(ExternalCodeBase):
     def root_env_var(self) -> str:
         return "PIO_ROOT"
 
-    def _get_dependency_root(self, env_var: str) -> str | None:
+    @staticmethod
+    def _get_dependency_root(env_var: str) -> str | None:
         """Look up a dependency location from the C-Star environment or the process
         environment.
         """
         return get_sysmgr().environment.environment_variables.get(
             env_var
         ) or os.environ.get(env_var)
+
+    @classmethod
+    def dependency_problem(cls) -> str | None:
+        """Describe the libraries ParallelIO builds against that are not configured.
+
+        Reads each location as the build does (`_get_dependency_root`). A batch
+        job inherits the environment of the process that submits it, so the
+        answer at submission is the answer in the job.
+
+        Returns
+        -------
+        str | None
+            `None` when NETCDFHOME and PNETCDFHOME are both set, in the env of the
+            current system or in the process environment; otherwise a message
+            naming the missing ones and how to set them. PNETCDFHOME is required
+            (rather than optional, as for PIO in general) because the ROMS
+            Makedefs.inc links against PnetCDF whenever PIO is enabled.
+        """
+        missing = [
+            var
+            for var in ("NETCDFHOME", "PNETCDFHOME")
+            if not cls._get_dependency_root(var)
+        ]
+        if not missing:
+            return None
+        origin = get_sysmgr().environment.env_origin
+        them = "it" if len(missing) == 1 else "them"
+        return (
+            f"Cannot build ParallelIO: {' and '.join(missing)} not set. "
+            f"Set {them} in the env of {origin}, or export {them} in the shell, "
+            "pointing at a PnetCDF (and netCDF) built with that toolchain's own "
+            "compiler and MPI. ROMS links PnetCDF whenever ParallelIO is "
+            "enabled; to run without ParallelIO, set `partitioning.use_pio: "
+            "false` in the blueprint."
+        )
+
+    def check_dependencies(self) -> None:
+        """Check that the libraries ParallelIO builds against are configured.
+
+        Raises
+        ------
+        OSError
+            If NETCDFHOME or PNETCDFHOME is not set (see `dependency_problem`).
+        """
+        if problem := self.dependency_problem():
+            raise OSError(problem)
 
     def _configure(self) -> None:
         """Configure the PIO codebase on the local machine.
@@ -51,11 +98,9 @@ class PIOExternalCodeBase(ExternalCodeBase):
 
         Raises
         ------
-        EnvironmentError
-            If NETCDFHOME or PNETCDFHOME are not set for the current system.
-            PNETCDFHOME is required (rather than optional, as for PIO in general)
-            because the ROMS Makedefs.inc links against PnetCDF whenever PIO is
-            enabled.
+        OSError
+            If NETCDFHOME or PNETCDFHOME are not set (see `check_dependencies`,
+            which `ROMSSimulation.setup` calls earlier, before anything is built).
         """
         self._export_env()
 
@@ -63,21 +108,9 @@ class PIOExternalCodeBase(ExternalCodeBase):
         pio_root = self.working_copy.path
         cstar_sysmgr = get_sysmgr()
 
+        self.check_dependencies()
         netcdf_home = self._get_dependency_root("NETCDFHOME")
         pnetcdf_home = self._get_dependency_root("PNETCDFHOME")
-
-        missing = [
-            var
-            for var, val in (("NETCDFHOME", netcdf_home), ("PNETCDFHOME", pnetcdf_home))
-            if not val
-        ]
-        if missing:
-            raise OSError(
-                f"Cannot build ParallelIO: {' and '.join(missing)} not set. "
-                "These should be defined in the env of "
-                f"{cstar_sysmgr.environment.env_origin}. Note that ROMS "
-                "requires PnetCDF whenever ParallelIO is enabled."
-            )
 
         mpi_home = self._get_dependency_root("MPIHOME")
         mpicc, mpifc = "mpicc", "mpif90"

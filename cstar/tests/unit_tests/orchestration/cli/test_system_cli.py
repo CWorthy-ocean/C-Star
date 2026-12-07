@@ -20,6 +20,7 @@ from cstar.cli.system.check import (
     STATUS_NOT_CHECKED,
     STATUS_PASS,
     CheckResult,
+    check_git,
     check_scheduler,
     check_system,
     check_toolchain,
@@ -56,6 +57,13 @@ def write_system(path: Path, text: str = MINIMAL) -> Path:
     path.write_text(text)
     path.chmod(0o644)
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the shell's conda environment and prefix variables out of the checks."""
+    for var in ("CONDA_PREFIX", "MPIHOME", "NETCDFHOME", "NETCDFFHOME", "PNETCDFHOME"):
+        monkeypatch.delenv(var, raising=False)
 
 
 def run(*args: str) -> Result:
@@ -413,7 +421,8 @@ def test_prefixes_pass_with_the_wrapper_and_nf_config(
     (prefix / "lib").mkdir(parents=True)
     (prefix / "bin").mkdir()
     (prefix / "bin" / "mpifort").write_text("")
-    spec = spec_of(MINIMAL + f"    env:\n      MPIHOME: {prefix}\n", tmp_path)
+    text = MINIMAL + f"    env:\n      MPIHOME: {prefix}\n      PNETCDFHOME: {prefix}\n"
+    spec = spec_of(text, tmp_path)
     monkeypatch.setattr(check_module.shutil, "which", lambda cmd: f"/bin/{cmd}")
 
     results = check_toolchain("cpu", spec.toolchains["cpu"], spec, tmp_path / "x.yaml")
@@ -425,6 +434,98 @@ def test_prefixes_pass_with_the_wrapper_and_nf_config(
         "mpi wrapper (cpu)",
         "nf-config (cpu)",
     }
+
+
+def test_a_toolchain_without_pnetcdfhome_gets_a_note_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ParallelIO runs need PNETCDFHOME; the note names the shell's value if used."""
+    spec = spec_of(MINIMAL, tmp_path)
+    toolchain = spec.toolchains["cpu"]
+
+    bare = by_step(check_toolchain("cpu", toolchain, spec, tmp_path / "x.yaml"))
+
+    note = bare["pnetcdf (cpu)"]
+    assert note.status == STATUS_NOT_CHECKED
+    assert "sets no PNETCDFHOME" in note.detail
+    assert "partitioning.use_pio: true" in note.detail
+    assert "shell's" not in note.detail
+
+    monkeypatch.setenv("PNETCDFHOME", "/shell/pnetcdf")
+    shell = by_step(check_toolchain("cpu", toolchain, spec, tmp_path / "x.yaml"))
+
+    assert shell["pnetcdf (cpu)"].status == STATUS_NOT_CHECKED
+    assert "the shell's PNETCDFHOME=/shell/pnetcdf" in shell["pnetcdf (cpu)"].detail
+
+
+def test_a_toolchain_that_sets_pnetcdfhome_has_no_pnetcdf_step(
+    tmp_path: Path,
+) -> None:
+    """The prefix check covers a PNETCDFHOME the toolchain sets."""
+    prefix = tmp_path / "prefix"
+    (prefix / "lib").mkdir(parents=True)
+    spec = spec_of(MINIMAL + f"    env:\n      PNETCDFHOME: {prefix}\n", tmp_path)
+
+    results = by_step(
+        check_toolchain("cpu", spec.toolchains["cpu"], spec, tmp_path / "x.yaml")
+    )
+
+    assert "pnetcdf (cpu)" not in results
+    assert results["prefixes (cpu)"].status == STATUS_PASS
+
+
+def conda_prefix_toolchain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modules: bool
+) -> tuple[SystemSpec, Path]:
+    """A toolchain whose PNETCDFHOME is inside the active conda environment."""
+    conda = tmp_path / "env"
+    (conda / "lib").mkdir(parents=True)
+    monkeypatch.setenv("CONDA_PREFIX", str(conda))
+    text = MINIMAL + f"    env:\n      PNETCDFHOME: {conda}\n"
+    if modules:
+        text += "    modules: [gcc/11.2.0]\n"
+    return spec_of(text, tmp_path), tmp_path / "x.yaml"
+
+
+def test_a_prefix_in_the_conda_environment_fails_on_a_module_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With Lmod, a prefix inside the conda environment would break the build."""
+    fake_lmod(monkeypatch)
+    spec, path = conda_prefix_toolchain(tmp_path, monkeypatch, modules=True)
+
+    results = by_step(check_toolchain("cpu", spec.toolchains["cpu"], spec, path))
+
+    prefixes = results["prefixes (cpu)"]
+    assert prefixes.status == STATUS_FAIL
+    assert "inside the active conda environment" in prefixes.detail
+    assert "PNETCDFHOME=" in prefixes.detail
+
+
+def test_a_shell_prefix_in_the_conda_environment_fails_on_a_module_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A prefix the toolchain leaves to the shell is read as the build reads it."""
+    fake_lmod(monkeypatch)
+    _, path = conda_prefix_toolchain(tmp_path, monkeypatch, modules=True)
+    spec = spec_of(MINIMAL + "    modules: [gcc/11.2.0]\n", tmp_path)
+    monkeypatch.setenv("PNETCDFHOME", os.environ["CONDA_PREFIX"])
+
+    results = by_step(check_toolchain("cpu", spec.toolchains["cpu"], spec, path))
+
+    assert results["prefixes (cpu)"].status == STATUS_FAIL
+    assert "shell" in results["prefixes (cpu)"].detail
+
+
+def test_a_prefix_in_the_conda_environment_is_fine_without_a_module_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without Lmod the conda environment is the toolchain, so nothing is wrong."""
+    spec, path = conda_prefix_toolchain(tmp_path, monkeypatch, modules=False)
+
+    results = by_step(check_toolchain("cpu", spec.toolchains["cpu"], spec, path))
+
+    assert results["prefixes (cpu)"].status == STATUS_PASS
 
 
 def test_a_toolchain_is_unloaded_after_its_checks(
@@ -455,6 +556,69 @@ def test_an_unexpected_error_in_a_step_is_a_failure_not_a_traceback(
     assert results["detection"] == CheckResult(
         "detection", STATUS_FAIL, "ValueError: boom"
     )
+
+
+# check: git
+
+
+def test_git_missing_fails_with_the_install_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without git C-Star cannot clone ROMS, MARBL or ParallelIO."""
+    monkeypatch.setattr(check_module.shutil, "which", which_only())
+
+    result = check_git()
+
+    assert result.step == "git"
+    assert result.status == STATUS_FAIL
+    assert "conda install -c conda-forge git" in result.detail
+
+
+def test_git_inside_the_conda_environment_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git in the environment is on the compute nodes too."""
+    git = tmp_path / "env" / "bin" / "git"
+    git.parent.mkdir(parents=True)
+    git.write_text("")
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "env"))
+    monkeypatch.setattr(check_module.shutil, "which", lambda _cmd: str(git))
+
+    assert check_git() == CheckResult("git", STATUS_PASS, str(git))
+
+
+def test_git_outside_the_conda_environment_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A system git on the login node may be missing on the compute nodes."""
+    (tmp_path / "env").mkdir()
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "env"))
+    monkeypatch.setattr(check_module.shutil, "which", lambda _cmd: "/usr/bin/git")
+
+    result = check_git()
+
+    assert result.status == STATUS_NOT_CHECKED
+    assert "outside the conda environment" in result.detail
+    assert "conda install -c conda-forge git" in result.detail
+
+
+def test_git_passes_without_a_conda_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no environment active there is nothing to be outside of."""
+    monkeypatch.setattr(check_module.shutil, "which", lambda _cmd: "/usr/bin/git")
+
+    assert check_git() == CheckResult("git", STATUS_PASS, "/usr/bin/git")
+
+
+def test_check_system_reports_git_once_before_the_toolchains(tmp_path: Path) -> None:
+    """The git step follows the file's own steps and precedes the toolchains."""
+    draft = write_system(tmp_path / "mycluster.yaml")
+
+    steps = [r.step for r in check_system(str(draft))]
+
+    assert steps.count("git") == 1
+    assert steps.index("git") < steps.index("modules (cpu)")
 
 
 # check: scheduler

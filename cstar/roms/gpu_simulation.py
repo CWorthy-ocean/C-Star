@@ -24,7 +24,7 @@ import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import yaml
 
@@ -88,7 +88,7 @@ if TYPE_CHECKING:
         ROMSSurfaceForcing,
         ROMSTidalForcing,
     )
-    from cstar.roms.namelist import RomsNamelistBase
+    from cstar.roms.namelist import GroupsRetiredIn0_17_0, RomsNamelistBase
     from cstar.system.environment import CStarEnvironment
 
 GPU_EXECUTABLE_NAME: Final = "roms_gpu_cuda"
@@ -500,6 +500,10 @@ class ROMSGpuSimulation(ROMSSimulation):
                 "code (cppdefs.opt or source files); remove the compile-time code."
             )
 
+    def _compile_time_code_required(self) -> bool:
+        """`False`: the GPU model is built from its own source."""
+        return False
+
     @property
     def io_layout(self) -> IOLayout:
         """The GPU model reads whole input files and writes joined NetCDF-4
@@ -666,21 +670,6 @@ class ROMSGpuSimulation(ROMSSimulation):
         """The file name of the GPU executable in `_build_dir`."""
         return GPU_EXECUTABLE_NAME
 
-    def _composed_namelist(self) -> RomsNamelistBase:
-        """Read the runtime namelist and layer `namelist_overrides` onto it.
-
-        What the model would read, but for the settings C-Star derives from the
-        staged inputs: enough to answer for the build's constants and features.
-
-        Raises
-        ------
-        ValueError
-            If the namelist is not staged, or it or the overrides fail
-            validation.
-        """
-        nml, schema, chosen_by = self._read_raw_namelist()
-        return self._layer_namelist_overrides(nml, schema, chosen_by)
-
     def _check_runtime_settings(self, nml: RomsNamelistBase) -> None:
         """Check the composed namelist against what roms-marbl-gpu needs.
 
@@ -801,11 +790,14 @@ class ROMSGpuSimulation(ROMSSimulation):
                 f"The {TOOLCHAIN} toolchain of {get_sysmgr().name} names no GPU "
                 "architecture (gpu_arch), which the GPU build needs for -gpu=<arch>."
             )
+        # The GPU reads the namelist of a ucla-roms release before 0.17.0
+        # (`GPU_NAMELIST_SCHEMA_REGISTRY`), which still has `rho0_settings`.
         nml = self._composed_namelist()
+        retired = cast("GroupsRetiredIn0_17_0", nml)
         return GpuBuildKey(
             compiler=toolchain.compiler,
             gpu_arch=toolchain.gpu_arch,
-            rho0=float(nml.rho0_settings.rho0),
+            rho0=float(retired.rho0_settings.rho0),
             passive_fp64=nml.param_settings.nt_bgc > 0,
         )
 

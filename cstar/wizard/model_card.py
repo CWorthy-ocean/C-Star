@@ -2,9 +2,9 @@
 
 `ModelCard` owns the card's widgets: the ModelSpec picker with its "Show archived"
 filter, the BGC mode, the ucla-roms and MARBL refs, and the carbonate sensitivities
-group that BGC mode "cdr_lite" shows. It owns their observers, the card's share of
-the resolver kwargs (`ModelCard.gather`) and of loading a blueprint back
-(`ModelCard.select_model`, `ModelCard.populate`), and its status chip.
+group that BGC mode "cdr_lite" shows. It owns their observers, the card's resolver
+kwargs (`ModelCard.gather`), loading a blueprint back (`ModelCard.populate`), and its
+status chip.
 
 `ForgeBlueprintWizard` places the card's rows, reacts to a change by observing its
 widgets, and otherwise reads and sets the card only through its methods and
@@ -43,9 +43,9 @@ if TYPE_CHECKING:
 
 # Preselected in the Model dropdown when present in the catalog (falls back to
 # the first catalog model otherwise): it's the newest tagged-release ModelSpec
-# (ucla-roms 0.16.0). 'pio-dev' (ucla-roms branch `main`) remains available in the
+# (ucla-roms 0.17.0). 'pio-dev' (ucla-roms branch `main`) remains available in the
 # catalog but is no longer the default.
-_DEFAULT_MODEL = "roms-marbl-0.16-default"
+_DEFAULT_MODEL = "roms-marbl-0.17-default"
 
 
 def _pinned_roms_ref(cfg: ForgeBlueprint) -> str:
@@ -237,6 +237,14 @@ class ModelCard:
         self.cs_clear_btn.on_click(self._on_cs_clear)
         self.cs_path.observe(self._on_cs_path_submit, names="value")
 
+    @property
+    def rebuild_on(self) -> tuple[Any, ...]:
+        """The widgets whose every change re-resolves the blueprint. The wizard
+        registers its rebuild on them last in its ``_wire``, after the card's own
+        observers and its cross-card reactions.
+        """
+        return (self.cs_source_dd, self.roms_ref, self.marbl_ref)
+
     def rows(self) -> list[Any]:
         """The card body's rows, in order. The wizard adds its error banner above
         them and the ForcingSpec row below.
@@ -284,6 +292,16 @@ class ModelCard:
     def bgc_mode(self) -> str:
         """The selected BGC mode ("marbl", "none" or "cdr_lite")."""
         return self.bgc_dd.value
+
+    @property
+    def uses_marbl(self) -> bool:
+        """Whether the selected BGC mode builds with MARBL ("marbl")."""
+        return self.bgc_dd.value == "marbl"
+
+    @property
+    def is_cdr_lite(self) -> bool:
+        """Whether the selected BGC mode is "cdr_lite"."""
+        return self.bgc_dd.value == "cdr_lite"
 
     @property
     def typed_roms_ref(self) -> str:
@@ -371,18 +389,21 @@ class ModelCard:
         )
 
     def gather(self) -> dict[str, Any]:
-        """The card's resolver kwargs after ``model_path`` (see `model_path`):
+        """The card's resolver kwargs: ``model_path`` (see `model_path`),
         ``bgc_mode``, the carbonate sensitivities when attached, and the refs
         typed over the ModelSpec's pins.
 
         Raises ``ValueError`` when the directory source is picked but nothing is
         attached.
         """
-        kw: dict[str, Any] = {"bgc_mode": self.bgc_dd.value}
+        kw: dict[str, Any] = {
+            "model_path": self.model_path(),
+            "bgc_mode": self.bgc_dd.value,
+        }
         # The default ("directive") leaves carbonate_sensitivity off: the workplan
         # directive supplies the files at run time. The resolver rejects them
         # outside bgc_mode "cdr_lite", so attached state is only passed there.
-        if self.bgc_dd.value == "cdr_lite" and self.cs_source_dd.value == "path":
+        if self.is_cdr_lite and self.cs_source_dd.value == "path":
             if self._carbonate_sensitivity is None:
                 raise ValueError(
                     "carbonate sensitivities: attach a directory of ROMS _cdrgas "
@@ -404,22 +425,13 @@ class ModelCard:
         self.marbl_ref.value = self.default_marbl_ref()
         self.bgc_dd.value = self.default_bgc_mode()
 
-    def select_model(self, cfg: ForgeBlueprint, unknown: list[str]) -> None:
-        """Select a loaded blueprint's ModelSpec, showing archived specs when it is
-        one; a name the catalog lacks is appended to *unknown* and the selection
-        kept. The wizard calls this suspended, before `populate`.
+    def populate(self, cfg: ForgeBlueprint, unknown: list[str]) -> None:
+        """Set the card from a loaded blueprint (the wizard holds it suspended):
+        select its ModelSpec, then set the BGC mode, the carbonate sensitivities
+        and the refs. A ModelSpec the catalog lacks is appended to *unknown* and
+        the selection kept.
         """
-        if cfg.composition.model.name in self.catalog.archived_model_names:
-            self.show_archived_models.value = True
-        if cfg.composition.model.name in _dd_values(self.model_dd):
-            self.model_dd.value = cfg.composition.model.name
-        elif cfg.composition.model.name:
-            unknown.append(f"model '{cfg.composition.model.name}'")
-
-    def populate(self, cfg: ForgeBlueprint) -> None:
-        """Set the BGC mode, the carbonate sensitivities and the refs from a loaded
-        blueprint, after `select_model` (the wizard holds it suspended).
-        """
+        self._select_model(cfg, unknown)
         self.bgc_dd.value = bgc_mode_from_cppdefs(
             cfg.model_settings.get("cppdefs") or {}
         )
@@ -441,6 +453,18 @@ class ModelCard:
             if stored_marbl and stored_marbl != default_marbl
             else default_marbl
         )
+
+    def _select_model(self, cfg: ForgeBlueprint, unknown: list[str]) -> None:
+        """Select a loaded blueprint's ModelSpec, showing archived specs when it is
+        one; a name the catalog lacks is appended to *unknown* and the selection
+        kept. The refs `populate` sets next compare with this spec's pins.
+        """
+        if cfg.composition.model.name in self.catalog.archived_model_names:
+            self.show_archived_models.value = True
+        if cfg.composition.model.name in _dd_values(self.model_dd):
+            self.model_dd.value = cfg.composition.model.name
+        elif cfg.composition.model.name:
+            unknown.append(f"model '{cfg.composition.model.name}'")
 
     def reselect(self, name: str) -> None:
         """Re-read the catalog's ModelSpecs into ``model_dd`` and select *name*
@@ -482,14 +506,14 @@ class ModelCard:
     # ---- visibility ----------------------------------------------------------
     def _sync_marbl_ref_visibility(self, _change: Any = None) -> None:
         # MARBL ref is inert without MARBL, so hide it (value is kept, not cleared)
-        self.marbl_ref.layout.display = "" if self.bgc_dd.value == "marbl" else "none"
+        self.marbl_ref.layout.display = "" if self.uses_marbl else "none"
 
     def _sync_carbonate_sensitivity_visibility(self, _change: Any = None) -> None:
         # The carbonate sensitivity group only matters in "cdr_lite" mode (the
         # wizard shows the CDR panel's hint then too, see its _sync_cdr_lite_hint);
         # the attach row only for the "path" source. Attached state is kept (not
         # cleared) while hidden, like marbl_ref's value.
-        cdr_lite = self.bgc_dd.value == "cdr_lite"
+        cdr_lite = self.is_cdr_lite
         path = self.cs_source_dd.value == "path"
         self.cs_group.layout.display = "" if cdr_lite else "none"
         self.cs_path_box.layout.display = "" if path else "none"

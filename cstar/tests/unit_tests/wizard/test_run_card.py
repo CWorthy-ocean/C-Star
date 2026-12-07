@@ -1065,3 +1065,10 @@ class TestCdrLiteCdrPanel:
         wiz.run_card._on_cdr_file_attach(None)
 
         assert "no CDR_* tracers" not in wiz.run_card.cdr_file_status.value
+
+
+def test_cdr_mode_and_simple_widgets_have_tooltips():
+    wiz = ForgeBlueprintWizard()
+    assert wiz.run_card.cdr_mode_dd.tooltip
+    for widget in wiz.run_card.cdr_simple_fields:
+        assert widget.tooltip
