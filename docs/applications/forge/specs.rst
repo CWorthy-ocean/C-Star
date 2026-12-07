@@ -161,7 +161,7 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``roms-marbl-0.17-default`` (ucla-roms 0.17.0) is the wizard's default. ucla-roms
+``roms-marbl-0.17-default`` (ucla-roms 0.17.1) is the wizard's default. ucla-roms
 0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
 the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
 files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
