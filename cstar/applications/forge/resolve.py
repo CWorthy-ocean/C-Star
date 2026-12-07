@@ -1481,7 +1481,7 @@ def build_forge_blueprint(
     # Which run-time settings tier the pinned ucla-roms ref selects decides
     # both what gets pruned here and which prechecks below apply.
     with warnings.catch_warnings():
-        # A non-semver pin (e.g. pio-dev's 'main') warns on every schema
+        # A non-semver pin (e.g. a branch such as 'main') warns on every schema
         # selection; this internal version probe shouldn't repeat it -- the
         # engine/executor selection paths already surface it once per run.
         warnings.simplefilter("ignore", UserWarning)
