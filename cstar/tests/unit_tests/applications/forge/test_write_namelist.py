@@ -16,7 +16,11 @@ import pytest
 import yaml
 
 import cstar.catalog
-from cstar.applications.forge.namelist_model import n_tracers_from_param
+from cstar.applications.forge.namelist_model import (
+    RunTimeSettings,
+    drop_shared_ts_output_keys,
+    n_tracers_from_param,
+)
 from cstar.applications.forge.resolve import load_model_spec_data
 from cstar.applications.forge.settings import write_roms_namelist
 from cstar.catalog.domain_catalog import default_catalog
@@ -49,7 +53,11 @@ def _base_settings():
     """
     model = load_model_spec_data(_MODEL_PATH)["model"]
     rt = yaml.safe_load(yaml.safe_dump(model["model_settings"]))  # deep copy
-    output = default_catalog.output_data("standard")
+    # As the resolver does for the oldest tier, so the dict validates against
+    # every tier; tests of ucla-roms >= 0.14.0's averages switches set them.
+    output = drop_shared_ts_output_keys(
+        default_catalog.output_data("standard"), RunTimeSettings
+    )
     for k, v in output.items():
         if isinstance(v, dict) and isinstance(rt.get(k), dict):
             rt[k].update(v)

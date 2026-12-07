@@ -3105,6 +3105,34 @@ def _first_release_modeling(section: str) -> str:
     raise KeyError(f"no registered tier models section {section!r}")
 
 
+def drop_shared_ts_output_keys(
+    output_settings: dict[str, Any], settings_cls: type[_RunTimeSettingsCommon]
+) -> dict[str, Any]:
+    """Return ``output_settings`` (an OutputSpec) without the ``ts_output`` keys
+    that only another tier than ``settings_cls`` models.
+
+    OutputSpecs are shared across ModelSpecs pinned to different ucla-roms
+    releases, and the bundled ones ask for temperature and salinity in the
+    averages file (``wrt_avg_temp``/``wrt_avg_salt``), which a release before
+    0.14.0 cannot write. For an OutputSpec that request means "where the
+    release can", so it is dropped for such a pin instead of being refused. A
+    ``run_time_overrides`` request does not pass through here and is still
+    refused by :class:`TsOutputCfg`.
+    """
+    section = output_settings.get("ts_output")
+    if not isinstance(section, dict):
+        return output_settings
+    section_cls = settings_cls.model_fields["ts_output"].annotation
+    assert isinstance(section_cls, type) and issubclass(section_cls, _SettingsSection)
+    other = set(section_cls._other_tier_keys())
+    if not other & set(section):
+        return output_settings
+    return {
+        **output_settings,
+        "ts_output": {k: v for k, v in section.items() if k not in other},
+    }
+
+
 def prune_version_gated_sections(
     run_time_settings: dict[str, Any], settings_cls: type[_RunTimeSettingsCommon]
 ) -> list[str]:

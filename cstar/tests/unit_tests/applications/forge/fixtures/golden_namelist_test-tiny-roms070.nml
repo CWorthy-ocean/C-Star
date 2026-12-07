@@ -306,9 +306,9 @@
 /
 
 &ts_output_settings
-    wrt_salt = .false.
+    wrt_salt = .true.
     wrt_salt_dia = .false.
-    wrt_temp = .false.
+    wrt_temp = .true.
     wrt_temp_dia = .false.
 /
 
