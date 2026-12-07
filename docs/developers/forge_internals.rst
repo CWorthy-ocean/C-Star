@@ -41,7 +41,8 @@ which a boundary-guard test enforces.
                     |                             portable)           |
     wizard UI ------+                                                 v
                                                         input NetCDFs, namelist.nml,
-                                                        cppdefs.opt, ucla_roms blueprint
+                                                        ucla_roms blueprint, and
+                                                        cppdefs.opt (before ucla-roms 0.17.0)
 
 Directory map
 --------------------
@@ -132,8 +133,9 @@ Defined in ``cstar/applications/forge/blueprint.py``, which subclasses
 C-Star application (see `Forge as a real C-Star application`_ below), not
 just a Pydantic model that happens to carry an ``application`` string.
 
-Top-level shape: ``forge_blueprint_version`` (int, bump only on breaking
-change; currently 10) - ``application`` (=``"forge"``, C-Star app
+Top-level shape: ``forge_blueprint_version`` (int, currently 12; bumped on a
+breaking change or when an older build would reject a file, see below) -
+``application`` (=``"forge"``, C-Star app
 discriminator, required by the ``Blueprint`` base) - ``name``/``description``
 (required top-level fields on the ``Blueprint`` base; ``name`` is the single
 user-editable canonical name -- ``casename``/``working_dir``/
@@ -185,6 +187,16 @@ hand-authored composition spec's ``name: null`` into ``""`` (``SpecRef.name`` is
 plain string; also applied on every load) and adds the
 ``provenance.generated_by``/``derived_from`` keys, which a v9 install rejects as
 unknown, so the bump makes it say "upgrade cstar-ocean" instead.
+
+v11 and v12 need no migration step. Each was bumped because a file it writes
+could fail the previous build's validation, so that build asks for an upgrade
+instead. v11 lets ``model_settings.pio_settings.pio_stride`` be null, which a
+v10 build rejects. v12 lets ``code.templates_compile_time`` be left out (the
+resolver leaves it out where the ucla-roms pin reads no ``cppdefs.opt``) and
+adds the optional ``emitted_application`` and
+``domain.partitioning.nodes``/``writers_per_node`` of the GPU target (`The GPU
+target (experimental)`_), which a v11 build rejects.
+
 ``model_name``/``grid_name`` live in ``composition.model.name``/``domain.grid_name``;
 ``grid_name`` is results-affecting -- ``SourceDatasets`` keys cache
 filenames off it.
@@ -313,7 +325,9 @@ the layout; ``executor.py`` and ``app.py`` take the directory names from it.
      - ``B_{name}.yaml``, its settings sidecar, the roms-tools YAML sidecars
      - removed
    * - ``builds/compile-time/``, ``builds/run-time/``
-     - the rendered ``cppdefs.opt``, ``namelist.nml`` and ``marbl_in``
+     - the rendered ``namelist.nml`` and ``marbl_in`` in ``run-time/``, and
+       ``cppdefs.opt`` in ``compile-time/``, which exists only for a ucla-roms
+       release before 0.17.0
      - removed
    * - ``templates/``
      - the template repositories the build was rendered from
@@ -459,7 +473,8 @@ The call chain end to end
    minted once for the call (``emitted_provenance``; ``run_id`` is read from the
    ``CSTAR_RUNID`` a workplan step inherits, and is empty for a standalone run).
 7. Outputs land under ``host.working_dir``: input NetCDFs, ``namelist.nml``,
-   ``cppdefs.opt``, and the emitted downstream ``ucla_roms`` blueprint YAML
+   ``cppdefs.opt`` (for a ucla-roms release before 0.17.0), and the emitted
+   downstream ``ucla_roms`` blueprint YAML
    (``B_{name}.yaml``, persisted once by ``configure_build()`` -- there is
    no per-stage blueprint file). The emitted blueprint leaves ``working_dir``
    unset, so it runs under
@@ -494,8 +509,13 @@ Each ucla-roms release that changes ``namelist.nml`` gets its own schema
 older ROMS stops on a key it doesn't know.
 
 - **C-Star** keeps the tiers in ``cstar/roms/namelist.py`` (``RomsNamelist`` and
-  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_17_0``, each a subclass of an
-  earlier one), registered in ``NAMELIST_SCHEMA_REGISTRY``.
+  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_17_0``), registered in
+  ``NAMELIST_SCHEMA_REGISTRY``. Most subclass an earlier tier, but
+  ``RomsNamelistV0_5_0`` and ``RomsNamelistV0_17_0`` subclass
+  ``RomsNamelistBase``: ``namelist_schema_release`` orders the tiers by the
+  registry, not by inheritance. The GPU model's tiers have a registry of their
+  own, and one of them subclasses the 0.17.0 tier (`The GPU target
+  (experimental)`_).
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
   describe``); a branch, an unresolvable hash, or a release newer than
@@ -550,6 +570,46 @@ and the MARBL-step average rules in ``roms_runtime_settings``, just before launc
 
 A namelist key from a new ucla-roms release therefore means a new tier on both
 sides, not an edit to an existing one, plus a golden namelist for it (see below).
+
+The GPU target (experimental)
+-----------------------------
+
+The ``ucla_roms_gpu`` application (``cstar/applications/ucla_roms_gpu/``) runs
+roms-marbl-gpu, a CUDA-Fortran port of ucla-roms, through ``ROMSGpuSimulation``
+(``cstar/roms/gpu_simulation.py``) and the system file's ``gpu`` toolchain. Its
+blueprint, ``UclaRomsGpuBlueprint``, has only ``code.roms`` (cloned with its
+MARBL submodule) and ``code.run_time``, and a ``tiling`` section in place of
+``partitioning``. From 0.2.0 the GPU model reads no ``cppdefs.opt``, and it has
+no ParallelIO. Forge can emit a ``ucla_roms_gpu`` blueprint in place of the
+``ucla_roms`` one; where this page says the emitted ``ucla_roms`` blueprint, it
+means that one for such a Forge blueprint.
+
+- **Namelists.** ``GPU_NAMELIST_SCHEMA_REGISTRY`` in ``cstar/roms/namelist.py``
+  is keyed on roms-marbl-gpu releases, and ``gpu_namelist_schema_for_ref``
+  selects from it. Each release reads the namelist of one ucla-roms release:
+  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, and from 0.2.0
+  ``RomsGpuNamelistV0_2_0``, a subclass of ``RomsNamelistV0_17_0`` that adds the
+  GPU tuning keys of ``&IMPLICIT_FS``. A change to the 0.17.0 tier therefore
+  changes what the GPU model is given, and the GPU model stops on a key it does
+  not know. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.2.0) is the newest release C-Star
+  has checked and ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it
+  drives. The comment above the registry is the recipe for a release that moves
+  to a newer ucla-roms namelist.
+- **Forge.** A ModelSpec with ``application: ucla_roms_gpu``
+  (``roms-marbl-gpu-0.2.0-default``) makes the resolver set the Forge blueprint's
+  ``emitted_application``. ``namelist_ref_for_application`` maps the
+  roms-marbl-gpu pin to the ucla-roms release whose tier Forge writes (0.17.0
+  for 0.2.0) and refuses a release that reads ``cppdefs.opt``, so Forge emits
+  GPU blueprints for 0.2.0 and later only (the GPU spec has no compile-time
+  template, see :doc:`forge_templates`).
+  ``ForgeBlueprint._application_fits_partitioning`` requires
+  ``n_procs_x``/``n_procs_y`` (no ``auto_tiling``) and refuses ``use_pio``;
+  ``domain.partitioning.nodes`` and ``writers_per_node`` set the emitted
+  blueprint's ``tiling`` and are refused for ``ucla_roms``.
+- **Tests.** The Tier 1 ``gpu`` case (``forge/test_forge_gpu.py``) runs Forge
+  for roms-marbl-gpu 0.2.0 without building the model and compares the emitted
+  namelist and blueprint with ``golden_namelist_gpu.nml`` and
+  ``golden_blueprint_gpu.yaml``.
 
 ``models.py`` vs ``blueprint.py``
 ------------------------------------------

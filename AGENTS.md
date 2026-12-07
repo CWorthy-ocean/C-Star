@@ -104,6 +104,11 @@ variable. Deprecations: "Deprecations and compatibility" in
   in `cstar/roms/namelist.py` and Forge's `namelist_model.py`, with per-tier
   goldens; older releases stop on unknown keys. See "Versioned namelist
   schemas" in `docs/developers/forge_internals.rst`.
+- **Editing the ucla-roms 0.17.0 tier also changes the GPU namelist.**
+  `RomsGpuNamelistV0_2_0` subclasses `RomsNamelistV0_17_0`, Forge writes the
+  0.17.0 vocabulary for roms-marbl-gpu 0.2.0, and the GPU model stops on keys
+  it does not know. See "The GPU target (experimental)" in
+  `docs/developers/forge_internals.rst`.
 - Build verification fails on mixed conda and module toolchains;
   `CSTAR_DISABLE_BUILD_VERIFICATION=1` skips it. roms-tools YAML is
   multi-document; read it with `yaml.safe_load_all`.
@@ -111,14 +116,17 @@ variable. Deprecations: "Deprecations and compatibility" in
 ## Related repositories
 
 - [ucla-roms](https://github.com/CWorthy-ocean/ucla-roms): `src/namelist.nml`
-  is the template C-Star's namelist models follow. Its `cppdefs.opt` keys,
-  which Forge renders from `cppdefs.opt.j2`, select model features and the
-  libraries the build links.
+  is the template C-Star's namelist models follow. From 0.17.0 there is no
+  `cppdefs.opt`: the namelist selects model features, C-Star builds with
+  `make MARBL=yes|no PIO=yes|no`, and Forge writes its `cppdefs` settings into
+  the namelist. Releases before 0.17.0 read `cppdefs.opt`, which Forge renders
+  from `cppdefs.opt.j2`, for features and the libraries the build links.
 - [roms-tools](https://github.com/CWorthy-ocean/roms-tools) writes the input
   NetCDF files and YAML; C-Star pins `roms_tools>=5.5.0,<6`. With an editable
   sibling install, check what is installed (`pip show`) before trusting it.
-- Forge emits `ucla_roms` blueprints, so a `ucla_roms` schema change updates
-  Forge in the same pull request.
+- Forge emits `ucla_roms` blueprints (and experimental `ucla_roms_gpu` ones for
+  roms-marbl-gpu), so a schema change to either updates Forge in the same pull
+  request.
 
 ## Data safety
 
@@ -128,6 +136,13 @@ files, even to start fresh. Do not run `--clobber`, `cstar run compress`,
 `cstar admin clean`, `cstar admin migrate-catalog`,
 `cstar admin migrate-outputs`, or `cstar blueprint migrate --inplace` without
 the user's explicit OK; give them the exact command instead.
+
+`cstar run show`, `check`, `path`, `gather`, `promote` and `compress` refuse a
+run whose recorded directory is not the run's own (`not_own_reason` in
+`cstar/orchestration/tracking.py`), such as one an older release recorded as
+the data home; in that case `cstar admin clean --run-id` removes only the
+record. The refusal protects data: never edit the record or move files to get
+past it; tell the user what it said.
 
 ## Pull requests
 
