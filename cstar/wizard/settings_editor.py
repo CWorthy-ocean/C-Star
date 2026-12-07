@@ -136,12 +136,15 @@ _ACCORDION_EXCLUDED_FIELDS: dict[str, frozenset[str]] = {
     "v_sponge": frozenset({"v_sponge"}),
     # extract_data is the parent side of nesting: the child grid, extraction period
     # and file come from the Grid card's nesting widgets (nest_period, the child
-    # grid), resolved by build_forge_blueprint. Only nrpf/extract_root_name stay
-    # editable in the Output card.
+    # grid), resolved by build_forge_blueprint. extract_root_name goes into the
+    # namelist Forge writes, where C-Star replaces it at run time (ROMSSimulation,
+    # under the run's output directory), so a value here would change nothing.
+    # Only nrpf stays editable in the Output card.
     "extract_data": frozenset(
         {
             "do_extract",
             "extract_file",
+            "extract_root_name",
             "n_chd",
             "theta_s_chd",
             "theta_b_chd",
@@ -355,7 +358,8 @@ _OUTPUT_SECTION_TITLES: dict[str, str] = {
 _SECTION_NOTES: dict[str, str] = {
     "extract_data": (
         "Child grid, extraction period and file come from the nesting options in "
-        "the Grid card."
+        "the Grid card; C-Star names the child's boundary files when it runs the "
+        "model."
     ),
 }
 
