@@ -148,7 +148,9 @@ none/simple/yaml/netcdf/upscaled -- carrying the compiled roms-tools
 catalog spec, independent of ``forcing``) - ``datasets`` (host-independent
 list of resolved dataset keys) - ``model_settings`` (flat dict: cppdefs + ~35
 namelist sections) - ``code`` (roms/marbl repos +
-``templates_compile_time``/``_run_time`` repo refs) - ``composition``
+``templates_compile_time``/``_run_time`` repo refs; ``templates_compile_time``
+is left out where the ucla-roms pin reads no ``cppdefs.opt``, see
+:doc:`forge_templates`) - ``composition``
 (which catalog specs produced this + overrides layer) - ``provenance``
 (``ForgeProvenance``: the ``Blueprint`` base's ``generated_at``/``generated_by``/
 ``derived_from`` plus ``content_hash``, ``notes`` and the legacy version

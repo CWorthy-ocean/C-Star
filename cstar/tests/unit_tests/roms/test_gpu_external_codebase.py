@@ -35,10 +35,10 @@ class TestROMSGpuExternalCodeBaseProperties:
         codebase = ROMSGpuExternalCodeBase()
 
         assert codebase._default_source_repo == GPU_REPO
-        assert codebase._default_checkout_target == "v0.1.3-beta"
+        assert codebase._default_checkout_target == "0.2.0"
         assert codebase.root_env_var == "ROMS_GPU_ROOT"
         assert codebase.source.location == GPU_REPO
-        assert codebase.source.checkout_target == "v0.1.3-beta"
+        assert codebase.source.checkout_target == "0.2.0"
 
     def test_init_with_args(self) -> None:
         """A source repository and checkout target replace the defaults."""

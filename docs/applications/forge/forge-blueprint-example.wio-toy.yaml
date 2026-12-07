@@ -4,7 +4,7 @@ description: Example ForgeBlueprint for the bundled wio-toy domain
 application: forge
 state: notset
 schema_version: 1.1.0
-forge_blueprint_version: 11
+forge_blueprint_version: 12
 run:
   start_date: '2012-01-01T00:00:00'
   end_date: '2012-01-02T00:00:00'
@@ -553,15 +553,6 @@ code:
     location: https://github.com/CWorthy-ocean/ParallelIO.git
     commit: 2.7.1-fork
     branch: null
-  templates_compile_time:
-    location: https://github.com/CWorthy-ocean/C-Star.git
-    commit: 1d3f643e03651e493369a68871012e5b980d66ee
-    branch: null
-    directory: cstar/additional_files/templates/forge/compile-time
-    files:
-    - cppdefs.opt.j2
-    file_hashes:
-      cppdefs.opt.j2: 883be2e2a9d87837300e0b7c995e639d8edd90af1b3bd1fd03dede5c514bd004
   templates_run_time:
     location: https://github.com/CWorthy-ocean/C-Star.git
     commit: 1d3f643e03651e493369a68871012e5b980d66ee
@@ -608,5 +599,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:bf92542edf54de585f62c3909e5844118064631210a96c731aaaadf0497c95b8
+  content_hash: bp-v2:1c3209e274f977eef6082bed520c7c33e9a7afddbc6d5171dca7300d2677768f
   notes: null

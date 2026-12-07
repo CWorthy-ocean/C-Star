@@ -226,7 +226,19 @@ def test_registered_adapters_reach_the_current_version(kind: str) -> None:
     migration = BlueprintMigration(SPEC_MIGRATIONS, SPEC_SCHEMA_VERSIONS)
     plan = migration.plan({"application": kind, "schema_version": "1.0.0"})
     assert plan.target == SPEC_SCHEMA_VERSIONS[kind]
-    assert plan.adapters[-1].target() == SPEC_SCHEMA_VERSIONS[kind]
+    # A minor bump needs no adapter (ModelSpec 2.1.0): the last one reaches the
+    # current major.
+    current_major = version_key(SPEC_SCHEMA_VERSIONS[kind])[0]
+    assert version_key(plan.adapters[-1].target())[0] == current_major
+
+
+def test_older_minor_model_spec_reads_unchanged_at_the_current_version() -> None:
+    """A 2.0.0 ModelSpec is read as it is, at the current 2.1.0, with no warning."""
+    data = {KEY_SV: "2.0.0", "code": {}, "model_settings": {}}
+    spec = migrate_spec("ModelSpec", data, "m.yaml")
+    assert spec.target == SPEC_SCHEMA_VERSIONS["ModelSpec"] == "2.1.0"
+    assert spec.found == "2.0.0"
+    assert not spec.changed
 
 
 # ---------------------------------------------------------------------------

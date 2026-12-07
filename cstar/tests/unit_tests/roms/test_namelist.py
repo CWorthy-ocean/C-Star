@@ -1097,9 +1097,19 @@ def _fixture_dict(path: Path) -> dict:
     return {k: dict(v) for k, v in f90nml.read(str(path)).items()}
 
 
+#: roms-marbl-gpu's groups, which ucla-roms 0.17.0 accepts and ignores (its
+#: ``src/namelist_scan_mod.F90`` lists them): the tier has them so that one namelist
+#: serves both models; they are written only when set.
+GPU_ONLY_GROUPS = {"tile_settings", "passive_tracers"}
+
+
 def test_v0_17_0_names_equal_the_template():
-    """The tier has exactly the template's groups and keys."""
-    assert set(RomsNamelistV0_17_0.model_fields) == set(TEMPLATE_ORDER)
+    """The tier has exactly the template's groups and keys, and roms-marbl-gpu's
+    groups that ucla-roms ignores.
+    """
+    assert (
+        set(RomsNamelistV0_17_0.model_fields) == set(TEMPLATE_ORDER) | GPU_ONLY_GROUPS
+    )
     for group, notes in TEMPLATE_NOTES.items():
         annotation = RomsNamelistV0_17_0.model_fields[group].annotation
         assert annotation is not None
@@ -1462,6 +1472,20 @@ def test_reference_date_is_read_through_the_schema():
     assert new.reference_date == new.time_stepping.reference_date == [2000, 1, 1]
     with pytest.raises(NotImplementedError):
         RomsNamelistBase.reference_date.fget(old)  # type: ignore[attr-defined,misc]
+
+
+def test_rho0_is_read_through_the_schema():
+    """`rho0` is one accessor on every tier: the old tiers keep it in
+    `&RHO0_SETTINGS`, 0.17.0 in `&EOS_SETTINGS`, and the base has none.
+    """
+    for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
+        assert schema.rho0 is not RomsNamelistBase.rho0
+    old = RomsNamelistV0_16_0.read(V0_16_0_NAMELIST)
+    assert old.rho0 == old.rho0_settings.rho0
+    new = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST)
+    assert new.rho0 == new.eos_settings.rho0
+    with pytest.raises(NotImplementedError):
+        RomsNamelistBase.rho0.fget(old)  # type: ignore[attr-defined,misc]
 
 
 def test_namelist_schema_release_orders_schemas_by_registry():

@@ -97,8 +97,8 @@ def test_settings_editor_nrpf_rst_only_for_legacy_settings_cls():
 def test_settings_editor_skips_version_gated_section_not_in_active_schema():
     """``pio_settings`` is version-gated: only ``RunTimeSettingsV0_6_0`` models
     it. A ``model_settings`` dict can still carry the key under an older
-    ``settings_cls`` -- e.g. the ``pio-dev``/``roms-marbl-0.6-default``
-    ModelSpecs always include it, but a user can override ``roms_ref`` down to
+    ``settings_cls`` -- e.g. the ``roms-marbl-0.6-default`` ModelSpec
+    always includes it, but a user can override ``roms_ref`` down to
     "0.5.0" in the wizard while keeping that model selected. Regression: the
     editor used to fall back to type-inference (like it does for a *never*
     schema-modeled section, e.g. ``cppdefs``) and render an editable widget

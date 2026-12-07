@@ -3157,24 +3157,30 @@ def test_requested_v_sponge_trc_on_a_pre_0_13_0_pin_is_reported_by_run_time_vali
     assert "v_sponge.v_sponge_trc=0.0 requires ucla-roms >= 0.13.0" in problems[0]
 
 
-def test_shared_pio_dev_spec_passes_a_pre_0_13_0_pin():
-    """``pio-dev`` carries ``v_sponge_trc: -1`` ("same as v_sponge"); an older
-    ref pinned over it drops the key without complaint.
+def test_shared_0_17_default_spec_passes_a_pre_0_13_0_pin():
+    """``roms-marbl-0.17-default`` carries ``v_sponge_trc: -1`` ("same as
+    v_sponge"); an older ref pinned over it drops the key without complaint.
     """
     cfg = _build(
-        model_path=_BUNDLED_CATALOG / "specs" / "ModelSpec" / "pio-dev.yaml",
+        model_path=_BUNDLED_CATALOG
+        / "specs"
+        / "ModelSpec"
+        / "roms-marbl-0.17-default.yaml",
         roms_ref="0.12.0",
     )
     assert cfg.model_settings["v_sponge"]["v_sponge_trc"] == -1.0
     assert validate_run_time_sections(cfg.model_settings, roms_ref="0.12.0") == []
 
 
-def test_shared_pio_dev_spec_passes_a_pre_0_16_0_pin():
-    """``pio-dev`` carries ``pio_direct_read: 'on'``, which an older release reads
-    through PIO anyway: the key is dropped without complaint.
+def test_shared_0_17_default_spec_passes_a_pre_0_16_0_pin():
+    """``roms-marbl-0.17-default`` carries ``pio_direct_read: 'on'``, which an older
+    release reads through PIO anyway: the key is dropped without complaint.
     """
     cfg = _build(
-        model_path=_BUNDLED_CATALOG / "specs" / "ModelSpec" / "pio-dev.yaml",
+        model_path=_BUNDLED_CATALOG
+        / "specs"
+        / "ModelSpec"
+        / "roms-marbl-0.17-default.yaml",
         roms_ref="0.15.0",
     )
     assert cfg.model_settings["pio_settings"]["pio_direct_read"] == "on"
@@ -6989,7 +6995,8 @@ def test_build_code_copies_file_hashes_verbatim_from_modelspec():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],
@@ -7013,7 +7020,8 @@ def test_build_code_defaults_file_hashes_empty_when_absent():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],
@@ -7167,7 +7175,6 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
         ("roms-marbl-0.17-default", True),
-        ("pio-dev", True),
     ],
 )
 def test_bundled_modelspec_fast_path_eligibility_by_stage(
@@ -10103,14 +10110,15 @@ class TestSaveModifiedSpecsToCatalog:
         assert wiz.config.composition.model.modified is False
 
     def test_save_model_spec_persists_use_pio_and_roms_ref(self, isolated_catalog):
-        # Name deliberately distinct from the bundled "pio-dev" ModelSpec
-        # (cstar/catalog/bundled/specs/ModelSpec/pio-dev) -- register_model_from_settings
-        # refuses to overwrite an existing entry, and isolated_catalog copies the
-        # bundled catalog verbatim, so reusing that name here would collide.
-        spec_name = "pio-dev-test"
+        # Name deliberately distinct from every bundled ModelSpec --
+        # register_model_from_settings refuses to overwrite an existing entry, and
+        # isolated_catalog copies the bundled catalog verbatim, so reusing a
+        # bundled name here would collide.
+        spec_name = "pio-main-test"
         wiz = self._wizard(isolated_catalog)
         # Pin a spec where use_pio=True / roms_ref="main" are genuine
-        # deviations (the default pio-dev spec already declares both).
+        # deviations (the default roms-marbl-0.17-default spec already declares
+        # use_pio=True).
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         wiz.run_card.use_pio_chk.value = True
@@ -10166,8 +10174,8 @@ class TestSaveModifiedSpecsToCatalog:
 
         wiz = self._wizard(isolated_catalog)
         # Pin a spec whose base pin is NOT "main", so a spec that drops the
-        # live roms_ref actually loses information (pio-dev's base pin is
-        # already "main", which would make the roundtrip spuriously succeed).
+        # live roms_ref actually loses information (a base pin of "main" would
+        # make the roundtrip spuriously succeed).
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         wiz.model_card.roms_ref.value = "main"
@@ -10191,7 +10199,7 @@ class TestSaveModifiedSpecsToCatalog:
         # selected catalog spec declares.
         wiz = self._wizard(isolated_catalog)
         # Pin a spec whose base pin is NOT "main", so roms_ref="main" below is
-        # a real deviation (pio-dev, the default, already pins "main").
+        # a real deviation.
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         assert wiz.config.composition.model.modified is False

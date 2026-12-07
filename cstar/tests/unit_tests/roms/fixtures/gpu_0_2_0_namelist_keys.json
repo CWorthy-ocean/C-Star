@@ -1,0 +1,384 @@
+{
+  "source": "roms-marbl-gpu 0.2.0 (af284cd)",
+  "how": "Every `namelist /<group>/ <keys>` declaration in src/ (continuation lines joined, lower case); a group read in two places lists the union. The GPU model stops at the read on a key it does not declare in a group it reads, and at start-up on a group no reader knows.",
+  "groups": {
+    "basic_output_settings": [
+      "monthly_restarts",
+      "nrpf_avg",
+      "nrpf_his",
+      "output_period_avg",
+      "output_period_his",
+      "output_period_rst",
+      "wrt_aks",
+      "wrt_akt",
+      "wrt_akv",
+      "wrt_avg_aks",
+      "wrt_avg_akt",
+      "wrt_avg_akv",
+      "wrt_avg_hbbl",
+      "wrt_avg_hbls",
+      "wrt_avg_o",
+      "wrt_avg_r",
+      "wrt_avg_u",
+      "wrt_avg_ub",
+      "wrt_avg_v",
+      "wrt_avg_vb",
+      "wrt_avg_w",
+      "wrt_avg_z",
+      "wrt_file_avg",
+      "wrt_file_his",
+      "wrt_file_rst",
+      "wrt_hbbl",
+      "wrt_hbls",
+      "wrt_o",
+      "wrt_r",
+      "wrt_u",
+      "wrt_ub",
+      "wrt_v",
+      "wrt_vb",
+      "wrt_w",
+      "wrt_z"
+    ],
+    "bgc_settings": [
+      "nrpf_bgc_avg",
+      "nrpf_bgc_dia_avg",
+      "nrpf_bgc_dia_his",
+      "nrpf_bgc_his",
+      "output_period_bgc_avg",
+      "output_period_bgc_dia_avg",
+      "output_period_bgc_dia_his",
+      "output_period_bgc_his",
+      "wrt_bgc_avg",
+      "wrt_bgc_dia_avg",
+      "wrt_bgc_dia_his",
+      "wrt_bgc_his"
+    ],
+    "bottom_drag_settings": [
+      "linear_drag",
+      "rdrg",
+      "rdrg2",
+      "zob"
+    ],
+    "boundary_settings": [
+      "ew_periodic",
+      "ns_periodic",
+      "obc_east",
+      "obc_m2",
+      "obc_m3",
+      "obc_north",
+      "obc_rad",
+      "obc_south",
+      "obc_t",
+      "obc_west",
+      "ubind",
+      "use_m3_boundary_data",
+      "use_t_boundary_data"
+    ],
+    "calc_pflx_settings": [
+      "calc_pflx",
+      "pflx_timescale"
+    ],
+    "cdr_frc_settings": [
+      "cdr_file",
+      "cdr_forcing_type",
+      "cdr_ncdr_parm",
+      "cdr_nz_chd",
+      "cdr_relocate_to_wet_pts",
+      "cdr_source",
+      "cdr_time_interpolation",
+      "cdr_volume"
+    ],
+    "cdr_gas_exch_output_settings": [
+      "cdr_gas_monthly_averages",
+      "do_cdr_gas_exch_output",
+      "nrpf_cdr_gas",
+      "output_period_cdr_gas",
+      "wrt_cdr_gas_avg"
+    ],
+    "cdr_lite_output_settings": [
+      "cdr_lite_monthly_averages",
+      "do_cdr_lite_output",
+      "nrpf_cdr_lite",
+      "output_period_cdr_lite",
+      "wrt_alk",
+      "wrt_cdr_lite_avg",
+      "wrt_dic",
+      "wrt_gas_exchange",
+      "wrt_sources",
+      "wrt_thickness_weighted",
+      "wrt_tracers",
+      "wrt_vertical_integrals"
+    ],
+    "cdr_lite_settings": [
+      "cdr_carbonate_sensitivity_time_interpolation",
+      "cdr_online_carbonate_sensitivity"
+    ],
+    "cdr_output_settings": [
+      "cdr_monthly_averages",
+      "do_cdr_output",
+      "nrpf_cdr",
+      "output_period_cdr",
+      "wrt_cdr_avg"
+    ],
+    "diagnostics_settings": [
+      "diag_avg",
+      "diag_trc",
+      "diag_uv",
+      "nrpf_diag",
+      "output_period_diag"
+    ],
+    "eos_settings": [
+      "eos",
+      "rho0",
+      "s0",
+      "scoef",
+      "t0",
+      "tcoef"
+    ],
+    "extract_data_settings": [
+      "do_extract",
+      "extract_file",
+      "extract_root_name",
+      "hc_chd",
+      "n_chd",
+      "nrpf_extract",
+      "output_period_extract",
+      "theta_b_chd",
+      "theta_s_chd"
+    ],
+    "forcing_files": [
+      "frcfiles"
+    ],
+    "frc_output_settings": [
+      "nrpf_frc",
+      "output_period_frc",
+      "wrt_frc",
+      "wrt_frc_avg"
+    ],
+    "grid_settings": [
+      "ana_grid",
+      "curvgrid",
+      "grdname",
+      "spherical"
+    ],
+    "horizontal_mixing_settings": [
+      "gamma2",
+      "tnu2",
+      "visc2"
+    ],
+    "implicit_fs": [
+      "fs_cor_metric",
+      "fs_drag_implicit",
+      "fs_exch_thin",
+      "fs_flather_zghost",
+      "fs_gpu_coarse",
+      "fs_gpu_gather",
+      "fs_gpu_graph",
+      "fs_gpu_opt",
+      "fs_gpu_timers",
+      "fs_maxit",
+      "fs_mg_faces",
+      "fs_mg_gather",
+      "fs_mg_global_on",
+      "fs_mg_lag",
+      "fs_mg_levels",
+      "fs_mg_nu",
+      "fs_mg_smoother",
+      "fs_mode",
+      "fs_nsub",
+      "fs_pg_rho",
+      "fs_pot_time",
+      "fs_precond",
+      "fs_rho_inf",
+      "fs_selftest",
+      "fs_tang_nudge",
+      "fs_theta",
+      "fs_theta_div",
+      "fs_tol",
+      "fs_verbose",
+      "fs_warm"
+    ],
+    "initial_conditions": [
+      "ana_initial",
+      "inifile"
+    ],
+    "marbl_biogeochemistry_settings": [
+      "constant_fe_value",
+      "interp_bgc_frc",
+      "marbl_config_file",
+      "marbl_diagnostics_to_write",
+      "marbl_timestep",
+      "marbl_tracers_to_write",
+      "use_constant_fe",
+      "use_marbl",
+      "use_nhy_forcing",
+      "use_nox_forcing",
+      "use_xco2air_forcing",
+      "xco2air_default"
+    ],
+    "nhmg_settings": [
+      "nhmg"
+    ],
+    "numerics_settings": [
+      "adv_isoneutral",
+      "parabolic_splines",
+      "upstream_ts_land_curv",
+      "uv_adv",
+      "uv_cor"
+    ],
+    "param_settings": [
+      "llm",
+      "mmm",
+      "mpi_masking",
+      "np_eta",
+      "np_xi",
+      "nt_bgc",
+      "nt_cdr_dor",
+      "nt_cdr_oae",
+      "nt_passive",
+      "nz",
+      "salinity"
+    ],
+    "particles_settings": [
+      "exchange_facc",
+      "exchange_facx",
+      "exchange_facy",
+      "extra_space_fac",
+      "floats",
+      "full_seed",
+      "np",
+      "nrpf_particles",
+      "output_period_particles",
+      "pmin",
+      "ppm3"
+    ],
+    "passive_tracers": [
+      "init_mode"
+    ],
+    "pio_settings": [
+      "pio_direct_read",
+      "pio_stride"
+    ],
+    "pipe_frc_settings": [
+      "npip",
+      "p_analytical",
+      "pipe_source"
+    ],
+    "random_output_settings": [
+      "do_random",
+      "nrpf_random",
+      "output_period_random"
+    ],
+    "river_frc_settings": [
+      "nriv",
+      "river_analytical",
+      "river_source"
+    ],
+    "s_coord": [
+      "hc",
+      "theta_b",
+      "theta_s"
+    ],
+    "simulation_name_settings": [
+      "output_root_name",
+      "title"
+    ],
+    "sponge_tune_settings": [
+      "apply_sponge_tune",
+      "nrpf_sponge",
+      "output_period_sponge",
+      "sponge_avg",
+      "sponge_timescale",
+      "wrt_sponge"
+    ],
+    "surf_flx_output_settings": [
+      "nrpf_sflx",
+      "output_period_sflx",
+      "sflx_avg",
+      "wrt_rstflx",
+      "wrt_smflx",
+      "wrt_stflx",
+      "wrt_swflx"
+    ],
+    "surf_frc_settings": [
+      "check_bulk_frc_units",
+      "interp_bulk_frc",
+      "interp_flux_frc",
+      "surf_frc_type"
+    ],
+    "surface_restoring_settings": [
+      "dcdt",
+      "dsssdt",
+      "dsstdt",
+      "restore_dic_alk",
+      "restore_sss",
+      "restore_sst"
+    ],
+    "tidal_frc_settings": [
+      "ana_tides",
+      "bry_tides",
+      "ntides",
+      "pot_tides"
+    ],
+    "tile_settings": [
+      "tile_balance",
+      "tile_land_weight",
+      "tile_max_cells_ratio",
+      "tile_max_mem_gb",
+      "tile_mem_cell_kb",
+      "tile_mem_wet_kb",
+      "tile_xcut",
+      "tile_ycut"
+    ],
+    "time_stepping": [
+      "code_check_mode",
+      "dt",
+      "ndtfast",
+      "ninfo",
+      "ntimes",
+      "reference_date"
+    ],
+    "ts_output_settings": [
+      "wrt_avg_salt",
+      "wrt_avg_temp",
+      "wrt_passive",
+      "wrt_salt",
+      "wrt_salt_dia",
+      "wrt_temp",
+      "wrt_temp_dia"
+    ],
+    "upscale_settings": [
+      "do_upscale",
+      "nrpf_upscale",
+      "output_period_upscale"
+    ],
+    "v_sponge_settings": [
+      "sponge_profile",
+      "v_sponge",
+      "v_sponge_trc"
+    ],
+    "vertical_mixing_settings": [
+      "akt_bak",
+      "akv_bak",
+      "lmd_bkpp",
+      "lmd_convec",
+      "lmd_kpp",
+      "lmd_nonlocal",
+      "lmd_rimix",
+      "vmix_scheme"
+    ],
+    "zslice_settings": [
+      "do_zslice",
+      "ndep",
+      "nrpf_zslice",
+      "nt_zslice",
+      "output_period_zslice",
+      "trc2zsc",
+      "vecdep",
+      "wrt_t_zslice",
+      "wrt_u_zslice",
+      "wrt_v_zslice",
+      "zslice_avg"
+    ]
+  }
+}

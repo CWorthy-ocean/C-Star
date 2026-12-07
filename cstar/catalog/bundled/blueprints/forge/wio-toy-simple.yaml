@@ -5,7 +5,7 @@ description: 'The bundled wio-toy domain with simplified forcing: no tides, rive
 application: forge
 state: notset
 schema_version: 1.1.0
-forge_blueprint_version: 11
+forge_blueprint_version: 12
 run:
   start_date: '2012-01-01T00:00:00'
   end_date: '2012-01-02T00:00:00'
@@ -475,15 +475,6 @@ code:
     location: https://github.com/CWorthy-ocean/ParallelIO.git
     commit: 2.7.1-fork
     branch: null
-  templates_compile_time:
-    location: https://github.com/CWorthy-ocean/C-Star.git
-    commit: 1d3f643e03651e493369a68871012e5b980d66ee
-    branch: null
-    directory: cstar/additional_files/templates/forge/compile-time
-    files:
-    - cppdefs.opt.j2
-    file_hashes:
-      cppdefs.opt.j2: 883be2e2a9d87837300e0b7c995e639d8edd90af1b3bd1fd03dede5c514bd004
   templates_run_time:
     location: https://github.com/CWorthy-ocean/C-Star.git
     commit: 1d3f643e03651e493369a68871012e5b980d66ee
@@ -530,5 +521,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:d59582484151f0386235b90aa8204b6d07fe2e9f16c99a39f8b3f0e75680677d
+  content_hash: bp-v2:89ba5cf2f6f007f9f846e65aaecb81b8fa46357fcf4250ebb3ec7b4b82f4bebf
   notes: null

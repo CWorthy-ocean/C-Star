@@ -73,8 +73,10 @@ runtime namelist, apply simulation overrides, and write the run-time copy.
 The GPU application's namelist follows a separate, much shorter registry,
 :data:`GPU_NAMELIST_SCHEMA_REGISTRY`, keyed on roms-marbl-gpu versions rather than
 ucla-roms ones: a roms-marbl-gpu release reads the namelist vocabulary of one
-ucla-roms release (today :class:`RomsNamelistV0_11_0` for every release), and
-:func:`gpu_namelist_schema_for_ref` selects it from the pinned roms-marbl-gpu ref.
+ucla-roms release (:class:`RomsNamelistV0_11_0` up to v0.1.3-beta, and from 0.2.0
+:class:`RomsGpuNamelistV0_2_0`, the CPU's 0.17.0 namelist with the GPU-only
+groups), and :func:`gpu_namelist_schema_for_ref` selects it from the pinned
+roms-marbl-gpu ref.
 
 Every group of a forge-produced namelist (which mirrors the pinned ucla-roms
 namelist) is modeled. The models are strict (``extra="forbid"``): an unknown
@@ -185,6 +187,11 @@ class _NmlGroup(BaseModel):
     """The keys whose ``None`` is written as an empty value (``key = ,``). Anywhere
     else ``None`` means the key is not set, and :meth:`RomsNamelistBase.to_f90nml_dict`
     leaves it out."""
+
+    omitted_at_defaults: ClassVar[bool] = False
+    """Whether :meth:`RomsNamelistBase.to_f90nml_dict` leaves the group out while it
+    equals its defaults: for a group one ROMS model reads and the other accepts
+    and ignores, so a namelist that does not set it is written as the template."""
 
 
 class SimulationNameSettings(_NmlGroup):
@@ -1961,14 +1968,75 @@ class CdrFrcSettingsV0_17_0(_NmlGroup):
         return self
 
 
+GPU_MAX_TILE_CUTS: Final = 64
+"""The size of roms-marbl-gpu's ``tile_xcut`` and ``tile_ycut`` arrays
+(``src/host/case_io.F90``, 0.2.0): a longer list stops the model at the read."""
+
+TileBalance = Literal["wet", "uniform", "explicit"]
+"""How roms-marbl-gpu cuts the grid into tiles (``&TILE_SETTINGS tile_balance``)."""
+
+PassiveInitMode = Literal["zero", "blob", "mirror_salt"]
+"""The initial generic passive tracers of roms-marbl-gpu (``&PASSIVE_TRACERS
+init_mode``)."""
+
+
+class GpuTileSettings(_NmlGroup):
+    """``&TILE_SETTINGS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0): how the grid is cut into ``np_xi`` x ``np_eta``
+    tiles, one per GPU. ucla-roms 0.17.0 accepts the group and ignores it
+    (``src/namelist_scan_mod.F90``), so :class:`RomsNamelistV0_17_0` has it too and
+    one namelist serves both models. Written only when it differs from the
+    defaults. A cut list left as ``None`` is not written (no cuts given).
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    tile_balance: TileBalance = Field(default="wet")
+    """'wet': cuts from the land mask, equal cost per tile | 'uniform': equal widths | 'explicit': tile_xcut, tile_ycut"""
+    tile_land_weight: float = Field(default=0.10)
+    """Cost of a land cell relative to a wet cell, for 'wet'"""
+    tile_max_cells_ratio: float = Field(default=0.0)
+    """Largest tile area allowed, as a multiple of the mean; the land weight is raised to comply. 0: off"""
+    tile_max_mem_gb: float = Field(default=0.0)
+    """Largest estimated tile memory (GB) for 'wet'. 0: 92% of the smallest device memory"""
+    tile_mem_cell_kb: float = Field(default=0.0)
+    """Memory model: kB per tile cell. 0: 0.532 * nz"""
+    tile_mem_wet_kb: float = Field(default=0.0)
+    """Memory model: kB per wet cell (passive tracers). 0: from the passive tracer count and storage"""
+    tile_xcut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_xi - 1 interior cut positions in X (cells from the west edge)"""
+    tile_ycut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_eta - 1 interior cut positions in Y"""
+
+    @field_validator("tile_xcut", "tile_ycut", mode="before")
+    @classmethod
+    def _wrap_scalar(cls, v: Any) -> Any:
+        """Re-wrap a single cut into a list (f90nml read collapse)."""
+        return None if v is None else _as_list(v)
+
+
+class GpuPassiveTracersSettings(_NmlGroup):
+    """``&PASSIVE_TRACERS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0). ucla-roms 0.17.0 accepts the group and ignores it,
+    as for :class:`GpuTileSettings`; written only when it differs from the
+    defaults. The number of generic passive tracers is ``nt_passive`` in
+    ``&PARAM_SETTINGS``.
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    init_mode: PassiveInitMode = Field(default="zero")
+    """Initial passive tracers: 'zero' | 'blob' (Gaussian blob, decaying with depth) | 'mirror_salt' (tracer 1 = salinity; not with MARBL or CDR_LITE)"""
+
+
 class GroupsRetiredIn0_17_0(BaseModel):
     """The groups ucla-roms 0.17.0 retired, which every older schema still has.
 
     A separate base of the two roots of the older schemas (:class:`RomsNamelist` and
     :class:`RomsNamelistV0_5_0`), so that :class:`RomsNamelistV0_17_0`, which
     subclasses :class:`RomsNamelistBase` alone, does not inherit them. It also holds
-    the older schemas' :attr:`reference_date`, so list it before the base in the
-    bases of a root.
+    the older schemas' :attr:`reference_date` and :attr:`rho0`, so list it before the
+    base in the bases of a root.
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
@@ -1993,6 +2061,11 @@ class GroupsRetiredIn0_17_0(BaseModel):
     def reference_date(self) -> list[int]:
         """The model reference date (t=0): year, month, day."""
         return self.reference_date_settings.reference_date
+
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3)."""
+        return self.rho0_settings.rho0
 
 
 class RetiredName(NamedTuple):
@@ -2245,6 +2318,13 @@ class RomsNamelistBase(BaseModel):
         """
         raise NotImplementedError(f"{type(self).__name__} does not give reference_date")
 
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3); each schema says where its
+        release keeps it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not give rho0")
+
     @classmethod
     def unknown_override_keys(cls, overrides: dict[str, dict[str, Any]]) -> list[str]:
         """List override entries whose names do not exist in this schema.
@@ -2371,7 +2451,8 @@ class RomsNamelistBase(BaseModel):
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
         is written. A key whose value is ``None`` is left out (it is not set), except
-        where the group names it in ``empty_value_keys``.
+        where the group names it in ``empty_value_keys``, and so is a group marked
+        ``omitted_at_defaults`` that equals its defaults.
 
         Returns
         -------
@@ -2379,9 +2460,15 @@ class RomsNamelistBase(BaseModel):
             A nested dict suitable for constructing an ``f90nml.Namelist``.
         """
         d = self.model_dump()
-        for name, group in d.items():
-            empty_ok = type(getattr(self, name)).empty_value_keys
-            d[name] = {k: v for k, v in group.items() if v is not None or k in empty_ok}
+        for name in list(d):
+            model = getattr(self, name)
+            if type(model).omitted_at_defaults and model == type(model)():
+                del d[name]
+                continue
+            empty_ok = type(model).empty_value_keys
+            d[name] = {
+                k: v for k, v in d[name].items() if v is not None or k in empty_ok
+            }
         # match write_roms_namelist: omit frcfiles entirely when empty
         if not d["forcing_files"].get("frcfiles"):
             d["forcing_files"] = {}
@@ -2687,11 +2774,22 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     cdr_gas_exch_output_settings: CdrGasExchOutputSettingsV0_17_0 = Field(
         default_factory=CdrGasExchOutputSettingsV0_17_0
     )
+    # roms-marbl-gpu's groups, which ucla-roms accepts and ignores: one namelist
+    # serves both models. Written only when set (`omitted_at_defaults`).
+    tile_settings: GpuTileSettings = Field(default_factory=GpuTileSettings)
+    passive_tracers: GpuPassiveTracersSettings = Field(
+        default_factory=GpuPassiveTracersSettings
+    )
 
     @property
     def reference_date(self) -> list[int]:
         """The model reference date (t=0): year, month, day."""
         return self.time_stepping.reference_date
+
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3)."""
+        return self.eos_settings.rho0
 
     @model_validator(mode="after")
     def _check_conditional_keys(self) -> Self:
@@ -3015,9 +3113,8 @@ def namelist_schema_named(name: str) -> type[RomsNamelistBase] | None:
     Reads back a schema recorded by its class name (e.g. ``"RomsNamelistV0_12_0"``),
     such as the one a compiled ROMS executable was built for.
     """
-    return next(
-        (cls for _, _, cls in NAMELIST_SCHEMA_REGISTRY if cls.__name__ == name), None
-    )
+    registered = (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
+    return next((cls for _, _, cls in registered if cls.__name__ == name), None)
 
 
 @functools.cache
@@ -3083,31 +3180,75 @@ def release_ref_for_remote(location: str, checkout_target: str) -> str:
 
 # roms-marbl-gpu releases, as comparable version tuples (named so registry entries
 # read as versions). The repository tags them with a pre-release suffix
-# (``v0.1.3-beta``), which `_parse_gpu_release` drops.
+# (``v0.1.3-beta``), which `_parse_gpu_release` drops, or plainly (``0.2.0``).
 UCLA_ROMS_GPU_0_1_3: Final[tuple[int, int, int]] = (0, 1, 3)
+UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+
+FsGpuCoarse = Literal["device", "host"]
+"""Where roms-marbl-gpu solves the global multigrid levels (``fs_gpu_coarse``)."""
+
+
+class GpuImplicitFsSettings(ImplicitFsSettings):
+    """``&IMPLICIT_FS`` for roms-marbl-gpu 0.2.0: the five keys of the ucla-roms
+    template and the GPU tuning keys, which ucla-roms stops on (so its template, and
+    :class:`ImplicitFsSettings`, leave them out; ``NAMELIST_COMPAT`` and
+    ``src/device/implicit_fs_data.F90`` describe them). A tuning key left as ``None``
+    is not written: the model's default applies.
+    """
+
+    fs_gpu_gather: int | None = Field(default=None, ge=0)
+    """> 0: gather the multigrid hierarchy into one global grid at the first coarse level with at most this many global cells; 0: the CPU's rule alone (default 40000)"""
+    fs_gpu_coarse: FsGpuCoarse | None = Field(default=None)
+    """'device': the global levels on every GPU, the coarsest Cholesky solve on the host; 'host': all global levels on the host, as the CPU (default 'device')"""
+    fs_gpu_graph: int | None = Field(default=None)
+    """1: the device global levels' down and up legs as CUDA graphs (default 0)"""
+    fs_gpu_opt: int | None = Field(default=None, ge=0, le=65535)
+    """Bit mask of the latency levers of the solve; bit 512 changes the rounding of the PCG sums, every other bit is bit-identical to 0 (default 65495)"""
+    fs_gpu_timers: int | None = Field(default=None, ge=0, le=2)
+    """1: FS_COST pieces with a device synchronisation at each piece boundary; 2: the FS window only (timing runs; default 0)"""
+
+
+class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
+    """The namelist schema of roms-marbl-gpu >= 0.2.0: the ucla-roms 0.17.0 namelist
+    (:class:`RomsNamelistV0_17_0`, the template of both models, which also has the
+    GPU-only groups ``&TILE_SETTINGS`` and ``&PASSIVE_TRACERS`` that ucla-roms
+    ignores) and the GPU tuning keys of ``&IMPLICIT_FS``, the one part of the GPU's
+    ``src/namelist.nml`` ucla-roms stops on. It is no schema of ucla-roms, so it is
+    not in :data:`NAMELIST_SCHEMA_REGISTRY`; :func:`namelist_schema_release` gives
+    it 0.17.0's release.
+    """
+
+    implicit_fs: GpuImplicitFsSettings = Field(default_factory=GpuImplicitFsSettings)
+
 
 # Half-open roms-marbl-gpu version ranges ``[lower, upper)`` mapped to the schema
 # class C-Star writes for them, in the shape of `NAMELIST_SCHEMA_REGISTRY`.
 #
 # roms-marbl-gpu is a CUDA-Fortran port of ucla-roms. Each release reads the
 # namelist vocabulary of one ucla-roms release, recorded in the repository's
-# ``NAMELIST_COMPAT`` file and README: every release up to v0.1.3-beta reads the
-# ucla-roms 0.11.0 vocabulary (the file's table has no v0.1.3-beta row yet; the
-# README names 0.11.0), and v0.1.3-beta takes ``akt_bak`` and ``tnu2`` with one
-# value per tracer, as ucla-roms writes them. From v0.1.2-beta a key
-# the GPU does not know, in a group it reads, stops the run, so C-Star writes
-# the 0.11.0 tier (`RomsNamelistV0_11_0`) and never a newer one: ucla-roms
-# 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and 0.13.0 adds
-# ``v_sponge_trc``, and the GPU rejects both.
+# ``NAMELIST_COMPAT`` file and README. From v0.1.2-beta a key the GPU does not
+# know, in a group it reads, stops the run, so C-Star writes exactly that
+# vocabulary:
+#
+# - up to v0.1.3-beta, the ucla-roms 0.11.0 vocabulary (`RomsNamelistV0_11_0`;
+#   the file's table has no v0.1.3-beta row, the README names 0.11.0), with
+#   ``akt_bak`` and ``tnu2`` taking one value per tracer from v0.1.3-beta.
+#   ucla-roms 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and
+#   0.13.0 adds ``v_sponge_trc``, which these releases reject.
+# - from 0.2.0 (tagged ``0.2.0``), the ucla-roms 0.17.0 namelist
+#   (`RomsGpuNamelistV0_2_0`): the GPU's ``src/namelist.nml`` is ucla-roms'
+#   template unchanged plus a GPU-only section, so one namelist runs on both
+#   models. It stops on the retired 0.16 names, as ucla-roms does.
 #
 # Recipe for a roms-marbl-gpu release that moves to a newer vocabulary (e.g. a
-# v0.2.0 reading the ucla-roms 0.14.0 namelist, `RomsNamelistV0_14_0`):
+# 0.3.0 reading the ucla-roms 0.18.0 namelist):
 #   1. Add the release constant:
-#        UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+#        UCLA_ROMS_GPU_0_3_0: Final[tuple[int, int, int]] = (0, 3, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
-#   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_GPU_0_2_0, None, RomsNamelistV0_14_0),
+#        (UCLA_ROMS_GPU_0_2_0, UCLA_ROMS_GPU_0_3_0, RomsGpuNamelistV0_2_0),
+#   3. Append a new open-ended entry for the new schema (a subclass of the
+#      ucla-roms tier with the GPU-only section):
+#        (UCLA_ROMS_GPU_0_3_0, None, RomsGpuNamelistV0_3_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS_GPU (below) to the new release.
 # A release that only adds keys to the vocabulary it already reads needs no new
 # entry, only the bump in step 4 once checked.
@@ -3116,12 +3257,15 @@ GPU_NAMELIST_SCHEMA_REGISTRY: tuple[
         tuple[int, int, int] | None, tuple[int, int, int] | None, type[RomsNamelistBase]
     ],
     ...,
-] = ((None, None, RomsNamelistV0_11_0),)
+] = (
+    (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
+    (UCLA_ROMS_GPU_0_2_0, None, RomsGpuNamelistV0_2_0),
+)
 
 # The newest roms-marbl-gpu release whose namelist vocabulary C-Star has checked
 # (``NAMELIST_COMPAT`` at that release). A release above it still selects the
 # last registry entry, but warns: it may read a vocabulary C-Star does not write.
-NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_1_3
+NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_2_0
 
 # The oldest roms-marbl-gpu release C-Star drives. Earlier releases read two
 # ``akt_bak`` values where C-Star writes one per tracer, so they stop at start-up;
@@ -3164,7 +3308,7 @@ def _parse_gpu_release(ref: str) -> tuple[int, int, int] | None:
     r"""Parse the ``(major, minor, patch)`` out of a roms-marbl-gpu release tag.
 
     Unlike :func:`_parse_semver`, accepts a pre-release suffix: roms-marbl-gpu
-    tags its releases ``v0.1.3-beta``.
+    tagged its releases ``v0.1.3-beta`` up to that one (and ``0.2.0`` since).
 
     Parameters
     ----------
@@ -3265,7 +3409,7 @@ def gpu_namelist_schema_for_ref(
             f"the namelist schema of the latest known release ({last_cls.__name__}). "
             f"If this ref changed the namelist vocabulary it reads, the GPU model "
             f"may stop on the generated namelist. Pin a roms-marbl-gpu release tag "
-            f"(e.g. 'v0.1.3-beta') to get version-matched validation.",
+            f"(e.g. '0.2.0') to get version-matched validation.",
             UserWarning,
             stacklevel=2,
         )

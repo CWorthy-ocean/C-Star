@@ -28,6 +28,7 @@ import roms_tools as rt
 import xarray as xr
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+from roms_tools.setup.utils import pop_grid_data
 from threadpoolctl import threadpool_limits
 
 import cstar.applications.ucla_roms.models as cstar_models
@@ -1124,13 +1125,13 @@ class RomsInputGenerator(InputGenerator):
 
         ``Grid.grid_to_dict`` runs ``dataclasses.asdict``, which deep-copies the
         whole grid Dataset (GBs on a large domain) before dropping it. This
-        mirrors its result: a grid rebuilt from a file keeps only its file name.
+        mirrors its result, dropping keys through roms-tools' own
+        ``pop_grid_data`` as ``grid_to_dict`` does: a grid rebuilt from a file
+        keeps only its file name.
         """
-        data = {
-            f.name: getattr(grid, f.name)
-            for f in dataclasses.fields(grid)
-            if f.init and f.name != "verbose"
-        }
+        data = pop_grid_data(
+            {f.name: getattr(grid, f.name) for f in dataclasses.fields(grid) if f.init}
+        )
         if any(
             data[k] is None for k in ("size_x", "size_y", "topography_source", "hmin")
         ):
