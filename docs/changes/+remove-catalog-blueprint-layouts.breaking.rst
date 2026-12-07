@@ -1,0 +1,1 @@
+Removed: the catalog's legacy blueprint layouts (flat ``<name>.forge_blueprint.yaml`` and ``B_<name>.yaml``, and ``blueprints/<machine>/<name>/B_*.yaml``); C-Star refuses a catalog that still holds one, and ``cstar admin migrate-catalog <root>`` moves them.

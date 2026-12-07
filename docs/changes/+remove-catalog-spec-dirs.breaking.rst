@@ -1,0 +1,1 @@
+Removed: catalog specs outside ``specs/`` (the per-entry directories ``<Kind>/<name>/<File>.yaml`` and ``<Kind>/<name>.yaml`` at the catalog root); C-Star refuses a catalog that still holds one, listing the files, and ``cstar admin migrate-catalog <root>`` moves them.
