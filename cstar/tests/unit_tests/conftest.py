@@ -5,6 +5,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -21,6 +22,7 @@ from cstar.base.discretization import Discretization
 from cstar.base.env import (
     ENV_CSTAR_ALLOW_LOGIN_NODE_RUN,
     ENV_CSTAR_CACHE_HOME,
+    ENV_CSTAR_CATALOG,
     ENV_CSTAR_CONFIG_HOME,
     ENV_CSTAR_CONFIG_REPORTED,
     ENV_CSTAR_DATA_HOME,
@@ -39,6 +41,7 @@ from cstar.base.gitutils import git_location_to_raw
 from cstar.base.input_dataset import InputDataset
 from cstar.base.log import _WARNED_LOG_LEVELS, get_logger
 from cstar.base.utils import additional_files_dir
+from cstar.catalog import domain_catalog
 from cstar.execution.file_system import _THREAD_LOCKS, _UNLOCKED_DIRS
 from cstar.io.constants import SourceClassification
 from cstar.io.retriever import Retriever
@@ -2762,6 +2765,60 @@ def isolate_agent_home(
     home = tmp_path_factory.mktemp("agent-home")
     monkeypatch.setattr("cstar.base.skills.home_dir", lambda: home)
     return home
+
+
+_SESSION_CATALOG = pytest.StashKey[tuple[str | None, str]]()
+"""The `CSTAR_CATALOG` value the session started with, and the empty catalog
+`pytest_configure` put in its place."""
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Point `CSTAR_CATALOG` at an empty catalog before any unit test module loads.
+
+    Test modules that import ``default_catalog`` at module level, and module-scoped
+    fixtures that build a wizard, read the catalog before any function-scoped
+    fixture runs. Without this they would read the developer's real
+    ``~/cstar/catalog`` (or the catalog their shell names), which may hold a layout
+    C-Star refuses. `isolate_catalog` then gives each test an empty catalog of its
+    own.
+    """
+    root = tempfile.mkdtemp(prefix="cstar-unit-catalog-")
+    config.stash[_SESSION_CATALOG] = (os.environ.get(ENV_CSTAR_CATALOG), root)
+    os.environ[ENV_CSTAR_CATALOG] = root
+    domain_catalog._default_catalog = None
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Restore the session's `CSTAR_CATALOG` and remove the empty catalog."""
+    if _SESSION_CATALOG not in config.stash:
+        return
+    prior, root = config.stash[_SESSION_CATALOG]
+    del config.stash[_SESSION_CATALOG]
+    if prior is None:
+        os.environ.pop(ENV_CSTAR_CATALOG, None)
+    else:
+        os.environ[ENV_CSTAR_CATALOG] = prior
+    domain_catalog._default_catalog = None
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def isolate_catalog(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Generator[Path]:
+    """Point `CSTAR_CATALOG` at an empty catalog of the unit test's own, and forget
+    the default catalog before and after the test.
+
+    The default catalog stack is a process-wide singleton built on first use, so
+    one test's catalog would otherwise decide what the next one reads. A test that
+    sets `CSTAR_CATALOG` itself overrides this one; a test that unsets it falls
+    back to ``~/cstar/catalog`` and must set ``HOME`` too.
+    """
+    root = tmp_path_factory.mktemp("catalog")
+    monkeypatch.setenv(ENV_CSTAR_CATALOG, str(root))
+    domain_catalog._default_catalog = None
+    yield root
+    domain_catalog._default_catalog = None
 
 
 @pytest.fixture(autouse=True)
