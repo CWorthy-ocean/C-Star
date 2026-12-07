@@ -15,15 +15,25 @@ from __future__ import annotations
 
 import html
 import os
+import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Final, get_args
 
-from cstar.applications.forge.blueprint import CarbonateSensitivitySpec
-from cstar.applications.forge.namelist_model import BgcMode, bgc_mode_from_cppdefs
+from cstar.applications.forge.blueprint import (
+    DEFAULT_EMITTED_APPLICATION,
+    CarbonateSensitivitySpec,
+    EmittedApplication,
+)
+from cstar.applications.forge.namelist_model import (
+    BgcMode,
+    bgc_mode_from_cppdefs,
+    namelist_ref_for_application,
+)
 from cstar.applications.forge.resolve import (
     find_carbonate_sensitivity_files,
     load_model_spec_data,
 )
+from cstar.applications.ucla_roms_gpu.models import APP_NAME as _GPU_APPLICATION
 from cstar.base.digest import hash_netcdf_contents
 from cstar.base.utils import NetCDFFormat, netcdf_format
 from cstar.wizard.fields import (
@@ -47,6 +57,22 @@ if TYPE_CHECKING:
 # the ucla-roms version (`roms_ref`) to `main`.
 _DEFAULT_MODEL = "roms-marbl-0.17-default"
 
+# The same for the experimental GPU application (roms-marbl-gpu).
+_DEFAULT_GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+
+# The model each application preselects (see `ModelCard._preferred_model`).
+_DEFAULT_MODELS: Final[dict[str, str]] = {
+    DEFAULT_EMITTED_APPLICATION: _DEFAULT_MODEL,
+    _GPU_APPLICATION: _DEFAULT_GPU_MODEL,
+}
+
+# "Ocean model" dropdown labels; the widget's value stays the application name,
+# and an application without an entry is listed under that name.
+_APPLICATION_LABELS: Final[dict[str, str]] = {
+    DEFAULT_EMITTED_APPLICATION: "ucla-roms (CPU)",
+    _GPU_APPLICATION: "roms-marbl-gpu (GPU, experimental)",
+}
+
 
 def _pinned_roms_ref(cfg: ForgeBlueprint) -> str:
     """The ucla-roms ref a blueprint pins (``code.roms``'s commit, else its branch),
@@ -56,9 +82,9 @@ def _pinned_roms_ref(cfg: ForgeBlueprint) -> str:
 
 
 class ModelCard:
-    """The wizard's Model card: which ModelSpec, BGC mode and code refs a blueprint
-    builds with and, for BGC mode "cdr_lite", where its carbonate sensitivities
-    come from.
+    """The wizard's Model card: which ocean model (C-Star application), ModelSpec,
+    BGC mode and code refs a blueprint builds with and, for BGC mode "cdr_lite",
+    where its carbonate sensitivities come from.
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended``
@@ -86,6 +112,20 @@ class ModelCard:
         self._use_pio = use_pio
 
         # --- spec selectors ---
+        # The model code the selected ModelSpec runs with: derived from that spec
+        # (see `_show_application`), never stored apart from it. It filters
+        # model_dd to that application's specs.
+        self.application_dd = W.Dropdown(
+            options=[
+                (_APPLICATION_LABELS.get(app, app), app)
+                for app in get_args(EmittedApplication)
+            ],
+            value=DEFAULT_EMITTED_APPLICATION,
+            tooltip=(
+                "The model code the run uses. ucla-roms runs on CPUs; "
+                "roms-marbl-gpu runs on GPUs and is experimental."
+            ),
+        )
         self.show_archived_models = W.Checkbox(
             value=False,
             description="Show archived",
@@ -101,12 +141,7 @@ class ModelCard:
             description="Model:",
             style={"description_width": "110px"},
         )
-        models = _dd_values(self.model_dd)
-        self.model_dd.value = (
-            _DEFAULT_MODEL
-            if _DEFAULT_MODEL in models
-            else (models[0] if models else None)
-        )
+        self.model_dd.value = self._preferred_model()
         self.bgc_dd = W.Dropdown(
             options=list(get_args(BgcMode)),
             value="marbl",
@@ -251,6 +286,7 @@ class ModelCard:
         """
         W = self.W
         return [
+            components.field_row(W, "application_dd", self.application_dd),
             components.field_row(
                 W, "model_dd", self.model_dd, extra=(self.show_archived_models,)
             ),
@@ -289,6 +325,16 @@ class ModelCard:
         return self.model_dd.value
 
     @property
+    def application(self) -> str:
+        """The selected ocean model's C-Star application name."""
+        return self.application_dd.value
+
+    @property
+    def is_gpu(self) -> bool:
+        """Whether the selected ocean model is the GPU one."""
+        return self.application_dd.value == _GPU_APPLICATION
+
+    @property
     def bgc_mode(self) -> str:
         """The selected BGC mode ("marbl", "none" or "cdr_lite")."""
         return self.bgc_dd.value
@@ -319,7 +365,7 @@ class ModelCard:
 
     def _declared(self) -> dict[str, Any]:
         """The selected ModelSpec's declared ``roms_ref``/``marbl_ref``/``bgc_mode``/
-        ``use_pio``.
+        ``use_pio``/``application``.
 
         Single re-parse of the ModelSpec file backing the ``default_*`` methods
         below and `deviates_from_spec` -- both need the same catalog-declared
@@ -335,6 +381,7 @@ class ModelCard:
                 "marbl_ref": marbl.get("commit") or marbl.get("branch") or "",
                 "bgc_mode": model.get("bgc_mode", "marbl"),
                 "use_pio": bool(model.get("use_pio", False)),
+                "application": model.get("application", DEFAULT_EMITTED_APPLICATION),
             }
         except Exception:
             return {
@@ -342,6 +389,7 @@ class ModelCard:
                 "marbl_ref": "",
                 "bgc_mode": "marbl",
                 "use_pio": False,
+                "application": DEFAULT_EMITTED_APPLICATION,
             }
 
     def default_roms_ref(self) -> str:
@@ -370,8 +418,18 @@ class ModelCard:
         pinned ``code.roms`` ref. ``None`` when neither is set, so the wizard's
         ``_wizard_settings_cls_for_ref``/``run_time_settings_for_ref`` fall back to
         the legacy schema instead of warning on an empty ref.
+
+        A GPU ref is read in the namelist vocabulary of the ucla-roms release it
+        follows. Called on every rebuild, so its warning is dropped; a ref it cannot
+        place is the resolver's to report (``None`` here).
         """
-        return self.typed_roms_ref or self.default_roms_ref() or None
+        ref = self.typed_roms_ref or self.default_roms_ref() or None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            try:
+                return namelist_ref_for_application(self.application, ref)
+            except ValueError:
+                return None
 
     def deviates_from_spec(self) -> bool:
         """Whether the build choices differ from what the selected ModelSpec
@@ -418,9 +476,10 @@ class ModelCard:
 
     # ---- what the wizard sets ------------------------------------------------
     def apply_spec_defaults(self) -> None:
-        """Set the refs and the BGC mode to the selected ModelSpec's (on a model
-        switch, or construction).
+        """Set the ocean model, the refs and the BGC mode to the selected ModelSpec's
+        (on a model switch, or construction).
         """
+        self._show_application(self._declared()["application"])
         self.roms_ref.value = self.default_roms_ref()
         self.marbl_ref.value = self.default_marbl_ref()
         self.bgc_dd.value = self.default_bgc_mode()
@@ -457,8 +516,15 @@ class ModelCard:
     def _select_model(self, cfg: ForgeBlueprint, unknown: list[str]) -> None:
         """Select a loaded blueprint's ModelSpec, showing archived specs when it is
         one; a name the catalog lacks is appended to *unknown* and the selection
-        kept. The refs `populate` sets next compare with this spec's pins.
+        kept. The ocean model is the spec's first, so ``model_dd`` lists its
+        specs; a spec the catalog lacks has none to read, so the file's decides.
+        The refs `populate` sets next compare with this spec's pins.
         """
+        self._show_application(
+            self.catalog.model_applications.get(
+                cfg.composition.model.name, cfg.emitted_application
+            )
+        )
         if cfg.composition.model.name in self.catalog.archived_model_names:
             self.show_archived_models.value = True
         if cfg.composition.model.name in _dd_values(self.model_dd):
@@ -474,15 +540,52 @@ class ModelCard:
         self.model_dd.options = self._model_dd_options(old_value)
         self.model_dd.value = name
 
+    def select_default_model(self) -> bool:
+        """List the chosen ocean model's ModelSpecs and select its default one (the
+        first when the default is absent): what the wizard does when the user picks
+        another ocean model. Returns whether there is a spec to select.
+        """
+        with self._suspend():
+            self.model_dd.options = self._model_dd_options()
+            target = self._preferred_model()
+            if target is not None:
+                self.model_dd.value = target
+        return target is not None
+
     # ---- the ModelSpec dropdown ----------------------------------------------
+    def _show_application(self, application: str) -> None:
+        """Show *application* in ``application_dd`` and list its ModelSpecs in
+        ``model_dd``, keeping the selected one when it is listed.
+        """
+        with self._suspend():
+            self.application_dd.value = application
+            selected = self.model_dd.value
+            self.model_dd.options = self._model_dd_options(selected)
+            if selected in _dd_values(self.model_dd):
+                self.model_dd.value = selected
+        self._sync_marbl_ref_visibility()
+
+    def _preferred_model(self) -> str | None:
+        """The ocean model's default ModelSpec when listed, else the first listed."""
+        models = _dd_values(self.model_dd)
+        preferred = _DEFAULT_MODELS.get(self.application)
+        return preferred if preferred in models else (models[0] if models else None)
+
     def _visible_model_names(
         self, archived: Collection[str], selected: str | None = None
     ) -> list[str]:
-        """Catalog models ``model_dd`` lists: all of them when "Show archived"
-        is checked, otherwise the non-*archived* ones plus *selected* (so
-        unchecking never drops the current choice).
+        """Catalog models ``model_dd`` lists, of the application ``application_dd``
+        shows: all of them when "Show archived" is checked, otherwise the
+        non-*archived* ones plus *selected* (so unchecking never drops the current
+        choice). A spec that cannot be read counts as the default application, so
+        selecting it still reports why it cannot be read.
         """
-        names = list(self.catalog.model_names)
+        applications = self.catalog.model_applications
+        names = [
+            n
+            for n in self.catalog.model_names
+            if applications.get(n, DEFAULT_EMITTED_APPLICATION) == self.application
+        ]
         if self.show_archived_models.value:
             return names
         return [n for n in names if n not in archived or n == selected]
@@ -505,8 +608,10 @@ class ModelCard:
 
     # ---- visibility ----------------------------------------------------------
     def _sync_marbl_ref_visibility(self, _change: Any = None) -> None:
-        # MARBL ref is inert without MARBL, so hide it (value is kept, not cleared)
-        self.marbl_ref.layout.display = "" if self.uses_marbl else "none"
+        # MARBL ref is inert without MARBL, so hide it (value is kept, not cleared);
+        # the GPU model carries MARBL as a submodule, so it has no ref of its own
+        shown = self.uses_marbl and not self.is_gpu
+        self.marbl_ref.layout.display = "" if shown else "none"
 
     def _sync_carbonate_sensitivity_visibility(self, _change: Any = None) -> None:
         # The carbonate sensitivity group only matters in "cdr_lite" mode (the

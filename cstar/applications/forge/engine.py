@@ -41,7 +41,9 @@ from typing import (
 )
 
 from cstar.applications.forge.blueprint import (
+    GPU_TILING_KEYS,
     CoarseGridMode,
+    Code,
     ForgeBlueprint,
     SurfaceType,
     compile_time_templates_problem,
@@ -53,9 +55,11 @@ from cstar.applications.forge.namelist_model import (
     check_cdr_releases,
     check_forcing_coverage,
     check_marbl_bgc_inputs,
+    namelist_ref_for_application,
     validate_run_time_sections,
 )
 from cstar.applications.forge.user_files import user_file_paths
+from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.env import ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarExpectationFailed, InvalidForgeBlueprintError
 from cstar.roms.namelist import release_ref_for_remote
@@ -406,6 +410,16 @@ def sources_to_forcing_override(cfg: ForgeBlueprint) -> dict[str, Any]:
     return out
 
 
+def builds_marbl(code: Code, application: str) -> bool:
+    """Whether a build from `code` for `application` includes the MARBL library.
+
+    The ``ucla_roms`` build compiles the ``code.marbl`` repository; the
+    ``ucla_roms_gpu`` build carries MARBL as a submodule of its own repository
+    and lists none.
+    """
+    return code.marbl is not None or application == GPU_APP_NAME
+
+
 def forge_blueprint_to_builder_kwargs(cfg: ForgeBlueprint) -> dict[str, Any]:
     """Map a ``ForgeBlueprint``'s atomic inputs to ``ForgeExecutor`` constructor kwargs.
 
@@ -426,10 +440,14 @@ def forge_blueprint_to_builder_kwargs(cfg: ForgeBlueprint) -> dict[str, Any]:
         # ForgeExecutor construction time (auto_tiling requires use_pio) --
         # forge's own Partitioning model doesn't carry use_pio, so inject it
         # here from the reviewed model_settings' cppdefs section.
+        # (The cstar PartitioningParameterSet forbids the GPU-only layout keys,
+        # which travel on ``tiling``.)
         partitioning={
-            **cfg.domain.partitioning.model_dump(),
+            **cfg.domain.partitioning.model_dump(exclude=set(GPU_TILING_KEYS)),
             "use_pio": cfg.use_pio,
         },
+        emitted_application=cfg.emitted_application,
+        tiling=cfg.tiling,
         start_time=cfg.run.start_date,
         end_time=cfg.run.end_date,
         # CDR now lives on the blueprint's own top-level `cdr` section (CdrSpec),
@@ -524,21 +542,25 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     list[str]
         One message per problem; empty when the blueprint can be processed.
     """
-    roms_ref = cfg.code.roms.commit or cfg.code.roms.branch
-    if roms_ref:
-        roms_ref = release_ref_for_remote(cfg.code.roms.location, roms_ref)
+    pin = cfg.code.roms.commit or cfg.code.roms.branch
+    if pin:
+        pin = release_ref_for_remote(cfg.code.roms.location, pin)
+    try:
+        roms_ref = namelist_ref_for_application(cfg.emitted_application, pin)
+    except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
+        return [str(exc)]
     problems = validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
     # Loading already refused a release tag; a commit hash is decided here, once
     # it is resolved to its release.
     if templates_problem := compile_time_templates_problem(
-        cfg.code.templates_compile_time, roms_ref
+        cfg.code.templates_compile_time, pin, cfg.emitted_application
     ):
         problems.append(templates_problem)
     try:
         check_forcing_coverage(
             cfg.forcing,
             cppdefs=cfg.model_settings.get("cppdefs") or {},
-            marbl_code=cfg.code.marbl is not None,
+            marbl_code=builds_marbl(cfg.code, cfg.emitted_application),
             open_boundaries=cfg.domain.open_boundaries.model_dump(),
             is_child=cfg.domain.is_child,
         )

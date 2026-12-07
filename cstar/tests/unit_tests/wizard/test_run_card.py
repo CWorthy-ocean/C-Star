@@ -10,11 +10,13 @@ import pytest
 
 from cstar.tests.unit_tests.wizard.helpers import (
     _CDR_SAMPLE_YAML,
+    GPU_APP,
     _cdr_lite_wizard,
     _descendants,
     _display,
     _fake_cdr_forcing_class,
     _find_card,
+    _gpu_wizard,
     _new_wizard,
     _upload_change,
 )
@@ -1072,3 +1074,86 @@ def test_cdr_mode_and_simple_widgets_have_tooltips():
     assert wiz.run_card.cdr_mode_dd.tooltip
     for widget in wiz.run_card.cdr_simple_fields:
         assert widget.tooltip
+
+
+class TestGpuLayout:
+    """The Run card's layout under the GPU ocean model: nodes and writers per
+    node instead of ParallelIO and auto tiling.
+    """
+
+    def test_gpu_hides_the_cpu_only_widgets_and_shows_nodes_and_writers(self):
+        wiz = ForgeBlueprintWizard()
+        run = wiz.run_card
+        assert _display(run.nodes) == "none"
+        assert _display(run.writers_per_node) == "none"
+        wiz.model_card.application_dd.value = GPU_APP
+        for hidden in (run.use_pio_chk, run.auto_tiling_chk, run.n_cores):
+            assert _display(hidden) == "none"
+        assert _display(run.nodes) == ""
+        assert _display(run.writers_per_node) == ""
+
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert _display(run.nodes) == "none"
+        assert _display(run.writers_per_node) == "none"
+        for shown in (run.use_pio_chk, run.auto_tiling_chk):
+            assert _display(shown) == ""
+
+    def test_the_rows_sit_after_the_tile_counts(self):
+        wiz = ForgeBlueprintWizard()
+        run_card = _find_card(wiz.widget, "run")
+        assert run_card is not None
+        order = list(_descendants(run_card))
+        run = wiz.run_card
+        assert order.index(run.npy) < order.index(run.nodes) < order.index(run.n_cores)
+        assert order.index(run.nodes) < order.index(run.writers_per_node)
+
+    def test_gather_passes_nodes_and_writers_only_for_the_gpu(self):
+        wiz = _gpu_wizard()
+        wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value = 2, 3
+        assert wiz._gather()["partitioning"] == {
+            "n_procs_x": 2,
+            "n_procs_y": 2,
+            "nodes": 2,
+            "writers_per_node": 3,
+        }
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert set(wiz._gather()["partitioning"]) == {"n_procs_x", "n_procs_y"}
+
+    def test_a_load_without_nodes_resets_them_to_the_tiling_default(self, tmp_path):
+        from cstar.applications.ucla_roms_gpu.models import TilingParameterSet
+
+        first = _gpu_wizard()
+        first.run_card.nodes.value, first.run_card.writers_per_node.value = 2, 3
+        assert first.config is not None, first.review_card.derived.value
+        with_nodes = tmp_path / "with_nodes.yaml"
+        first.config.to_yaml(with_nodes)
+
+        second = _gpu_wizard()
+        assert second.config is not None, second.review_card.derived.value
+        partitioning = second.config.domain.partitioning.model_copy(
+            update={"nodes": None, "writers_per_node": None}
+        )
+        without = second.config.model_copy(
+            update={
+                "domain": second.config.domain.model_copy(
+                    update={"partitioning": partitioning}
+                )
+            }
+        )
+        without_nodes = tmp_path / "without_nodes.yaml"
+        without.to_yaml(without_nodes)
+
+        wiz = ForgeBlueprintWizard()
+        wiz.load_path.value = str(with_nodes)
+        wiz._on_load_path(None)
+        assert (wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value) == (2, 3)
+        wiz.load_path.value = str(without_nodes)
+        wiz._on_load_path(None)
+        assert (wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value) == (
+            TilingParameterSet.model_fields["nodes"].default,
+            TilingParameterSet.model_fields["writers_per_node"].default,
+        )

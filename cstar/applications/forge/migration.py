@@ -112,7 +112,8 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
     v11 needs no step: ``pio_settings.pio_stride`` may now be null, which every
     v10 file already satisfies.
     v12 needs no step: ``code.templates_compile_time`` may now be left out, and
-    every v11 file carries it.
+    every v11 file carries it; ``emitted_application`` and ``partitioning.nodes``/
+    ``writers_per_node`` are optional and absent from every earlier file.
 
     Idempotent and a no-op on already-current data (e.g. direct keyword
     construction, ``ForgeBlueprint(name=..., ...)``) -- called automatically from a
