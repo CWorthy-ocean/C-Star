@@ -185,9 +185,10 @@ stays for ucla-roms 0.12.0, which predates the sponge's tracer diffusivity
 ``roms-marbl-0.10-default`` stays for ucla-roms 0.10.1, which predates the
 constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
-``cdr_lite`` mode's minimum), and ``pio-dev`` tracks
-ucla-roms ``main`` with PIO enabled. The bundled domains and the example
-blueprint use ``roms-marbl-0.17-default``.
+``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
+``roms-marbl-0.17-default``. To build ucla-roms ``main``, pick
+``roms-marbl-0.17-default`` as the Model preset and set its ucla-roms version to
+``main``.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain

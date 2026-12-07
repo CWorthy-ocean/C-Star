@@ -210,6 +210,27 @@ class TestLoadSaveKeepsTheData:
 
         assert "forcing &#x27;no-such-forcing&#x27;" in wiz.load_status.value
 
+    def test_a_removed_model_spec_keeps_the_file_s_code_and_settings(self, tmp_path):
+        """A blueprint made with ``pio-dev`` (ucla-roms ``main``), a ModelSpec no
+        longer bundled, loads and saves with its own code pin and settings; only
+        the recorded spec name changes.
+        """
+
+        def edit(d):
+            d["composition"]["model"]["name"] = "pio-dev"
+            d["code"]["roms"]["commit"] = "main"
+            # pio-dev's own value; the spec the wizard falls back to carries 1.
+            d["model_settings"]["sponge_tune"]["nrpf"] = 7
+
+        path = _variant(tmp_path, _WIO_TOY_EXAMPLE, edit)
+        wiz = _load(path)
+        assert "model &#x27;pio-dev&#x27;" in wiz.load_status.value
+        saved = _save(wiz, tmp_path / "saved.yaml")
+
+        assert _data_diff(_as_written(path), saved) == []
+        assert saved["code"]["roms"]["commit"] == "main"
+        assert saved["model_settings"]["sponge_tune"]["nrpf"] == 7
+
     def test_a_file_that_names_no_spec_is_not_reported(self, tmp_path):
         def edit(d):
             for ref in d["composition"].values():

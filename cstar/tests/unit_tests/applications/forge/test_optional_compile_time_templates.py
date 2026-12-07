@@ -352,9 +352,9 @@ def _resolve(
     return build_forge_blueprint(**kw)
 
 
-@pytest.mark.parametrize("model", ["roms-marbl-0.17-default", "pio-dev"])
-def test_bundled_spec_keeps_templates_for_older_overrides(model: str) -> None:
-    """The bundled 0.17 and ``pio-dev`` specs keep their compile-time templates."""
+def test_bundled_spec_keeps_templates_for_older_overrides() -> None:
+    """The bundled 0.17 spec keeps its compile-time templates."""
+    model = "roms-marbl-0.17-default"
     spec = load_models_yaml(_MODEL_SPECS / f"{model}.yaml", model)
     assert spec.code.templates_compile_time is not None
 
@@ -363,14 +363,16 @@ def test_bundled_spec_keeps_templates_for_older_overrides(model: str) -> None:
     ("model", "roms_ref"),
     [
         ("roms-marbl-0.17-default", None),
-        ("pio-dev", None),
+        ("roms-marbl-0.17-default", "main"),
         ("roms-marbl-0.16-default", "0.17.0"),
     ],
 )
 def test_resolver_leaves_templates_out_where_no_cppdefs_opt_is_read(
     model: str, roms_ref: str | None
 ) -> None:
-    """A pin that reads no ``cppdefs.opt`` (0.17.0, or ``pio-dev``'s branch) gets none."""
+    """A pin that reads no ``cppdefs.opt`` (0.17.0, or a branch such as ``main``)
+    gets none.
+    """
     assert _resolve(model, roms_ref=roms_ref).code.templates_compile_time is None
 
 
@@ -378,7 +380,6 @@ def test_resolver_leaves_templates_out_where_no_cppdefs_opt_is_read(
     ("model", "roms_ref"),
     [
         ("roms-marbl-0.17-default", "0.16.0"),
-        ("pio-dev", "0.15.0"),
         ("roms-marbl-0.16-default", None),
         ("roms-marbl-0.17-default", _HASH),
     ],

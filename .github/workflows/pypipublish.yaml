@@ -80,7 +80,6 @@ jobs:
           }
           expected_specs = {
               "cson_roms-marbl_v0.1",
-              "pio-dev",
               "roms-marbl-0.3-default",
               "roms-marbl-0.4-default",
               "roms-marbl-0.5-default",
