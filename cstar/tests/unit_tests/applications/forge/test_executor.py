@@ -5519,7 +5519,7 @@ class TestGoldenNamelist:
 
         The one schema-visible difference from the roms0130 golden is
         ``wrt_avg_temp``/``wrt_avg_salt`` in ``&ts_output_settings``, always
-        written (here both false) -- the OutputSpec declares them.
+        written (here both true) -- the OutputSpec declares them.
 
         Test name note: contains ``roms0140`` so the legacy golden's ``-k``
         selector (``... and not roms0140``) excludes it, like the other tiers.
@@ -5532,8 +5532,8 @@ class TestGoldenNamelist:
         )
 
         ts_output = normalized.split("&ts_output_settings")[1].split("/", 1)[0]
-        assert "wrt_avg_temp = .false." in ts_output
-        assert "wrt_avg_salt = .false." in ts_output
+        assert "wrt_avg_temp = .true." in ts_output
+        assert "wrt_avg_salt = .true." in ts_output
 
         # Read back through the 0.14 schema: every group validates (extra="forbid").
         namelist_path = tmp_path / "golden_roms0140.nml"
