@@ -62,6 +62,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import warnings
 from collections import Counter
 from datetime import UTC, datetime, time
 from enum import StrEnum
@@ -444,7 +445,12 @@ _HASH_EXCLUDE = frozenset({"forge_blueprint_version", "composition"})
 # an explicit exception to the "additive fields don't bump" rule above: a v10 build
 # rejects null, so the bump makes it say "upgrade cstar-ocean" instead of failing
 # validation.
-FORGE_BLUEPRINT_VERSION = 11
+# v12 (2026-12): ``code.templates_compile_time`` is optional: the resolver leaves it
+# out of a blueprint whose ucla-roms pin reads no ``cppdefs.opt`` (0.17.0 and later,
+# or a branch), and one pinned to a release that reads ``cppdefs.opt`` still needs
+# it (:func:`roms_pin_reads_cppdefs_opt`). Nothing to migrate. The same exception as
+# v11: a v11 build requires the field, so the bump makes it say "upgrade cstar-ocean".
+FORGE_BLUEPRINT_VERSION = 12
 
 # Identifies the C-Star application that CONSUMES this blueprint — i.e. the "forge"
 # application (this processing engine), whose blueprint IS the ForgeBlueprint. Do not confuse
@@ -1864,12 +1870,80 @@ class TemplateRepo(CodeRepo):
     file_hashes: dict[str, str] = Field(default_factory=dict)
 
 
+def roms_pin_reads_cppdefs_opt(roms_ref: str | None) -> bool | None:
+    """Whether the ucla-roms code pinned at ``roms_ref`` reads ``cppdefs.opt``.
+
+    A release before 0.17.0 does, and Forge renders it from
+    ``code.templates_compile_time``; a later release takes Forge's ``cppdefs``
+    settings as namelist keys instead. A release tag selects its own namelist
+    tier and a branch the newest, as in ``ForgeExecutor.configure_build``.
+
+    Parameters
+    ----------
+    roms_ref : str or None
+        The ucla-roms ref the code is pinned to (``commit or branch``).
+
+    Returns
+    -------
+    bool or None
+        ``None`` when the ref alone cannot tell: no ref, or a commit hash, whose
+        release is known once it is resolved
+        (:func:`~cstar.applications.forge.engine.blueprint_problems`).
+    """
+    # Deferred: the namelist schemas are not needed to define these models.
+    from cstar.roms.namelist import is_commit_hash, namelist_schema_for_ref
+
+    if not roms_ref or is_commit_hash(roms_ref):
+        return None
+    with warnings.catch_warnings():
+        # A branch, or a release newer than C-Star knows, warns here; the step
+        # that uses the pin reports it.
+        warnings.simplefilter("ignore", UserWarning)
+        return namelist_schema_for_ref(roms_ref).reads_cppdefs_opt
+
+
+def compile_time_templates_problem(
+    templates: object | None, roms_ref: str | None
+) -> str | None:
+    """The refusal for leaving out the compile-time templates under ``roms_ref``.
+
+    Parameters
+    ----------
+    templates : object or None
+        The ``templates_compile_time`` entry of a ForgeBlueprint or ModelSpec.
+    roms_ref : str or None
+        The ucla-roms ref the code is pinned to (``commit or branch``).
+
+    Returns
+    -------
+    str or None
+        The message when the templates are missing and the pinned code reads
+        ``cppdefs.opt`` (:func:`roms_pin_reads_cppdefs_opt`), else ``None``.
+    """
+    if templates is not None or not roms_pin_reads_cppdefs_opt(roms_ref):
+        return None
+    return (
+        f"ucla-roms {roms_ref} reads a compile-time cppdefs.opt, so "
+        "code.templates_compile_time is required"
+    )
+
+
 class Code(_Section):
     roms: CodeRepo
     marbl: CodeRepo | None = None
     pio: CodeRepo | None = None
-    templates_compile_time: TemplateRepo
+    templates_compile_time: TemplateRepo | None = None
+    """Left out when the pinned ucla-roms code reads no ``cppdefs.opt`` (0.17.0 and
+    later); see :func:`roms_pin_reads_cppdefs_opt`."""
     templates_run_time: TemplateRepo
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> Self:
+        if problem := compile_time_templates_problem(
+            self.templates_compile_time, self.roms.commit or self.roms.branch
+        ):
+            raise ValueError(problem)
+        return self
 
     @field_validator("roms", "marbl", "pio")
     @classmethod
@@ -2203,7 +2277,8 @@ class ForgeBlueprint(Blueprint):
         # repo before hashing. `file_hashes` (templates_* repos only) is likewise
         # scrubbed: it's a locally-computed cache of the pinned commit/directory/
         # files' own hashes (derived, not independent content) -- adding or dropping
-        # it must not perturb `content_hash`.
+        # it must not perturb `content_hash`. An absent `templates_compile_time`
+        # (ucla-roms >= 0.17.0) is at its default, so the dump already leaves it out.
         code = data.get("code")
         if code:
             for repo_key in (
@@ -2351,12 +2426,15 @@ class ForgeBlueprint(Blueprint):
         # default is dropped by name: a saved file simply has no such line (and an
         # earlier build, which forbids unknown keys, still reads a file that does
         # not use the field). The same goes for ``bottom_fill_blend_m`` inside the
-        # initial-conditions and boundary sections.
+        # initial-conditions and boundary sections and for
+        # ``code.templates_compile_time``.
         exclude: dict[str, Any] = {
             name: True
             for name in ("working_dir", "carbonate_sensitivity")
             if getattr(stamped, name) is None
         }
+        if stamped.code.templates_compile_time is None:
+            exclude["code"] = {"templates_compile_time"}
         unset_blend = {
             section: {"bottom_fill_blend_m"}
             for section in ("initial_conditions", "boundary")

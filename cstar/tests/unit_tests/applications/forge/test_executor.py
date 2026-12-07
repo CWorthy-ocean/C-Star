@@ -1689,6 +1689,29 @@ class TestForgeExecutorGenerateInputs:
 class TestForgeExecutorBuildAndRun:
     """Tests for configure_build."""
 
+    def test_configure_build_refuses_missing_compile_time_templates(
+        self, minimal_cstar_spec_builder_args
+    ):
+        """A pre-0.17 tier with no compile-time templates stops before rendering.
+
+        ``model_copy`` skips the validation that refuses this at load time, which is
+        how the backstop in ``configure_build`` is reached.
+        """
+        builder = _make_builder(minimal_cstar_spec_builder_args)
+        builder.code_spec = builder.code_spec.model_copy(
+            update={"templates_compile_time": None}
+        )
+
+        with (
+            patch(
+                "cstar.applications.forge.executor.render_roms_settings"
+            ) as mock_render,
+            patch("cstar.applications.forge.executor.write_roms_namelist"),
+            pytest.raises(ValueError, match="templates_compile_time is required"),
+        ):
+            builder.configure_build()
+        mock_render.assert_not_called()
+
     def test_build_updates_compile_time_location(self, minimal_cstar_spec_builder_args):
         """Test that configure_build() updates compile_time.location in blueprint."""
         builder = _make_builder(minimal_cstar_spec_builder_args)

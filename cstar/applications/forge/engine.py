@@ -44,6 +44,7 @@ from cstar.applications.forge.blueprint import (
     CoarseGridMode,
     ForgeBlueprint,
     SurfaceType,
+    compile_time_templates_problem,
     emitted_provenance,
 )
 from cstar.applications.forge.file_system import ForgeFileSystemManager
@@ -504,7 +505,9 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     """The settings problems that refuse ``cfg`` before any source data is staged.
 
     Validates ``model_settings`` against the run-time schema of the pinned ucla-roms
-    release, then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
+    release and requires ``code.templates_compile_time`` where that release reads
+    ``cppdefs.opt`` (:func:`~cstar.applications.forge.blueprint.compile_time_templates_problem`),
+    then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
     :func:`check_cdr_releases` and :func:`check_derived_overrides`. Each reads only
     the blueprint; the checks that need source data or the grid run later, during
     generation. A commit-hash ``code.roms`` pin is first resolved to its release tag
@@ -523,6 +526,12 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     if roms_ref:
         roms_ref = release_ref_for_remote(cfg.code.roms.location, roms_ref)
     problems = validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
+    # Loading already refused a release tag; a commit hash is decided here, once
+    # it is resolved to its release.
+    if templates_problem := compile_time_templates_problem(
+        cfg.code.templates_compile_time, roms_ref
+    ):
+        problems.append(templates_problem)
     try:
         check_forcing_coverage(
             cfg.forcing,

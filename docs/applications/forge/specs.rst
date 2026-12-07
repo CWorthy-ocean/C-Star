@@ -68,7 +68,7 @@ A ModelSpec file has this shape:
 
 .. code-block:: yaml
 
-   schema_version: 2.0.0
+   schema_version: 2.1.0
    bgc_mode: marbl   # marbl, none or cdr_lite; the default for the wizard's biogeochemistry choice
    use_pio: false    # default for the wizard's ParallelIO checkbox
 
@@ -83,7 +83,7 @@ A ModelSpec file has this shape:
        location: https://github.com/CWorthy-ocean/ParallelIO.git
        commit: 2.7.1-fork
      templates_commit: <C-Star commit>
-     templates_compile_time:
+     templates_compile_time:    # optional; used for ucla-roms before 0.17.0
        directory: cstar/additional_files/templates/forge/compile-time
        files: [cppdefs.opt.j2]
        file_hashes: {cppdefs.opt.j2: <sha256>}
@@ -119,9 +119,15 @@ A ModelSpec file has this shape:
    The repositories to build, each a ``location`` with a ``commit`` or
    ``branch``, and the render templates: the compile-time template that
    becomes ``cppdefs.opt`` and the run-time files copied alongside the
-   namelist. Templates are pinned to a commit and, per file, to a checksum of
-   its content, so a model spec always renders with the templates it was
-   validated against even as C-Star's bundled copy moves on. Details are in
+   namelist. ucla-roms 0.17.0 and later read no ``cppdefs.opt``: Forge writes
+   the ``cppdefs`` settings into the namelist and leaves the compile-time
+   template out of the blueprint. A spec pinned to such a release may omit
+   ``templates_compile_time``, but keeping it lets you set an older ucla-roms
+   version on that model; a spec pinned to an earlier release needs it.
+   Templates are pinned to a commit and, per file,
+   to a checksum of its content, so a model spec always renders with the
+   templates it was validated against even as C-Star's bundled copy moves on.
+   Details are in
    :doc:`../../developers/forge_templates`.
 
    The ucla-roms pin decides which namelist Forge writes. A release tag

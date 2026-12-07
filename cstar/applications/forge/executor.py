@@ -2837,6 +2837,16 @@ class ForgeExecutor(BaseModel):
         # ------------------------------------------------------------------
         compile_time_code: dict[str, Any] | None = None
         if namelist_schema_for(settings_cls).reads_cppdefs_opt:
+            if (
+                self.code_spec is not None
+                and self.code_spec.templates_compile_time is None
+            ):
+                # Loading and blueprint_problems refuse this before any input is
+                # generated; this is reached only with validation skipped.
+                raise ValueError(
+                    f"ucla-roms {effective_roms_ref} reads a compile-time "
+                    "cppdefs.opt, so code.templates_compile_time is required"
+                )
             self.compile_time_code_dir.mkdir(parents=True, exist_ok=True)
             compile_time_code = render_roms_settings(
                 template_files=["cppdefs.opt.j2"],
