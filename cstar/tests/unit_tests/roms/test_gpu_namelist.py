@@ -284,14 +284,23 @@ def _written_groups(nml: RomsGpuNamelistV0_2_0, path: Path) -> dict[str, set[str
     }
 
 
-def test_the_gpu_tier_is_the_0_17_0_namelist_with_the_gpu_only_section():
+def test_the_gpu_tier_is_the_0_17_0_namelist_with_the_gpu_tuning_keys():
+    """The GPU tier adds no group: the GPU-only groups are on the ucla-roms tier,
+    which ignores them; only `&IMPLICIT_FS` gains the tuning keys ucla-roms stops on.
+    """
     assert issubclass(RomsGpuNamelistV0_2_0, RomsNamelistV0_17_0)
     assert namelist_schema_release(RomsGpuNamelistV0_2_0) == (0, 17, 0)
     assert not RomsGpuNamelistV0_2_0.reads_cppdefs_opt
-    added = set(RomsGpuNamelistV0_2_0.model_fields) - set(
+    assert set(RomsGpuNamelistV0_2_0.model_fields) == set(
         RomsNamelistV0_17_0.model_fields
     )
-    assert added == {"tile_settings", "passive_tracers"}
+    assert {"tile_settings", "passive_tracers"} <= set(RomsNamelistV0_17_0.model_fields)
+    gpu_fs = RomsGpuNamelistV0_2_0.model_fields["implicit_fs"].annotation
+    cpu_fs = RomsNamelistV0_17_0.model_fields["implicit_fs"].annotation
+    added = set(gpu_fs.model_fields) - set(cpu_fs.model_fields)  # type: ignore[union-attr]
+    assert added == {
+        f"fs_gpu_{k}" for k in ("gather", "coarse", "graph", "opt", "timers")
+    }
 
 
 def test_the_gpu_template_reads_with_its_gpu_only_section():
@@ -305,12 +314,38 @@ def test_the_gpu_template_reads_with_its_gpu_only_section():
     assert nml.rho0 == nml.eos_settings.rho0
 
 
-def test_the_cpu_tier_refuses_the_gpu_only_groups():
-    """The GPU-only section belongs to the GPU tier: the ucla-roms schema stays
-    the template's.
+@pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, RomsGpuNamelistV0_2_0])
+def test_both_tiers_read_the_gpu_template(schema):
+    """ucla-roms 0.17.0 accepts `&TILE_SETTINGS` and `&PASSIVE_TRACERS` and ignores
+    them (`src/namelist_scan_mod.F90`), so a namelist with them runs on both models.
     """
-    with pytest.raises(ValidationError):
-        RomsNamelistV0_17_0.read(GPU_TEMPLATE)
+    nml = schema.read(GPU_TEMPLATE)
+    assert nml.tile_settings.tile_xcut == [0] * 64
+
+
+def test_only_the_gpu_tier_takes_the_gpu_tuning_keys(tmp_path):
+    """ucla-roms stops on an `&IMPLICIT_FS` key it does not declare, so the CPU tier
+    refuses the GPU tuning keys before the run.
+    """
+    text = GPU_TEMPLATE.read_text().replace(
+        "&IMPLICIT_FS", "&IMPLICIT_FS\nfs_gpu_opt = 471", 1
+    )
+    (tmp_path / "namelist.nml").write_text(text)
+    gpu = RomsGpuNamelistV0_2_0.read(tmp_path / "namelist.nml")
+    assert gpu.implicit_fs.fs_gpu_opt == 471
+    with pytest.raises(ValidationError, match="fs_gpu_opt"):
+        RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
+
+
+@pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, RomsGpuNamelistV0_2_0])
+def test_the_gpu_only_groups_are_written_only_when_set(schema, tmp_path):
+    """A namelist that does not set them is written as the ucla-roms template."""
+    nml = schema.read(FIXTURES / "example_namelist_v0_17_0.nml")
+    gpu_groups = {"tile_settings", "passive_tracers"}
+    assert not gpu_groups & set(_written_groups(nml, tmp_path / "a.nml"))
+    nml.passive_tracers.init_mode = "blob"
+    nml.tile_settings.tile_balance = "uniform"
+    assert gpu_groups <= set(_written_groups(nml, tmp_path / "b.nml"))
 
 
 def test_a_single_tile_cut_reads_as_a_list(tmp_path):

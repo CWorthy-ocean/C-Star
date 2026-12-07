@@ -188,6 +188,11 @@ class _NmlGroup(BaseModel):
     else ``None`` means the key is not set, and :meth:`RomsNamelistBase.to_f90nml_dict`
     leaves it out."""
 
+    omitted_at_defaults: ClassVar[bool] = False
+    """Whether :meth:`RomsNamelistBase.to_f90nml_dict` leaves the group out while it
+    equals its defaults: for a group one ROMS model reads and the other accepts
+    and ignores, so a namelist that does not set it is written as the template."""
+
 
 class SimulationNameSettings(_NmlGroup):
     output_root_name: str
@@ -1963,6 +1968,67 @@ class CdrFrcSettingsV0_17_0(_NmlGroup):
         return self
 
 
+GPU_MAX_TILE_CUTS: Final = 64
+"""The size of roms-marbl-gpu's ``tile_xcut`` and ``tile_ycut`` arrays
+(``src/host/case_io.F90``, 0.2.0): a longer list stops the model at the read."""
+
+TileBalance = Literal["wet", "uniform", "explicit"]
+"""How roms-marbl-gpu cuts the grid into tiles (``&TILE_SETTINGS tile_balance``)."""
+
+PassiveInitMode = Literal["zero", "blob", "mirror_salt"]
+"""The initial generic passive tracers of roms-marbl-gpu (``&PASSIVE_TRACERS
+init_mode``)."""
+
+
+class GpuTileSettings(_NmlGroup):
+    """``&TILE_SETTINGS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0): how the grid is cut into ``np_xi`` x ``np_eta``
+    tiles, one per GPU. ucla-roms 0.17.0 accepts the group and ignores it
+    (``src/namelist_scan_mod.F90``), so :class:`RomsNamelistV0_17_0` has it too and
+    one namelist serves both models. Written only when it differs from the
+    defaults. A cut list left as ``None`` is not written (no cuts given).
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    tile_balance: TileBalance = Field(default="wet")
+    """'wet': cuts from the land mask, equal cost per tile | 'uniform': equal widths | 'explicit': tile_xcut, tile_ycut"""
+    tile_land_weight: float = Field(default=0.10)
+    """Cost of a land cell relative to a wet cell, for 'wet'"""
+    tile_max_cells_ratio: float = Field(default=0.0)
+    """Largest tile area allowed, as a multiple of the mean; the land weight is raised to comply. 0: off"""
+    tile_max_mem_gb: float = Field(default=0.0)
+    """Largest estimated tile memory (GB) for 'wet'. 0: 92% of the smallest device memory"""
+    tile_mem_cell_kb: float = Field(default=0.0)
+    """Memory model: kB per tile cell. 0: 0.532 * nz"""
+    tile_mem_wet_kb: float = Field(default=0.0)
+    """Memory model: kB per wet cell (passive tracers). 0: from the passive tracer count and storage"""
+    tile_xcut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_xi - 1 interior cut positions in X (cells from the west edge)"""
+    tile_ycut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_eta - 1 interior cut positions in Y"""
+
+    @field_validator("tile_xcut", "tile_ycut", mode="before")
+    @classmethod
+    def _wrap_scalar(cls, v: Any) -> Any:
+        """Re-wrap a single cut into a list (f90nml read collapse)."""
+        return None if v is None else _as_list(v)
+
+
+class GpuPassiveTracersSettings(_NmlGroup):
+    """``&PASSIVE_TRACERS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0). ucla-roms 0.17.0 accepts the group and ignores it,
+    as for :class:`GpuTileSettings`; written only when it differs from the
+    defaults. The number of generic passive tracers is ``nt_passive`` in
+    ``&PARAM_SETTINGS``.
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    init_mode: PassiveInitMode = Field(default="zero")
+    """Initial passive tracers: 'zero' | 'blob' (Gaussian blob, decaying with depth) | 'mirror_salt' (tracer 1 = salinity; not with MARBL or CDR_LITE)"""
+
+
 class GroupsRetiredIn0_17_0(BaseModel):
     """The groups ucla-roms 0.17.0 retired, which every older schema still has.
 
@@ -2385,7 +2451,8 @@ class RomsNamelistBase(BaseModel):
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
         is written. A key whose value is ``None`` is left out (it is not set), except
-        where the group names it in ``empty_value_keys``.
+        where the group names it in ``empty_value_keys``, and so is a group marked
+        ``omitted_at_defaults`` that equals its defaults.
 
         Returns
         -------
@@ -2393,9 +2460,15 @@ class RomsNamelistBase(BaseModel):
             A nested dict suitable for constructing an ``f90nml.Namelist``.
         """
         d = self.model_dump()
-        for name, group in d.items():
-            empty_ok = type(getattr(self, name)).empty_value_keys
-            d[name] = {k: v for k, v in group.items() if v is not None or k in empty_ok}
+        for name in list(d):
+            model = getattr(self, name)
+            if type(model).omitted_at_defaults and model == type(model)():
+                del d[name]
+                continue
+            empty_ok = type(model).empty_value_keys
+            d[name] = {
+                k: v for k, v in d[name].items() if v is not None or k in empty_ok
+            }
         # match write_roms_namelist: omit frcfiles entirely when empty
         if not d["forcing_files"].get("frcfiles"):
             d["forcing_files"] = {}
@@ -2700,6 +2773,12 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
     )
     cdr_gas_exch_output_settings: CdrGasExchOutputSettingsV0_17_0 = Field(
         default_factory=CdrGasExchOutputSettingsV0_17_0
+    )
+    # roms-marbl-gpu's groups, which ucla-roms accepts and ignores: one namelist
+    # serves both models. Written only when set (`omitted_at_defaults`).
+    tile_settings: GpuTileSettings = Field(default_factory=GpuTileSettings)
+    passive_tracers: GpuPassiveTracersSettings = Field(
+        default_factory=GpuPassiveTracersSettings
     )
 
     @property
@@ -3105,60 +3184,8 @@ def release_ref_for_remote(location: str, checkout_target: str) -> str:
 UCLA_ROMS_GPU_0_1_3: Final[tuple[int, int, int]] = (0, 1, 3)
 UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
 
-GPU_MAX_TILE_CUTS: Final = 64
-"""The size of roms-marbl-gpu's ``tile_xcut`` and ``tile_ycut`` arrays
-(``src/host/case_io.F90``, 0.2.0): a longer list stops the model at the read."""
-
-TileBalance = Literal["wet", "uniform", "explicit"]
-"""How roms-marbl-gpu cuts the grid into tiles (``&TILE_SETTINGS tile_balance``)."""
-
-PassiveInitMode = Literal["zero", "blob", "mirror_salt"]
-"""The initial generic passive tracers of roms-marbl-gpu (``&PASSIVE_TRACERS
-init_mode``)."""
-
 FsGpuCoarse = Literal["device", "host"]
 """Where roms-marbl-gpu solves the global multigrid levels (``fs_gpu_coarse``)."""
-
-
-class GpuTileSettings(_NmlGroup):
-    """``&TILE_SETTINGS``, read by roms-marbl-gpu only (the GPU-only section of its
-    ``src/namelist.nml``, 0.2.0; ucla-roms accepts the group and ignores it): how the
-    grid is cut into ``np_xi`` x ``np_eta`` tiles, one per GPU. A cut list left as
-    ``None`` is not written (no cuts given).
-    """
-
-    tile_balance: TileBalance = Field(default="wet")
-    """'wet': cuts from the land mask, equal cost per tile | 'uniform': equal widths | 'explicit': tile_xcut, tile_ycut"""
-    tile_land_weight: float = Field(default=0.10)
-    """Cost of a land cell relative to a wet cell, for 'wet'"""
-    tile_max_cells_ratio: float = Field(default=0.0)
-    """Largest tile area allowed, as a multiple of the mean; the land weight is raised to comply. 0: off"""
-    tile_max_mem_gb: float = Field(default=0.0)
-    """Largest estimated tile memory (GB) for 'wet'. 0: 92% of the smallest device memory"""
-    tile_mem_cell_kb: float = Field(default=0.0)
-    """Memory model: kB per tile cell. 0: 0.532 * nz"""
-    tile_mem_wet_kb: float = Field(default=0.0)
-    """Memory model: kB per wet cell (passive tracers). 0: from the passive tracer count and storage"""
-    tile_xcut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
-    """'explicit': the np_xi - 1 interior cut positions in X (cells from the west edge)"""
-    tile_ycut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
-    """'explicit': the np_eta - 1 interior cut positions in Y"""
-
-    @field_validator("tile_xcut", "tile_ycut", mode="before")
-    @classmethod
-    def _wrap_scalar(cls, v: Any) -> Any:
-        """Re-wrap a single cut into a list (f90nml read collapse)."""
-        return None if v is None else _as_list(v)
-
-
-class GpuPassiveTracersSettings(_NmlGroup):
-    """``&PASSIVE_TRACERS``, read by roms-marbl-gpu only (the GPU-only section of its
-    ``src/namelist.nml``, 0.2.0; ucla-roms accepts the group and ignores it). The
-    number of generic passive tracers is ``nt_passive`` in ``&PARAM_SETTINGS``.
-    """
-
-    init_mode: PassiveInitMode = Field(default="zero")
-    """Initial passive tracers: 'zero' | 'blob' (Gaussian blob, decaying with depth) | 'mirror_salt' (tracer 1 = salinity; not with MARBL or CDR_LITE)"""
 
 
 class GpuImplicitFsSettings(ImplicitFsSettings):
@@ -3183,19 +3210,15 @@ class GpuImplicitFsSettings(ImplicitFsSettings):
 
 class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
     """The namelist schema of roms-marbl-gpu >= 0.2.0: the ucla-roms 0.17.0 namelist
-    (:class:`RomsNamelistV0_17_0`, the template of both models) and the GPU-only
-    section of the GPU's ``src/namelist.nml``: the optional groups
-    ``&TILE_SETTINGS`` and ``&PASSIVE_TRACERS`` and the GPU tuning keys of
-    ``&IMPLICIT_FS``. It is no schema of ucla-roms, so it is not in
-    :data:`NAMELIST_SCHEMA_REGISTRY`; :func:`namelist_schema_release` gives it
-    0.17.0's release.
+    (:class:`RomsNamelistV0_17_0`, the template of both models, which also has the
+    GPU-only groups ``&TILE_SETTINGS`` and ``&PASSIVE_TRACERS`` that ucla-roms
+    ignores) and the GPU tuning keys of ``&IMPLICIT_FS``, the one part of the GPU's
+    ``src/namelist.nml`` ucla-roms stops on. It is no schema of ucla-roms, so it is
+    not in :data:`NAMELIST_SCHEMA_REGISTRY`; :func:`namelist_schema_release` gives
+    it 0.17.0's release.
     """
 
     implicit_fs: GpuImplicitFsSettings = Field(default_factory=GpuImplicitFsSettings)
-    tile_settings: GpuTileSettings = Field(default_factory=GpuTileSettings)
-    passive_tracers: GpuPassiveTracersSettings = Field(
-        default_factory=GpuPassiveTracersSettings
-    )
 
 
 # Half-open roms-marbl-gpu version ranges ``[lower, upper)`` mapped to the schema

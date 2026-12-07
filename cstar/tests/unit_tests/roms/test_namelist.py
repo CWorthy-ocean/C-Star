@@ -1097,9 +1097,19 @@ def _fixture_dict(path: Path) -> dict:
     return {k: dict(v) for k, v in f90nml.read(str(path)).items()}
 
 
+#: roms-marbl-gpu's groups, which ucla-roms 0.17.0 accepts and ignores (its
+#: ``src/namelist_scan_mod.F90`` lists them): the tier has them so that one namelist
+#: serves both models; they are written only when set.
+GPU_ONLY_GROUPS = {"tile_settings", "passive_tracers"}
+
+
 def test_v0_17_0_names_equal_the_template():
-    """The tier has exactly the template's groups and keys."""
-    assert set(RomsNamelistV0_17_0.model_fields) == set(TEMPLATE_ORDER)
+    """The tier has exactly the template's groups and keys, and roms-marbl-gpu's
+    groups that ucla-roms ignores.
+    """
+    assert (
+        set(RomsNamelistV0_17_0.model_fields) == set(TEMPLATE_ORDER) | GPU_ONLY_GROUPS
+    )
     for group, notes in TEMPLATE_NOTES.items():
         annotation = RomsNamelistV0_17_0.model_fields[group].annotation
         assert annotation is not None
