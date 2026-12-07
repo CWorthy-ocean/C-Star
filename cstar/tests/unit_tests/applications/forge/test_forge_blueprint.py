@@ -3293,6 +3293,23 @@ def test_shared_0_17_default_spec_passes_a_pre_0_13_0_pin():
     assert validate_run_time_sections(cfg.model_settings, roms_ref="0.12.0") == []
 
 
+def test_output_spec_avg_ts_dropped_but_an_override_refused_before_0_14_0():
+    """The bundled OutputSpec's averages T/S switches are left out for a pin
+    before 0.14.0; asking for one as an override is still refused.
+    """
+    cfg = _build(model_path=_MODEL_PATH_ROMS0130)
+    assert cfg.model_settings["ts_output"]["wrt_temp"] is True
+    assert "wrt_avg_temp" not in cfg.model_settings["ts_output"]
+    assert validate_run_time_sections(cfg.model_settings, roms_ref="0.13.0") == []
+
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0130,
+        run_time_overrides={"ts_output": {"wrt_avg_temp": True}},
+    )
+    problems = validate_run_time_sections(cfg.model_settings, roms_ref="0.13.0")
+    assert any("requires ucla-roms >= 0.14.0" in p for p in problems)
+
+
 def test_shared_0_17_default_spec_passes_a_pre_0_16_0_pin():
     """``roms-marbl-0.17-default`` carries ``pio_direct_read: 'on'``, which an older
     release reads through PIO anyway: the key is dropped without complaint.

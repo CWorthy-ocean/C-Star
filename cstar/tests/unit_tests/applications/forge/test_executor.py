@@ -5539,8 +5539,8 @@ class TestGoldenNamelist:
         namelist_path = tmp_path / "golden_roms0140.nml"
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_14_0.read(namelist_path)
-        assert nml.ts_output_settings.wrt_avg_temp is False
-        assert nml.ts_output_settings.wrt_avg_salt is False
+        assert nml.ts_output_settings.wrt_avg_temp is True
+        assert nml.ts_output_settings.wrt_avg_salt is True
         assert nml.v_sponge_settings.v_sponge_trc == -1.0
 
     def test_golden_namelist_test_tiny_roms0150(self, mock_grid, tmp_path):
