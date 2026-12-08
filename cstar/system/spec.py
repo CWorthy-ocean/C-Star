@@ -179,6 +179,11 @@ class ToolchainSpec(_SpecModel):
     """The environment variables to set after the modules load, in order. A
     `${VAR}` reference sees earlier entries first, then the process environment;
     an unset variable expands to an empty string."""
+    compute_node_builds: bool = Field(default=True)
+    """Whether jobs on this toolchain's compute nodes can compile. `false` (a node
+    image with no `cpp` or C library headers, say) makes `cstar workplan submit`
+    and `cstar blueprint submit` build the model on the submit host before
+    queueing anything, and refuse a step they cannot build there."""
 
     def build(self, name: ToolchainName) -> Toolchain:
         """Return the toolchain this entry describes under `name`."""
@@ -190,6 +195,7 @@ class ToolchainSpec(_SpecModel):
             link_flags=self.link_flags,
             modules=tuple(self.modules),
             env=dict(self.env),
+            compute_node_builds=self.compute_node_builds,
         )
 
 
@@ -449,7 +455,7 @@ class SystemSpec(_SpecModel, VersionedDocument):
 
     SCHEMA_LABEL: t.ClassVar[str] = "system file"
 
-    schema_version: str = Field(default="1.0.0")
+    schema_version: str = Field(default="1.1.0")
     """The version of the system file schema the file follows."""
     name: str = Field(pattern=_NAME_PATTERN)
     """The system's name: lowercase letters, digits, `_` and `-`. It is the value

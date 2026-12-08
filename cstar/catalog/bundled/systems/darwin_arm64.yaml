@@ -1,4 +1,4 @@
-schema_version: 1.0.0
+schema_version: 1.1.0
 name: darwin_arm64
 
 # The generic context for macOS on an ARM64 platform. No modules and no

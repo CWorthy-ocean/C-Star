@@ -150,6 +150,8 @@ class CStarEnvironment:
     """The environment variables the toolchain sets, in order, before expansion."""
     _source: Final[Path | None]
     """The system file the toolchain was read from; `None` for one defined in code."""
+    _compute_node_builds: Final[bool]
+    """Whether jobs on this toolchain's compute nodes can compile."""
     _package_root: Path | None = None
     """The root directory of the installation of the C-Star package."""
     _lmod_settings: Final[LmodEnvSettings]
@@ -170,6 +172,7 @@ class CStarEnvironment:
         modules: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         source: Path | None = None,
+        compute_node_builds: bool = True,
     ):
         """Initialize the instance.
 
@@ -193,6 +196,9 @@ class CStarEnvironment:
             ``${VAR}`` sees earlier entries first, then the process environment.
         source : Path, optional
             The system file the toolchain was read from, named in messages.
+        compute_node_builds : bool, optional
+            Whether jobs on the toolchain's compute nodes can compile; ``False``
+            where they cannot, so the model is built on the submit host.
 
         Building the environment loads the modules and env into this process.
         """
@@ -203,6 +209,7 @@ class CStarEnvironment:
         self._modules = tuple(modules)
         self._env = dict(env or {})
         self._source = source
+        self._compute_node_builds = compute_node_builds
         self._lmod_settings = LmodEnvSettings()
         self._system_settings_klass = system_settings_klass
         self._prior_env = {}
@@ -259,6 +266,11 @@ class CStarEnvironment:
     def modules(self) -> tuple[str, ...]:
         """Get the modules the toolchain loads, in order, after ``module reset``."""
         return self._modules
+
+    @property
+    def compute_node_builds(self) -> bool:
+        """Whether jobs on this toolchain's compute nodes can compile."""
+        return self._compute_node_builds
 
     @property
     def env_origin(self) -> str:

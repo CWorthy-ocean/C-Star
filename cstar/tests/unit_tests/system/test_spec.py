@@ -110,7 +110,7 @@ def test_record_describes_the_file(tmp_path: Path) -> None:
     assert record["path"] == path.as_posix()
     assert record["layer"] == "mine"
     assert len(record["sha256"]) == 64
-    assert record["schema_version"] == "1.0.0"
+    assert record["schema_version"] == "1.1.0"
 
 
 # --- refusals -----------------------------------------------------------------
@@ -518,6 +518,46 @@ def test_toolchain_profile_is_derived(tmp_path: Path) -> None:
 
     assert ctx.toolchain("cpu").profile == ""
     assert ctx.toolchain("gpu").profile == "gpu"
+
+
+def test_toolchain_compiles_on_compute_nodes_by_default(tmp_path: Path) -> None:
+    """A toolchain without `compute_node_builds` lets its jobs compile."""
+    ctx = context_from_file(read_system_file(_write(tmp_path, MINIMAL), "mine"))
+
+    assert SystemSpec.model_validate(MINIMAL).toolchains["cpu"].compute_node_builds
+    assert ctx.toolchain("cpu").compute_node_builds is True
+
+
+def test_compute_node_builds_false_reaches_the_toolchain(tmp_path: Path) -> None:
+    """A toolchain that sets `compute_node_builds: false` builds one that says so."""
+    data = copy.deepcopy(MINIMAL)
+    data["toolchains"]["cpu"]["compute_node_builds"] = False
+
+    file = read_system_file(_write(tmp_path, data), "mine")
+
+    assert file.spec.toolchains["cpu"].build("cpu").compute_node_builds is False
+
+
+def test_file_at_schema_1_0_0_without_the_key_still_loads(tmp_path: Path) -> None:
+    """A file written before `compute_node_builds` existed reads as true."""
+    path = _write(tmp_path, {**MINIMAL, "schema_version": "1.0.0"})
+
+    spec = read_system_file(path, "mine").spec
+
+    assert spec.toolchains["cpu"].compute_node_builds is True
+
+
+def test_bundled_elja_compiles_nowhere_but_the_login_node() -> None:
+    """Elja's compute nodes have no `cpp`, so its cpu toolchain says so."""
+    by_name = {f.spec.name: f.spec for f in read_bundled_system_files()}
+
+    assert by_name["elja"].toolchains["cpu"].compute_node_builds is False
+    assert all(
+        tc.compute_node_builds
+        for name, spec in by_name.items()
+        if name != "elja"
+        for tc in spec.toolchains.values()
+    )
 
 
 # --- detection and scratch ----------------------------------------------------

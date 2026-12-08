@@ -96,6 +96,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "srun --kill-on-bad-exit=1",
@@ -221,6 +222,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "srun",
@@ -260,6 +262,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "mpirun",
@@ -337,6 +340,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "intel",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "mpirun",
@@ -423,6 +427,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": false,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "mpirun",
@@ -493,6 +498,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "intel",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "srun --mpi=pmi2 --kill-on-bad-exit=1",
@@ -534,6 +540,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "mpirun",
@@ -575,6 +582,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "mpirun",
@@ -646,6 +654,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "srun --mpi=pmix --kill-on-bad-exit=1",
@@ -758,6 +767,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "gnu",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "srun --kill-on-bad-exit=1",
@@ -765,6 +775,7 @@
       },
       "gpu": {
         "compiler": "nvfortran",
+        "compute_node_builds": true,
         "gpu_arch": "cc80",
         "link_flags": "${PE_MPICH_GTL_DIR_nvidia80} ${PE_MPICH_GTL_LIBS_nvidia80}",
         "mpi_prefix": "srun --kill-on-bad-exit=1",
@@ -880,6 +891,7 @@
     "toolchains": {
       "cpu": {
         "compiler": "intel",
+        "compute_node_builds": true,
         "gpu_arch": "",
         "link_flags": "",
         "mpi_prefix": "ibrun",
@@ -887,6 +899,7 @@
       },
       "gpu": {
         "compiler": "nvfortran",
+        "compute_node_builds": true,
         "gpu_arch": "cc90",
         "link_flags": "-L${TACC_NVIDIA_MATH_LIB}",
         "mpi_prefix": "ibrun",

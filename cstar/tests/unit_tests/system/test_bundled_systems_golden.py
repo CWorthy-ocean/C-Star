@@ -146,6 +146,7 @@ def _toolchains(name: str) -> dict[str, Any]:
             "profile": tc.profile,
             "gpu_arch": tc.gpu_arch,
             "link_flags": tc.link_flags,
+            "compute_node_builds": tc.compute_node_builds,
         }
     return found
 

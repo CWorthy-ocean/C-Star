@@ -168,6 +168,16 @@ class TestUnload:
         assert "PNETCDFHOME" not in os.environ
 
 
+def test_environment_for_carries_compute_node_builds(
+    manager: CStarSystemManager, toolchains: dict[ToolchainName, Toolchain]
+) -> None:
+    """Verify each environment reports its own toolchain's `compute_node_builds`."""
+    toolchains["gpu"] = replace(toolchains["gpu"], compute_node_builds=False)
+
+    assert manager.environment.compute_node_builds is True
+    assert manager.environment_for("gpu").compute_node_builds is False
+
+
 class TestProfileSwitching:
     """Tests for switching the active profile of the `CStarSystemManager`."""
 

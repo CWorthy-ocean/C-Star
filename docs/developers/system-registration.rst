@@ -12,7 +12,7 @@ A bundled system is one file,
 ``cstar/catalog/bundled/systems/<system-name>.yaml``, where ``<system-name>``
 is the short lowercase name (``anvil``, ``bouchet``, ``perlmutter``) and
 matches the file's ``name``. The :download:`schema
-<../schemas/system/system_schema.1.0.0.json>` lists every key; a file with a
+<../schemas/system/system_schema.1.1.0.json>` lists every key; a file with a
 key it does not know is refused.
 
 Rules for a bundled file

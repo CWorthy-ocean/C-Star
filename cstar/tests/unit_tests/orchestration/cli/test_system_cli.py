@@ -20,6 +20,7 @@ from cstar.cli.system.check import (
     STATUS_NOT_CHECKED,
     STATUS_PASS,
     CheckResult,
+    check_builds,
     check_git,
     check_scheduler,
     check_system,
@@ -920,3 +921,45 @@ def test_template_saved_to_a_file_passes_the_schema_step(tmp_path: Path) -> None
     assert schema.status == STATUS_PASS
     assert file is not None
     assert file.spec.name == "mycluster"
+
+
+# check: compute-node builds
+
+
+def test_check_builds_is_silent_when_jobs_may_compile(tmp_path: Path) -> None:
+    """The default, jobs that compile, needs no line."""
+    spec = spec_of(MINIMAL, tmp_path)
+
+    assert check_builds("cpu", spec.toolchains["cpu"]) == []
+
+
+def test_check_builds_says_when_jobs_do_not_compile(tmp_path: Path) -> None:
+    """`compute_node_builds: false` is reported as not checked, naming the setting."""
+    spec = spec_of(
+        MINIMAL.replace(
+            "mpi_prefix: mpirun", "mpi_prefix: mpirun\n    compute_node_builds: false"
+        ),
+        tmp_path,
+    )
+
+    results = check_builds("cpu", spec.toolchains["cpu"])
+
+    assert [r.step for r in results] == ["compute-node builds (cpu)"]
+    assert results[0].status == STATUS_NOT_CHECKED
+    assert "compute_node_builds: false" in results[0].detail
+
+
+def test_check_system_reports_a_toolchain_that_does_not_build_on_compute_nodes(
+    tmp_path: Path,
+) -> None:
+    """The line appears in the check of a draft whose cpu toolchain cannot compile."""
+    draft = write_system(
+        tmp_path / "mycluster.yaml",
+        MINIMAL.replace(
+            "mpi_prefix: mpirun", "mpi_prefix: mpirun\n    compute_node_builds: false"
+        ),
+    )
+
+    results = by_step(check_system(str(draft)))
+
+    assert "compute_node_builds: false" in results["compute-node builds (cpu)"].detail

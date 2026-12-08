@@ -305,6 +305,25 @@ class TestSetupEnvironmentFromToolchain:
 
         assert env.env_origin == expected
 
+    def test_compute_node_builds_defaults_to_true(self) -> None:
+        """Verify an environment lets compute nodes compile unless told otherwise."""
+        env = CStarEnvironment(
+            system_name="mock", mpi_exec_prefix="mpirun", compiler="gnu"
+        )
+
+        assert env.compute_node_builds is True
+
+    def test_compute_node_builds_reflects_the_argument(self) -> None:
+        """Verify an environment built with `compute_node_builds=False` reports it."""
+        env = CStarEnvironment(
+            system_name="mock",
+            mpi_exec_prefix="mpirun",
+            compiler="gnu",
+            compute_node_builds=False,
+        )
+
+        assert env.compute_node_builds is False
+
     def test_env_expansion_order(self):
         """A `${VAR}` sees the toolchain's earlier entries first, then the process
         environment; a variable that is set nowhere expands to an empty string, and a

@@ -1,4 +1,4 @@
-schema_version: 1.0.0
+schema_version: 1.1.0
 name: linux_x86_64
 
 # The generic context for Linux on an x86_64 platform: a workstation, or a cluster C-Star does not

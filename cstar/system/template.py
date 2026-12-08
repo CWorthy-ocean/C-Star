@@ -79,6 +79,8 @@ toolchains:
     compiler: gnu
     #: ToolchainSpec.mpi_prefix
     mpi_prefix: srun --kill-on-bad-exit=1
+    #: ToolchainSpec.compute_node_builds
+    compute_node_builds: true
     #: ToolchainSpec.modules
     # Pin a version on each entry, the site defaults included, so a change of
     # defaults does not change the build.
