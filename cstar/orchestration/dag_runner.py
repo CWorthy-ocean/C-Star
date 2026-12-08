@@ -1972,6 +1972,8 @@ async def run_dag(
     user_variables: Mapping[str, str] | None = None,
     step_facts: Mapping[str, StepFacts] | None = None,
     carried: CarriedInputs | None = None,
+    *,
+    build_first: bool = False,
 ) -> WorkplanRun:
     """Execute the steps in the workplan.
 
@@ -1995,6 +1997,9 @@ async def run_dag(
         What the attempt carried into its directory, from `build_dag`. `None`
         when re-entering a run, which replays the recorded plan and carries
         nothing.
+    build_first : bool
+        Build each step that builds ahead into the shared build cache, here,
+        before anything is recorded or queued (`--build-first`).
 
     Returns
     -------
@@ -2045,6 +2050,8 @@ async def build_and_run_dag(
     pre_run: bool = False,
     blueprint_sources: "Mapping[str, Path] | None" = None,
     clobber_hint: "Callable[[Sequence[str]], str]" = clobber_each_step,
+    *,
+    build_first: bool = False,
 ) -> WorkplanRun:
     """Execute the steps in the workplan.
 
@@ -2071,6 +2078,8 @@ async def build_and_run_dag(
     clobber_hint : Callable[[Sequence[str]], str]
         Spells the options that re-run the named steps, in the command the user
         ran (see `refuse_edited_steps`).
+    build_first : bool
+        Build each step that builds ahead on this host first (see `run_dag`).
 
     Returns
     -------
@@ -2104,4 +2113,5 @@ async def build_and_run_dag(
         user_variables=user_variables,
         step_facts=facts,
         carried=carried,
+        build_first=build_first,
     )

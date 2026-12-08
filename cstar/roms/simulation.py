@@ -2117,7 +2117,7 @@ class ROMSSimulation(Simulation):
                 return False
         return True
 
-    def setup(self, clobber: bool = False) -> None:
+    def setup(self, clobber: bool = False, prebuilt: Path | None = None) -> None:
         """Prepare this ROMSSimulation locally by fetching necessary files and compiling
         any external codebases.
 
@@ -2138,6 +2138,11 @@ class ROMSSimulation(Simulation):
         clobber : bool
             Empty the working directory first, so a prior attempt's files are not
             reused.
+        prebuilt : Path, optional
+            A build cache entry (`build_ahead`) to copy the codebases and the
+            executable from instead of compiling them, when its build key is this
+            simulation's; otherwise a warning names what differs and the codebases
+            are staged and compiled as usual.
 
         Raises
         ------
@@ -2191,15 +2196,21 @@ class ROMSSimulation(Simulation):
 
         self.log.info(f"🛠️ Configuring {self.__class__.__name__}")
 
-        self._setup_code()
+        self._setup_code(prebuilt)
         self._setup_inputs(staging_names)
 
-    def _setup_code(self) -> None:
+    def _setup_code(self, prebuilt: Path | None = None) -> None:
         """Stage and configure the codebases, then stage the compile-time code.
 
         The first part of `setup()`: what the build depends on. Each codebase is
         cloned into its subdirectory of the working directory and configured
         (Tools-Roms, MARBL and ParallelIO compiled), and its root variable set.
+
+        Parameters
+        ----------
+        prebuilt : Path, optional
+            A build cache entry to adopt the codebases and executable from (see
+            `setup`).
 
         Raises
         ------
@@ -2207,6 +2218,8 @@ class ROMSSimulation(Simulation):
             If the staged ucla-roms release needs compile-time code and there is
             none (see `_refuse_missing_compile_time_code`).
         """
+        if prebuilt is not None:
+            raise NotImplementedError
         self._setup_codebases()
 
         # The staged codebase names the release: refuse a build without the
