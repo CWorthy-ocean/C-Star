@@ -19,9 +19,10 @@ from unittest import mock
 import pytest
 
 from cstar.applications.ucla_roms.models import APP_NAME
-from cstar.base.exceptions import CstarError
+from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.external_codebase import ExternalCodeBase
 from cstar.base.utils import _get_sha256_hash
+from cstar.entrypoint.utils import ARG_PRE_RUN
 from cstar.execution.file_system import LockTimeoutError
 from cstar.io.build_cache import BUILDS_DIR_NAME, STAGING_PREFIX
 from cstar.io.staged_data import StagedRepository
@@ -37,7 +38,13 @@ from cstar.roms.file_system import (
     ROMS_EXECUTABLE_NAME,
     RomsFileSystemManager,
 )
-from cstar.roms.simulation import ROMSSimulation, _restored_codebase_environment
+from cstar.roms.simulation import (
+    ROMSSimulation,
+    _restored_codebase_environment,
+    refuse_compiling_in_job,
+)
+from cstar.system.environment import CStarEnvironment
+from cstar.system.toolchain import COMPUTE_NODE_BUILDS
 
 KEY = RomsBuildKey(
     ucla_roms_commit="abc123",
@@ -288,6 +295,187 @@ class TestSetupPrebuilt:
             step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
         )
         step.attach_mocks["roms_attach"].assert_not_called()  # type: ignore[attr-defined]
+
+
+JOB_IDS = ("SLURM_JOB_ID", "SLURM_JOBID", "PBS_JOBID")
+"""The variables that tell a process it runs in a scheduler job."""
+
+
+@pytest.fixture
+def no_compile_nodes() -> Iterator[None]:
+    """The active toolchain says its compute nodes cannot compile."""
+    with mock.patch.object(
+        CStarEnvironment,
+        "compute_node_builds",
+        new_callable=mock.PropertyMock,
+        return_value=False,
+    ):
+        yield
+
+
+@pytest.fixture
+def in_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process runs in a SLURM job."""
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+
+
+@pytest.fixture
+def on_login_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process runs outside any job, with login-node runs allowed."""
+    for name in JOB_IDS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CSTAR_ALLOW_LOGIN_NODE_RUN", "1")
+
+
+@pytest.mark.usefixtures("no_compile_nodes")
+class TestNoCompileNodes:
+    """A job on compute nodes that cannot compile copies its build or refuses."""
+
+    @pytest.mark.usefixtures("in_job")
+    def test_a_matching_entry_is_adopted(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """The job copies the build and compiles nothing."""
+        step._setup_code(entry_for(tmp_path))
+
+        mocks = step.attach_mocks  # type: ignore[attr-defined]
+        mocks["roms_setup"].assert_not_called()
+        mocks["marbl_setup"].assert_not_called()
+        assert (step.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME).exists()
+
+    @pytest.mark.usefixtures("in_job")
+    def test_a_resubmitted_step_is_cleared_and_copies_the_build(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A failed step, re-run with --clobber and --prebuilt, loses its old files
+        and copies the cached build instead of compiling.
+        """
+        entry = entry_for(tmp_path)
+        leftover = step.fs_manager.output_dir / "from-the-failed-attempt.nc"
+        leftover.parent.mkdir(parents=True, exist_ok=True)
+        leftover.write_text("old")
+
+        with (
+            mock.patch.object(step, "_input_staging_names", return_value=[]),
+            mock.patch.object(step, "_setup_inputs"),
+        ):
+            step.setup(clobber=True, prebuilt=entry)
+
+        assert not leftover.exists()
+        mocks = step.attach_mocks  # type: ignore[attr-defined]
+        mocks["roms_setup"].assert_not_called()
+        mocks["marbl_setup"].assert_not_called()
+        exe = step.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
+        assert exe.read_text() == "binary"
+
+    @pytest.mark.usefixtures("in_job")
+    def test_a_refused_entry_stops_the_job(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A key that differs is refused with the differing field and what to do,
+        and nothing is compiled or left behind.
+        """
+        record = copy.deepcopy(KEY.record())
+        record["make_variables"]["BUILD_MODE"] = "debug"
+
+        with pytest.raises(CstarExpectationFailed) as raised:
+            step._setup_code(entry_for(tmp_path, record))
+
+        message = str(raised.value)
+        assert "make_variables.BUILD_MODE" in message
+        assert f"{COMPUTE_NODE_BUILDS}: false" in message
+        assert ARG_PRE_RUN in message
+        step.attach_mocks["roms_setup"].assert_not_called()  # type: ignore[attr-defined]
+        assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
+
+    @pytest.mark.usefixtures("in_job")
+    def test_no_entry_is_refused_before_the_clobber(self, step: ROMSSimulation) -> None:
+        """A job handed no prebuilt build stops before it deletes anything."""
+        with (
+            mock.patch.object(step, "_input_staging_names", return_value=[]),
+            mock.patch.object(step.fs_manager, "clear") as clear,
+            pytest.raises(CstarExpectationFailed, match="no prebuilt build"),
+        ):
+            step.setup(clobber=True)
+
+        clear.assert_not_called()
+        step.attach_mocks["roms_setup"].assert_not_called()  # type: ignore[attr-defined]
+
+    @pytest.mark.usefixtures("in_job")
+    def test_a_missing_entry_is_refused_before_the_clobber(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """An entry gone by the time the job starts (the cache home emptied while
+        it queued) is refused before anything is deleted.
+        """
+        with (
+            mock.patch.object(step, "_input_staging_names", return_value=[]),
+            mock.patch.object(step.fs_manager, "clear") as clear,
+            pytest.raises(CstarExpectationFailed, match="does not exist"),
+        ):
+            step.setup(clobber=True, prebuilt=tmp_path / "emptied")
+
+        clear.assert_not_called()
+
+    @pytest.mark.usefixtures("in_job")
+    def test_build_refuses_to_compile(self, step: ROMSSimulation) -> None:
+        """`build()` with no usable executable refuses before running `make`."""
+        step._stage_compile_time_code()
+
+        with (
+            mock.patch("cstar.roms.simulation._run_cmd") as run,
+            mock.patch.object(step, "_validate_build_switches"),
+            pytest.raises(
+                CstarExpectationFailed,
+                match="ROMS would be compiled at .*: it holds no executable",
+            ),
+        ):
+            step.build()
+
+        run.assert_not_called()
+
+    @pytest.mark.usefixtures("on_login_node")
+    def test_the_login_node_still_compiles(
+        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Outside a job (a login-node pre-run, with login-node runs allowed), a
+        refused entry falls back to compiling as usual.
+        """
+        record = copy.deepcopy(KEY.record())
+        record["make_variables"]["BUILD_MODE"] = "debug"
+
+        step._setup_code(entry_for(tmp_path, record))
+
+        assert "Building it in this job instead" in caplog.text
+        assert (
+            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
+        )
+
+
+@pytest.mark.parametrize(
+    ("compute_node_builds", "job", "refused"),
+    [(False, True, True), (False, False, False), (True, True, False)],
+)
+def test_refuse_compiling_in_job(
+    monkeypatch: pytest.MonkeyPatch, compute_node_builds: bool, job: bool, refused: bool
+) -> None:
+    """Only a scheduler job on compute nodes that cannot compile is refused."""
+    for name in JOB_IDS:
+        monkeypatch.delenv(name, raising=False)
+    if job:
+        monkeypatch.setenv("PBS_JOBID", "42.server")
+
+    with mock.patch.object(
+        CStarEnvironment,
+        "compute_node_builds",
+        new_callable=mock.PropertyMock,
+        return_value=compute_node_builds,
+    ):
+        if refused:
+            with pytest.raises(CstarExpectationFailed, match="^ROMS would be built"):
+                refuse_compiling_in_job("ROMS would be built")
+        else:
+            refuse_compiling_in_job("ROMS would be built")
 
 
 def test_from_blueprint_model_only_differs_by_directory(

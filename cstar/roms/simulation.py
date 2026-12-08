@@ -52,7 +52,7 @@ from cstar.base.utils import (
     deep_merge,
     slugify,
 )
-from cstar.entrypoint.utils import ARG_CLOBBER
+from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN
 from cstar.execution.file_system import (
     LockTimeoutError,
     is_remote_resource,
@@ -152,7 +152,12 @@ from cstar.system.manager import (
     outside_scheduler_job,
     warn_once,
 )
-from cstar.system.scheduler import SUBMITTABLE_FAMILIES, ranks_per_node
+from cstar.system.scheduler import (
+    SUBMITTABLE_FAMILIES,
+    in_scheduler_job,
+    ranks_per_node,
+)
+from cstar.system.toolchain import COMPUTE_NODE_BUILDS
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Sequence
@@ -322,6 +327,38 @@ def _restored_codebase_environment(
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def refuse_compiling_in_job(why: str) -> None:
+    """Refuse to compile in a scheduler job whose compute nodes cannot compile.
+
+    The active toolchain's `COMPUTE_NODE_BUILDS` setting decides. Outside a
+    scheduler job (a login-node pre-run, or `cstar blueprint run` there),
+    compiling is always allowed; `CSTAR_ALLOW_LOGIN_NODE_RUN` does not matter.
+
+    Parameters
+    ----------
+    why : str
+        What would be compiled and why, a sentence without its final stop; the
+        refusal goes on from it.
+
+    Raises
+    ------
+    CstarExpectationFailed
+        If this process runs in a scheduler job and the active toolchain says its
+        compute nodes cannot compile.
+    """
+    environment = get_sysmgr().environment
+    if environment.compute_node_builds or not in_scheduler_job(os.environ):
+        return
+    msg = (
+        f"{why}, and this job cannot compile: {environment.env_origin} sets "
+        f"{COMPUTE_NODE_BUILDS}: false. Submit the run from a login node with "
+        "`cstar workplan submit` or `cstar blueprint submit`, which build the "
+        "model there and hand each job the build, or prepare the step there with "
+        f"{ARG_PRE_RUN} and then submit it."
+    )
+    raise CstarExpectationFailed(msg)
 
 
 class ROMSSimulation(Simulation):
@@ -2207,6 +2244,11 @@ class ROMSSimulation(Simulation):
 
         Raises
         ------
+        CstarExpectationFailed
+            If this is a scheduler job whose compute nodes cannot compile and it
+            would compile: it was handed no `prebuilt`, or one that does not
+            exist (both refused before the clobber), or the entry cannot be
+            adopted (see `refuse_compiling_in_job`).
         ValueError
             If any required component (e.g., runtime code, compile-time code) is missing.
             If the build reads carbonate sensitivities from forcing files but they
@@ -2237,6 +2279,12 @@ class ROMSSimulation(Simulation):
         staging_names = self._input_staging_names()
         if self.pio_codebase is not None:
             self.pio_codebase.check_dependencies()
+        if prebuilt is None:
+            refuse_compiling_in_job(
+                "This job was handed no prebuilt build of the model"
+            )
+        elif not prebuilt.is_dir():
+            refuse_compiling_in_job(f"The prebuilt build at {prebuilt} does not exist")
 
         if clobber:
             self.fs_manager.clear()
@@ -2270,7 +2318,8 @@ class ROMSSimulation(Simulation):
         With `prebuilt`, the compile-time code is staged first (the build key
         hashes it) and `_adopt_prebuilt` copies the codebases and the executable
         from the entry when its key is this simulation's; a warning names why
-        when it cannot, and the codebases are then staged and compiled as usual.
+        when it cannot, and the codebases are then staged and compiled as usual,
+        unless this job cannot compile (`refuse_compiling_in_job`).
 
         Parameters
         ----------
@@ -2280,6 +2329,8 @@ class ROMSSimulation(Simulation):
 
         Raises
         ------
+        CstarExpectationFailed
+            If the entry cannot be adopted and this scheduler job cannot compile.
         ValueError
             If the staged ucla-roms release needs compile-time code and there is
             none (see `_refuse_missing_compile_time_code`).
@@ -2296,11 +2347,18 @@ class ROMSSimulation(Simulation):
 
         # the build key hashes the staged compile-time code: stage it before comparing
         self._stage_compile_time_code()
-        if not self._adopt_prebuilt(prebuilt):
+        if (reason := self._adopt_prebuilt(prebuilt)) is not None:
+            refuse_compiling_in_job(
+                f"The prebuilt build at {prebuilt} cannot be used: {reason}"
+            )
+            self.log.warning(
+                f"Not using the prebuilt ROMS build at {prebuilt}: {reason}. "
+                "Building it in this job instead."
+            )
             self._setup_codebases()
         self._refuse_missing_compile_time_code()
 
-    def _adopt_prebuilt(self, entry: Path) -> bool:
+    def _adopt_prebuilt(self, entry: Path) -> str | None:
         """Copy the codebases and the executable from a build cache entry.
 
         Holds the entry's lock while it copies, so a rebuild of the entry does not
@@ -2313,10 +2371,9 @@ class ROMSSimulation(Simulation):
 
         Returns
         -------
-        bool
-            `True` when the entry was adopted. Otherwise `False`, with a warning
-            naming the entry and the reason; nothing of the entry is left in the
-            step.
+        str or None
+            `None` when the entry was adopted. Otherwise why it was not; nothing of
+            the entry is left in the step.
         """
         try:
             with entry_locked(entry):
@@ -2325,12 +2382,7 @@ class ROMSSimulation(Simulation):
             reason = f"its lock stayed held for {CACHE_LOCK_TIMEOUT:.0f} s"
         if reason is None:
             self.log.info(f"Adopted the ROMS build from {entry}")
-            return True
-        self.log.warning(
-            f"Not using the prebuilt ROMS build at {entry}: {reason}. "
-            "Building it in this job instead."
-        )
-        return False
+        return reason
 
     def _copy_prebuilt(self, entry: Path) -> str | None:
         """Copy the codebases, the executable and its record from `entry`.
@@ -3022,6 +3074,9 @@ class ROMSSimulation(Simulation):
             If `compile_time_code` is None and the pinned ucla-roms release reads
             `cppdefs.opt`, if it is not staged, or if the build flags disagree with
             the compile-time code or namelist (see `_validate_build_switches`).
+        CstarExpectationFailed
+            If it would compile in a scheduler job whose compute nodes cannot
+            (see `refuse_compiling_in_job`).
         RuntimeError
             If an error occurs during the compilation process.
 
@@ -3067,6 +3122,7 @@ class ROMSSimulation(Simulation):
         key = self._build_key_for_record(make_variables)
 
         exe_path = build_dir / ROMS_EXECUTABLE_NAME
+        refusal: str | None = None
         if not rebuild and key is not None and exe_path.exists():
             refusal = self._adopt_build(build_dir, key)
             if refusal is None:
@@ -3078,6 +3134,15 @@ class ROMSSimulation(Simulation):
                 )
                 return
             self.log.info(f"Rebuilding ROMS at {build_dir}: {refusal}")
+        if refusal is None:
+            refusal = (
+                "a rebuild was asked for"
+                if rebuild
+                else "its build key could not be computed"
+                if key is None
+                else "it holds no executable"
+            )
+        refuse_compiling_in_job(f"ROMS would be compiled at {build_dir}: {refusal}")
 
         # an executable this build replaces takes its record with it, so a
         # record never outlives the build it describes
