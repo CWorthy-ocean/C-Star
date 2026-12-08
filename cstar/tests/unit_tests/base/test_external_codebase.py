@@ -272,6 +272,37 @@ class TestAttach:
         assert fakeexternalcodebase.working_copy.path == repo_dir
         assert os.environ[fakeexternalcodebase.root_env_var] == str(repo_dir)
 
+    def test_detach_lets_get_stage_afresh_after_a_refused_attach(
+        self, fakeexternalcodebase, tmp_path, monkeypatch
+    ):
+        """Confirms a refused `attach` still holds the checkout, which `get` would
+        skip, and that `detach` forgets it so `get` stages again.
+        """
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        _init_git_repo(repo_dir)
+        monkeypatch.delenv(fakeexternalcodebase.root_env_var, raising=False)
+        fakeexternalcodebase._configured = False
+        with (
+            mock.patch(
+                "cstar.base.external_codebase._local_repo_mismatch", return_value=""
+            ),
+            pytest.raises(CstarExpectationFailed),
+        ):
+            fakeexternalcodebase.attach(repo_dir)
+
+        fakeexternalcodebase.detach()
+
+        assert fakeexternalcodebase.working_copy is None
+        staged = tmp_path / "staged"
+        with mock.patch.object(
+            fakeexternalcodebase.source,
+            "stage",
+            return_value=mock.Mock(spec=external_codebase.StagedRepository),
+        ) as stage:
+            fakeexternalcodebase.get(staged)
+        stage.assert_called_once_with(target_dir=staged)
+
     def test_attach_reports_checkout_mismatch_before_build_check(
         self, fakeexternalcodebase, tmp_path, monkeypatch
     ):

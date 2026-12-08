@@ -20,9 +20,11 @@ import pytest
 
 from cstar.applications.ucla_roms.models import APP_NAME
 from cstar.base.exceptions import CstarError
+from cstar.base.external_codebase import ExternalCodeBase
 from cstar.base.utils import _get_sha256_hash
 from cstar.execution.file_system import LockTimeoutError
 from cstar.io.build_cache import BUILDS_DIR_NAME, STAGING_PREFIX
+from cstar.io.staged_data import StagedRepository
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.roms.build_key import (
     BUILD_KEY_ENTRY,
@@ -216,6 +218,33 @@ class TestSetupPrebuilt:
 
         assert "No space left on device" in caplog.text
         assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
+        assert (
+            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
+        )
+
+    def test_a_refused_entry_leaves_no_codebase_attached(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """After a refusal the codebases hold no checkout, so the normal path's
+        `get()` stages afresh instead of skipping into a removed copy.
+        """
+        record = copy.deepcopy(KEY.record())
+        record["make_variables"]["BUILD_MODE"] = "debug"
+        entry = entry_for(tmp_path, record)
+
+        def attach(self: ExternalCodeBase, target_dir: Path) -> None:
+            # as the real attach does: the checkout is recorded before it is checked
+            self._working_copy = StagedRepository(self.source, target_dir)
+
+        with (
+            mock.patch.object(ROMSExternalCodeBase, "attach", attach),
+            mock.patch.object(MARBLExternalCodeBase, "attach", attach),
+        ):
+            step._setup_code(entry)
+
+        assert step.codebase.working_copy is None
+        assert step.marbl_codebase is not None
+        assert step.marbl_codebase.working_copy is None
         assert (
             step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
         )

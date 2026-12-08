@@ -2359,6 +2359,10 @@ class ROMSSimulation(Simulation):
         except (OSError, ValueError) as e:
             reason = str(e)
         if reason is not None:
+            # a codebase attached to a copy removed here must stage afresh
+            for codebase in (x for x in self.codebases if x is not None):
+                if codebase.working_copy and codebase.working_copy.path in created_dirs:
+                    codebase.detach()
             for directory in created_dirs:
                 shutil.rmtree(directory, ignore_errors=True)
             for file in created_files:
