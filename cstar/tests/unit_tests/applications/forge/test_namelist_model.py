@@ -3199,36 +3199,6 @@ _EXTRACT_ONE_CHILD = {
 
 
 class TestExtractDataChildren:
-    @pytest.mark.parametrize("roots", ["a_b", "x" * 21, ["ok", "a_b"]])
-    def test_root_names_are_checked_on_every_tier(self, roots):
-        from cstar.applications.forge.namelist_model import (
-            ExtractDataCfg,
-            ExtractDataCfgV0_12_0,
-        )
-
-        two = {
-            **_EXTRACT_ONE_CHILD,
-            "extract_file": ["a.nc", "b.nc"],
-            "n_chd": [5, 5],
-            "theta_s_chd": [5.0, 5.0],
-            "theta_b_chd": [2.0, 2.0],
-            "hc_chd": [250.0, 250.0],
-        }
-        with pytest.raises(ValueError, match=r"extract_root_name entry \d+ \("):
-            ExtractDataCfgV0_12_0.model_validate({**two, "extract_root_name": roots})
-        if isinstance(roots, str):
-            with pytest.raises(ValueError, match="extract_root_name entry 0"):
-                ExtractDataCfg.model_validate(
-                    {**_EXTRACT_ONE_CHILD, "extract_root_name": roots}
-                )
-
-    def test_root_name_is_not_checked_when_extraction_is_off(self):
-        from cstar.applications.forge.namelist_model import ExtractDataCfg
-
-        ExtractDataCfg.model_validate(
-            {**_EXTRACT_ONE_CHILD, "do_extract": False, "extract_root_name": "a_b"}
-        )
-
     def test_list_lengths_must_agree_with_extract_file(self):
         from cstar.applications.forge.namelist_model import ExtractDataCfgV0_12_0
 

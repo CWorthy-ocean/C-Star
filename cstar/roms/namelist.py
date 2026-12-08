@@ -90,7 +90,7 @@ from cstar.base.log import get_logger
 from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, child_name_problems
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
     from pathlib import Path
 
 log = get_logger(__name__)
@@ -501,14 +501,6 @@ class ExtractDataSettings(_ExtractDataSettingsCommon):
     extract_root_name: str = "child"
     """Root name (filename prefix) for extracted child boundary files"""
 
-    @model_validator(mode="after")
-    def _check_root_name(self) -> Self:
-        if self.do_extract and (
-            problems := extract_root_name_problems(self.extract_root_name)
-        ):
-            raise ValueError("; ".join(problems))
-        return self
-
 
 _EXTRACT_PER_CHILD_KEYS: Final = (
     "extract_file",
@@ -569,8 +561,6 @@ def extract_children_problems(values: Mapping[str, Any], do_extract: bool) -> li
         for key, entry in entries.items()
         if len(entry) > EXTRACT_CHILDREN_MAX
     ]
-    if do_extract:
-        problems.extend(extract_root_name_problems(values["extract_root_name"]))
     n_children = len(entries["extract_file"])
     if do_extract and n_children > 1:
         if any(not str(f).strip() for f in entries["extract_file"]):
@@ -1543,6 +1533,42 @@ def _parse_semver(ref: str) -> tuple[int, int, int] | None:
 def roms_version_from_ref(ref: str | None) -> tuple[int, int, int] | None:
     """The ``(major, minor, patch)`` a ucla-roms git ref pins, or ``None`` when it is not a release tag (branch name, commit hash, empty)."""
     return _parse_semver(ref) if ref else None
+
+
+SHORT_CHILD_NAME_MAX: Final = 12
+"""The longest child name ucla-roms before 0.17.1 keeps whole without ParallelIO:
+`extract_data.F90` reads ``<name>_eta_rho`` into a 20-character buffer."""
+
+LONG_CHILD_NAMES_MIN_ROMS: Final = (0, 17, 1)
+"""The first ucla-roms release that keeps longer names whole (ucla-roms #562)."""
+
+
+def long_child_name_problems(names: Iterable[str], roms_ref: str | None) -> list[str]:
+    """Child names that ucla-roms `roms_ref`, built without ParallelIO, would cut
+    short. A pin that is not a release tag only warns.
+    """
+    long_names = [name for name in names if len(name) > SHORT_CHILD_NAME_MAX]
+    if not long_names:
+        return []
+    message = (
+        f"child names {', '.join(long_names)} are longer than "
+        f"{SHORT_CHILD_NAME_MAX} characters, which ucla-roms before 0.17.1 cuts "
+        "short without ParallelIO"
+    )
+    version = roms_version_from_ref(roms_ref)
+    if version is None:
+        warnings.warn(
+            f"{message}; check that ucla-roms {roms_ref!r} is 0.17.1 or later",
+            UserWarning,
+            stacklevel=2,
+        )
+        return []
+    if version < LONG_CHILD_NAMES_MIN_ROMS:
+        return [
+            f"{message} (pinned: {roms_ref}); shorten them, build with "
+            "ParallelIO, or use ucla-roms 0.17.1 or later"
+        ]
+    return []
 
 
 _COMMIT_HASH_RE = re.compile(r"[0-9a-fA-F]{7,40}")

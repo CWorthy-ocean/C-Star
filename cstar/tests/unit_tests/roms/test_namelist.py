@@ -1416,26 +1416,27 @@ def test_param_settings_v0_4_0_rejects_negative_cdr_tracer_counts(field):
         ParamSettingsV0_4_0(**_PARAM_SETTINGS_KWARGS, **{field: -1})
 
 
-@pytest.mark.parametrize("root", ["out/salish_sea", "out/" + "x" * 21])
-def test_extract_root_name_rejects_bad_child_names(root):
-    with pytest.raises(ValidationError, match=r"extract_root_name entry 0 \("):
-        ExtractDataSettingsV0_12_0(**{**_TWO_CHILDREN, "extract_root_name": root})
-    with pytest.raises(ValidationError, match=r"extract_root_name entry 1 \("):
-        ExtractDataSettingsV0_12_0(
-            **{**_TWO_CHILDREN, "extract_root_name": ["out/ok", root]}
-        )
-    with pytest.raises(ValidationError, match=r"extract_root_name entry 0 \("):
-        ExtractDataSettings(
-            do_extract=True,
-            output_period_extract=3600.0,
-            nrpf_extract=24,
-            extract_file="a.nc",
-            n_chd=90,
-            theta_s_chd=5.0,
-            theta_b_chd=2.0,
-            hc_chd=250.0,
-            extract_root_name=root,
-        )
+@pytest.mark.parametrize("root", ["", "out/salish_sea"])
+def test_extract_root_name_is_not_checked_in_the_template(root):
+    """C-Star replaces the template's root name, so the model takes any, the
+    ucla-roms 0.17.1 template's blank one included; the composed namelist is
+    checked in `ROMSSimulation.roms_runtime_settings`.
+    """
+    settings = ExtractDataSettingsV0_12_0(
+        **{**_TWO_CHILDREN, "extract_root_name": root}
+    )
+    assert settings.extract_root_name == root
+    ExtractDataSettings(
+        do_extract=True,
+        output_period_extract=3600.0,
+        nrpf_extract=24,
+        extract_file="a.nc",
+        n_chd=90,
+        theta_s_chd=5.0,
+        theta_b_chd=2.0,
+        hc_chd=250.0,
+        extract_root_name=root,
+    )
 
 
 def test_extract_root_name_accepts_valid_children():

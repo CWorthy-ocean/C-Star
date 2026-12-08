@@ -11295,6 +11295,15 @@ def test_v11_metadata_forge_no_longer_passes_on_is_refused():
         )
 
 
+def test_v11_extract_overrides_are_dropped():
+    data = _v11_domain()
+    data["composition"]["overrides"] = {
+        "extract_data": {"extract_root_name": "parent-out", "extract_file": "x.nc"}
+    }
+    cfg = ForgeBlueprint.from_yaml_data(data)
+    assert cfg.composition.overrides["extract_data"] == {}
+
+
 def test_v11_domain_without_a_child_drops_the_old_keys():
     data = _v11_domain(grid_kwargs_child=None)
     domain = ForgeBlueprint.from_yaml_data(data).domain
@@ -11351,6 +11360,13 @@ def test_resolver_children_with_different_n_refused_without_pio():
     }
     with pytest.raises(ValueError, match="different N .*without PIO"):
         _build(model_path=_MODEL_PATH_ROMS0120, children=children, use_pio=False)
+
+
+def test_resolver_long_child_name_refused_without_pio_before_ucla_roms_0_17_1():
+    children = {"faroe-shetland": {"grid_kwargs": _CHILD_GRID}}
+    with pytest.raises(ValueError, match="faroe-shetland are longer than 12"):
+        _build(model_path=_MODEL_PATH_ROMS0120, children=children, use_pio=False)
+    _build(model_path=_MODEL_PATH_ROMS0120, children=children, use_pio=True)
 
 
 def test_resolver_rejects_a_bad_child_name_before_resolving():

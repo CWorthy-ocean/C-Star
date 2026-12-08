@@ -111,7 +111,7 @@ all of them:
          include_pressure_fluxes: true
 
 A name starts with a letter and uses letters, digits and ``-``, at most 20
-characters. Forge writes ``<domain>_grid_child-<name>.nc`` and
+characters (12 without ParallelIO on ucla-roms before 0.17.1). Forge writes ``<domain>_grid_child-<name>.nc`` and
 ``<domain>_nesting-<name>.nc`` for each child, and the parent run writes the
 child's boundary data as ``<name>_bry.*.nc``, which the child's run reads
 with the ``nest-from`` :doc:`directive <../../workplans/directives>`. More

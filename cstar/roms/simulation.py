@@ -102,10 +102,13 @@ from cstar.roms.input_dataset import (
     first_piece_with_records,
     missing_carbonate_sensitivity_variables,
     netcdf_dimension_size,
+    netcdf_variable_names,
 )
 from cstar.roms.namelist import (
     ExtractDataSettingsV0_12_0,
     RomsNamelistBase,
+    extract_root_name_problems,
+    long_child_name_problems,
     namelist_schema_for_ref,
     namelist_schema_named,
     per_child_value,
@@ -1335,8 +1338,23 @@ class ROMSSimulation(Simulation):
                 f"{len(children)} child grids ({', '.join(children)}) need a ucla-roms "
                 f">= 0.12.0 namelist, but the namelist ({chosen_by}) takes one child"
             )
+        # Only a partitioned run's extract_data_join reads the names back.
+        if self.io_layout is IOLayout.PARTITIONED and (
+            problems := long_child_name_problems(
+                children, self.codebase.source.checkout_target
+            )
+        ):
+            raise ValueError("; ".join(problems))
 
         named = nml.extract_data_settings.extract_root_name
+        if len(children) > 1 and not isinstance(named, list):
+            raise ValueError(
+                f"nesting_info lists {len(children)} child grids, but the namelist "
+                f"({chosen_by}) gives one extract_root_name, so it does not say "
+                "which child each entry of n_chd, theta_s_chd, theta_b_chd and "
+                "hc_chd is for; list the child names in extract_root_name in that "
+                "order"
+            )
         if children and isinstance(named, list):
             names = [str(r).rsplit("/", 1)[-1] for r in named]
             if names != children:
@@ -1377,6 +1395,11 @@ class ROMSSimulation(Simulation):
         # any of the derived settings above.
         overrides = self.namelist_overrides
         nml = self._layer_namelist_overrides(nml, schema, chosen_by)
+        extract = nml.extract_data_settings
+        if extract.do_extract and (
+            problems := extract_root_name_problems(extract.extract_root_name)
+        ):
+            raise ValueError(f"namelist_overrides: {'; '.join(problems)}")
 
         # The discretization is authoritative for the processor grid: applied
         # after the override merge so np_xi/np_eta cannot drift from the
@@ -2199,6 +2222,7 @@ class ROMSSimulation(Simulation):
         self._validate_carbonate_sensitivity_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
+        self._validate_nesting_prefixes()
 
     @property
     def is_setup(self) -> bool:
@@ -2941,6 +2965,9 @@ class ROMSSimulation(Simulation):
         ValueError
             If the namelist's river count does not match the river forcing file
             (see `_validate_river_count`).
+        ValueError
+            If a nesting file's variables are not named for its `nesting_info`
+            key (see `_validate_nesting_prefixes`).
 
         Notes
         -----
@@ -2958,6 +2985,7 @@ class ROMSSimulation(Simulation):
         self._validate_carbonate_sensitivity_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
+        self._validate_nesting_prefixes()
 
         if self.io_layout is IOLayout.JOINED:
             if self.use_pio:
@@ -3227,6 +3255,36 @@ class ROMSSimulation(Simulation):
             "through the blueprint's namelist_overrides), or regenerate the "
             "namelist and the river file together with Forge."
         )
+
+    def _validate_nesting_prefixes(self) -> None:
+        """Ensure the variables of each staged nesting file are named
+        `<name>_...`, where `<name>` is its `nesting_info` key.
+
+        Without ParallelIO, `extract_data_join` names each child's boundary file
+        after that prefix, and `post_run` looks for `<name>_bry` files.
+
+        Raises
+        ------
+        ValueError
+            If a nesting file's variables have another prefix.
+        """
+        if self.use_pio:
+            return
+        for name, dataset in self.nesting_info.items():
+            if not dataset.exists_locally or not (
+                files := dataset._working_copy_files()
+            ):
+                continue
+            prefixes = {v.split("_", 1)[0] for v in netcdf_variable_names(files[0])}
+            if prefixes != {name}:
+                raise ValueError(
+                    f"The nesting file {files[0].name} is keyed {name!r} in "
+                    "nesting_info, but its variables are named "
+                    f"{', '.join(sorted(prefixes))}_...: without ParallelIO, ROMS "
+                    "names the child's boundary files after that prefix. Key the "
+                    "file by its prefix, or remake it with roms-tools' "
+                    f"make_nesting_info(prefix={name!r})."
+                )
 
     def _validate_forcing_coverage(self) -> None:
         """Refuse a run whose staged forcing does not cover its window.

@@ -79,7 +79,6 @@ from cstar.roms.namelist import (
     UbindSettings,
     VerticalMixingSettings,
     extract_children_problems,
-    extract_root_name_problems,
     format_roms_version,
     is_commit_hash,
     namelist_schema_for_ref,
@@ -1091,14 +1090,6 @@ class ExtractDataCfg(_SettingsSection):
     hc_chd: float
     extract_period: float = Field(serialization_alias="output_period_extract")
     extract_root_name: str = "child"
-
-    @model_validator(mode="after")
-    def _check_root_name(self) -> ExtractDataCfg:
-        if self.do_extract and (
-            problems := extract_root_name_problems(self.extract_root_name)
-        ):
-            raise ValueError("; ".join(problems))
-        return self
 
 
 class ExtractDataCfgV0_12_0(_SettingsSection):

@@ -183,7 +183,8 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
         "nesting",
         "child_name",
     ): "The child's name, which ROMS gives its boundary files. A letter, then "
-    "letters, digits and '-', at most 20 characters; unique among the children.",
+    "letters, digits and '-', at most 20 characters (12 without ParallelIO on "
+    "ucla-roms before 0.17.1); unique among the children.",
     (
         "nesting",
         "nest_period",

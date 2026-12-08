@@ -885,6 +885,97 @@ class TestROMSSimulationInitialization:
         with pytest.raises(ValueError, match="south, north.*north, south"):
             sim.roms_runtime_settings
 
+    def test_runtime_settings_refuse_long_child_names_before_0_17_1(
+        self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
+    ):
+        sim = self._prepare_sim_for_runtime_settings_with_schema(
+            stub_romssimulation,
+            stageddatacollection_remote_files,
+            *namelist_mocks,
+            RomsNamelistV0_12_0,
+            EXAMPLE_NAMELIST_V0_12_0,
+        )
+        self._stage_children(sim, ["faroe-shetland"])
+
+        with (
+            mock.patch.object(
+                type(sim.codebase.source),
+                "checkout_target",
+                new_callable=mock.PropertyMock,
+                return_value="0.16.0",
+            ),
+            pytest.raises(ValueError, match="faroe-shetland are longer than 12"),
+        ):
+            sim.roms_runtime_settings
+
+    def test_runtime_settings_refuse_one_root_name_for_several_children(
+        self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
+    ):
+        sim = self._prepare_sim_for_runtime_settings_with_schema(
+            stub_romssimulation,
+            stageddatacollection_remote_files,
+            *namelist_mocks,
+            RomsNamelistV0_12_0,
+            EXAMPLE_NAMELIST_V0_12_0,
+        )
+
+        def one_root(path):
+            nml = self._two_child_namelist(path)
+            nml.extract_data_settings.extract_root_name = "north"
+            return nml
+
+        namelist_mocks[3].return_value.read.side_effect = one_root
+        self._stage_children(sim, ["north", "south"])
+
+        with pytest.raises(ValueError, match="gives one extract_root_name"):
+            sim.roms_runtime_settings
+
+    def test_runtime_settings_accept_the_templates_blank_root_name(
+        self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
+    ):
+        """ucla-roms 0.17.1's template has `extract_root_name = ""`."""
+        sim = self._prepare_sim_for_runtime_settings_with_schema(
+            stub_romssimulation,
+            stageddatacollection_remote_files,
+            *namelist_mocks,
+            RomsNamelistV0_12_0,
+            EXAMPLE_NAMELIST_V0_12_0,
+        )
+
+        def blank_root(_):
+            nml = RomsNamelistV0_12_0.read(EXAMPLE_NAMELIST_V0_12_0)
+            nml.extract_data_settings.do_extract = True
+            nml.extract_data_settings.extract_root_name = ""
+            return nml
+
+        namelist_mocks[3].return_value.read.side_effect = blank_root
+        self._stage_children(sim, ["north"])
+
+        settings = sim.roms_runtime_settings.extract_data_settings
+
+        assert settings.extract_root_name.endswith("/north")
+
+    def test_runtime_settings_refuse_a_bad_root_name_override(
+        self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
+    ):
+        sim = self._prepare_sim_for_runtime_settings_with_schema(
+            stub_romssimulation,
+            stageddatacollection_remote_files,
+            *namelist_mocks,
+            RomsNamelistV0_12_0,
+            EXAMPLE_NAMELIST_V0_12_0,
+        )
+        namelist_mocks[3].return_value.read.side_effect = self._two_child_namelist
+        self._stage_children(sim, ["north", "south"])
+        sim.namelist_overrides = {
+            "extract_data_settings": {"extract_root_name": ["out/north", "out/a_b"]}
+        }
+
+        with pytest.raises(
+            ValueError, match=r"namelist_overrides: extract_root_name entry 1"
+        ):
+            sim.roms_runtime_settings
+
     def test_runtime_settings_write_one_child_as_scalars(
         self, stub_romssimulation, stageddatacollection_remote_files, namelist_mocks
     ):
@@ -5108,6 +5199,42 @@ class TestValidateRiverCount:
             sim.pre_run()
 
         mock_validate.assert_called_once_with()
+
+
+class TestValidateNestingPrefixes:
+    """Tests for `ROMSSimulation._validate_nesting_prefixes`, on tiny real
+    nesting files.
+    """
+
+    @staticmethod
+    def _staged_nesting(tmp_path: Path, prefix: str) -> ROMSNestingInfo:
+        source = tmp_path / "source" / f"{prefix}.nc"
+        source.parent.mkdir(exist_ok=True)
+        xr.Dataset(
+            {f"{prefix}_south_r": (("two", f"{prefix}_xi_rho"), np.zeros((2, 3)))}
+        ).to_netcdf(source)
+        dataset = ROMSNestingInfo(location=str(source))
+        dataset.get(tmp_path / "staged")
+        return dataset
+
+    def test_prefix_matching_the_key_passes(self, stub_romssimulation, tmp_path):
+        sim = stub_romssimulation
+        sim.use_pio = False
+        sim.nesting_info = {"north": self._staged_nesting(tmp_path, "north")}
+        sim._validate_nesting_prefixes()
+
+    def test_other_prefix_is_refused(self, stub_romssimulation, tmp_path):
+        sim = stub_romssimulation
+        sim.use_pio = False
+        sim.nesting_info = {"north": self._staged_nesting(tmp_path, "child")}
+        with pytest.raises(ValueError, match="keyed 'north'.*named child_"):
+            sim._validate_nesting_prefixes()
+
+    def test_parallel_io_checks_nothing(self, stub_romssimulation, tmp_path):
+        sim = stub_romssimulation
+        sim.use_pio = True
+        sim.nesting_info = {"north": self._staged_nesting(tmp_path, "child")}
+        sim._validate_nesting_prefixes()
 
 
 class TestAttach:

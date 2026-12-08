@@ -50,10 +50,13 @@ blueprint has these:
 ``nesting_info``
    Optional: the nesting info file of each child grid of this run, keyed by
    the child's name. A child name is letters, digits and ``-``, starts with a
-   letter and has at most 20 characters. ROMS writes
+   letter and has at most 20 characters (12 without ParallelIO on ucla-roms
+   before 0.17.1), and it must be the prefix of the file's variable names
+   (the ``prefix`` given to roms-tools' ``make_nesting_info``). ROMS writes
    ``<name>_bry.<timestamp>.nc`` boundary files for each child. The children
    are listed in the order of the per-child entries (``n_chd`` and the
-   others) in the namelist's ``extract_data_settings``; Forge writes both.
+   others) in the namelist's ``extract_data_settings``, whose
+   ``extract_root_name`` lists their names in that order; Forge writes both.
 
    .. code-block:: yaml
 

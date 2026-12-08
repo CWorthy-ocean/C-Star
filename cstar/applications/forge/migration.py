@@ -116,6 +116,8 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
     ``nesting_include_pressure_fluxes`` become ``domain.children`` (the one child,
     named by its metadata ``prefix`` when that is a valid child name, else
     ``child``) and ``domain.nest_period`` (see :func:`nest_children_from_legacy`).
+    ``extract_file`` and ``extract_root_name`` overrides under
+    ``composition.overrides.extract_data`` are dropped: Forge now derives both.
 
     Idempotent and a no-op on already-current data (e.g. direct keyword
     construction, ``ForgeBlueprint(name=..., ...)``) -- called automatically from a
@@ -213,10 +215,19 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
             if working_dir.rstrip("/") in legacy_defaults:
                 del data["working_dir"]
 
-    if (version is None or version < 12) and isinstance(
-        legacy_domain := data.get("domain"), dict
-    ):
-        nest_children_from_legacy(legacy_domain)
+    if version is None or version < 12:
+        if isinstance(legacy_domain := data.get("domain"), dict):
+            nest_children_from_legacy(legacy_domain)
+        # Older wizards saved these; C-Star always replaced them at run time.
+        composition = data.get("composition")
+        overrides = (
+            composition.get("overrides") if isinstance(composition, dict) else None
+        )
+        if isinstance(overrides, dict) and isinstance(
+            extract := overrides.get("extract_data"), dict
+        ):
+            for leaf in ("extract_file", "extract_root_name"):
+                extract.pop(leaf, None)
 
     # v9 -> v10, run on every load: ``SpecRef.name`` is a plain string, and a v10
     # build that predates this change still wrote ``name: null``. Raw data only:

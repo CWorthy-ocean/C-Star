@@ -125,7 +125,11 @@ from cstar.applications.forge.source_registry import (
     snapshot_applies,
 )
 from cstar.base.utils import netcdf_format
-from cstar.roms.namelist import is_commit_hash, roms_version_from_ref
+from cstar.roms.namelist import (
+    is_commit_hash,
+    long_child_name_problems,
+    roms_version_from_ref,
+)
 from cstar.roms.outputs import DEFAULT_CHILD_NAME
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
@@ -339,7 +343,10 @@ def _check_carbonate_sensitivity_applies(
 
 
 def _nested_children_problems(
-    nested: dict[str, NestedChild], settings_cls: type[Any], use_pio: bool
+    nested: dict[str, NestedChild],
+    settings_cls: type[Any],
+    use_pio: bool,
+    roms_ref: str | None,
 ) -> list[str]:
     problems = []
     if not issubclass(settings_cls, RunTimeSettingsV0_12_0) and list(nested) not in (
@@ -356,6 +363,8 @@ def _nested_children_problems(
             f"children have different N ({sizes}): without PIO ucla-roms needs the "
             "same N for all of them"
         )
+    if not use_pio:
+        problems.extend(long_child_name_problems(nested, roms_ref))
     return problems
 
 
@@ -1510,7 +1519,9 @@ def build_forge_blueprint(
         # engine/executor selection paths already surface it once per run.
         warnings.simplefilter("ignore", UserWarning)
         settings_cls = run_time_settings_for_ref(effective_roms_ref)
-    if problems := _nested_children_problems(nested, settings_cls, use_pio):
+    if problems := _nested_children_problems(
+        nested, settings_cls, use_pio, effective_roms_ref
+    ):
         raise ValueError("; ".join(problems))
     # Drop any version-gated section (e.g. cdr_lite_output, ucla-roms >= 0.7.0)
     # this pin's schema doesn't model. OutputSpecs are shared across ModelSpecs

@@ -1,11 +1,11 @@
 """Tier 3: a parent with two child grids, built without ParallelIO, run end to end.
 
 The parent of ``docs/tutorials/nesting_upscaling_tiny`` gets two children: the
-example's child, named ``faroe-shetland`` here (the Faroe-Shetland Channel), and a
-second one, ``wyville-thomson`` (the Wyville Thomson Ridge). The parent and the
-``faroe-shetland`` child are built without ParallelIO, so the parent writes per-rank
+example's child, named ``faroe`` here (the Faroe-Shetland Channel), and a
+second one, ``wyville`` (the Wyville Thomson Ridge). The parent and the
+``faroe`` child are built without ParallelIO, so the parent writes per-rank
 ``_ext`` files that ``extract_data_join`` splits into one ``<name>_bry`` file per
-child. The ``faroe-shetland`` child then runs from the parent's restart (``nest_ic``)
+child. The ``faroe`` child then runs from the parent's restart (``nest_ic``)
 with ``nest-from`` picking its files by ``child_name``.
 """
 
@@ -38,8 +38,8 @@ from cstar.tests.integration_tests.extended.test_nesting_upscaling_workplan impo
 )
 
 RUN_ID = "two-children-it"
-CHILD = "faroe-shetland"
-OTHER_CHILD = "wyville-thomson"
+CHILD = "faroe"
+OTHER_CHILD = "wyville"
 STEPS = ("forge_parent", "forge_child", "parent", "nest_ic", "child")
 ALL_DONE = dict.fromkeys(STEPS, DONE)
 RUN_TIMEOUT = 60 * 60

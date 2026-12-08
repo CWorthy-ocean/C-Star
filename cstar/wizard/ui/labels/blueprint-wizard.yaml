@@ -310,7 +310,7 @@ fields:
     hint: 'Enables child (nested) domains: generates one nesting file per child to supply boundary conditions for the inner domains from this (outer) model.'
   nesting.child_name:
     label: Child name
-    hint: The name ROMS gives the child's boundary files. A letter, then letters, digits and '-', at most 20 characters; unique among the children.
+    hint: The name ROMS gives the child's boundary files. A letter, then letters, digits and '-', at most 20 characters (12 without ParallelIO on ucla-roms before 0.17.1); unique among the children.
   nesting.nest_domain_dd:
     label: Child domain preset
     hint: Optionally prefill the child grid kwargs from a cataloged domain.
