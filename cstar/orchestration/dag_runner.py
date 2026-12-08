@@ -13,13 +13,18 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, Field, computed_field
 
-from cstar.applications.core import get_application
+from cstar.applications.core import BuildSupport, get_application
 from cstar.base.digest import digest_scheme
 from cstar.base.env import capture_environment
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import get_logger
 from cstar.base.utils import MAX_CONCURRENCY, slugify, utc_now
-from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RUN_ID
+from cstar.entrypoint.utils import (
+    ARG_BUILD_FIRST,
+    ARG_CLOBBER,
+    ARG_PRE_RUN,
+    ARG_RUN_ID,
+)
 from cstar.execution.file_system import (
     StateDirectoryManager,
     is_remote_resource,
@@ -60,6 +65,7 @@ from cstar.orchestration.manifest import (
 from cstar.orchestration.models import (
     KEY_CLOBBER,
     KEY_PRE_RUN,
+    KEY_PREBUILT,
     KEY_RESUME,
     Step,
     StepRef,
@@ -99,6 +105,7 @@ from cstar.orchestration.transforms import (
     TemplateFillTransform,
     WorkplanTransformer,
     allowed_directives,
+    effective_blueprint,
     external_dependencies,
     materialize_inline_blueprints,
     resolve_external_runs,
@@ -1964,6 +1971,119 @@ def _record_attempt(
     return manifest.id
 
 
+async def build_steps_ahead(
+    steps: "Sequence[LiveStep]", *, pre_run: bool
+) -> dict[str, str]:
+    """Build the model of each step that builds ahead, here, into the build cache.
+
+    The submit phase of ``--build-first``. Each step that has not reached Done
+    (or is clobbered) and is not resumed is handled by its application's
+    `build_support`:
+
+    - `BuildSupport.AHEAD`: its merged blueprint is built, or found already
+      built, in the shared build cache (`ApplicationDefinition.build_ahead`), and
+      the entry is set as the step's `KEY_PREBUILT` override, which its job is
+      handed on the command line. A clobbered step rebuilds its entry, once per
+      submit however many steps share it.
+    - `BuildSupport.IN_JOB`, or an `AHEAD` step whose blueprint another step
+      produces at run time: one line says the step compiles in its job.
+    - `BuildSupport.NONE`: nothing to build; skipped silently.
+
+    Steps are built one at a time, in the foreground of this process, so Ctrl-C
+    reaches the compiler; a failed build raises before anything is queued.
+
+    Parameters
+    ----------
+    steps : Sequence[LiveStep]
+        The steps of the plan, in execution order; their `workflow_overrides`
+        are updated in place.
+    pre_run : bool
+        Whether the run is a pre-run, which is refused.
+
+    Returns
+    -------
+    dict[str, str]
+        The build cache entry of each step that got one, by step name.
+
+    Raises
+    ------
+    ValueError
+        If the run is a pre-run: a pre-run already builds on this host.
+    """
+    if pre_run:
+        msg = (
+            f"{ARG_BUILD_FIRST} cannot be combined with a pre-run ({ARG_PRE_RUN}): "
+            "a pre-run already builds on this host"
+        )
+        raise ValueError(msg)
+
+    repo = StateRepository()
+    rebuilt: set[Path] = set()
+    entries: dict[str, str] = {}
+    for step in steps:
+        app = get_application(step.application)
+        # a resumed step attaches to the build in its own working directory
+        if app.build_support is BuildSupport.NONE or step.resume:
+            continue
+        prior = await repo.get_sentinel(step.name, ProcessHandle)
+        if prior is not None and prior.status == Status.Done and not step.clobber:
+            continue
+        if app.build_support is BuildSupport.IN_JOB:
+            log.info(
+                f"Step {step.name!r} compiles in its job: application "
+                f"{app.name!r} does not build ahead"
+            )
+            continue
+        if step.is_deferred:
+            log.info(
+                f"Step {step.name!r} compiles in its job: its blueprint is produced "
+                "by another step when the workplan runs"
+            )
+            continue
+
+        log.info(f"Building the model of step {step.name!r} on this host")
+        entry = await asyncio.to_thread(
+            app.build_ahead,
+            effective_blueprint(step),
+            rebuild=step.clobber,
+            fresh=frozenset(rebuilt),
+        )
+        if step.clobber:
+            rebuilt.add(entry)
+        step.workflow_overrides[KEY_PREBUILT] = entry.as_posix()
+        entries[step.name] = entry.as_posix()
+        log.info(f"Step {step.name!r} uses the build in {entry}")
+    return entries
+
+
+def record_prebuilt(trx_wp_path: Path, entries: Mapping[str, str]) -> None:
+    """Record each step's build cache entry in the transformed workplan on disk.
+
+    Only `KEY_PREBUILT` is written into the file as `prepare_workplan` left it:
+    the workplan in memory also holds this re-entry's clobber and resume
+    selections, which a later re-entry must not replay. A run re-entered by its
+    run-id then hands its jobs the same entries. A failure is warned about, not
+    raised: the jobs queued now are handed their entries from memory.
+
+    Parameters
+    ----------
+    trx_wp_path : Path
+        The transformed workplan of the run.
+    entries : Mapping[str, str]
+        The build cache entry of each step, by step name.
+    """
+    if not entries:
+        return
+    try:
+        workplan = LiveWorkplan.load(trx_wp_path)
+        for step in workplan.steps:
+            if entry := entries.get(step.name):
+                step.workflow_overrides[KEY_PREBUILT] = entry
+        write_text_atomic(trx_wp_path, model_to_yaml(workplan))
+    except Exception as ex:
+        log.warning(f"Could not record the prebuilt builds in {trx_wp_path}: {ex}")
+
+
 async def run_dag(
     wp_path: Path,
     trx_wp_path: Path,
@@ -2007,6 +2127,11 @@ async def run_dag(
         The persisted record describing the run.
     """
     steps = t.cast("list[LiveStep]", planner.flatten())
+    # before the attempt is recorded: a failed build leaves no trace and queues nothing
+    if build_first:
+        entries = await build_steps_ahead(steps, pre_run=planner.workplan.pre_run)
+        await asyncio.to_thread(record_prebuilt, Path(trx_wp_path), entries)
+
     # the run root is where `prepare_workplan` wrote the transformed workplan,
     # so a reloaded run keeps the root it is running under
     root = Path(trx_wp_path).resolve().parent
