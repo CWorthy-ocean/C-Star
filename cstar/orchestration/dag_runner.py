@@ -67,6 +67,7 @@ from cstar.orchestration.models import (
     KEY_PRE_RUN,
     KEY_PREBUILT,
     KEY_RESUME,
+    DeferredBlueprintRef,
     Step,
     StepRef,
     UserDefinedVariables,
@@ -113,10 +114,13 @@ from cstar.orchestration.transforms import (
 from cstar.system.manager import DOCS_MACHINES_URL, get_sysmgr
 from cstar.system.migration import CstarSchemaTooNewError, version_key
 from cstar.system.scheduler import SCHEDULER_SLURM, in_scheduler_job
+from cstar.system.toolchain import COMPUTE_NODE_BUILDS
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
+
+    from cstar.applications.core import ApplicationDefinition
 
 log = get_logger(__name__)
 
@@ -1979,14 +1983,98 @@ BUILD_FIRST_WITH_PRE_RUN: t.Final[str] = (
 `build_steps_ahead` for a recorded pre-run re-entered with it."""
 
 
+def jobs_compile(app: "ApplicationDefinition[t.Any, t.Any]") -> bool:
+    """Tell whether the jobs of `app`'s steps can compile on this system.
+
+    Reads `COMPUTE_NODE_BUILDS` of the system toolchain the application builds
+    with (`ApplicationDefinition.toolchain`), without switching to it.
+
+    Parameters
+    ----------
+    app : ApplicationDefinition
+        The application of a step.
+
+    Returns
+    -------
+    bool
+        `False` when the toolchain says its compute nodes cannot compile. `True`
+        otherwise, also when the system has no such toolchain: the job then
+        fails on that, as it always has.
+    """
+    try:
+        return get_sysmgr().toolchain(app.toolchain).compute_node_builds
+    except CstarError:
+        return True
+
+
+def _not_built_ahead(
+    step: "LiveStep", app: "ApplicationDefinition[t.Any, t.Any]"
+) -> str | None:
+    """Say why a step that compiles cannot be built on the submit host.
+
+    Parameters
+    ----------
+    step : LiveStep
+        A step whose application compiles (`BuildSupport.IN_JOB` or `AHEAD`).
+    app : ApplicationDefinition
+        Its application.
+
+    Returns
+    -------
+    str or None
+        Why the step compiles only in its job; `None` when it can be built ahead.
+    """
+    if app.build_support is BuildSupport.IN_JOB:
+        return f"application {app.name!r} does not build ahead"
+    if isinstance(ref := step.blueprint_path, DeferredBlueprintRef):
+        return (
+            f"its blueprint is produced by step {ref.from_step!r} when the "
+            "workplan runs"
+        )
+    return None
+
+
+def _refusal_remedy(
+    step: "LiveStep", app: "ApplicationDefinition[t.Any, t.Any]"
+) -> str:
+    """Say what to do about a step a system whose jobs cannot compile refuses.
+
+    Parameters
+    ----------
+    step : LiveStep
+        The refused step (see `_not_built_ahead`).
+    app : ApplicationDefinition
+        Its application.
+
+    Returns
+    -------
+    str
+        The advice, a sentence; empty when there is none to give.
+    """
+    if isinstance(ref := step.blueprint_path, DeferredBlueprintRef):
+        return (
+            f"Run step {ref.from_step!r} on its own first (submit its blueprint with "
+            "`cstar blueprint submit`), then submit the blueprint it writes, on its "
+            "own or in a workplan that names it by path."
+        )
+    if app.pre_runnable:
+        return (
+            f"Prepare it on this host with {ARG_PRE_RUN} first, then submit again "
+            f"without {ARG_PRE_RUN}."
+        )
+    return ""
+
+
 async def build_steps_ahead(
-    steps: "Sequence[LiveStep]", *, pre_run: bool
+    steps: "Sequence[LiveStep]", *, pre_run: bool, build_first: bool
 ) -> dict[str, str]:
     """Build the model of each step that builds ahead, here, into the build cache.
 
-    The submit phase of ``--build-first``. Each step that has not reached Done
-    (or is clobbered) and is not resumed is handled by its application's
-    `build_support`:
+    The submit phase that builds ahead: with ``--build-first`` for every step,
+    and without it for the steps whose jobs cannot compile (`jobs_compile`). A
+    pre-run builds on this host already and is left alone. Each step that has
+    not reached Done (or is clobbered) and is not resumed is handled by its
+    application's `build_support`:
 
     - `BuildSupport.AHEAD`: its merged blueprint is built, or found already
       built, in the shared build cache (`ApplicationDefinition.build_ahead`), and
@@ -1994,11 +2082,13 @@ async def build_steps_ahead(
       handed on the command line. A clobbered step rebuilds its entry, once per
       submit however many steps share it.
     - `BuildSupport.IN_JOB`, or an `AHEAD` step whose blueprint another step
-      produces at run time: one line says the step compiles in its job.
+      produces at run time: one line says the step compiles in its job, or,
+      where its job cannot compile, the step is refused.
     - `BuildSupport.NONE`: nothing to build; skipped silently.
 
-    Steps are built one at a time, in the foreground of this process, so Ctrl-C
-    reaches the compiler; a failed build raises before anything is queued.
+    Every step is classified before anything is built, so a refusal costs no
+    build. Steps are built one at a time, in the foreground of this process, so
+    Ctrl-C reaches the compiler; a failed build raises before anything is queued.
 
     Parameters
     ----------
@@ -2006,7 +2096,10 @@ async def build_steps_ahead(
         The steps of the plan, in execution order; their `workflow_overrides`
         are updated in place.
     pre_run : bool
-        Whether the run is a pre-run, which is refused.
+        Whether the run is a pre-run: nothing is built, and with `build_first`
+        it is refused.
+    build_first : bool
+        Whether ``--build-first`` asked for every step to be built ahead.
 
     Returns
     -------
@@ -2016,35 +2109,56 @@ async def build_steps_ahead(
     Raises
     ------
     ValueError
-        If the run is a pre-run: a pre-run already builds on this host.
+        If `build_first` is asked of a pre-run: a pre-run already builds on this
+        host.
+    CstarExpectationFailed
+        If a step whose job cannot compile cannot be built here either; every
+        such step is named, with what to do.
     """
     if pre_run:
-        raise ValueError(BUILD_FIRST_WITH_PRE_RUN)
+        if build_first:
+            raise ValueError(BUILD_FIRST_WITH_PRE_RUN)
+        return {}
 
     repo = StateRepository()
-    rebuilt: set[Path] = set()
-    entries: dict[str, str] = {}
+    to_build: list[tuple[LiveStep, ApplicationDefinition[t.Any, t.Any]]] = []
+    refused: list[str] = []
     for step in steps:
         app = get_application(step.application)
         # a resumed step attaches to the build in its own working directory
         if app.build_support is BuildSupport.NONE or step.resume:
             continue
+        compiles_in_job = jobs_compile(app)
+        if compiles_in_job and not build_first:
+            continue
         prior = await repo.get_sentinel(step.name, ProcessHandle)
         if prior is not None and prior.status == Status.Done and not step.clobber:
             continue
-        if app.build_support is BuildSupport.IN_JOB:
-            log.info(
-                f"Step {step.name!r} compiles in its job: application "
-                f"{app.name!r} does not build ahead"
-            )
-            continue
-        if step.is_deferred:
-            log.info(
-                f"Step {step.name!r} compiles in its job: its blueprint is produced "
-                "by another step when the workplan runs"
-            )
-            continue
+        if (reason := _not_built_ahead(step, app)) is None:
+            to_build.append((step, app))
+        elif compiles_in_job:
+            log.info(f"Step {step.name!r} compiles in its job: {reason}")
+        else:
+            remedy = _refusal_remedy(step, app)
+            refused.append(f"- step {step.name!r}: {reason}. {remedy}".rstrip())
 
+    if refused:
+        msg = (
+            f"Jobs on {get_sysmgr().name} cannot compile (its system file sets "
+            f"{COMPUTE_NODE_BUILDS}: false), so each model is built on this host "
+            "before anything is queued, and these steps cannot be built here:\n"
+            + "\n".join(refused)
+        )
+        raise CstarExpectationFailed(msg)
+    if to_build and not build_first:
+        log.info(
+            f"Jobs on {get_sysmgr().name} cannot compile ({COMPUTE_NODE_BUILDS}: "
+            "false), so the models are built on this host before anything is queued"
+        )
+
+    rebuilt: set[Path] = set()
+    entries: dict[str, str] = {}
+    for step, app in to_build:
         log.info(f"Building the model of step {step.name!r} on this host")
         entry = await asyncio.to_thread(
             app.build_ahead,
@@ -2123,7 +2237,8 @@ async def run_dag(
         nothing.
     build_first : bool
         Build each step that builds ahead into the shared build cache, here,
-        before anything is recorded or queued (`--build-first`).
+        before anything is recorded or queued (`--build-first`). Without it, only
+        the steps whose jobs cannot compile are (see `build_steps_ahead`).
 
     Returns
     -------
@@ -2131,10 +2246,12 @@ async def run_dag(
         The persisted record describing the run.
     """
     steps = t.cast("list[LiveStep]", planner.flatten())
-    # before the attempt is recorded: a failed build leaves no trace and queues nothing
-    if build_first:
-        entries = await build_steps_ahead(steps, pre_run=planner.workplan.pre_run)
-        await asyncio.to_thread(record_prebuilt, Path(trx_wp_path), entries)
+    # before the attempt is recorded: a refused step or a failed build leaves no
+    # trace and queues nothing
+    entries = await build_steps_ahead(
+        steps, pre_run=planner.workplan.pre_run, build_first=build_first
+    )
+    await asyncio.to_thread(record_prebuilt, Path(trx_wp_path), entries)
 
     # the run root is where `prepare_workplan` wrote the transformed workplan,
     # so a reloaded run keeps the root it is running under

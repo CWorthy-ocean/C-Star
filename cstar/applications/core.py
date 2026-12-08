@@ -485,16 +485,21 @@ class ArtifactSpec(ConfiguredBaseModel):
 
 class BuildSupport(enum.StrEnum):
     """How an application's model is compiled, which decides what ``--build-first``
-    does with its steps.
+    does with its steps, and what submit does with them on a system whose jobs
+    cannot compile (``compute_node_builds: false`` in its toolchain).
     """
 
     NONE = "none"
-    """Nothing to compile: a Python application. ``--build-first`` skips it."""
+    """Nothing to compile: a Python application. Building ahead skips it, and it is
+    never refused."""
     IN_JOB = "in_job"
-    """Compiled in the step's own job only. ``--build-first`` says so and leaves it."""
+    """Compiled in the step's own job only. ``--build-first`` says so and leaves it;
+    where jobs cannot compile, submit refuses the step."""
     AHEAD = "ahead"
     """Can be compiled on the submit host into the shared build cache
-    (`ApplicationDefinition.build_ahead`), from which the step's job copies it."""
+    (`ApplicationDefinition.build_ahead`), from which the step's job copies it.
+    Where jobs cannot compile, submit does so without ``--build-first``, and
+    refuses a step whose blueprint another step produces at run time."""
 
 
 class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
