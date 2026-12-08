@@ -41,6 +41,8 @@ from cstar.cli.workplan.shared import (
     preprocess_vars,
 )
 from cstar.entrypoint.utils import (
+    ARG_BUILD_FIRST,
+    ARG_BUILD_FIRST_HELP,
     ARG_CLOBBER,
     ARG_CLOBBER_WORKPLAN_HELP,
     ARG_PRE_RUN,
@@ -940,6 +942,13 @@ def workplan_resubmit(source: str) -> str:
     return f"cstar workplan {COMMAND_SUBMIT} {source}"
 
 
+BUILD_FIRST_WITH_PRE_RUN: t.Final[str] = (
+    f"{ARG_BUILD_FIRST} cannot be combined with {ARG_PRE_RUN}: a pre-run already "
+    "builds on this host"
+)
+"""The refusal of ``--build-first`` with ``--pre-run``, shared by the submit commands."""
+
+
 def submit_workplan(
     path: str,
     run_id: str,
@@ -951,6 +960,7 @@ def submit_workplan(
     explicit_run_id: bool,
     resubmit: "Callable[[str], str]",
     clobber_hint: "Callable[[Sequence[str]], str]",
+    build_first: bool = False,
 ) -> None:
     """Schedule the run of a workplan, or re-enter a recorded run, and report it.
 
@@ -980,6 +990,10 @@ def submit_workplan(
     clobber_hint : Callable[[Sequence[str]], str]
         Spells this command's options that re-run the named steps, for the
         refusal of a re-entry over edited steps.
+    build_first : bool
+        Whether to build each step's model once on this host, ahead of the jobs,
+        into the shared build cache (experimental). The command refuses it with
+        `pre_run`; a recorded pre-run re-entered with it is refused by `run_dag`.
 
     Raises
     ------
@@ -988,6 +1002,13 @@ def submit_workplan(
     typer.Exit
         If the run could not be scheduled.
     """
+    if build_first:
+        typer.echo(
+            f"Warning: {ARG_BUILD_FIRST} is experimental and may change or be "
+            "removed without notice.",
+            err=True,
+        )
+
     live = is_live_workplan_file(path)
     reload = resume or not path or live
 
@@ -1035,6 +1056,7 @@ def submit_workplan(
                         run_id,
                         planner,
                         user_variables=user_vars,
+                        build_first=build_first,
                     ),
                 )
             else:
@@ -1053,6 +1075,7 @@ def submit_workplan(
                         pre_run=pre_run,
                         blueprint_sources=sources,
                         clobber_hint=clobber_hint,
+                        build_first=build_first,
                     ),
                 )
 
@@ -1164,6 +1187,10 @@ def submit(
         bool,
         typer.Option(ARG_PRE_RUN, help=ARG_PRE_RUN_WORKPLAN_HELP),
     ] = False,
+    build_first: t.Annotated[
+        bool,
+        typer.Option(ARG_BUILD_FIRST, help=ARG_BUILD_FIRST_HELP, hidden=True),
+    ] = False,
 ) -> None:
     """Execute a workplan.
 
@@ -1182,6 +1209,7 @@ def submit(
         for condition, msg in (
             (resume and clobber, f"{ARG_RESUME} cannot be combined with {ARG_CLOBBER}"),
             (resume and pre_run, f"{ARG_RESUME} cannot be combined with {ARG_PRE_RUN}"),
+            (build_first and pre_run, BUILD_FIRST_WITH_PRE_RUN),
             (
                 pre_run and not path,
                 (
@@ -1220,6 +1248,7 @@ def submit(
         is not ParameterSource.DEFAULT,
         resubmit=workplan_resubmit,
         clobber_hint=clobber_each_step,
+        build_first=build_first,
     )
 
 

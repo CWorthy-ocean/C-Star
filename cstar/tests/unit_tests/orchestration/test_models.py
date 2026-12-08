@@ -14,6 +14,7 @@ from cstar.base.env import ENV_CSTAR_DATA_HOME
 from cstar.execution.file_system import StateDirectoryManager
 from cstar.orchestration.models import (
     KEY_PRE_RUN,
+    KEY_PREBUILT,
     KEY_RESUME,
     BlueprintCore,
     DeferredBlueprintRef,
@@ -2620,3 +2621,18 @@ def test_path_location_rejects_extra_keys() -> None:
     """Verify a mistyped key beside `location` is an error."""
     with pytest.raises(ValidationError, match="extra"):
         PathLocation.model_validate({"location": "grid.nc", "path": "grid.nc"})
+
+
+def test_step_allows_prebuilt_with_resume_and_ignores_it(
+    fake_blueprint_path: Path,
+) -> None:
+    """Verify a step may carry both overrides; a resumed step has no prebuilt."""
+    step = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_PREBUILT: "/c/builds/ucla_roms/abc", KEY_RESUME: True},
+    )
+
+    assert step.resume is True
+    assert step.prebuilt == ""

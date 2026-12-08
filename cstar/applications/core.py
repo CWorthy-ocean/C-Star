@@ -96,6 +96,11 @@ class RunnerRequest(t.Generic[TBlueprint]):
     step: str = ""
     """The workplan step this run executes; empty for a standalone run, which
     writes its own run manifest."""
+    prebuilt: Path | None = None
+    """The build cache entry the runner copies its model's build from instead of
+    compiling. Only honoured by applications whose
+    `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; ignored by a
+    resumed run."""
 
     def __init__(
         self,
@@ -108,6 +113,7 @@ class RunnerRequest(t.Generic[TBlueprint]):
         pre_run: bool = False,
         clobber: bool = False,
         step: str = "",
+        prebuilt: Path | None = None,
     ) -> None:
         """Initialize the request instance.
 
@@ -134,6 +140,11 @@ class RunnerRequest(t.Generic[TBlueprint]):
             fresh. Cannot be combined with `resume`.
         step : str
             The workplan step this run executes; empty for a standalone run.
+        prebuilt : Path | None
+            The build cache entry to copy the model's build from instead of
+            compiling. Only meaningful for applications whose
+            `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; a
+            resumed run ignores it. Not exclusive with `resume`.
         """
         self.blueprint_uri = uri.strip()
         self.bp_type = bp_type
@@ -149,6 +160,7 @@ class RunnerRequest(t.Generic[TBlueprint]):
         self.pre_run = pre_run
         self.clobber = clobber
         self.step = step.strip()
+        self.prebuilt = prebuilt
 
     @property
     def application(self) -> str:

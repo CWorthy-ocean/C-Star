@@ -304,7 +304,9 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self.simulation.attach()
         else:
             self.log.trace("Setting up simulation")
-            self.simulation.setup(clobber=self.request.clobber)
+            self.simulation.setup(
+                clobber=self.request.clobber, prebuilt=self.request.prebuilt
+            )
             self.log.trace("Building simulation")
             self.simulation.build()
             self.log.trace("Executing simulation pre-run")
@@ -585,6 +587,7 @@ def main() -> int:
         resume=args.resume,
         pre_run=args.pre_run,
         clobber=args.clobber,
+        prebuilt=args.prebuilt,
         step=args.step,
     )
 
