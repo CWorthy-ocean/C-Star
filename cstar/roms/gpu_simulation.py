@@ -1118,15 +1118,6 @@ class ROMSGpuSimulation(ROMSSimulation):
                 + f"). Re-run the step with {ARG_CLOBBER} to rebuild it"
             )
 
-    def _validate_build_key(self, build_dir: Path) -> None:
-        """Check nothing more: `_validate_build_flags` checks the `GpuBuildKey`.
-
-        Parameters
-        ----------
-        build_dir : Path
-            The directory holding the executable and its build record.
-        """
-
     def _launch_command(self, namelist_name: str) -> str:
         """Build the shell command that launches the GPU model.
 

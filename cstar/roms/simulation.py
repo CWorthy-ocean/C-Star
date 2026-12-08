@@ -2448,7 +2448,6 @@ class ROMSSimulation(Simulation):
                     # executable was built for, which decides the flag checks
                     self._attach_namelist_schema(build_dir)
                     self._validate_build_flags(build_dir)
-                    self._validate_build_key(build_dir)
                     verify_roms_linkage(exe_path)
                     self.exe_path = exe_path
                     self._exe_hash = _get_sha256_hash(exe_path)
@@ -2549,7 +2548,7 @@ class ROMSSimulation(Simulation):
         ValueError
             If `compile_time_code` is None and the pinned ucla-roms release reads
             `cppdefs.opt`, if it is not staged, or if the build flags disagree with
-            the compile-time code or namelist (see `_validate_build_flags`).
+            the compile-time code or namelist (see `_validate_build_switches`).
         RuntimeError
             If an error occurs during the compilation process.
 
@@ -2586,7 +2585,7 @@ class ROMSSimulation(Simulation):
                 + "\n Call ROMSSimulation.compile_time_code.get() and try again"
             )
         build_dir.mkdir(parents=True, exist_ok=True)
-        self._validate_build_flags(build_dir)
+        self._validate_build_switches(build_dir)
 
         # The command, and the key recorded with the build, follow the schema the
         # pin selects; a build reused below adopts the schema its record names.
@@ -2599,8 +2598,8 @@ class ROMSSimulation(Simulation):
             refusal = self._adopt_build(build_dir, key)
             if refusal is None:
                 self.log.info(
-                    f"ROMS has already been built at {exe_path}, and "
-                    "the source code appears not to have changed. "
+                    f"ROMS has already been built at {exe_path} with the same "
+                    "code and build settings (its build record matches). "
                     "If you would like to recompile, call "
                     "ROMSSimulation.build(rebuild = True)"
                 )
@@ -2812,10 +2811,11 @@ class ROMSSimulation(Simulation):
         """
         exe_path = build_dir / ROMS_EXECUTABLE_NAME
         record = read_build_record(build_dir / BUILD_RECORD_NAME)
-        if (refusal := reuse_refusal(exe_path, record, key)) is not None:
-            return refusal
-        assert record is not None, "reuse_refusal refuses a missing record"
         try:
+            # hashing the executable can fail to read it: that is a miss too
+            if (refusal := reuse_refusal(exe_path, record, key)) is not None:
+                return refusal
+            assert record is not None, "reuse_refusal refuses a missing record"
             self._attach_namelist_schema(build_dir)
             verify_roms_linkage(exe_path)
         except (ValueError, RuntimeError, OSError) as e:
@@ -2857,8 +2857,8 @@ class ROMSSimulation(Simulation):
         path = build_dir / BUILD_RECORD_NAME
         try:
             record = self._build_record(schema)
-            if key is not None:
-                assert self._exe_hash is not None, "the executable is hashed first"
+            # without the executable's hash the record could not be reused
+            if key is not None and self._exe_hash is not None:
                 record.update(build_provenance(key, self._exe_hash))
             path.write_text(json.dumps(record, indent=2) + "\n")
         except Exception as e:
@@ -2949,27 +2949,36 @@ class ROMSSimulation(Simulation):
             )
         self._namelist_schema = schema
 
-    def _validate_build_key(self, build_dir: Path) -> None:
-        """Ensure the executable `attach()` adopts was built for this simulation.
+    def _validate_build_flags(self, build_dir: Path) -> None:
+        """Ensure a previously compiled executable may be adopted by this simulation.
 
-        Applies the reuse rule (`reuse_refusal`) to the executable and its build
-        record. A record without a build key, written by an earlier C-Star, or no
-        readable record at all, is accepted as before; the schema check of
+        Called by `attach()` before it adopts the executable in `build_dir`. The
+        build switches are checked as before a build (`_validate_build_switches`),
+        so a resumed run fails as loudly as a fresh build would on a mismatched
+        configuration. Then the reuse rule (`reuse_refusal`) is applied to the
+        executable and its build record: a record whose build key is not this
+        simulation's (`build_key`), or an executable changed after it was built,
+        is refused. A record without a build key, written by an earlier C-Star,
+        or no readable record at all, is accepted as before; the schema check of
         `attach()` has already warned about a record it could not read.
 
-        An override point: a subclass that records another key checks it itself.
+        An override point: a subclass that records another key checks its own.
 
         Parameters
         ----------
         build_dir : Path
-            The directory holding the executable and its build record.
+            The directory holding the compile-time code (and `cppdefs.opt`), the
+            executable and its build record.
 
         Raises
         ------
         ValueError
-            If the record's key differs from this simulation's (naming each field
-            that differs) or the executable changed after it was built.
+            If a build switch disagrees (see `_validate_build_switches`), the
+            record's key differs from this simulation's (naming each field that
+            differs), or the executable changed after it was built.
         """
+        self._validate_build_switches(build_dir)
+
         path = build_dir / BUILD_RECORD_NAME
         record = read_build_record(path)
         if record is None or BUILD_KEY_ENTRY not in record:
@@ -2978,15 +2987,22 @@ class ROMSSimulation(Simulation):
                 "built the executable); resuming without comparing build keys"
             )
             return
-        refusal = reuse_refusal(
-            build_dir / self._executable_name, record, self.build_key()
-        )
+        try:
+            refusal = reuse_refusal(
+                build_dir / self._executable_name, record, self.build_key()
+            )
+        except OSError as e:
+            # e.g. an unreadable compile-time file: a problem attach() collects
+            raise ValueError(
+                f"its build key cannot be checked ({e}). Re-run the step with "
+                f"{ARG_CLOBBER} to rebuild it"
+            ) from e
         if refusal is not None:
             raise ValueError(
                 f"{refusal}. Re-run the step with {ARG_CLOBBER} to rebuild it"
             )
 
-    def _validate_build_flags(self, build_dir: Path) -> None:
+    def _validate_build_switches(self, build_dir: Path) -> None:
         """Ensure what the build is told agrees with the simulation's build flags.
 
         For a release that reads `cppdefs.opt`, the staged file is checked
@@ -2995,9 +3011,8 @@ class ROMSSimulation(Simulation):
         namelist is checked against the same flags and `marbl_codebase`, and a
         staged `cppdefs.opt` is refused.
 
-        Shared by `build()` (before compiling) and `attach()` (before adopting
-        a previously compiled executable), so a resumed run fails as loudly
-        as a fresh build would on a mismatched configuration.
+        Called by `build()` before compiling, and by `attach()` through
+        `_validate_build_flags`.
 
         Parameters
         ----------
@@ -3017,7 +3032,7 @@ class ROMSSimulation(Simulation):
 
     def _validate_cppdefs_flags(self, build_dir: Path) -> None:
         """Check the staged `cppdefs.opt` against the build flags
-        (see `_validate_build_flags`).
+        (see `_validate_build_switches`).
         """
         cppdefs = build_dir / CPPDEFS_FILE_NAME
 
@@ -3064,7 +3079,7 @@ class ROMSSimulation(Simulation):
 
     def _validate_namelist_flags(self, build_dir: Path) -> None:
         """Check the namelist against the build flags, for a release without
-        `cppdefs.opt` (see `_validate_build_flags`).
+        `cppdefs.opt` (see `_validate_build_switches`).
 
         The namelist is read with `namelist_overrides` applied: what ROMS will
         read. A MARBL or ParallelIO build is made by `make MARBL=... PIO=...`

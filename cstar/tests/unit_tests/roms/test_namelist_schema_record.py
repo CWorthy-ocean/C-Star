@@ -434,6 +434,27 @@ def test_resume_refuses_an_executable_changed_after_the_build(
     assert "--clobber" in message
 
 
+def test_resume_reports_a_build_key_that_cannot_be_checked(keyed_sim: ROMSSimulation):
+    """A file the key check cannot read is one of the listed problems, not a traceback."""
+    sim = keyed_sim
+    _write_keyed_record(sim)
+
+    with (
+        mock.patch.object(
+            ROMSSimulation,
+            "build_key",
+            side_effect=PermissionError("compile-time file unreadable"),
+        ),
+        pytest.raises(CstarExpectationFailed) as exc_info,
+    ):
+        sim.attach()
+
+    message = str(exc_info.value)
+    assert "Cannot resume simulation" in message
+    assert "its build key cannot be checked" in message
+    assert "compile-time file unreadable" in message
+
+
 def test_resume_accepts_a_record_without_a_build_key(
     keyed_sim: ROMSSimulation, caplog: pytest.LogCaptureFixture
 ):

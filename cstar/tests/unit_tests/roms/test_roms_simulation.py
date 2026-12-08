@@ -3148,8 +3148,8 @@ class TestProcessingAndExecution:
 
         build_rig.run.assert_not_called()
         assert (
-            f"ROMS has already been built at {exe}, and "
-            "the source code appears not to have changed. "
+            f"ROMS has already been built at {exe} with the same "
+            "code and build settings (its build record matches). "
             "If you would like to recompile, call "
             "ROMSSimulation.build(rebuild = True)"
         ) in caplog.text
@@ -4270,6 +4270,22 @@ class TestBuildReuse:
         assert "Rebuilding ROMS" in caplog.text
         assert "bad linkage" in caplog.text
         assert fresh.exe_path == build_rig.build_dir / "roms"
+
+    def test_an_unreadable_executable_on_reuse_rebuilds(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An executable that cannot be read to hash it is rebuilt, not raised about."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+
+        with mock.patch(
+            "cstar.roms.build_key._get_sha256_hash",
+            side_effect=PermissionError("permission denied"),
+        ):
+            fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "Rebuilding ROMS" in caplog.text
+        assert "permission denied" in caplog.text
 
     def test_the_build_record_holds_the_key_and_provenance(self, build_rig: _BuildRig):
         """A build records its key, the executable's hash, the host and the time."""
