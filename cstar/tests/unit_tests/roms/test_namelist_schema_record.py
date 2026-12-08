@@ -3,6 +3,7 @@ executable and `attach()` reads back, so a resumed run writes the namelist its
 executable was built for even after C-Star gains a newer schema.
 """
 
+import hashlib
 import json
 import logging
 import tempfile
@@ -16,6 +17,14 @@ from pydantic import Field
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.io.source_data import SourceData
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
+from cstar.roms.build_key import (
+    BUILD_KEY_ENTRY,
+    BUILT_AT_ENTRY,
+    BUILT_ON_ENTRY,
+    EXE_SHA256_ENTRY,
+    MAKEDEFS_USER_OPTIONS,
+    build_provenance,
+)
 from cstar.roms.external_codebase import ROMSExternalCodeBase
 from cstar.roms.file_system import BUILD_RECORD_NAME, ROMS_EXECUTABLE_NAME
 from cstar.roms.input_dataset import ROMSInputDataset, ROMSPartitioning
@@ -133,7 +142,7 @@ def build(
     staged_sim: ROMSSimulation, stageddatacollection_remote_files
 ) -> Iterator[Callable[[], None]]:
     """Call `staged_sim.build()` with compilation and linkage checks patched out,
-    the ucla-roms clone at commit ``abc123``.
+    the ucla-roms clone at commit ``abc123`` and MARBL at ``marbl1``.
     """
     sim = staged_sim
     sim.runtime_code._working_copy = stageddatacollection_remote_files(
@@ -164,6 +173,12 @@ def build(
                 new_callable=mock.PropertyMock,
                 return_value=working_copy,
             ),
+            mock.patch.object(
+                MARBLExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=mock.MagicMock(checkout_hash="marbl1"),
+            ),
         ):
 
             def _build() -> None:
@@ -190,12 +205,20 @@ def test_branch_pinned_build_records_newest_schema(
         build()
 
     record_path = sim.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME
-    assert json.loads(record_path.read_text()) == {
+    record = json.loads(record_path.read_text())
+    assert record == {
         "namelist_schema": NAMELIST_SCHEMA_REGISTRY[-1][2].__name__,
         "ucla_roms_ref": checkout_target,
         "ucla_roms_commit": "abc123",
         "system_spec": system_file.record(),
+        BUILD_KEY_ENTRY: sim.build_key().record(),
+        EXE_SHA256_ENTRY: "dummy_hash",
+        BUILT_ON_ENTRY: record[BUILT_ON_ENTRY],
+        BUILT_AT_ENTRY: record[BUILT_AT_ENTRY],
     }
+    assert record[BUILD_KEY_ENTRY]["marbl_commit"] == "marbl1"
+    assert isinstance(record[BUILT_ON_ENTRY], str)
+    assert isinstance(record[BUILT_AT_ENTRY], str)
     assert sim._namelist_schema is NAMELIST_SCHEMA_REGISTRY[-1][2]
 
 
@@ -321,3 +344,105 @@ def test_resume_refuses_a_schema_this_cstar_does_not_have(
     assert "upgrade cstar-ocean" in message
     assert "--clobber" in message
     assert sim._namelist_schema is None
+
+
+@pytest.fixture
+def keyed_sim(
+    staged_sim: ROMSSimulation, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ROMSSimulation]:
+    """`staged_sim` with its codebases staged (ucla-roms at ``abc123``, MARBL at
+    ``marbl1``) so that it can compose its build key, and no Makedefs option in
+    the environment.
+    """
+    for name in MAKEDEFS_USER_OPTIONS:
+        monkeypatch.delenv(name, raising=False)
+    working_copy = mock.MagicMock(checkout_hash="abc123")
+    with (
+        mock.patch("cstar.roms.simulation.rpath_link_flags", return_value=None),
+        mock.patch("cstar.roms.simulation.explicit_mpi_wrapper", return_value=None),
+        mock.patch.object(
+            ROMSExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=working_copy,
+        ),
+        mock.patch.object(
+            MARBLExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=mock.MagicMock(checkout_hash="marbl1"),
+        ),
+    ):
+        yield staged_sim
+
+
+def _write_keyed_record(sim: ROMSSimulation, **overrides: object) -> None:
+    """Write the record a build of `sim` would, for the executable now on disk,
+    with any entries in `overrides` replacing the real ones.
+    """
+    exe = sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
+    provenance = build_provenance(
+        sim.build_key(), hashlib.sha256(exe.read_bytes()).hexdigest()
+    )
+    record = {"namelist_schema": "RomsNamelistV0_17_0", **provenance, **overrides}
+    _write_record(sim, json.dumps(record))
+
+
+def test_resume_accepts_a_record_with_the_same_build_key(keyed_sim: ROMSSimulation):
+    """A record whose key and executable hash match is accepted."""
+    sim = keyed_sim
+    _write_keyed_record(sim)
+
+    sim.attach()
+
+    assert sim.exe_path == sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
+    assert sim._namelist_schema is RomsNamelistV0_17_0
+
+
+def test_resume_refuses_a_record_with_another_build_key(keyed_sim: ROMSSimulation):
+    """A record built for another commit is refused, naming the field and `--clobber`."""
+    sim = keyed_sim
+    _write_keyed_record(sim)
+    path = sim.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME
+    record = json.loads(path.read_text())
+    record[BUILD_KEY_ENTRY]["ucla_roms_commit"] = "other"
+    path.write_text(json.dumps(record))
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        sim.attach()
+
+    message = str(exc_info.value)
+    assert "Cannot resume simulation" in message
+    assert "ucla_roms_commit: 'other' then, 'abc123' now" in message
+    assert "--clobber" in message
+    assert sim.exe_path is None
+
+
+def test_resume_refuses_an_executable_changed_after_the_build(
+    keyed_sim: ROMSSimulation,
+):
+    """An executable whose SHA-256 is not the recorded one is refused."""
+    sim = keyed_sim
+    _write_keyed_record(sim)
+    (sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME).write_text("edited")
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        sim.attach()
+
+    message = str(exc_info.value)
+    assert "changed after it was built" in message
+    assert "--clobber" in message
+
+
+def test_resume_accepts_a_record_without_a_build_key(
+    keyed_sim: ROMSSimulation, caplog: pytest.LogCaptureFixture
+):
+    """A record an earlier C-Star wrote (schema only) is accepted, with a debug note."""
+    sim = keyed_sim
+    _write_record(sim, json.dumps({"namelist_schema": "RomsNamelistV0_17_0"}))
+    caplog.set_level(logging.DEBUG, logger=sim.log.name)
+
+    sim.attach()
+
+    assert sim.exe_path == sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
+    assert sum("holds no build key" in r.message for r in caplog.records) == 1

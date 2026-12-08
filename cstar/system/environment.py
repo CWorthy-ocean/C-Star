@@ -256,6 +256,11 @@ class CStarEnvironment:
         return self._profile
 
     @property
+    def modules(self) -> tuple[str, ...]:
+        """Get the modules the toolchain loads, in order, after ``module reset``."""
+        return self._modules
+
+    @property
     def env_origin(self) -> str:
         """Name where the toolchain's modules and env are defined, for messages."""
         toolchain = self._profile or "cpu"
