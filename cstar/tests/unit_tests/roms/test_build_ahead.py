@@ -201,6 +201,25 @@ class TestSetupPrebuilt:
         # the codebase directories the failed adoption copied are gone again
         assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
 
+    def test_a_copy_cut_short_is_removed(
+        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A checkout copied only in part is removed before the normal path runs."""
+        entry = entry_for(tmp_path)
+
+        def copy_part(src: Path, dst: Path, **kwargs: Any) -> None:
+            (dst / "src").mkdir(parents=True)
+            raise OSError(28, "No space left on device")
+
+        with mock.patch("cstar.roms.simulation.shutil.copytree", copy_part):
+            step._setup_code(entry)
+
+        assert "No space left on device" in caplog.text
+        assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
+        assert (
+            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
+        )
+
     def test_a_missing_entry_warns(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

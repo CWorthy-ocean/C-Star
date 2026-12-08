@@ -64,6 +64,7 @@ from cstar.execution.file_system import (
     write_bytes_atomic,
 )
 from cstar.orchestration.dag_runner import (
+    BUILD_FIRST_WITH_PRE_RUN,
     ExecutiveRunSummary,
     ExecutiveStepSummary,
     NoPreparableStepsError,
@@ -940,13 +941,6 @@ def workplan_resubmit(source: str) -> str:
     str
     """
     return f"cstar workplan {COMMAND_SUBMIT} {source}"
-
-
-BUILD_FIRST_WITH_PRE_RUN: t.Final[str] = (
-    f"{ARG_BUILD_FIRST} cannot be combined with {ARG_PRE_RUN}: a pre-run already "
-    "builds on this host"
-)
-"""The refusal of ``--build-first`` with ``--pre-run``, shared by the submit commands."""
 
 
 def submit_workplan(

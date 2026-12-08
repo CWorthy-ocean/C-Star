@@ -256,6 +256,21 @@ def test_unsupported_locking_publishes(
     assert str(entry_lock_path(entry)) in caplog.text
 
 
+def _failing_rename(
+    source: Path, before: Callable[[], None] = lambda: None
+) -> Callable[..., Path]:
+    """Return a `Path.rename` that fails for `source` alone, after running `before`."""
+    real_rename = Path.rename
+
+    def rename(self: Path, target: Path) -> Path:
+        if self == source:
+            before()
+            raise OSError(39, "Directory not empty")
+        return real_rename(self, target)
+
+    return rename
+
+
 def test_rename_race_without_lock_reuses_winner(cache_home: Path) -> None:
     """If another builder published first, its usable entry is returned."""
 
@@ -267,38 +282,76 @@ def test_rename_race_without_lock_reuses_winner(cache_home: Path) -> None:
     staging = new_staging_dir(APP)
     entry = staging.parent / DIGEST
 
-    def build() -> None:
-        (staging / "marker").write_text("mine")
+    def publish_winner() -> None:
         entry.mkdir()
         (entry / "marker").write_text("winner")
-        # make the rename fail as it would against a non-empty published entry
-        (entry / "keep").write_text("x")
 
     with (
         mock.patch("cstar.io.build_cache.locked", unsupported),
-        mock.patch("cstar.io.build_cache.shutil.rmtree"),
+        mock.patch.object(Path, "rename", _failing_rename(staging, publish_winner)),
     ):
-        # rmtree is mocked so the entry survives step d and the rename fails
         result = publish_build(
-            staging, DIGEST, build=build, refusal=lambda _: None, rebuild=False
+            staging,
+            DIGEST,
+            build=Builder(staging),
+            refusal=lambda _: None,
+            rebuild=False,
         )
     assert result == entry
     assert (entry / "marker").read_text() == "winner"
+    assert not staging.exists()
 
 
-def test_entry_locked_holds_lock(cache_home: Path) -> None:
-    """Inside the block, the lock is held against other holders."""
+def test_replacing_an_entry_leaves_no_staging_directory(cache_home: Path) -> None:
+    """The entry a rebuild replaces is renamed aside and then removed."""
+    entry, _, _ = _publish()
+    _publish(rebuild=True)
+
+    assert (entry / "marker").is_file()
+    assert list(entry.parent.glob(f"{STAGING_PREFIX}*")) == []
+
+
+def test_a_failed_rename_puts_the_old_entry_back(cache_home: Path) -> None:
+    """A new build that cannot be moved into place leaves the old entry in place."""
+    entry, _, _ = _publish()
+    (entry / "marker").write_text("old")
+    staging = new_staging_dir(APP)
+
+    with (
+        mock.patch.object(Path, "rename", _failing_rename(staging)),
+        pytest.raises(OSError, match="not empty"),
+    ):
+        publish_build(
+            staging,
+            DIGEST,
+            build=Builder(staging),
+            refusal=lambda _: "stale",
+            rebuild=False,
+        )
+
+    assert (entry / "marker").read_text() == "old"
+    assert [p for p in entry.parent.glob(f"{STAGING_PREFIX}*") if p != staging] == []
+
+
+def test_entry_locked_is_shared_by_readers(cache_home: Path) -> None:
+    """Readers hold the lock together; a publisher waits for them."""
     entry = builds_root(APP) / DIGEST
-    with entry_locked(entry):
-        with (
-            mock.patch("cstar.execution.file_system.LOCK_POLL_INTERVAL", 0.05),
-            mock.patch("cstar.io.build_cache.CACHE_LOCK_TIMEOUT", 0.2),
-            pytest.raises(LockTimeoutError),
-            entry_locked(entry),
-        ):
-            pass
-    with entry_locked(entry):
-        pass
+    with entry_locked(entry), entry_locked(entry):
+        assert entry_lock_path(entry).is_file()
+
+    staging = new_staging_dir(APP)
+    builder = Builder(staging)
+    with (
+        entry_locked(entry),
+        mock.patch("cstar.execution.file_system.LOCK_POLL_INTERVAL", 0.05),
+        mock.patch("cstar.io.build_cache.CACHE_LOCK_TIMEOUT", 0.2),
+    ):
+        result = publish_build(
+            staging, DIGEST, build=builder, refusal=lambda _: None, rebuild=False
+        )
+    # kept out by the reader: built outside the shared cache
+    assert UNSHARED_INFIX in result.name
+    assert not entry.exists()
 
 
 def test_entry_locked_body_errors_propagate(cache_home: Path) -> None:

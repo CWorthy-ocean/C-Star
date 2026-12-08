@@ -1971,6 +1971,14 @@ def _record_attempt(
     return manifest.id
 
 
+BUILD_FIRST_WITH_PRE_RUN: t.Final[str] = (
+    f"{ARG_BUILD_FIRST} cannot be combined with {ARG_PRE_RUN}: a pre-run already "
+    "builds on this host"
+)
+"""The refusal of ``--build-first`` for a pre-run, by the submit commands and by
+`build_steps_ahead` for a recorded pre-run re-entered with it."""
+
+
 async def build_steps_ahead(
     steps: "Sequence[LiveStep]", *, pre_run: bool
 ) -> dict[str, str]:
@@ -2011,11 +2019,7 @@ async def build_steps_ahead(
         If the run is a pre-run: a pre-run already builds on this host.
     """
     if pre_run:
-        msg = (
-            f"{ARG_BUILD_FIRST} cannot be combined with a pre-run ({ARG_PRE_RUN}): "
-            "a pre-run already builds on this host"
-        )
-        raise ValueError(msg)
+        raise ValueError(BUILD_FIRST_WITH_PRE_RUN)
 
     repo = StateRepository()
     rebuilt: set[Path] = set()

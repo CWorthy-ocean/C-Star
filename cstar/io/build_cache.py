@@ -95,7 +95,7 @@ def entry_lock_path(entry: Path) -> Path:
     return entry.parent / f"{entry.name}.lock"
 
 
-def _acquire(entry: Path) -> ExitStack:
+def _acquire(entry: Path, *, shared: bool = False) -> ExitStack:
     """Take the lock of `entry`, or carry on without it where locking is unsupported.
 
     Only an error raised while acquiring is handled here, so the caller's own
@@ -105,6 +105,9 @@ def _acquire(entry: Path) -> ExitStack:
     ----------
     entry : Path
         The cache entry.
+    shared : bool
+        Take the shared lock readers hold together, not the exclusive one a
+        publisher holds.
 
     Returns
     -------
@@ -119,7 +122,9 @@ def _acquire(entry: Path) -> ExitStack:
     lock_path = entry_lock_path(entry)
     stack = ExitStack()
     try:
-        stack.enter_context(locked(lock_path, timeout=CACHE_LOCK_TIMEOUT))
+        stack.enter_context(
+            locked(lock_path, timeout=CACHE_LOCK_TIMEOUT, shared=shared)
+        )
     except LockUnsupportedError:
         log.warning(
             "File locking is not supported at %s; using the build cache entry %s "
@@ -132,10 +137,12 @@ def _acquire(entry: Path) -> ExitStack:
 
 @contextmanager
 def entry_locked(entry: Path) -> Iterator[None]:
-    """Hold the lock of a cache entry while the caller reads or replaces it.
+    """Hold the shared lock of a cache entry while the caller reads it.
 
-    Where the file system does not support locking, a warning is logged and the
-    caller carries on without the lock.
+    Readers hold the lock together, so steps copying one entry at once do not
+    wait on each other; a publisher replacing the entry (`publish_build`) waits
+    for them, and they for it. Where the file system does not support locking, a
+    warning is logged and the caller carries on without the lock.
 
     Parameters
     ----------
@@ -152,7 +159,7 @@ def entry_locked(entry: Path) -> Iterator[None]:
     LockTimeoutError
         If another holder keeps the lock for `CACHE_LOCK_TIMEOUT` seconds.
     """
-    with _acquire(entry):
+    with _acquire(entry, shared=True):
         yield
 
 
@@ -248,15 +255,26 @@ def publish_build(
 
         build()
 
-        # Only after the new build succeeded, to keep the window without an entry short.
+        # The entry it replaces is renamed aside and removed only once the new one
+        # is in place: the window without an entry is two renames, and a failed
+        # rename puts the old entry back. A removal cut short leaves a staging
+        # directory for the sweep.
+        retired: Path | None = None
         if entry.exists():
-            shutil.rmtree(entry)
+            retired = staging.parent / f"{STAGING_PREFIX}{uuid4().hex}"
+            entry.rename(retired)
         try:
             staging.rename(entry)
         except OSError:
+            if retired is not None and not entry.exists():
+                retired.rename(entry)
+                retired = None
             # Without a lock, a concurrent builder may have published first.
             if entry.is_dir() and refusal(entry) is None:
                 shutil.rmtree(staging)
                 return entry
             raise
+        finally:
+            if retired is not None:
+                shutil.rmtree(retired, ignore_errors=True)
         return entry

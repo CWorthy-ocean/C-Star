@@ -2406,8 +2406,9 @@ class ROMSSimulation(Simulation):
                     dst.rmdir()
                 except OSError:
                     return f"the step already holds {dst}"
-            shutil.copytree(src, dst, symlinks=True)
+            # recorded first: a copy cut short is removed too
             created_dirs.append(dst)
+            shutil.copytree(src, dst, symlinks=True)
             try:
                 codebase.attach(dst)
             except (FileNotFoundError, CstarExpectationFailed, RuntimeError) as e:
@@ -2847,8 +2848,9 @@ class ROMSSimulation(Simulation):
         """
         staging = new_staging_dir(APP_NAME)
         try:
-            # loaded before the snapshot, so a module load stays after the restore
-            get_sysmgr().environment
+            # the toolchain's modules and env load on first use: before the
+            # snapshot, so restoring the codebase variables keeps them
+            _ = get_sysmgr().environment
             simulation = cls._from_blueprint_model(blueprint, directory=staging)
             with _restored_codebase_environment(simulation.codebases):
                 simulation._stage_build_code()

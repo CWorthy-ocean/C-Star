@@ -14,7 +14,6 @@ from cstar.cli.common import (
     set_env,
 )
 from cstar.cli.workplan.run import (
-    BUILD_FIRST_WITH_PRE_RUN,
     composed_workplan_name,
     preprocess_path,
     submit_workplan,
@@ -33,6 +32,7 @@ from cstar.entrypoint.utils import (
     ARG_RUN_ID,
     OPT_CLOBBER_ALL,
 )
+from cstar.orchestration.dag_runner import BUILD_FIRST_WITH_PRE_RUN
 from cstar.orchestration.models import BlueprintCore, Workplan
 from cstar.orchestration.orchestration import is_transformed_workplan
 from cstar.orchestration.serialization import (
