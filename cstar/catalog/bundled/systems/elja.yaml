@@ -22,8 +22,21 @@ toolchains:
     env:
       MPIHOME: ${MPI_DIR}
       NETCDFHOME: "${EBROOTNETCDF}"
-      PATH: "${PATH}:${NETCDFHOME}/bin"
+      # netCDF-Fortran is installed in its own prefix, apart from netCDF-C
+      NETCDFFHOME: "${EBROOTNETCDFMINFORTRAN}"
+      # PnetCDF for ParallelIO: the site's EasyBuild build. Its module
+      # (PnetCDF/.1.12.3) is hidden and loads EasyBuild's OpenMPI/4.1.5, which
+      # would compete with openmpi4/4.1.6, so the prefix is named directly.
+      # Like netCDF-Fortran 4.6.1-gompi-2023a, it was built against OpenHPC's
+      # openmpi4-gnu8/4.1.2; at run time the openmpi4/4.1.6 module's
+      # LD_LIBRARY_PATH provides the one Open MPI 4.1 library.
+      PNETCDFHOME: /hpcapps/lib-edda/easybuild/software/PnetCDF/1.12.3-gompi-2023a
+      # ParallelIO finds PnetCDF through pnetcdf-config on PATH
+      PATH: "${PATH}:${NETCDFHOME}/bin:${PNETCDFHOME}/bin"
       LIBRARY_PATH: "${LIBRARY_PATH}:${NETCDFHOME}/lib"
+      # Recorded in the executable, so it finds these libraries without
+      # LD_LIBRARY_PATH; C-Star's linkage check confirms it after each build
+      LD_RUN_PATH: "${MPIHOME}/lib:${NETCDFFHOME}/lib:${NETCDFHOME}/lib:${PNETCDFHOME}/lib"
       GIT_DISCOVERY_ACROSS_FILESYSTEM: "1"  # ensure git works on distributed file-system, e.g. lustre
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -31,13 +44,22 @@ toolchains:
 
 scheduler:
   family: slurm
+  # Intel nodes only. 128cpu_256mem (amd-compute-[1-4], AMD EPYC 7713) is left
+  # out: there, mpirun from openmpi4/4.1.6 dies with "Illegal instruction",
+  # while it runs on the Intel nodes. any_cpu holds only Intel nodes,
+  # compute-[7-63,73-92].
   primary_queue: any_cpu
   queues:
-    - {name: 48cpu_192mem, kind: partition, max_walltime: sinfo}
-    - {name: 64cpu_256mem, kind: partition, max_walltime: sinfo}
-    - {name: 128cpu_256mem, kind: partition, max_walltime: sinfo}
-    - {name: any_cpu, kind: partition, max_walltime: sinfo}
+    - {name: 48cpu_192mem, kind: partition, max_walltime: sinfo}  # compute-[7-28], 48 cores
+    - {name: 64cpu_256mem, kind: partition, max_walltime: sinfo}  # compute-[29-63,73-92], 64 cores
+    - {name: any_cpu, kind: partition, max_walltime: sinfo}  # both of the above
+    - {name: short, kind: partition, max_walltime: sinfo}  # compute-[1-5], 48 cores; 2-day limit
+    - {name: long, kind: partition, max_walltime: sinfo}  # compute-[7-14,29-45]; 14-day limit
   requires_task_distribution: true
-  max_cpus_per_node: 128
+  # Physical cores on the smallest node in these partitions (sinfo shows 96 or
+  # 128 CPUs because of hyperthreading; jobs run one task per core). C-Star
+  # applies one value to every partition, so a larger value would make jobs
+  # that fill a node impossible to place on the 48-core nodes.
+  max_cpus_per_node: 48
   # NOTE: Elja does not support SLURM account names.
   require: []
