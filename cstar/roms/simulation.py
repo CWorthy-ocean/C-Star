@@ -151,6 +151,8 @@ from cstar.system.manager import (
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES, ranks_per_node
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
@@ -2189,26 +2191,82 @@ class ROMSSimulation(Simulation):
 
         self.log.info(f"🛠️ Configuring {self.__class__.__name__}")
 
-        for codebase in (x for x in self.codebases if x is not None):
-            self.log.info(f"🔧 Setting up {codebase.__class__.__name__}...")
-            codebase_dir = self.fs_manager.codebase_subdir(codebase.key)
-            codebase_dir.mkdir(parents=True, exist_ok=True)
-            codebase.setup(codebase_dir)
-            os.environ[codebase.root_env_var] = str(codebase_dir)
+        self._setup_code()
+        self._setup_inputs(staging_names)
+
+    def _setup_code(self) -> None:
+        """Stage and configure the codebases, then stage the compile-time code.
+
+        The first part of `setup()`: what the build depends on. Each codebase is
+        cloned into its subdirectory of the working directory and configured
+        (Tools-Roms, MARBL and ParallelIO compiled), and its root variable set.
+
+        Raises
+        ------
+        ValueError
+            If the staged ucla-roms release needs compile-time code and there is
+            none (see `_refuse_missing_compile_time_code`).
+        """
+        self._setup_codebases()
 
         # The staged codebase names the release: refuse a build without the
         # compile-time code it needs before any input is staged.
         self._refuse_missing_compile_time_code()
 
-        # Compile-time code
+        self._stage_compile_time_code()
+
+    def _setup_codebases(self, *, configure: bool = True) -> None:
+        """Stage each codebase into its subdirectory and set its root variable.
+
+        Parameters
+        ----------
+        configure : bool
+            Configure (compile) each codebase once it is staged; with `False` it is
+            only cloned, and `ExternalCodeBase.configure` compiles it later.
+        """
+        for codebase in (x for x in self.codebases if x is not None):
+            self.log.info(f"🔧 Setting up {codebase.__class__.__name__}...")
+            codebase_dir = self.fs_manager.codebase_subdir(codebase.key)
+            codebase_dir.mkdir(parents=True, exist_ok=True)
+            if configure:
+                codebase.setup(codebase_dir)
+            else:
+                codebase.get(codebase_dir)
+            os.environ[codebase.root_env_var] = str(codebase_dir)
+
+    def _stage_compile_time_code(self) -> None:
+        """Stage the compile-time code, when there is any, into its directory."""
         self.log.info("📦 Fetching compile-time code...")
         if self.compile_time_code is not None:
-            self.compile_time_code.get(compile_time_code_dir)
+            self.compile_time_code.get(self.fs_manager.compile_time_code_dir)
 
-        # Runtime code
+    def _stage_runtime_code(self) -> None:
+        """Stage the runtime code (the namelist and its companions) into its directory."""
         self.log.info("📦 Fetching runtime code... ")
         if self.runtime_code is not None:
-            self.runtime_code.get(runtime_code_dir)
+            self.runtime_code.get(self.fs_manager.runtime_code_dir)
+
+    def _setup_inputs(
+        self, staging_names: "Sequence[tuple[ROMSInputDataset, str]]"
+    ) -> None:
+        """Stage the runtime code and the input datasets, checking them as they come.
+
+        The second part of `setup()`, after `_setup_code`.
+
+        Parameters
+        ----------
+        staging_names : Sequence[tuple[ROMSInputDataset, str]]
+            The input datasets to stage, each with the name to stage it under
+            (`_input_staging_names`).
+
+        Raises
+        ------
+        ValueError
+            If the output settings break ucla-roms' start-up rules
+            (`_validate_output_settings`), or the staged inputs fail a check
+            (carbonate sensitivities, river count, forcing coverage).
+        """
+        self._stage_runtime_code()
 
         # The output rules read only the namelist, its overrides, the build
         # switches (`cppdefs.opt`, or the namelist) and the dates: refuse before
@@ -2220,7 +2278,7 @@ class ROMSSimulation(Simulation):
         for inp, name in staging_names:
             # Only datasets whose date range overlaps the Simulation's are staged
             self.log.debug(f"Fetching {inp.source.location}")
-            inp.get(local_dir=input_datasets_dir, name=name)
+            inp.get(local_dir=self.fs_manager.input_datasets_dir, name=name)
 
         # Everything the check reads is staged now: fail before `build()` compiles.
         self._validate_carbonate_sensitivity_inputs()
