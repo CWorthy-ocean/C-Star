@@ -5,7 +5,8 @@ compresses them in a process pool (each into `<name>.partial`, verified against
 its source before it replaces it), and records the new sizes in the run's step
 records, each file as it finishes, so a killed run leaves the files it finished
 recorded. Whatever happens to one file, the outcomes gathered so far are always
-recorded and reported.
+recorded and reported. The report at the run root gathers the files of every
+pass; a pass that compresses nothing leaves it as it was.
 """
 
 import multiprocessing
@@ -34,6 +35,7 @@ from cstar.base.netcdf_compress import (
     compress_netcdf,
     verify_compressed,
 )
+from cstar.execution.file_system import write_text_atomic
 from cstar.orchestration.manifest import (
     Product,
     RunManifest,
@@ -54,7 +56,7 @@ PARTIAL_SUFFIX: t.Final[str] = ".partial"
 ORIGINALS_DIR_NAME: t.Final[str] = "uncompressed_originals"
 """Where originals are kept, under the run root, when they are not deleted."""
 REPORT_NAME: t.Final[str] = "compress-report.yaml"
-"""The per-file report written to the run root."""
+"""The per-file report at the run root, merged across passes."""
 COMPRESSION_KEY: t.Final[str] = "compression"
 """The product metadata key recording how a file was compressed."""
 _SKIPPED_DIRS: t.Final[frozenset[str]] = frozenset(
@@ -320,40 +322,94 @@ def _record(root: Path, run_id: str, outcomes: Sequence[FileOutcome]) -> int:
         return update_products(root, update)
 
 
+def _file_entry(outcome: FileOutcome) -> dict[str, t.Any]:
+    """One file's entry in the report."""
+    return {
+        "step": outcome.step,
+        "path": outcome.relative_path,
+        "type": outcome.file_type,
+        "status": outcome.status,
+        "bytes_before": outcome.size_before,
+        "bytes_after": outcome.size_after,
+        "float32_variables": len(outcome.reduced),
+        **({"problems": outcome.problems} if outcome.problems else {}),
+    }
+
+
+def _is_entry(entry: object) -> t.TypeGuard[dict[str, t.Any]]:
+    """Whether an earlier report's file entry has the fields the merge reads."""
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("step"), str)
+        and isinstance(entry.get("path"), str)
+        and entry.get("status") in ("compressed", "failed")
+        and type(entry.get("bytes_before")) is int
+        and type(entry.get("bytes_after")) is int
+    )
+
+
+def _earlier_entries(path: Path) -> list[dict[str, t.Any]]:
+    """The file entries of the report an earlier pass wrote, if there is one.
+
+    A report whose content cannot be parsed, and an entry without the fields
+    the merge reads, are passed over with a warning: record-keeping never stops
+    a run. Any other error reading it (a permission or I/O error) is raised, so
+    the caller leaves the report as it is rather than replacing it.
+    """
+    try:
+        report = yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        return []
+    except (yaml.YAMLError, UnicodeDecodeError) as ex:
+        log.warning(f"Could not parse {path} ({ex}); this pass's report replaces it")
+        return []
+    files = report.get("files") if isinstance(report, dict) else None
+    if not isinstance(files, list):
+        log.warning(f"{path} has no list of files; this pass's report replaces it")
+        return []
+    entries = [e for e in files if _is_entry(e)]
+    if dropped := len(files) - len(entries):
+        log.warning(f"Dropped {dropped} unreadable file entries from {path}")
+    return entries
+
+
 def _write_report(
     root: Path, outcomes: Sequence[FileOutcome], unmatched: Sequence[DataFile]
-) -> Path:
-    """Write the per-file report to the run root."""
-    before = sum(o.size_before for o in outcomes if o.status == "compressed")
-    after = sum(o.size_after for o in outcomes if o.status == "compressed")
+) -> None:
+    """Merge this pass's outcomes into the report at the run root.
+
+    This pass's outcome for a file replaces an earlier pass's entry for it,
+    other earlier entries are kept, and the summary is counted from the merged
+    entries; `unmatched` is this pass's. A pass with no outcomes leaves an
+    existing report as it was.
+    """
+    path = root / REPORT_NAME
+    if not outcomes and path.exists():
+        log.info(f"Nothing compressed in this pass; kept {path} as it was")
+        return
+    merged: dict[tuple[str, str], dict[str, t.Any]] = {}
+    for entry in [*_earlier_entries(path), *map(_file_entry, outcomes)]:
+        # a file this pass reports replaces its earlier entry, in place
+        merged[entry["step"], entry["path"]] = entry
+    files = list(merged.values())
+    done = [e for e in files if e["status"] == "compressed"]
+    before = sum(e["bytes_before"] for e in done)
+    after = sum(e["bytes_after"] for e in done)
     report = {
         "summary": {
-            "compressed": sum(o.status == "compressed" for o in outcomes),
-            "failed": sum(o.status == "failed" for o in outcomes),
+            "compressed": len(done),
+            "failed": sum(e["status"] == "failed" for e in files),
             "unmatched": len(unmatched),
             "bytes_before": before,
             "bytes_after": after,
             "ratio": round(before / after, 2) if after else None,
             "verified": VERIFIED_RECORDS,
         },
-        "files": [
-            {
-                "step": o.step,
-                "path": o.relative_path,
-                "type": o.file_type,
-                "status": o.status,
-                "bytes_before": o.size_before,
-                "bytes_after": o.size_after,
-                "float32_variables": len(o.reduced),
-                **({"problems": o.problems} if o.problems else {}),
-            }
-            for o in outcomes
-        ],
+        "files": files,
         "unmatched": [f"{f.step}/{f.relative_path}" for f in unmatched],
     }
-    path = root / REPORT_NAME
-    path.write_text(yaml.safe_dump(report, sort_keys=False))
-    return path
+    write_text_atomic(path, yaml.safe_dump(report, sort_keys=False))
+    log.info(f"Wrote {path}")
 
 
 def login_node_warning(where: "OutsideSchedulerJob", submit_hint: str) -> str:
@@ -411,8 +467,8 @@ def compress_run(blueprint: CompressBlueprint) -> list[FileOutcome]:
 
     Each file is recorded in the step records as it finishes, and the report
     covers every file whose outcome is known, even when the pool is interrupted
-    part way. Unfinished `.partial` files an earlier interrupted run left are
-    removed first.
+    part way, along with the files earlier passes reported. Unfinished
+    `.partial` files an earlier interrupted run left are removed first.
 
     Parameters
     ----------
@@ -492,6 +548,8 @@ def compress_run(blueprint: CompressBlueprint) -> list[FileOutcome]:
                 f"The step records of {manifest.run_id!r} were not updated for "
                 f"{len(unrecorded)} file(s): {error}"
             )
-        report = _write_report(root, outcomes, unmatched)
-        log.info(f"Wrote {report}")
+        try:
+            _write_report(root, outcomes, unmatched)
+        except Exception as ex:
+            log.warning(f"{root / REPORT_NAME} was not updated: {ex}")
     return outcomes

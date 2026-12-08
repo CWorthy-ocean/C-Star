@@ -114,7 +114,8 @@ fails outright, so the check samples rather than re-reads every record), and
 only then renamed over the original. A file that fails the check is left as it
 was. The run's step records get each file's new size, and a ``compression``
 note, and ``<run>/compress-report.yaml`` lists every file. Running the command
-again skips files that are already compressed.
+again skips files that are already compressed and adds the files it compresses
+to the report; a pass that compresses nothing leaves the report as it was.
 
 If a run is interrupted, no original is lost: a file is only replaced by a
 verified copy, and each file's step record is written as soon as it finishes.
