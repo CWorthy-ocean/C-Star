@@ -215,6 +215,10 @@ its output.
   the site's documentation or the MPI requires one (the probe's `MpiDefault`
   and `srun --mpi=list`). Without SLURM, `mpirun` or `mpiexec`, as the site
   documents.
+- `compute_node_builds: false` only when the compute nodes cannot compile:
+  the site says so, or `cpp --version` fails in a job there (Elja's node image
+  has no `cpp` or glibc-devel). Checking takes a job, so ask first. C-Star then
+  builds on the login node at submit. Leave the key out otherwise.
 
 ### Install prefixes (`toolchains.cpu.env`)
 

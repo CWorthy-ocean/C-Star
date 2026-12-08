@@ -46,6 +46,12 @@ machine has supplied its module stack, compilers, library variables and SLURM
 setup, and the ``/oscar/home`` mount C-Star recognises it by, but no ROMS build has
 run there yet. Set ``CSTAR_SYSTEM=oscar`` if C-Star does not recognise the machine.
 
+Elja's compute nodes cannot compile, so ``cstar workplan submit`` and ``cstar
+blueprint submit`` build UCLA-ROMS on the login node before they queue any job.
+A workplan whose UCLA-ROMS blueprint is written by a Forge step in the same
+workplan is refused there: submit the Forge blueprint on its own first, then
+submit the UCLA-ROMS blueprint it writes.
+
 On Derecho, which uses PBS, ``cstar blueprint submit`` and ``cstar workplan
 submit`` are not available. Run ``cstar blueprint run`` from inside a PBS job
 (an interactive ``qsub -I`` session or your own batch script).
