@@ -2,7 +2,11 @@ import typing as t
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
-from cstar.applications.core import ApplicationDefinition, register_application
+from cstar.applications.core import (
+    ApplicationDefinition,
+    BuildSupport,
+    register_application,
+)
 from cstar.applications.ucla_roms.app import (
     RomsSimulationRunner,
     roms_artifacts,
@@ -64,6 +68,7 @@ class UclaRomsGpuApplication(
     )
     resumable = True
     pre_runnable = True
+    build_support = BuildSupport.IN_JOB
     toolchain = TOOLCHAIN
 
     @override

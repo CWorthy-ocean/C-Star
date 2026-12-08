@@ -151,7 +151,7 @@ from cstar.system.manager import (
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES, ranks_per_node
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
@@ -2584,6 +2584,32 @@ class ROMSSimulation(Simulation):
         returns its name.
         """
         return ROMS_EXECUTABLE_NAME
+
+    @classmethod
+    def build_ahead(
+        cls,
+        blueprint: UclaRomsBlueprint,
+        *,
+        rebuild: bool = False,
+        fresh: "Collection[Path]" = (),
+    ) -> Path:
+        """Make sure the shared build cache holds the ROMS build of `blueprint`.
+
+        Parameters
+        ----------
+        blueprint : UclaRomsBlueprint
+            The step's merged blueprint.
+        rebuild : bool
+            Rebuild a matching entry that already exists, unless it is in `fresh`.
+        fresh : Collection[Path]
+            Entries this submit has already rebuilt.
+
+        Returns
+        -------
+        Path
+            The build cache entry holding the build.
+        """
+        raise NotImplementedError
 
     def build(self, rebuild: bool = False) -> None:
         """Compile the ROMS executable from source code.

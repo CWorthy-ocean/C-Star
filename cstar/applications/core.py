@@ -2,7 +2,7 @@ import enum
 import importlib
 import importlib.util
 import typing as t
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
@@ -471,6 +471,20 @@ class ArtifactSpec(ConfiguredBaseModel):
     """Metadata every matching product starts with; a runtime hook may add to it."""
 
 
+class BuildSupport(enum.StrEnum):
+    """How an application's model is compiled, which decides what ``--build-first``
+    does with its steps.
+    """
+
+    NONE = "none"
+    """Nothing to compile: a Python application. ``--build-first`` skips it."""
+    IN_JOB = "in_job"
+    """Compiled in the step's own job only. ``--build-first`` says so and leaves it."""
+    AHEAD = "ahead"
+    """Can be compiled on the submit host into the shared build cache
+    (`ApplicationDefinition.build_ahead`), from which the step's job copies it."""
+
+
 class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     """The contract establishing the metadata needed by the system
     to orchestrate tasks using their blueprints.
@@ -500,6 +514,9 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     """Whether a step whose prior attempt failed is emptied (clobbered) when it
     runs again, unless it is resumed. An application whose runner reuses only
     work it can vouch for sets it `False`, so a retry keeps that work."""
+    build_support: BuildSupport = BuildSupport.NONE
+    """How the application's model is compiled: not at all, only in the step's
+    job, or also ahead on the submit host (`build_ahead`)."""
     toolchain: "ToolchainName" = "cpu"
     """The system toolchain profile (compiler, MPI, modules) the runner builds
     and runs with: `cpu`, or `gpu` for an application whose model runs on GPUs
@@ -543,6 +560,43 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
             The predicted emitted blueprint, or `None` when the application emits none.
         """
         return None
+
+    def build_ahead(
+        self,
+        blueprint: TBlueprint,
+        *,
+        rebuild: bool = False,
+        fresh: "Collection[Path]" = (),
+    ) -> Path:
+        """Make sure the shared build cache holds the build of `blueprint`.
+
+        Asked only of an application whose `build_support` is
+        `BuildSupport.AHEAD`, on the submit host before any job is queued. The
+        step's job then copies the build from the returned entry
+        (`RunnerRequest.prebuilt`) instead of compiling it.
+
+        Parameters
+        ----------
+        blueprint : TBlueprint
+            The step's merged blueprint (its overrides applied).
+        rebuild : bool
+            Rebuild a matching entry that already exists (the step is clobbered),
+            unless it is among `fresh`.
+        fresh : Collection[Path]
+            Entries this submit has already rebuilt, which `rebuild` keeps.
+
+        Returns
+        -------
+        Path
+            The build cache entry holding the build.
+
+        Raises
+        ------
+        NotImplementedError
+            Always, for an application that does not build ahead.
+        """
+        msg = f"Application {self.name!r} does not build ahead"
+        raise NotImplementedError(msg)
 
     def blueprint_problems(self, blueprint: TBlueprint) -> Sequence[str]:
         """Name the problems that would refuse `blueprint` before its run starts.
