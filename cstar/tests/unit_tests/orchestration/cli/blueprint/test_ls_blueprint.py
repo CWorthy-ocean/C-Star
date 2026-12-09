@@ -5,7 +5,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from cstar.cli.blueprint.ls import app
+from cstar.cli.blueprint.ls import BlueprintListing, app
 from cstar.execution.file_system import StateDirectoryManager
 
 runner = CliRunner()
@@ -27,7 +27,7 @@ def emitted() -> Path:
         / "B_mydomain.yaml"
     )
     path.parent.mkdir(parents=True)
-    path.write_text(yaml.safe_dump({"name": "B_mydomain", "application": "roms_marbl"}))
+    path.write_text(yaml.safe_dump({"name": "mydomain", "application": "roms_marbl"}))
     return path
 
 
@@ -43,15 +43,15 @@ def test_table_lists_catalog_entries_and_emitted_blueprints(emitted: Path) -> No
     assert result.exit_code == 0, result.output
     assert "wio-toy-simple" in result.stdout
     assert "catalog (bundled)" in result.stdout
-    assert "B_mydomain" in result.stdout
-    assert "forge mydomain" in result.stdout
+    assert "B_mydomain.yaml" in result.stdout
+    assert "forge run" in result.stdout
     assert "unverified" in result.stdout
 
 
 def test_json_carries_the_fields(emitted: Path) -> None:
     rows = _json([])
 
-    [row] = [r for r in rows if r["name"] == "B_mydomain"]
+    [row] = [r for r in rows if r["name"] == "mydomain"]
     assert row["application"] == "ucla_roms"
     assert row["path"] == str(emitted)
     assert row["producer"] == "mydomain"
@@ -66,11 +66,11 @@ def test_application_filter(emitted: Path, spelling: str) -> None:
     rows = _json(["-a", spelling])
 
     names = {r["name"] for r in rows}
-    assert {"B_mydomain", "wales-toy"} <= names
+    assert {"mydomain", "wales-toy"} <= names
     assert "wio-toy-simple" not in names
     assert {r["application"] for r in rows} == {"ucla_roms"}
     # catalog entries come before the emitted ones
-    assert [r["name"] for r in rows][-1] == "B_mydomain"
+    assert [r["name"] for r in rows][-1] == "mydomain"
 
 
 def test_unknown_application_is_a_usage_error() -> None:
@@ -93,4 +93,27 @@ def test_list_alias_works(emitted: Path) -> None:
     result = runner.invoke(app, ["list", "--format", "json"])
 
     assert result.exit_code == 0, result.output
-    assert any(r["name"] == "B_mydomain" for r in json.loads(result.stdout))
+    assert any(r["name"] == "mydomain" for r in json.loads(result.stdout))
+
+
+@pytest.mark.parametrize(
+    ("fields", "origin"),
+    [
+        ({"catalog": "user"}, "catalog (user)"),
+        ({"producer": "wio"}, "forge run"),
+        ({"producer": "other"}, "forge run of other"),
+        ({"producer": "wio", "run_id": "r1", "step": "make"}, "run r1, step make"),
+        (
+            {"producer": "other", "run_id": "r1", "step": "make"},
+            "run r1, step make (forge other)",
+        ),
+    ],
+)
+def test_origin_names_the_producer_only_when_it_differs(
+    fields: dict[str, str], origin: str
+) -> None:
+    row = BlueprintListing(
+        application="ucla_roms", name="wio", path=Path("B_wio.yaml"), **fields
+    )
+
+    assert row.origin == origin

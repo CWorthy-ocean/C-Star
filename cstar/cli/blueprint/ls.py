@@ -82,12 +82,18 @@ class BlueprintListing(ConfiguredBaseModel):
 
     @property
     def origin(self) -> str:
-        """Where the blueprint came from, as the table says it."""
+        """Where the blueprint came from, as the table says it.
+
+        The producer is named only when it differs from the blueprint's own name,
+        which Forge gives the blueprint it emits.
+        """
         if self.catalog:
             return f"catalog ({self.catalog})"
+        named = self.producer and self.producer != self.name
         if self.run_id:
-            return f"forge {self.producer}, run {self.run_id} step {self.step}"
-        return f"forge {self.producer}"
+            where = f"run {self.run_id}, step {self.step}"
+            return f"{where} (forge {self.producer})" if named else where
+        return f"forge run of {self.producer}" if named else "forge run"
 
     @property
     def generated(self) -> str:
@@ -132,16 +138,19 @@ def canonical_application_option(value: str) -> str:
 
 
 def _table(rows: list[BlueprintListing]) -> "Table":
-    from rich.table import Table
+    from rich.table import Column, Table
 
+    # names, run-ids and paths have few spaces to wrap at: fold them rather than
+    # cut them short, and give the path, which the reader copies, the most room
     table = Table(
-        "application",
-        "name",
-        "from",
-        "status",
-        "generated",
-        "path",
+        Column("application", no_wrap=True),
+        Column("name", overflow="fold", ratio=2),
+        Column("from", overflow="fold", ratio=2),
+        Column("status", no_wrap=True),
+        Column("generated", no_wrap=True),
+        Column("path", overflow="fold", ratio=4),
         row_styles=["", "dim"],
+        expand=True,
     )
     for row in rows:
         table.add_row(
