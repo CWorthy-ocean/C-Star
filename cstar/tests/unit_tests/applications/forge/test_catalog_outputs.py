@@ -143,6 +143,7 @@ async def test_current_standalone_output(tmp_path: Path) -> None:
     assert outputs == [
         BlueprintOutput(
             path=emitted,
+            name="wio",
             application="ucla_roms",
             producer=producer,
             status=OutputStatus.CURRENT,
@@ -207,6 +208,7 @@ async def test_standalone_output_without_provenance_is_unverified(
 
     assert output == BlueprintOutput(
         path=emitted,
+        name="emitted",
         application="ucla_roms",
         producer=BlueprintIdentity(kind="Blueprint", application=FORGE, name="wio"),
         status=OutputStatus.UNVERIFIED,
@@ -229,6 +231,7 @@ async def test_workplan_output_carries_its_run_and_step(tmp_path: Path) -> None:
     assert outputs == [
         BlueprintOutput(
             path=emitted,
+            name="wio",
             application="ucla_roms",
             producer=producer,
             status=OutputStatus.CURRENT,
@@ -250,10 +253,86 @@ async def test_standalone_output_under_the_default_working_dir(
         derived_from=[producer.model_dump()],
     )
 
+    outputs = await _catalog(root).blueprint_outputs(FORGE)
+
+    assert [o.path for o in outputs] == [emitted]
+    assert outputs[0].status is OutputStatus.CURRENT
+    assert outputs[0].producer == producer
+
+
+async def test_standalone_run_of_an_uncataloged_blueprint_is_found(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "catalog"
+    root.mkdir()
+    foreign = BlueprintIdentity(
+        kind="Blueprint", application=FORGE, name="other", content_hash="ab" * 32
+    )
+    emitted = _emit(
+        StateDirectoryManager.blueprint_run_dir(FORGE, "other")
+        / "output"
+        / "B_other.yaml",
+        name="B_other",
+        derived_from=[foreign.model_dump()],
+    )
+
     [output] = await _catalog(root).blueprint_outputs(FORGE)
 
     assert output.path == emitted
-    assert output.status is OutputStatus.CURRENT
+    assert output.name == "B_other"
+    assert output.status is OutputStatus.UNCATALOGED
+    assert output.producer == foreign
+
+
+async def test_standalone_run_without_provenance_is_named_after_its_directory(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "catalog"
+    root.mkdir()
+    _emit(
+        StateDirectoryManager.blueprint_run_dir(FORGE, "mydomain")
+        / "output"
+        / "B_mydomain.yaml",
+        name="B_mydomain",
+    )
+
+    [output] = await _catalog(root).blueprint_outputs(FORGE)
+
+    assert output.status is OutputStatus.UNVERIFIED
+    assert output.producer.name == "mydomain"
+
+
+def test_default_dirs_of_an_earlier_application_name_are_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "cstar.base.application_names.legacy_names",
+        lambda canonical: ("old_forge",) if canonical == FORGE else (),
+    )
+    old = _emit(
+        StateDirectoryManager.blueprint_run_dir("old_forge", "dom")
+        / "output"
+        / "B_dom.yaml"
+    )
+    new = _emit(
+        StateDirectoryManager.blueprint_run_dir(FORGE, "dom2") / "output" / "B_dom2.yml"
+    )
+
+    found = discovery._default_dir_candidates(FORGE)
+
+    assert {c.path for c in found} == {old, new}
+    assert {c.producer_name for c in found} == {"dom", "dom2"}
+
+
+async def test_without_a_blueprint_runs_directory_nothing_extra_is_found(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "catalog"
+    root.mkdir()
+    assert not StateDirectoryManager.blueprint_runs_dir().exists()
+
+    assert discovery._default_dir_candidates(FORGE) == []
+    assert await _catalog(root).blueprint_outputs(FORGE) == []
 
 
 async def test_yml_outputs_are_found_too(tmp_path: Path) -> None:

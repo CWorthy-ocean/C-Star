@@ -5,6 +5,7 @@ from cstar.base.feature import (
     is_feature_enabled,
 )
 from cstar.cli.blueprint.check import app as app_check
+from cstar.cli.blueprint.ls import app as app_ls
 from cstar.cli.blueprint.migrate import app as app_migrate
 from cstar.cli.blueprint.run import app as app_run
 from cstar.cli.blueprint.submit import app as app_submit
@@ -20,6 +21,7 @@ app = typer.Typer(
 app.add_typer(app_run)
 app.add_typer(app_submit)
 app.add_typer(app_check)
+app.add_typer(app_ls)
 app.add_typer(app_migrate)
 
 if is_feature_enabled(ENV_FF_DEVELOPER_MODE):
