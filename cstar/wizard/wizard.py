@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+from packaging.version import InvalidVersion
 from pydantic import BaseModel, ValidationError
 
 from cstar.applications.forge import stack
@@ -600,10 +601,15 @@ def _get_catalog():
 
 def _installed_pin() -> PackagePin | None:
     """The installed roms-tools as a pin (its public version), or ``None`` when it
-    is not installed.
+    is not installed or its version is not PEP 440 (nothing a pin could name).
     """
     installed = stack.installed_roms_tools()
-    return PackagePin(version=stack.public_version(installed)) if installed else None
+    if installed is None:
+        return None
+    try:
+        return PackagePin(version=stack.public_version(installed))
+    except InvalidVersion:
+        return None
 
 
 class ForgeBlueprintWizard:

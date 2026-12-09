@@ -71,6 +71,13 @@ def test_a_new_blueprint_is_unpinned_without_roms_tools(monkeypatch):
     assert _new_wizard().config.code.roms_tools is None
 
 
+def test_a_non_pep440_installed_version_leaves_a_new_blueprint_unpinned(monkeypatch):
+    monkeypatch.setattr(
+        "cstar.applications.forge.stack.installed_roms_tools", lambda: "not-a-version"
+    )
+    assert _new_wizard().config.code.roms_tools is None
+
+
 def test_a_loaded_pin_survives_edits_and_saves(tmp_path):
     source = _pinned_file(tmp_path, "5.4.0")
     wiz = _new_wizard()
