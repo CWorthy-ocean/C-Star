@@ -5,9 +5,10 @@ import re
 import shutil
 import tempfile
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -32,11 +33,21 @@ from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.external_codebase import ExternalCodeBase
 from cstar.base.feature import ENV_FF_DEVELOPER_MODE
 from cstar.base.input_dataset import InputDataset
+from cstar.base.utils import _get_sha256_hash as _real_sha256
 from cstar.execution.handler import ExecutionStatus
 from cstar.io.source_data import SourceData
 from cstar.io.staged_data import StagedFile
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.pio.external_codebase import PIOExternalCodeBase
+from cstar.roms.build_key import (
+    BUILD_KEY_ENTRY,
+    BUILT_AT_ENTRY,
+    BUILT_ON_ENTRY,
+    EXE_SHA256_ENTRY,
+    MAKEDEFS_USER_OPTIONS,
+    ROMS_BUILD_KEY_VERSION,
+    build_provenance,
+)
 from cstar.roms.discretization import ROMSDiscretization
 from cstar.roms.external_codebase import ROMSExternalCodeBase
 from cstar.roms.file_system import BUILD_RECORD_NAME, CPPDEFS_FILE_NAME
@@ -164,6 +175,93 @@ def _rebuilt_as(
         "carbonate_sensitivity": sim.carbonate_sensitivity,
     }
     return cls(**{**kwargs, **overrides})
+
+
+@dataclass
+class _BuildRig:
+    """A `stub_romssimulation` staged so that `build()` runs with `make` mocked."""
+
+    sim: ROMSSimulation
+    build_dir: Path
+    run: mock.MagicMock
+    verify_linkage: mock.MagicMock
+
+    @property
+    def make_commands(self) -> list[str]:
+        """The `make` commands that compiled the executable (not `compile_clean`)."""
+        commands = [c.args[0] for c in self.run.call_args_list]
+        return [
+            c for c in commands if c.startswith("make ") and "compile_clean" not in c
+        ]
+
+    @property
+    def record_path(self) -> Path:
+        return self.build_dir / BUILD_RECORD_NAME
+
+    def fresh(self) -> ROMSSimulation:
+        """Return a new simulation on the same directory, as a new process would."""
+        fresh = _rebuilt_as(ROMSSimulation, self.sim)
+        assert fresh._exe_hash is None
+        return fresh
+
+    def edit_record(self, edit: Callable[[dict[str, Any]], None]) -> None:
+        """Apply `edit` to the build record on disk."""
+        record = json.loads(self.record_path.read_text())
+        edit(record)
+        self.record_path.write_text(json.dumps(record))
+
+
+@pytest.fixture
+def build_rig(
+    stub_romssimulation: ROMSSimulation,
+    stageddatacollection_remote_files,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[_BuildRig]:
+    """A staged ucla-roms 0.16.0 simulation (at commit ``abc123``, MARBL at
+    ``marbl1``) whose `make` is mocked to create the executable, with the toolchain
+    checks patched out and no Makedefs option in the environment. Hashes are real.
+    """
+    for name in MAKEDEFS_USER_OPTIONS:
+        monkeypatch.delenv(name, raising=False)
+    sim = stub_romssimulation
+    build_dir = sim.fs_manager.compile_time_code_dir
+    build_dir.mkdir(parents=True, exist_ok=True)
+    assert sim.compile_time_code
+    for f in sim.compile_time_code.source:
+        (build_dir / f.basename).write_text(f"contents of {f.basename}")
+    sim.compile_time_code._working_copy = stageddatacollection_remote_files(
+        paths=[build_dir / f.basename for f in sim.compile_time_code.source]
+    )
+    repo = tmp_path / "ucla-roms-clone"
+    (repo / "Work").mkdir(parents=True)
+    (repo / "Work" / "Makefile").touch()
+
+    def _run(cmd: str, **kwargs: Any) -> mock.MagicMock:
+        if cmd.startswith("make ") and "compile_clean" not in cmd:
+            (build_dir / "roms").write_text(f"binary built by {cmd}")
+        return mock.MagicMock(returncode=0, stderr="")
+
+    with (
+        mock.patch("cstar.roms.simulation.rpath_link_flags", return_value=None),
+        mock.patch("cstar.roms.simulation.assert_single_toolchain_stack"),
+        mock.patch("cstar.roms.simulation.explicit_mpi_wrapper", return_value=None),
+        mock.patch("cstar.roms.simulation.verify_roms_linkage") as verify,
+        mock.patch("subprocess.run", side_effect=_run) as run,
+        mock.patch.object(
+            ROMSExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=mock.MagicMock(path=repo, checkout_hash="abc123"),
+        ),
+        mock.patch.object(
+            MARBLExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=mock.MagicMock(checkout_hash="marbl1"),
+        ),
+    ):
+        yield _BuildRig(sim=sim, build_dir=build_dir, run=run, verify_linkage=verify)
 
 
 @pytest.fixture
@@ -3027,61 +3125,38 @@ class TestProcessingAndExecution:
             text=True,
         )
 
-    @mock.patch(
-        "cstar.roms.simulation._get_sha256_hash", return_value="dummy_hash"
-    )  # Mock hash function
-    @mock.patch("subprocess.run")  # Mock subprocess (should not be called)
     def test_build_no_rebuild(
-        self,
-        mock_subprocess,
-        mock_get_hash,
-        stub_romssimulation,
-        stageddatacollection_remote_files,
-        caplog: pytest.LogCaptureFixture,
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
     ):
-        """Tests that `build` does not recompile if the executable already exists and is
-        unchanged.
+        """Tests that `build` does not recompile if the executable exists and its
+        build record holds this simulation's build key and the executable's hash.
 
-        This test ensures that `build` exits early when:
-        - The ROMS executable already exists.
-        - The compile-time code exists locally.
-        - The hash of the existing executable matches the stored hash.
-        - `rebuild` is set to `False`.
+        The executable, hash and namelist schema are then adopted from the record.
         """
-        sim = stub_romssimulation
-        caplog.set_level(logging.INFO, logger=sim.log.name)
-        build_dir = sim.directory / "ROMS/compile_time_code"
+        sim = build_rig.sim
+        exe = build_rig.build_dir / "roms"
+        exe.write_text("binary")
+        record = {
+            "namelist_schema": RomsNamelistV0_12_0.__name__,
+            **build_provenance(sim.build_key(), _real_sha256(exe)),
+        }
+        build_rig.record_path.write_text(json.dumps(record))
+        fresh = build_rig.fresh()
+        caplog.set_level(logging.INFO, logger=fresh.log.name)
 
-        # Mock properties for early exit conditions
-        with (
-            mock.patch.object(
-                AdditionalCode,
-                "exists_locally",
-                new_callable=mock.PropertyMock,
-                return_value=True,
-            ),
-            mock.patch.object(Path, "exists", return_value=True),
-        ):
-            # Pretend the executable exists
-            sim._exe_hash = "dummy_hash"
-            sim.compile_time_code._working_copy = stageddatacollection_remote_files(
-                paths=[build_dir / f.basename for f in sim.compile_time_code.source]
-            )
-            sim.runtime_code._working_copy = stageddatacollection_remote_files()
-            sim.build(rebuild=False)
+        fresh.build(rebuild=False)
 
-            # Ensure early exit exception was triggered
-            expected_msg = (
-                f"ROMS has already been built at {build_dir / 'roms'}, and "
-                "the source code appears not to have changed. "
-                "If you would like to recompile, call "
-                "ROMSSimulation.build(rebuild = True)"
-            )
-            captured = caplog.text
-            assert expected_msg in captured
-
-            # Ensure subprocess.run was *not* called
-            mock_subprocess.assert_not_called()
+        build_rig.run.assert_not_called()
+        assert (
+            f"ROMS has already been built at {exe} with the same "
+            "code and build settings (its build record matches). "
+            "If you would like to recompile, call "
+            "ROMSSimulation.build(rebuild = True)"
+        ) in caplog.text
+        assert fresh.exe_path == exe
+        assert fresh._exe_hash == _real_sha256(exe)
+        assert fresh._namelist_schema is RomsNamelistV0_12_0
+        build_rig.verify_linkage.assert_called_once_with(exe)
 
     @mock.patch("cstar.roms.simulation._get_sha256_hash", return_value="dummy_hash")
     @mock.patch("subprocess.run")
@@ -4050,6 +4125,299 @@ class TestProcessingAndExecution:
             text=True,
             shell=True,
         )
+
+
+class TestBuildReuse:
+    """`build()` reuses an executable only for the build key and hash it recorded."""
+
+    @staticmethod
+    def _build_then_fresh(
+        rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ) -> ROMSSimulation:
+        """Build once, then return a fresh simulation on the same directory, its
+        INFO log captured (set after its logger is created, which resets the
+        capture handler's level).
+        """
+        rig.sim.build()
+        assert len(rig.make_commands) == 1
+        fresh = rig.fresh()
+        caplog.set_level(logging.INFO, logger=fresh.log.name)
+        return fresh
+
+    def test_a_fresh_simulation_reuses_the_build(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """A new simulation on the directory of a finished build does not run make."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        build_rig.run.reset_mock()
+
+        fresh.build()
+
+        assert build_rig.make_commands == []
+        assert "ROMS has already been built at" in caplog.text
+        assert fresh.exe_path == build_rig.build_dir / "roms"
+        assert fresh._exe_hash == _real_sha256(build_rig.build_dir / "roms")
+        assert fresh._namelist_schema is build_rig.sim._namelist_schema
+
+    @pytest.mark.parametrize(
+        ("field", "edit"),
+        [
+            ("ucla_roms_commit", lambda k: k.update(ucla_roms_commit="old")),
+            ("marbl_commit", lambda k: k.update(marbl_commit="old")),
+            (
+                "make_variables.COMPILER",
+                lambda k: k["make_variables"].update(COMPILER="x"),
+            ),
+            (
+                "make_variables.BUILD_MODE",
+                lambda k: k["make_variables"].update(BUILD_MODE="debug"),
+            ),
+            (
+                "shell_make_variables.TARGET_FLAGS",
+                lambda k: k["shell_make_variables"].update(TARGET_FLAGS=""),
+            ),
+            ("system", lambda k: k.update(system="other")),
+            ("toolchain_profile", lambda k: k.update(toolchain_profile="gpu")),
+            ("modules", lambda k: k.update(modules=["other"])),
+            ("prefixes.NETCDFHOME", lambda k: k["prefixes"].update(NETCDFHOME="/old")),
+            (
+                "compile_time_files.file1.h",
+                lambda k: k["compile_time_files"].update({"file1.h": "0" * 64}),
+            ),
+            ("key_version", lambda k: k.update(key_version=ROMS_BUILD_KEY_VERSION + 1)),
+        ],
+        ids=lambda v: v if isinstance(v, str) else "",
+    )
+    def test_a_changed_key_field_forces_a_rebuild(
+        self,
+        build_rig: _BuildRig,
+        caplog: pytest.LogCaptureFixture,
+        field: str,
+        edit: Callable[[dict[str, Any]], None],
+    ):
+        """A recorded key that differs in any field rebuilds, and the log names the field."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        build_rig.edit_record(lambda record: edit(record[BUILD_KEY_ENTRY]))
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        (message,) = [
+            r.message for r in caplog.records if "Rebuilding ROMS" in r.message
+        ]
+        assert field in message
+        assert json.loads(build_rig.record_path.read_text())[BUILD_KEY_ENTRY] == (
+            fresh.build_key().record()
+        )
+
+    def test_a_changed_executable_forces_a_rebuild(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An executable whose hash is not the recorded one is rebuilt."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        (build_rig.build_dir / "roms").write_text("edited after the build")
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "changed after it was built" in caplog.text
+
+    def test_rebuild_compiles_despite_a_matching_record(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """`rebuild=True` compiles even when the record matches."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+
+        fresh.build(rebuild=True)
+
+        assert len(build_rig.make_commands) == 2
+
+    def test_a_record_without_a_build_key_forces_a_rebuild(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """A record an earlier C-Star wrote (schema only) is not reused."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        build_rig.record_path.write_text(
+            json.dumps({"namelist_schema": RomsNamelistV0_16_0.__name__})
+        )
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "holds no build key" in caplog.text
+
+    def test_a_missing_record_forces_a_rebuild(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An executable with no record is rebuilt."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        build_rig.record_path.unlink()
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+
+    def test_a_linkage_failure_on_reuse_rebuilds(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An executable that fails the linkage check is rebuilt, not raised about."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+        build_rig.verify_linkage.side_effect = [RuntimeError("bad linkage"), None]
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "Rebuilding ROMS" in caplog.text
+        assert "bad linkage" in caplog.text
+        assert fresh.exe_path == build_rig.build_dir / "roms"
+
+    def test_an_unreadable_executable_on_reuse_rebuilds(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An executable that cannot be read to hash it is rebuilt, not raised about."""
+        fresh = self._build_then_fresh(build_rig, caplog)
+
+        with mock.patch(
+            "cstar.roms.build_key._get_sha256_hash",
+            side_effect=PermissionError("permission denied"),
+        ):
+            fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "Rebuilding ROMS" in caplog.text
+        assert "permission denied" in caplog.text
+
+    def test_the_build_record_holds_the_key_and_provenance(self, build_rig: _BuildRig):
+        """A build records its key, the executable's hash, the host and the time."""
+        sim = build_rig.sim
+
+        sim.build()
+
+        record = json.loads(build_rig.record_path.read_text())
+        assert record[BUILD_KEY_ENTRY] == sim.build_key().record()
+        assert record[EXE_SHA256_ENTRY] == _real_sha256(build_rig.build_dir / "roms")
+        assert isinstance(record[BUILT_ON_ENTRY], str) and record[BUILT_ON_ENTRY]
+        assert isinstance(record[BUILT_AT_ENTRY], str) and record[BUILT_AT_ENTRY]
+        assert sim._namelist_schema is not None
+        assert record["namelist_schema"] == sim._namelist_schema.__name__
+        key = record[BUILD_KEY_ENTRY]
+        assert key["ucla_roms_commit"] == "abc123"
+        assert key["marbl_commit"] == "marbl1"
+        assert key["make_variables"]["COMPILER"] == get_sysmgr().environment.compiler
+        assert sim.compile_time_code is not None
+        assert set(key["compile_time_files"]) == {
+            f.basename for f in sim.compile_time_code.source
+        }
+
+    def test_a_key_that_cannot_be_composed_builds_without_a_record_key(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """An unstaged codebase warns, still compiles, and records no build key."""
+        sim = build_rig.sim
+        with mock.patch.object(
+            MARBLExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=None,
+        ):
+            sim.build()
+            sim.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "Could not describe the ROMS build" in caplog.text
+        assert BUILD_KEY_ENTRY not in json.loads(build_rig.record_path.read_text())
+
+    def test_a_shell_make_variable_is_part_of_the_key(
+        self, build_rig: _BuildRig, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A Makedefs option in the environment changes the key; empty differs from unset."""
+        sim = build_rig.sim
+        unset = sim.build_key()
+        monkeypatch.setenv("TARGET_FLAGS", "-march=native")
+        flagged = sim.build_key()
+        monkeypatch.setenv("TARGET_FLAGS", "")
+        empty = sim.build_key()
+
+        assert unset.shell_make_variables == {}
+        assert flagged.shell_make_variables == {"TARGET_FLAGS": "-march=native"}
+        assert empty.shell_make_variables == {"TARGET_FLAGS": ""}
+        assert len({unset.digest(), flagged.digest(), empty.digest()}) == 3
+
+    def test_a_shell_make_variable_forces_a_rebuild(
+        self,
+        build_rig: _BuildRig,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        """A build made with a Makedefs option set is not reused where it is unset."""
+        monkeypatch.setenv("TARGET_FLAGS", "")
+        fresh = self._build_then_fresh(build_rig, caplog)
+        monkeypatch.delenv("TARGET_FLAGS")
+
+        fresh.build()
+
+        assert len(build_rig.make_commands) == 2
+        assert "shell_make_variables.TARGET_FLAGS" in caplog.text
+
+    def test_a_shell_make_variable_is_warned_about_once(
+        self,
+        build_rig: _BuildRig,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        """The environment's Makedefs option is warned about once, however often the key is composed."""
+        caplog.set_level(logging.WARNING, logger="cstar.system.manager")
+        monkeypatch.setenv("TARGET_FLAGS", "-O0")
+
+        build_rig.sim.build_key()
+        build_rig.sim.build_key()
+
+        warnings_ = [
+            r.message for r in caplog.records if "Your environment sets" in r.message
+        ]
+        assert len(warnings_) == 1
+        assert "TARGET_FLAGS='-O0'" in warnings_[0]
+
+    def test_a_shell_make_variable_the_toolchain_sets_is_not_warned_about(
+        self,
+        build_rig: _BuildRig,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        """No warning when the toolchain's own environment sets the option."""
+        caplog.set_level(logging.WARNING, logger="cstar.system.manager")
+        monkeypatch.setenv("TARGET_FLAGS", "-O0")
+        environment = get_sysmgr().environment
+
+        with mock.patch.object(
+            type(environment),
+            "environment_variables",
+            new_callable=mock.PropertyMock,
+            return_value={"TARGET_FLAGS": "-O0"},
+        ):
+            key = build_rig.sim.build_key()
+
+        assert key.shell_make_variables == {"TARGET_FLAGS": "-O0"}
+        assert "Your environment sets" not in caplog.text
+
+    def test_a_record_that_cannot_be_composed_warns(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """A failure composing the record is logged, never raised."""
+        sim = build_rig.sim
+        sim._exe_hash = "hash"
+        caplog.set_level(logging.WARNING, logger=sim.log.name)
+
+        with mock.patch.object(
+            ROMSSimulation, "_build_record", side_effect=RuntimeError("boom")
+        ):
+            sim._write_build_record(
+                build_rig.build_dir, RomsNamelistV0_16_0, sim.build_key()
+            )
+
+        assert "Could not write the ROMS build record" in caplog.text
+        assert "boom" in caplog.text
+        assert not build_rig.record_path.exists()
 
 
 class TestOutputCadenceChecks:
