@@ -1,8 +1,9 @@
-"""Blueprints emitted by runs of a catalog's entries.
+"""Blueprints emitted by runs of a producing application.
 
 A producing application's run can publish a blueprint for a downstream
 application (a ``forge`` run publishes the ``ucla_roms`` blueprint
-``B_<name>.yaml``). :func:`find_blueprint_outputs` finds those blueprints, and
+``B_<name>.yaml``). :func:`find_blueprint_outputs` finds those blueprints, from
+runs of the catalog's entries and from standalone runs in the data home, and
 :class:`BlueprintOutput` says how each one's recorded producer compares with the
 catalog entry it came from. Reached through
 :meth:`cstar.catalog.domain_catalog.LayeredCatalog.blueprint_outputs`; imported
@@ -64,6 +65,9 @@ class BlueprintOutput(ConfiguredBaseModel):
 
     path: Path
     """The emitted blueprint file."""
+
+    name: RequiredString
+    """The emitted blueprint's own name, the one `cstar blueprint run` uses."""
 
     application: RequiredString
     """The emitted blueprint's own application, e.g. `ucla_roms`."""
@@ -174,6 +178,42 @@ def _entry_candidates(
         unlocatable,
     )
     return current, candidates, frozenset(unloadable)
+
+
+def _default_dir_candidates(application: str) -> list[_Candidate]:
+    """List the blueprint files in the output directory of each standalone run
+    under the data home's default run directory of ``application``.
+
+    The directory of each earlier name of the application is listed too. One
+    level only: the run directories, then the files in each one's output directory.
+    """
+    from cstar.base.application_names import legacy_names
+    from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
+
+    runs_dir = StateDirectoryManager.blueprint_runs_dir()
+    candidates: list[_Candidate] = []
+    unreadable: list[Path] = []
+    for app_name in (application, *legacy_names(application)):
+        app_dir = runs_dir / app_name
+        try:
+            run_dirs = sorted(p for p in app_dir.iterdir() if p.is_dir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable.append(app_dir)
+            continue
+        for run_dir in run_dirs:
+            output_dir = JobFileSystemManager(run_dir).output_dir
+            try:
+                files = sorted([*output_dir.glob("*.yaml"), *output_dir.glob("*.yml")])
+            except OSError:
+                unreadable.append(output_dir)
+                continue
+            candidates.extend(_Candidate(f, "", "", run_dir.name) for f in files)
+    _log_skipped(
+        "default run directories could not be read and were skipped", unreadable
+    )
+    return candidates
 
 
 def _step_candidates(
@@ -321,6 +361,7 @@ def _describe(
         outputs.append(
             BlueprintOutput(
                 path=candidate.path,
+                name=core.name,
                 application=core.application,
                 producer=producer,
                 status=status,
@@ -338,12 +379,15 @@ def _describe(
 async def find_blueprint_outputs(
     catalog: "LayeredCatalog", application: str
 ) -> list[BlueprintOutput]:
-    """Find the blueprints emitted by runs of the catalog's ``application`` entries.
+    """Find the blueprints emitted by runs of the ``application``.
 
-    Read-only, and without walking directories: a standalone run is found where
-    the application publishes the blueprint under an entry's working directory,
-    and a workplan run through run tracking, in the output directory of each of
-    its ``application`` steps. Nothing is written into the catalog.
+    Read-only, and without walking directories: a standalone run of a catalog
+    entry is found where the application publishes the blueprint under the
+    entry's working directory; any other standalone run in the data home's
+    default run directories by one listing of each run's output directory (its
+    producer is uncataloged unless it is a catalog entry); and a workplan run
+    through run tracking, in the output directory of each of its ``application``
+    steps. Nothing is written into the catalog.
 
     Parameters
     ----------
@@ -357,8 +401,9 @@ async def find_blueprint_outputs(
     -------
     list[BlueprintOutput]
         The emitted blueprints, newest first; those that record no time last.
-        Equally recent ones keep the order they were found in: standalone runs,
-        then workplan runs by run id. A file found more than once is listed once,
+        Equally recent ones keep the order they were found in: standalone runs
+        of entries, then other standalone runs in the data home, then workplan
+        runs by run id. A file found more than once is listed once,
         as its first finder describes it.
 
     Raises
@@ -383,12 +428,18 @@ async def find_blueprint_outputs(
     application = canonical_application(application)
     # Loading the entries (the application's first use imports its dependencies)
     # and reading the files block, so they run off the event loop: the wizard
-    # awaits this on the kernel's loop. The two scans do not depend on each other,
+    # awaits this on the kernel's loop. The scans do not depend on each other,
     # so they overlap.
-    (current, candidates, unloadable), run_candidates = await asyncio.gather(
+    (
+        (current, candidates, unloadable),
+        default_candidates,
+        run_candidates,
+    ) = await asyncio.gather(
         asyncio.to_thread(_entry_candidates, catalog, application),
+        asyncio.to_thread(_default_dir_candidates, application),
         _run_candidates(application),
     )
+    candidates.extend(default_candidates)
     candidates.extend(run_candidates)
     return await asyncio.to_thread(
         _describe, candidates, application, current, unloadable

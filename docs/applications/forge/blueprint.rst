@@ -220,7 +220,8 @@ compile-time and run-time code. It has no
 it. Both ``cstar blueprint run`` and ``cstar forge run`` copy it into
 ``output/``, where a later step of a workplan looks for it; run that copy with
 ``cstar blueprint run output/B_<name>.yaml``. ``cstar forge run`` prints the
-exact command as its last lines.
+exact command as its last lines, and ``cstar blueprint ls`` lists every one
+your runs have generated (see :ref:`listing_blueprints`).
 
 Its ``description`` names the forge blueprint it came from and repeats that
 blueprint's description. Its :ref:`provenance <blueprint_provenance>` records

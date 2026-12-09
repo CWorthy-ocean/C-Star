@@ -114,6 +114,42 @@ There are three ways to get a blueprint:
    that an earlier step generated, or be given its blueprint inline. See
    :doc:`../workplans/index`.
 
+.. _listing_blueprints:
+
+Listing your blueprints
+-----------------------
+
+``cstar blueprint ls`` lists the blueprints in your catalog and the UCLA-ROMS
+blueprints your Forge runs generated. Add ``-a ucla_roms`` to see only the
+UCLA-ROMS ones (output trimmed):
+
+.. code-block:: console
+
+   $ cstar blueprint ls -a ucla_roms
+   application  name         from                         status       generated         path
+   ucla_roms    wales-toy    catalog (bundled)                                           .../catalog/bundled/blueprints/ucla_roms/wales-toy.yaml
+   ucla_roms    example-gog  run example-gog, step forge  current      2026-12-02 09:16  ~/cstar/workplan_runs/example-gog/tasks/forge/output/B_example-gog.yaml
+   ucla_roms    wio-spinup   run wio-cdr-tutorial,        uncataloged  2026-10-23 12:50  ~/cstar/workplan_runs/wio-cdr-tutorial/tasks/make_spinup/output/B_wio-spinup.yaml
+                             step make_spinup
+
+``from`` says where each blueprint came from. It is a catalog store, a
+``forge run`` (a forge blueprint run on its own), or the workplan run and step
+that generated it. For a generated blueprint, ``status`` compares the forge
+blueprint it came from with your catalog:
+
+``current``
+   The catalog entry is unchanged since the run.
+``changed``
+   The entry was edited since, or the run applied overrides.
+``uncataloged``
+   The forge blueprint is not in your catalog.
+``unverified``
+   This can't be checked, for example because the blueprint was generated
+   before C-Star recorded where blueprints come from.
+
+Run a listed blueprint with ``cstar blueprint run <path>``, or name its path in
+a workplan. ``--format json`` prints the same list for scripts.
+
 Checking a blueprint
 --------------------
 

@@ -182,6 +182,12 @@ ARG_VERBOSE_HELP: t.Final[str] = "Set this flag to print verbose CLI outputs."
 ARG_SIZE: t.Final[str] = "--size"
 ARG_SIZE_HELP: t.Final[str] = "Set this flag to refresh disk-usage statistics."
 
+ARG_APPLICATION_LONG: t.Final[str] = "--application"
+ARG_APPLICATION_SHORT: t.Final[str] = "-a"
+ARG_APPLICATION_HELP: t.Final[str] = (
+    "List only the blueprints of this application, e.g. ucla_roms."
+)
+
 ARG_FORMAT: t.Final[str] = "--format"
 ARG_FORMAT_HELP: t.Final[str] = "Pass the desired output format."
 
