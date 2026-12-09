@@ -1824,6 +1824,24 @@ class LayeredCatalog:
             application, name
         )
 
+    def blueprint_source(self, application: str, name: str) -> str:
+        """Return the label of the store whose blueprint *name* wins.
+
+        Parameters
+        ----------
+        application : str
+            The application the blueprint is for; an earlier name is read as its
+            current name.
+        name : str
+            The blueprint's name in the catalog.
+
+        Returns
+        -------
+        str
+            The label of the topmost store that has the blueprint.
+        """
+        return self.entry_source(self._blueprint_kind(application), name)
+
     def ucla_roms_blueprint_path(self, ucla_roms_blueprint_name: str) -> Path:
         """Return ``blueprint_path("ucla_roms", name)``."""
         return self.blueprint_path(_UCLA_ROMS, ucla_roms_blueprint_name)

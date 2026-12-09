@@ -133,7 +133,7 @@ Defined in ``cstar/applications/forge/blueprint.py``, which subclasses
 C-Star application (see `Forge as a real C-Star application`_ below), not
 just a Pydantic model that happens to carry an ``application`` string.
 
-Top-level shape: ``forge_blueprint_version`` (int, currently 13; bumped on a
+Top-level shape: ``forge_blueprint_version`` (int, currently 14; bumped on a
 breaking change or when an older build would reject a file, see below) -
 ``application`` (=``"forge"``, C-Star app
 discriminator, required by the ``Blueprint`` base) - ``name``/``description``
@@ -153,7 +153,8 @@ list of resolved dataset keys) - ``model_settings`` (flat dict: cppdefs + ~35
 namelist sections) - ``code`` (roms/marbl repos +
 ``templates_compile_time``/``_run_time`` repo refs; ``templates_compile_time``
 is left out where the ucla-roms pin reads no ``cppdefs.opt``, see
-:doc:`forge_templates`) - ``composition``
+:doc:`forge_templates`; the optional ``roms_tools`` pin, see `The roms-tools
+pin`_) - ``composition``
 (which catalog specs produced this + overrides layer) - ``provenance``
 (``ForgeProvenance``: the ``Blueprint`` base's ``generated_at``/``generated_by``/
 ``derived_from`` plus ``content_hash``, ``notes`` and the legacy version
@@ -189,14 +190,15 @@ plain string; also applied on every load) and adds the
 ``provenance.generated_by``/``derived_from`` keys, which a v9 install rejects as
 unknown, so the bump makes it say "upgrade cstar-ocean" instead.
 
-v11 and v12 need no migration step. Each was bumped because a file it writes
+v11, v12 and v13 need no migration step. Each was bumped because a file it writes
 could fail the previous build's validation, so that build asks for an upgrade
 instead. v11 lets ``model_settings.pio_settings.pio_stride`` be null, which a
 v10 build rejects. v12 lets ``code.templates_compile_time`` be left out (the
 resolver leaves it out where the ucla-roms pin reads no ``cppdefs.opt``) and
 adds the optional ``emitted_application`` and
 ``domain.partitioning.nodes``/``writers_per_node`` of the GPU target (`The GPU
-target (experimental)`_), which a v11 build rejects. v13 moves the one child
+target (experimental)`_), which a v11 build rejects. v13 adds the optional
+``code.roms_tools`` pin, which a v12 build rejects. v14 moves the one child
 of ``domain.grid_kwargs_child``/``metadata_child``/
 ``nesting_include_pressure_fluxes`` into ``domain.children`` and
 ``domain.nest_period`` (``nest_children_from_legacy``).
@@ -262,6 +264,40 @@ commit (``code.templates_commit``) and, per file, the sha256 of its content
 at that commit (``file_hashes``, authored in the bundled ModelSpecs). See
 :doc:`forge_templates` for the pinning format and the fast-path-vs-fetch
 staging logic at ``configure_build``.
+
+The roms-tools pin
+~~~~~~~~~~~~~~~~~~
+
+``code.roms_tools`` (``PackagePin``: a normalized PEP 440 public version) is
+hashed content, so moving it changes ``content_hash`` and with it the Forge
+step's definition hash: re-running a run whose Forge step finished asks for
+``--clobber``. ``cstar.applications.forge.stack`` owns the comparison
+(``check_roms_tools_pin``, pure) and every message. An exact match of the
+installed version's public part runs; two final releases of the same epoch and
+major.minor warn (either direction); anything else refuses, a pre-release or
+development build that is not an exact match included (setuptools_scm labels
+roms-tools main after 5.5.0 as ``5.5.1.devN``). Callers use
+``RomsToolsPinCheck.problem()`` and ``.warnings()`` and never branch on
+``PinStatus``.
+
+The refusal rides ``ApplicationDefinition.blueprint_problems``
+(``engine.blueprint_problems`` lists it first, ahead of the namelist checks), so
+it runs in ``cstar blueprint check``, at schedule time in
+``preflight_overrides`` (on the merged blueprint, so a ``blueprint_overrides``
+re-pin counts) and at Forge start, where ``process_forge_blueprint`` refuses it
+even with ``validate=False``. Forge start is the authoritative check: the
+schedule-time one runs in the submitting environment. The warnings (unpinned, a
+different patch release, a development build) ride
+``ApplicationDefinition.blueprint_warnings`` at the same three sites. A run
+re-entered with ``--resume`` loads its transformed workplan and never runs the
+transformer, so a finished Forge step is reused without a check.
+
+The resolver takes the pin as ``build_forge_blueprint(roms_tools=...)`` and never
+reads the environment. The wizard carries a loaded pin, or its absence, through
+every re-resolve as it carries provenance, and pins a fresh composition to the
+installed public version. ``cstar blueprint pin`` reads the file without
+anchoring its locations (relative ones stay relative), stamps provenance with
+the tool ``cstar blueprint pin`` and writes ``to_yaml_str``.
 
 Forge as a real C-Star application
 -------------------------------------------

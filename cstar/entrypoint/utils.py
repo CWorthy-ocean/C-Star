@@ -134,6 +134,12 @@ ARG_TO: t.Final[str] = "--to"
 ARG_TO_HELP: t.Final[str] = (
     "Put the run at <DIR>/<run-id> instead of the project's runs area."
 )
+ARG_ROMS_TOOLS: t.Final[str] = "--roms-tools"
+ARG_ROMS_TOOLS_HELP: t.Final[str] = (
+    "The roms-tools version to record as the blueprint's pin (default: the "
+    "installed version). Forge refuses to run a pinned blueprint under a different "
+    "roms-tools, and only warns for a different patch release."
+)
 ARG_MODE: t.Final[str] = "--mode"
 ARG_MODE_HELP: t.Final[str] = (
     "copy the run (default), link it, move it (copy, check, remove the source), "
@@ -181,6 +187,12 @@ ARG_VERBOSE_HELP: t.Final[str] = "Set this flag to print verbose CLI outputs."
 
 ARG_SIZE: t.Final[str] = "--size"
 ARG_SIZE_HELP: t.Final[str] = "Set this flag to refresh disk-usage statistics."
+
+ARG_APPLICATION_LONG: t.Final[str] = "--application"
+ARG_APPLICATION_SHORT: t.Final[str] = "-a"
+ARG_APPLICATION_HELP: t.Final[str] = (
+    "List only the blueprints of this application, e.g. ucla_roms."
+)
 
 ARG_FORMAT: t.Final[str] = "--format"
 ARG_FORMAT_HELP: t.Final[str] = "Pass the desired output format."

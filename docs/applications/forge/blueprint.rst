@@ -10,7 +10,8 @@ input file a UCLA-ROMS simulation needs and a :doc:`UCLA-ROMS blueprint
 interesting, in that it encapsulates all of the choices needed to set up and
 run a full ocean model, all in a lightweight YAML file. It is entirely portable
 and shareable: by simply handing a Forge blueprint to a colleague, they can reproduce
-the same model on their own machine.
+the same model on their own machine, with the codebases and the roms-tools release
+the blueprint pins (see :ref:`forge-roms-tools-pin`).
 
 Most forge blueprints are written by the :doc:`wizard <../../catalog_wizard/blueprints>`, which
 assembles one from catalog specs and your choices, then shows the result for
@@ -64,7 +65,8 @@ normally omits), a forge blueprint has these sections:
    forcing; the *Advanced settings* section of the wizard edits them.
 ``code``
    The pinned ROMS, MARBL and PIO repositories and the render templates, by
-   commit.
+   commit, and the roms-tools release the inputs are generated with
+   (``roms_tools``; see :ref:`forge-roms-tools-pin`).
 ``composition`` and ``provenance``
    Which catalog specs the blueprint was built from and with what overrides,
    and what produced the file: when (``generated_at``) and by which tool
@@ -169,6 +171,58 @@ any data, and lists every problem it finds:
    The blueprint `wio-toy-example` has invalid values:
      Forge would ignore these unknown settings keys: botom_drag (did you mean bottom_drag?).
 
+.. _forge-roms-tools-pin:
+
+Pinning roms-tools
+------------------
+
+roms-tools generates Forge's input files, and two roms-tools releases can
+generate different inputs from the same blueprint. A blueprint records the
+release you checked your inputs with:
+
+.. code-block:: yaml
+
+   code:
+     roms_tools:
+       version: 5.5.0
+
+The wizard pins a new blueprint to the installed roms-tools. To pin a
+blueprint, or move its pin to the installed release, run:
+
+.. code-block:: console
+
+   $ cstar blueprint pin forge_blueprint.yaml
+   Pinned blueprint `wio-toy-example` to roms-tools 5.5.0 (was not pinned).
+   Forge inputs generated from it may change; a run whose Forge step already finished needs --clobber for that step to regenerate them.
+
+``--roms-tools 5.4.0`` pins a stated release instead, for a project whose
+inputs were generated with an older one; ``provenance.generated_by.versions``
+records the roms-tools that wrote the file.
+
+Forge compares the installed roms-tools with the pin before it stages any data,
+and ``cstar blueprint check``, ``cstar workplan check`` and submitting a
+workplan run the same comparison, so a mismatch stops before anything is
+queued:
+
+.. code-block:: console
+
+   $ cstar blueprint check forge_blueprint.yaml
+   The blueprint `wio-toy-example` has invalid values:
+     Blueprint 'wio-toy-example' is pinned to roms-tools 5.4.0, but roms-tools 5.5.0 is installed. Forge inputs generated with a different roms-tools version can differ.
+     Either install the pinned version:
+         conda install -c conda-forge roms-tools==5.4.0
+     or accept the installed version and record it in the blueprint:
+         cstar blueprint pin <blueprint file>
+     In a workplan, pin the step's source blueprint, or set code.roms_tools.version in the step's blueprint_overrides, and run it again.
+
+A different patch release of the pinned version (5.5.1 against a 5.5.0 pin)
+only warns, and so does a blueprint with no pin. The bundled blueprints are not
+pinned; pin your copy.
+
+Changing the pin changes the blueprint, so submitting a workplan again under a
+run-id whose Forge step finished asks for ``--clobber`` on that step before it
+regenerates the inputs. ``--resume`` keeps the finished step.
+
 Processing
 ----------
 
@@ -251,7 +305,8 @@ compile-time and run-time code. It has no
 it. Both ``cstar blueprint run`` and ``cstar forge run`` copy it into
 ``output/``, where a later step of a workplan looks for it; run that copy with
 ``cstar blueprint run output/B_<name>.yaml``. ``cstar forge run`` prints the
-exact command as its last lines.
+exact command as its last lines, and ``cstar blueprint ls`` lists every one
+your runs have generated (see :ref:`listing_blueprints`).
 
 Its ``description`` names the forge blueprint it came from and repeats that
 blueprint's description. Its :ref:`provenance <blueprint_provenance>` records

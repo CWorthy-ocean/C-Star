@@ -1165,6 +1165,8 @@ class TestLayeredBlueprints:
         assert layered.collisions() == {"forge_blueprint:shared": ["top", "bottom"]}
         assert layered.entry_source("forge_blueprint", "shared") == "top"
         assert layered.entry_source("forge_blueprint", "top-only") == "top"
+        assert layered.blueprint_source("forge", "shared") == "top"
+        assert layered.blueprint_source("roms_marbl", "low") == "bottom"
         assert layered.entry_source("ucla_roms_blueprint", "low") == "bottom"
         # a kind built from the application's earlier name reads the same
         assert layered.entry_source("ucla_roms_blueprint", "low") == "bottom"

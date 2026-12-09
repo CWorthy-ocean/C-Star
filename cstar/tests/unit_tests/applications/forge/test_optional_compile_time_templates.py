@@ -193,9 +193,7 @@ def test_blueprint_round_trip_omits_absent_templates() -> None:
 
 
 def test_v11_blueprint_with_templates_loads_and_keeps_field() -> None:
-    """A v11 file that still carries the field loads at the current version and
-    keeps it.
-    """
+    """A v11 file that still carries the field loads at the current version and keeps it."""
     without = ForgeBlueprint.from_yaml_data(_wio_data())
 
     data = _wio_data()
