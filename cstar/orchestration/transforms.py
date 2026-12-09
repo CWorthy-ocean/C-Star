@@ -1343,7 +1343,10 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     app_def = get_application(step.application)
     if problems := app_def.blueprint_problems(merged):
         msg = "\n".join(
-            [f"Step {step.name!r} cannot run:", *(f"- {p}" for p in problems)]
+            [
+                f"Step {step.name!r} cannot run:",
+                *(f"- {p}".replace("\n", "\n  ") for p in problems),
+            ]
         )
         raise ValueError(msg)
     for warning in app_def.blueprint_warnings(merged):

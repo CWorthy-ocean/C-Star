@@ -67,7 +67,8 @@ def check(
     if problems := app_def.blueprint_problems(result.item):
         typer.echo(
             f"The blueprint `{result.item.name}` has invalid values:\n  "
-            + "\n  ".join(problems),
+            # a problem's own line breaks stay inside its indented block
+            + "\n  ".join(p.replace("\n", "\n  ") for p in problems),
             err=True,
         )
         raise typer.Exit(1)
