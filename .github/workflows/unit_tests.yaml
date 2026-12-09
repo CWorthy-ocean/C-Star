@@ -17,8 +17,9 @@ jobs:
     name: unit-${{ matrix.os }}-${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     # the suite runs in ~5 minutes locally (CI runners are slower); don't let a
-    # teardown hang hold a runner for the default 6 hours
-    timeout-minutes: 30
+    # teardown hang hold a runner for the default 6 hours. macOS jobs take 13-26
+    # minutes and one passed 30 while still running tests (#1009), so they get 45.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 30 }}
     strategy:
       fail-fast: false
       # every Python version on Ubuntu; macOS runs only the newest
