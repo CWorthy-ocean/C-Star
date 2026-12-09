@@ -33,6 +33,7 @@ from cstar.applications.forge.blueprint import (
     PLACEHOLDER_DESCRIPTION,
 )
 from cstar.applications.forge.resolve import default_blueprint_description
+from cstar.applications.forge.stack import PinStatus, roms_tools_pin_check
 from cstar.wizard.fields import _tip
 from cstar.wizard.streaming import _schedule_coroutine, pump_stream, show_log_text
 from cstar.wizard.ui import components
@@ -69,6 +70,15 @@ _DOWNLOAD_WAITS_FOR_BOUNDARIES: Final[str] = (
     "save the blueprint."
 )
 
+_PIN_STATUS: Final[dict[PinStatus, tuple[components.StatusKind, str]]] = {
+    PinStatus.MATCHED: ("ok", "matches"),
+    PinStatus.UNPINNED: ("note", "not pinned"),
+    PinStatus.PATCH: ("warn", "different patch release"),
+    PinStatus.MISMATCH: ("err", "refused: different version"),
+    PinStatus.NOT_INSTALLED: ("err", "refused: not installed"),
+}
+"""The status kind and label the pin readout shows for each outcome."""
+
 _SAVE_FIRST = "Save the blueprint above first."
 """Card 8's message while the blueprint is not saved as it stands."""
 
@@ -104,8 +114,11 @@ class ReviewCard:
     inputs are invalid), ``save_blueprint`` saves it to a path, deriving the open
     boundaries first, and returns the file written or why nothing was
     (`SaveRefused`), and ``boundaries_pending`` says whether the boundaries are
-    still the provisional defaults. Construction builds the widgets but registers
-    no observers: the wizard calls `wire` once it is built.
+    still the provisional defaults, and ``pin_to_installed`` sets the roms-tools pin
+    the wizard carries to the installed version and re-resolves (the card shows the
+    pin through `show_pin`; ``None`` makes its button do nothing). Construction
+    builds the widgets but registers no observers: the wizard calls `wire` once it
+    is built.
     """
 
     def __init__(
@@ -119,6 +132,7 @@ class ReviewCard:
         config: Callable[[], ForgeBlueprint | None],
         save_blueprint: Callable[[Path], Path | SaveRefused],
         boundaries_pending: Callable[[], bool],
+        pin_to_installed: Callable[[], None] | None = None,
     ) -> None:
         self.W = W
         self.catalog = catalog
@@ -128,6 +142,7 @@ class ReviewCard:
         self._get_config = config
         self._save_blueprint = save_blueprint
         self._boundaries_pending = boundaries_pending
+        self._pin_to_installed = pin_to_installed
 
         self.derived = W.HTML("")
         self.validation = W.HTML("")
@@ -154,6 +169,16 @@ class ReviewCard:
         )
         self.save_btn = W.Button(description="Save to disk", icon="save")
         self.save_status = W.HTML("")
+
+        # --- the roms-tools pin: what the blueprint pins, and the installed version ---
+        self.pin_readout = W.HTML("")
+        self.pin_btn = W.Button(
+            description="Pin to installed roms-tools",
+            icon="thumbtack",
+            tooltip=_tip("export", "pin_roms_tools"),
+            disabled=True,
+        )
+        self.show_pin(None)
 
         # --- canonical blueprint name (also in the Export section) ---
         # Defaults to the resolver's derived name and keeps tracking it until the user
@@ -247,6 +272,7 @@ class ReviewCard:
         self.description.observe(self._on_description_change, names="value")
         self.save_path.observe(self._on_save_path_change, names="value")
         self.save_btn.on_click(self._on_save)
+        self.pin_btn.on_click(self._on_pin)
         self.run_btn.on_click(self._on_run)
         self.save_workplan_btn.on_click(self._on_save_workplan)
         self.open_workplan_btn.on_click(self._on_open_workplan)
@@ -269,6 +295,7 @@ class ReviewCard:
             self.preview,
             components.field_row(W, "name", self.name),
             components.field_row(W, "description", self.description),
+            W.HBox([self.pin_readout, self.pin_btn]),
             self.download_link_review,
             components.field_row(
                 W, "save_path", self.save_path, extra=(self.save_btn,)
@@ -466,6 +493,33 @@ class ReviewCard:
         )
         with self.preview:
             print(cfg.to_yaml_str())
+
+    def show_pin(self, pinned: str | None) -> None:
+        """Show the roms-tools version the blueprint pins (``None``: it pins none)
+        beside the installed one, and enable the pin button unless the pin already
+        is the installed version or roms-tools is not installed. The check's
+        message is the readout's hover text.
+        """
+        check = roms_tools_pin_check(pinned)
+        kind, label = _PIN_STATUS[check.status]
+        installed = check.installed
+        config = self.config
+        name = config.name if config is not None else "this blueprint"
+        messages = check.problem(name) or "\n".join(check.warnings(name))
+        have = (
+            f"roms-tools {html.escape(installed)} installed"
+            if installed
+            else "roms-tools not installed"
+        )
+        want = f"pinned {html.escape(pinned)}" if pinned else "not pinned"
+        self.pin_readout.value = components.titled(
+            f"{have} · {want} ({components.status_span(kind, label)})", messages
+        )
+        self.pin_btn.disabled = installed is None or check.status is PinStatus.MATCHED
+
+    def _on_pin(self, _btn: Any) -> None:
+        if self._pin_to_installed is not None:
+            self._pin_to_installed()
 
     def record_save(self, requested: Path, written: Path, cfg: ForgeBlueprint) -> None:
         """Note that the wizard wrote ``cfg`` (stamped) to ``written``, asked for as

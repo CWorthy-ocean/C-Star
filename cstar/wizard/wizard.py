@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from cstar.applications.forge import stack
 from cstar.applications.forge.blueprint import (
     GPU_TILING_KEYS,
     BgcSourceItem,
@@ -42,6 +43,7 @@ from cstar.applications.forge.blueprint import (
     ForgeBlueprint,
     ForgeProvenance,
     InitialConditions,
+    PackagePin,
     RiverForcingItem,
     SourceSpec,
     SpecRef,
@@ -596,6 +598,14 @@ def _get_catalog():
     return default_catalog
 
 
+def _installed_pin() -> PackagePin | None:
+    """The installed roms-tools as a pin (its public version), or ``None`` when it
+    is not installed.
+    """
+    installed = stack.installed_roms_tools()
+    return PackagePin(version=stack.public_version(installed)) if installed else None
+
+
 class ForgeBlueprintWizard:
     """Build/curate a :class:`ForgeBlueprint` interactively. ``self.config`` holds the
     latest successfully-resolved config (``None`` while inputs are invalid).
@@ -611,6 +621,10 @@ class ForgeBlueprintWizard:
         # re-resolve (see `_gather`) so its stamp survives until the content changes
         # (see `ForgeBlueprint.stamp_provenance`).
         self._carried_provenance = ForgeProvenance()
+        # The roms-tools pin handed to every re-resolve (see `_gather`): a new
+        # blueprint pins the installed version; a loaded one keeps its own pin, or
+        # none, until the review card's pin button moves it (see `_pin_to_installed`).
+        self._carried_roms_tools_pin = _installed_pin()
         # Cache for the `widget` property -- built once, see `widget`.
         self._root: Any | None = None
 
@@ -772,6 +786,7 @@ class ForgeBlueprintWizard:
             config=lambda: self.config,
             save_blueprint=self.save_blueprint,
             boundaries_pending=lambda: self.domain_card.boundaries_pending,
+            pin_to_installed=self._pin_to_installed,
         )
 
         # --- save modified specs to catalog (name + button + status per spec) ---
@@ -1610,6 +1625,7 @@ class ForgeBlueprintWizard:
         """
         # Before any re-resolve below, so the first rebuilt config carries it.
         self._carried_provenance = cfg.provenance
+        self._carried_roms_tools_pin = cfg.code.roms_tools
         self._load_unknown_specs = []
         # The file's values are the user's: no wizard default goes over them.
         self._wizard_default_keys = set()
@@ -1727,7 +1743,15 @@ class ForgeBlueprintWizard:
         kw["output_settings"] = self._output_settings()
         kw["composition"] = self._composition()
         kw["provenance"] = self._carried_provenance
+        kw["roms_tools"] = self._carried_roms_tools_pin
         return kw
+
+    def _pin_to_installed(self) -> None:
+        """Pin the blueprint to the installed roms-tools and re-resolve. The only
+        change to the pin a load does not make.
+        """
+        self._carried_roms_tools_pin = _installed_pin()
+        self._rebuild()
 
     def _show_editor(
         self,
@@ -1852,6 +1876,8 @@ class ForgeBlueprintWizard:
             raise
 
     def _rebuild_now(self) -> None:
+        pin = self._carried_roms_tools_pin
+        self.review_card.show_pin(pin.version if pin is not None else None)
         # The simple CDR release follows the grid and run window, and the CDR
         # plot is dropped when an input it was drawn from changed (see
         # RunCard.refresh_cdr).

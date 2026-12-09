@@ -54,6 +54,7 @@ from cstar.applications.forge.blueprint import (
     ForgeProvenance,
     InitialConditions,
     OpenBoundaries,
+    PackagePin,
     Partitioning,
     ResolvedDataset,
     RiverForcingItem,
@@ -883,6 +884,7 @@ def build_forge_blueprint(
     templates_repo: CodeRepo | None = None,
     composition: Composition | None = None,
     provenance: ForgeProvenance | None = None,
+    roms_tools: PackagePin | None = None,
 ) -> ForgeBlueprint:
     """Resolve the composable specs into a validated, host-independent ``ForgeBlueprint``.
 
@@ -986,6 +988,12 @@ def build_forge_blueprint(
     ``ForgeBlueprint.stamp_provenance`` does, when the blueprint is written. A
     caller re-resolving a loaded or previously saved blueprint passes its
     provenance back in, so the original stamp survives until the content changes.
+
+    ``roms_tools`` is carried into ``code.roms_tools`` unchanged; ``None`` (the
+    default) leaves the blueprint unpinned. The resolver never reads the installed
+    roms-tools version, to stay deterministic: a caller that composes a new
+    blueprint passes the installed version, and one re-resolving a loaded blueprint
+    passes that blueprint's own pin (or ``None``) back in.
 
     ``grid_file``, if given, is a user-supplied pre-made grid netCDF used in place
     of one Forge would otherwise generate from ``grid_kwargs``. A ``str``/``Path``
@@ -1823,6 +1831,7 @@ def build_forge_blueprint(
         roms_ref=roms_ref,
         marbl_ref=marbl_ref,
         application=application,
+        roms_tools=roms_tools,
     )
 
     if auto_tiling:
@@ -2190,6 +2199,7 @@ def _build_code(
     roms_ref: str | None = None,
     marbl_ref: str | None = None,
     application: str = DEFAULT_EMITTED_APPLICATION,
+    roms_tools: PackagePin | None = None,
 ) -> Code:
     code_block = model.get("code", {}) or {}
 
@@ -2276,6 +2286,7 @@ def _build_code(
             else _template("compile_time")
         ),
         templates_run_time=_template("run_time"),
+        roms_tools=roms_tools,
     )
 
 
