@@ -362,21 +362,22 @@
         "env": {
           "CSTAR_SLURM_DISABLE_MT": "1",
           "GIT_DISCOVERY_ACROSS_FILESYSTEM": "1",
-          "LD_RUN_PATH": "/mod/mpi_dir/lib:/mod/ebrootnetcdfminfortran/lib:/mod/ebrootnetcdf/lib:/hpcapps/lib-edda/easybuild/software/PnetCDF/1.12.3-gompi-2023a/lib",
+          "LD_RUN_PATH": "/mod/mpi_dir/lib:/mod/ebrootnetcdfminfortran/lib:/mod/ebrootnetcdf/lib:/mod/ebrootpnetcdf/lib",
           "LIBRARY_PATH": "/usr/lib:/mod/ebrootnetcdf/lib",
           "MKL_NUM_THREADS": "1",
           "MPIHOME": "/mod/mpi_dir",
           "NETCDFFHOME": "/mod/ebrootnetcdfminfortran",
           "NETCDFHOME": "/mod/ebrootnetcdf",
           "OMP_NUM_THREADS": "1",
-          "PATH": "/usr/bin:/bin:/mod/ebrootnetcdf/bin:/hpcapps/lib-edda/easybuild/software/PnetCDF/1.12.3-gompi-2023a/bin",
-          "PNETCDFHOME": "/hpcapps/lib-edda/easybuild/software/PnetCDF/1.12.3-gompi-2023a"
+          "PATH": "/usr/bin:/bin:/mod/ebrootnetcdf/bin",
+          "PNETCDFHOME": "/mod/ebrootpnetcdf"
         },
         "lmod_calls": [
           "reset",
           "load GCC/12.3.0",
           "load netCDF-Fortran/4.6.1",
           "load openmpi4/4.1.6",
+          "load PnetCDF/.1.14.0-ohpc-openmpi4-4.1.6",
           "load HDF5/.1.14.0",
           "load netCDF/.4.9.2",
           "load CMake/3.26.3"

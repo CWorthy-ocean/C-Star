@@ -16,6 +16,7 @@ toolchains:
       - GCC/12.3.0  # gompi-2023a toolchain compiler (netCDF-Fortran swaps out older GCC versions)
       - netCDF-Fortran/4.6.1  # keystone: pulls gnu12, openmpi4, HDF5, and netCDF implicitly
       - openmpi4/4.1.6  # (implicit dependency)
+      - PnetCDF/.1.14.0-ohpc-openmpi4-4.1.6  # for ParallelIO; hidden module, built against openmpi4/4.1.6
       - HDF5/.1.14.0  # (implicit dependency, hidden module)
       - netCDF/.4.9.2  # (implicit dependency, hidden module)
       - CMake/3.26.3  # ParallelIO builds with cmake, which the HPC conda environment does not provide
@@ -24,15 +25,9 @@ toolchains:
       NETCDFHOME: "${EBROOTNETCDF}"
       # netCDF-Fortran is installed in its own prefix, apart from netCDF-C
       NETCDFFHOME: "${EBROOTNETCDFMINFORTRAN}"
-      # PnetCDF for ParallelIO: the site's EasyBuild build. Its module
-      # (PnetCDF/.1.12.3) is hidden and loads EasyBuild's OpenMPI/4.1.5, which
-      # would compete with openmpi4/4.1.6, so the prefix is named directly.
-      # Like netCDF-Fortran 4.6.1-gompi-2023a, it was built against OpenHPC's
-      # openmpi4-gnu8/4.1.2; at run time the openmpi4/4.1.6 module's
-      # LD_LIBRARY_PATH provides the one Open MPI 4.1 library.
-      PNETCDFHOME: /hpcapps/lib-edda/easybuild/software/PnetCDF/1.12.3-gompi-2023a
-      # ParallelIO finds PnetCDF through pnetcdf-config on PATH
-      PATH: "${PATH}:${NETCDFHOME}/bin:${PNETCDFHOME}/bin"
+      # the PnetCDF module puts pnetcdf-config, which ParallelIO uses, on PATH
+      PNETCDFHOME: "${EBROOTPNETCDF}"
+      PATH: "${PATH}:${NETCDFHOME}/bin"
       LIBRARY_PATH: "${LIBRARY_PATH}:${NETCDFHOME}/lib"
       # Recorded in the executable, so it finds these libraries without
       # LD_LIBRARY_PATH; C-Star's linkage check confirms it after each build
