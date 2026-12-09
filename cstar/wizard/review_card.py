@@ -167,7 +167,9 @@ class ReviewCard:
             style={"description_width": "110px"},
             layout=W.Layout(width="520px"),
         )
-        self.save_btn = W.Button(description="Save to disk", icon="save")
+        self.save_btn = W.Button(
+            description="Save to disk", icon="save", button_style="primary"
+        )
         self.save_status = W.HTML("")
 
         # --- the roms-tools pin: what the blueprint pins, and the installed version ---
@@ -298,15 +300,32 @@ class ReviewCard:
             components.field_row(W, "name", self.name),
             components.field_row(W, "description", self.description),
             W.HBox([self.pin_readout, self.pin_btn]),
-            components.field_row(
-                W,
-                "save_path",
-                self.save_path,
-                extra=(self.save_btn, self.download_link_review),
-            ),
-            self.download_note,
-            self.save_status,
+            self._save_block(),
         ]
+
+    def _save_block(self) -> Any:
+        """The card's closing step, set apart from the rows above: the save path
+        with Save to disk and Download, and what they report.
+        """
+        W = self.W
+        block = W.VBox(
+            [
+                components.field_row(
+                    W,
+                    "save_path",
+                    self.save_path,
+                    extra=(self.save_btn, self.download_link_review),
+                    # the default 200px less the block's 12px padding and 3px
+                    # edge (.forge-save-block), so the input lines up with the
+                    # fields above
+                    label_width="185px",
+                ),
+                self.download_note,
+                self.save_status,
+            ]
+        )
+        block.add_class("forge-save-block")
+        return block
 
     def next_rows(self) -> list[Any]:
         """Card 8's body rows, in order. The wizard adds the "Save specs" pane below
