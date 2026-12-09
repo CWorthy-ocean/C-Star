@@ -143,7 +143,10 @@ Advanced settings
 Review and export
    The resolved blueprint as YAML, with validation messages. Check its
    name and description, then **Download** the file or **Save** it to your
-   catalog.
+   catalog. The roms-tools line shows the installed release and the one the
+   blueprint pins (see :ref:`forge-roms-tools-pin`): a new blueprint is pinned
+   to the installed release, a loaded one keeps its own pin, and **Pin to
+   installed roms-tools** moves the pin to the installed release.
 
 .. figure:: ../images/wizard-review.png
    :alt: The Review and export section: validation result, resolved YAML, name, description, download and save

@@ -52,6 +52,7 @@ from cstar.applications.forge.file_system import (
     RUN_TIME_DIR_NAME,
     ForgeFileSystemManager,
 )
+from cstar.applications.forge.stack import blueprint_pin_check
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.execution.file_system import JobFileSystemManager
 from cstar.execution.handler import ExecutionStatus
@@ -272,6 +273,23 @@ class ForgeApplication(ApplicationDefinition[ForgeBlueprint, ForgeRunner]):
         from cstar.applications.forge.engine import blueprint_problems
 
         return blueprint_problems(blueprint)
+
+    @t.override
+    def blueprint_warnings(self, blueprint: ForgeBlueprint) -> Sequence[str]:
+        """Name what to see before a forge run of `blueprint` that goes ahead.
+
+        Parameters
+        ----------
+        blueprint : ForgeBlueprint
+            The blueprint to check.
+
+        Returns
+        -------
+        Sequence[str]
+            The roms-tools pin warnings: no pin, a different patch release, or a
+            development build installed.
+        """
+        return blueprint_pin_check(blueprint).warnings(blueprint.name)
 
     @t.override
     def artifacts(self, blueprint: ForgeBlueprint) -> Sequence[ArtifactSpec]:

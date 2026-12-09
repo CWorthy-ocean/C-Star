@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Self, get_args
 
 import yaml
+from packaging.version import InvalidVersion, Version
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -466,7 +467,13 @@ _HASH_EXCLUDE = frozenset({"forge_blueprint_version", "composition"})
 # blueprint. Nothing to migrate. The same exception as v11: a v11 build requires the
 # template field and rejects the new keys, so the bump makes it say "upgrade
 # cstar-ocean".
-FORGE_BLUEPRINT_VERSION = 12
+# v13 (2026-12): ``code.roms_tools`` (:class:`PackagePin`) is new and optional: the exact
+# roms-tools version the blueprint's Forge inputs were checked with. A mismatch with the
+# installed roms-tools stops the run (see ``cstar.applications.forge.stack``); a file
+# writes the key only when it is pinned. Nothing to migrate: an unpinned file stays
+# unpinned. The same exception as v11: a v12 build rejects the new key, so the bump
+# makes it say "upgrade cstar-ocean".
+FORGE_BLUEPRINT_VERSION = 13
 
 EmittedApplication = Literal["ucla_roms", "ucla_roms_gpu"]
 """The C-Star application whose blueprint a Forge run emits. ``ucla_roms_gpu``
@@ -1948,6 +1955,34 @@ class CarbonateSensitivitySpec(_Section):
 # ===========================================================================
 # C. Code, templates
 # ===========================================================================
+class PackagePin(_Section):
+    """The exact version of an installed package a blueprint was checked with.
+
+    ``version`` is a PEP 440 public version (no ``+local`` label), normalized on load:
+    a development build pins as its public part, such as ``5.5.1.dev3``. An object
+    rather than a bare string, so a later per-product record has somewhere to go.
+    """
+
+    version: str
+
+    @field_validator("version")
+    @classmethod
+    def _public_version(cls, version: str) -> str:
+        """Accept a PEP 440 public version and return it normalized."""
+        try:
+            parsed = Version(version.strip())
+        except InvalidVersion:
+            raise ValueError(
+                f"{version!r} is not a PEP 440 version, such as 5.5.0"
+            ) from None
+        if parsed.local is not None:
+            raise ValueError(
+                f"pin the public version {parsed.public!r}, without the local "
+                f"label '+{parsed.local}'"
+            )
+        return str(parsed)
+
+
 class CodeRepo(_Section):
     location: str
     commit: str | None = None
@@ -2059,6 +2094,12 @@ class Code(_Section):
     later, roms-marbl-gpu 0.2.0 and later); the blueprint checks it against the
     pin (:func:`roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: TemplateRepo
+    roms_tools: PackagePin | None = Field(default=None)
+    """The roms-tools release the Forge inputs were checked with. roms-tools is
+    installed in the environment, not built per run, so a different installed
+    version stops the run (a different patch release only warns: see
+    ``cstar.applications.forge.stack``). Left out when unpinned; written by
+    ``cstar blueprint pin`` and the wizard."""
 
     @field_validator("roms", "marbl", "pio")
     @classmethod
@@ -2624,14 +2665,19 @@ class ForgeBlueprint(Blueprint):
         # earlier build, which forbids unknown keys, still reads a file that does
         # not use the field). The same goes for ``bottom_fill_blend_m`` inside the
         # initial-conditions and boundary sections and for
-        # ``code.templates_compile_time``.
+        # ``code.templates_compile_time`` and ``code.roms_tools``.
         exclude: dict[str, Any] = {
             name: True
             for name in ("working_dir", "carbonate_sensitivity")
             if getattr(stamped, name) is None
         }
-        if stamped.code.templates_compile_time is None:
-            exclude["code"] = {"templates_compile_time"}
+        unset_code = {
+            name
+            for name in ("templates_compile_time", "roms_tools")
+            if getattr(stamped.code, name) is None
+        }
+        if unset_code:
+            exclude["code"] = unset_code
         unset_blend = {
             section: {"bottom_fill_blend_m"}
             for section in ("initial_conditions", "boundary")

@@ -469,6 +469,27 @@ body[data-voila] .forge-shell {{ max-width: {SHELL_MAX_WIDTH}; margin: 0 auto; p
     text-decoration: none;
 }}
 .forge-app .forge-dl-btn code {{ color: var(--forge-on-primary); margin-left: 0.5em; }}
+/* the Review card's closing save step, set apart as the action that keeps the
+   user's work: space above, a panel, and a primary-colored edge */
+.forge-app .forge-save-block {{
+    margin-top: 18px;
+    padding: 12px 12px 4px 12px;
+    border: 1px solid var(--forge-line);
+    border-left: 3px solid var(--forge-primary);
+    border-radius: 4px;
+    background: var(--forge-surface-2);
+}}
+/* the Review card's download link beside Save to disk: it takes the neutral
+   .jupyter-button look and only needs a button's box and height */
+.forge-app .forge-dl-plain {{
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: var(--jp-widgets-inline-height);
+    text-decoration: none;
+    cursor: pointer;
+}}
+.forge-app .forge-dl-plain.forge-dl-off {{ opacity: 0.6; cursor: not-allowed; }}
 
 /* the preview pane (a live view of the draft) sits beside the cards (right), or
    below or above them, and optionally sticks to the page scroll (forge-pinned).
