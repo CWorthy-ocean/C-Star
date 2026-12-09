@@ -662,7 +662,41 @@ def test_parent_preview_warns_when_this_grid_is_past_4_to_1(monkeypatch):
     assert "in x" not in card.parent_plot_status.value
 
 
-def test_a_child_row_saves_a_spec_that_loads_it_as_a_child(tmp_path):
+_CHILD_ROW_SETTINGS = {
+    "nx": 14,
+    "ny": 9,
+    "N": 7,
+    "size_x": 120.0,
+    "size_y": 80.0,
+    "center_lon": -122.5,
+    "center_lat": 36.8,
+    "rot": -15.0,
+    "theta_s": 6.5,
+    "theta_b": 1.5,
+    "hc": 150.0,
+}
+
+
+def test_parent_preview_draws_nothing_unless_this_is_a_child_grid(monkeypatch):
+    import roms_tools
+
+    def no_grid(**_kwargs):
+        raise AssertionError("no grid should be built")
+
+    monkeypatch.setattr(roms_tools, "Grid", no_grid)
+    card = _new_wizard().domain_card
+    card.parent_plot_img.layout.display = ""
+
+    card.on_parent_plot(None)
+
+    assert card.parent_plot_img.layout.display == "none"
+    assert "This is a child grid" in card.parent_plot_status.value
+
+
+def test_a_child_row_saves_a_spec_that_loads_it_as_a_child(tmp_path, monkeypatch):
+    """Every grid setting of a saved child row comes back when the spec is picked
+    as the main grid of a fresh wizard and as another child row's preset.
+    """
     root = tmp_path / "catalog"
     shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
     catalog = DomainCatalog(catalog_root=root)
@@ -673,26 +707,39 @@ def test_a_child_row_saves_a_spec_that_loads_it_as_a_child(tmp_path):
     card.nest_enable.value = True
     row = card._child_rows[0]
     row.name.value = "inner"
-    row.w["nx"].value = 14
+    for key, value in _CHILD_ROW_SETTINGS.items():
+        assert row.w[key].value != value
+        row.w[key].value = value
+    row.topo_source.value = "EMOD"
+    row.topo_path.value = "/data/emod.nc"
     row.save_name.value = "my-child"
+    saved = row.grid_kwargs()
 
     card._on_save_child(row)
 
     assert "Saved 'my-child'" in row.save_status.value, row.save_status.value
     data = catalog.domain_data("my-child")
     assert data["grid_name"] == "my-child"
-    assert data["grid_kwargs"]["nx"] == 14
-    assert data["topography_source"] == "SRTM15"  # the child inherits this grid's
     assert "children" not in data
+    assert "partitioning" not in data
     assert data["grid_kwargs_parent"]["nx"] == 30
     assert data["grid_kwargs_parent"]["topography_source"] == "SRTM15"
 
-    wiz2 = ForgeBlueprintWizard(catalog=catalog)
-    wiz2.domain_card.domain_dd.value = "my-child"
-    assert wiz2.domain_card.grid_w["nx"].value == 14
-    assert wiz2.domain_card.parent_enable.value is True
-    assert wiz2.domain_card.parent_w["nx"].value == 30
-    assert wiz2.domain_card.parent_topo_source.value == "SRTM15"
+    main = ForgeBlueprintWizard(catalog=catalog).domain_card
+    main.domain_dd.value = "my-child"
+    loaded = main._base_grid_kwargs()
+    assert {k: loaded.get(k) for k in _CHILD_ROW_SETTINGS} == _CHILD_ROW_SETTINGS
+    assert (main.topo_source.value, main.topo_path.value) == ("EMOD", "/data/emod.nc")
+    assert main.parent_enable.value is True
+    assert main.parent_w["nx"].value == 30
+    assert main.parent_topo_source.value == "SRTM15"
+
+    other = ForgeBlueprintWizard(catalog=catalog).domain_card
+    monkeypatch.setattr(other, "_on_nest_plot", lambda _row: None)
+    other.nest_enable.value = True
+    other_row = other._child_rows[0]
+    other_row.domain_dd.value = "my-child"
+    assert other_row.grid_kwargs() == saved
 
 
 def test_a_child_spec_save_refuses_a_bad_name():

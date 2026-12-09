@@ -256,8 +256,8 @@ def nest_children_from_legacy(domain: dict[str, Any]) -> None:
 
     Shared by :func:`migrate_forge_blueprint_data` (``domain``) and
     :class:`DomainSpecAdapterV1V2` (the spec's top level). The three old keys
-    are always dropped. The one child's ``metadata`` (``metadata_child``, else
-    a ``metadata`` key inside ``grid_kwargs_child``) supplies its name
+    are always dropped. The one child's ``metadata`` (``metadata_child`` laid
+    over a ``metadata`` key inside ``grid_kwargs_child``) supplies its name
     (``prefix``) and ``nest_period`` (``period``); ``include_bgc`` follows the
     BGC mode, and any other metadata key is refused, since it can no longer be
     passed to roms-tools.
@@ -269,7 +269,7 @@ def nest_children_from_legacy(domain: dict[str, Any]) -> None:
         return
     grid_kwargs = dict(child)
     in_grid_metadata = grid_kwargs.pop("metadata", None)
-    meta = metadata or in_grid_metadata or {}
+    meta = {**(in_grid_metadata or {}), **(metadata or {})}
     if unknown := sorted(set(meta) - _LEGACY_NESTING_METADATA):
         raise ValueError(
             f"the child grid's nesting metadata sets {', '.join(unknown)}, which "

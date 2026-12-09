@@ -192,10 +192,14 @@ def migrate_spec(
     if kind == "DomainSpec":
         from cstar.roms.outputs import child_name_problems
 
+        children = content.get("children") or {}
+        if not isinstance(children, Mapping):
+            raise ValueError(
+                f"{label}: children must map each child's name to its settings, "
+                f"not a {type(children).__name__}"
+            )
         if problems := [
-            problem
-            for name in content.get("children") or ()
-            for problem in child_name_problems(name)
+            problem for name in children for problem in child_name_problems(name)
         ]:
             raise ValueError(f"{label}: {'; '.join(problems)}")
     return MigratedSpec(content, found, target, content != original)

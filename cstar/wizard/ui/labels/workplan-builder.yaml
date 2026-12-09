@@ -205,7 +205,7 @@ fields:
   step.nest_child_name:
     label: Child name
     symbol: child_name
-    hint: Blank uses the boundary files of every child.
+    hint: Can be blank only when the parent has one child.
   step.cs_kind:
     label: Carbonate sensitivities from
     symbol: carbonate-sensitivity-from

@@ -416,10 +416,10 @@ class DomainCard:
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
     whether one is open, ``show_summary`` sets the Save card's summary line
     (for a child spec the card refuses), and ``spec_fields`` returns the other
-    cards' DomainSpec fields (description, model name, run dates, partitioning)
-    for a child row's saved spec. Construction builds the widgets and sets
-    their defaults but registers no observers: the wizard calls `wire` once it is
-    built.
+    cards' DomainSpec fields (description, model name, run dates) for a child
+    row's saved spec, which leaves the processor layout to the Run card.
+    Construction builds the widgets and sets their defaults but registers no
+    observers: the wizard calls `wire` once it is built.
     """
 
     def __init__(
@@ -1278,7 +1278,6 @@ class DomainCard:
             "grid_kwargs": {
                 k: v for k, v in row.grid_kwargs().items() if k not in _NESTED_TOPO_KEYS
             },
-            "partitioning": fields["partitioning"],
             "topography_source": source,
             "grid_kwargs_parent": {
                 **self._base_grid_kwargs(),
@@ -2191,8 +2190,15 @@ class DomainCard:
         """Build the parent+this-grid roms_tools Grids and render ``plot_nesting``
         (boundary overlay of this grid within its parent) into the Parent
         section's own plot. This grid is the fine/inner grid; the parent is the
-        coarse/outer grid it's aligned into.
+        coarse/outer grid it's aligned into. Draws nothing unless "This is a
+        child grid" is ticked.
         """
+        if not self.parent_enable.value:
+            self.parent_plot_img.layout.display = "none"
+            self.parent_plot_status.value = (
+                "Tick “This is a child grid” to draw it inside its parent."
+            )
+            return
         self.parent_plot_status.value = "<i>building grids…</i>"
         try:
             import io

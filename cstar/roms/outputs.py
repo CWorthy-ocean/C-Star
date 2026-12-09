@@ -789,8 +789,9 @@ directive consumes is a kind, so the consumer can find it by kind; every other
 stream is `output`. The stems are spelled from the consumers' own suffixes."""
 
 OUTPUT_FILE_PATTERN: t.Final[re.Pattern[str]] = re.compile(
-    rf"^(?P<stem>(?:{OUTPUT_ROOT_NAME}|{_CHILD_NAME_PATTERN.pattern})_(?P<stream>.+))"
+    rf"^(?P<stem>(?:{OUTPUT_ROOT_NAME}|{_CHILD_NAME_PATTERN.pattern}"
+    rf"(?={BoundaryFile.SUFFIX}\.))_(?P<stream>.+))"
     r"\.(?P<timestamp>\d{14})\.nc$"
 )
 """The name ROMS gives a joined output file, `<root>_<stream>.<14-digit timestamp>.nc`:
-the root is `output`, or a child name for a boundary extraction."""
+the root is `output`, or a child name for a boundary extraction (`<name>_bry`)."""

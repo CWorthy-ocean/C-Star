@@ -11281,6 +11281,15 @@ def test_v11_metadata_inside_the_child_grid_kwargs_is_read_and_dropped():
     assert domain.nest_period == 900.0
 
 
+def test_v11_both_metadata_blocks_are_combined():
+    grid_kwargs = {**_CHILD_GRID, "metadata": {"include_pressure_fluxes": True}}
+    domain = ForgeBlueprint.from_yaml_data(
+        _v11_domain(grid_kwargs_child=grid_kwargs, metadata_child={"period": 300.0})
+    ).domain
+    assert domain.children["child"].include_pressure_fluxes is True
+    assert domain.nest_period == 300.0
+
+
 def test_v11_null_period_takes_the_default():
     domain = ForgeBlueprint.from_yaml_data(
         _v11_domain(metadata_child={"period": None})

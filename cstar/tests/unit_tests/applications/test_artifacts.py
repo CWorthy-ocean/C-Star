@@ -170,6 +170,8 @@ class TestOutputProducts:
     def test_pattern_matches_what_roms_names_a_joined_file(self) -> None:
         assert OUTPUT_FILE_PATTERN.match(f"output_rst.{_STAMP}.nc")
         assert not OUTPUT_FILE_PATTERN.match(f"output_rst.{_STAMP}.000.nc")
+        assert OUTPUT_FILE_PATTERN.match(f"salish-sea_bry.{_STAMP}.nc")
+        assert not OUTPUT_FILE_PATTERN.match(f"notes_backup.{_STAMP}.nc")
 
 
 _FORGE_NAME = "it v0.1 [x]"

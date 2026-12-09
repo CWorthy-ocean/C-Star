@@ -669,7 +669,6 @@ class ForgeBlueprintWizard:
                 "description": self.review_card.spec_description(),
                 "model_name": self.model_card.name,
                 **self.run_card.domain_dates(),
-                "partitioning": self.run_card.partitioning(),
             },
         )
         # --- the Run card (run window, processor layout, CDR): see
