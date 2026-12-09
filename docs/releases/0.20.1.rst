@@ -1,0 +1,43 @@
+.. _0.20.1:
+
+0.20.1
+------
+
+New features
+~~~~~~~~~~~~
+
+- ``cstar blueprint ls`` lists the blueprints in your catalog and the UCLA-ROMS blueprints your Forge runs generated, with where each one came from. (`#1012 <https://github.com/CWorthy-ocean/C-Star/pull/1012>`_)
+
+  - ``-a ucla_roms`` lists only the UCLA-ROMS ones, and ``--format json`` prints the list for scripts.
+  - A generated blueprint's status says whether the forge blueprint it came from still matches your catalog.
+  - ``LayeredCatalog.blueprint_outputs`` now also finds Forge runs of blueprints outside the catalog, and each result carries the blueprint's ``name``.
+
+- Forge blueprints can pin the roms-tools release that generates their inputs (``code.roms_tools.version``); a different installed roms-tools stops ``cstar blueprint check``, workplan submission and the Forge run before any data is staged. (`#1013 <https://github.com/CWorthy-ocean/C-Star/pull/1013>`_)
+
+  - A different patch release of the pinned version, or a blueprint with no pin, only warns.
+  - ``cstar blueprint pin PATH`` records the installed roms-tools (or ``--roms-tools VERSION``); the wizard pins new blueprints and has a **Pin to installed roms-tools** button.
+  - Forge blueprints are now version 13: a file saved by this release is refused by older C-Star installs with an "upgrade cstar-ocean" message.
+
+Bug Fixes
+~~~~~~~~~
+
+- A second ``cstar run compress`` over a run whose files were already compressed replaced ``compress-report.yaml`` with an empty report; it now leaves the report as it was. (`#1006 <https://github.com/CWorthy-ocean/C-Star/pull/1006>`_)
+
+  - A later pass that compresses more files adds them to the report, so it lists the files of every pass.
+
+- On Elja, C-Star now submits only to the Intel CPU partitions, because Open MPI crashes at start-up on the AMD nodes. (`#1009 <https://github.com/CWorthy-ocean/C-Star/pull/1009>`_)
+
+  - ``128cpu_256mem`` is no longer accepted in ``CSTAR_SLURM_QUEUE``; ``short`` and ``long`` now are.
+  - A job puts at most 48 tasks on a node, so it fits both Intel node sizes.
+
+- On Elja, UCLA-ROMS runs with ParallelIO now build and run without setting ``PNETCDFHOME`` or ``LD_LIBRARY_PATH`` yourself. (`#1009 <https://github.com/CWorthy-ocean/C-Star/pull/1009>`_)
+
+Improvements
+~~~~~~~~~~~~
+
+- Resuming a UCLA-ROMS run refuses an executable built from other code or build settings than the run has now, and names what differs. (`#1007 <https://github.com/CWorthy-ocean/C-Star/pull/1007>`_)
+
+  - When only the machine's modules or library paths have changed since the build, the resume keeps the executable and warns, naming each change.
+  - A ``make`` setting such as ``TARGET_FLAGS`` exported in your shell is recorded with the build, and C-Star warns once that it changes the build.
+
+- In the wizard's Review and export section, saving is set apart as the closing step: **Save to disk** is the primary button, with **Download** beside it. (`#1013 <https://github.com/CWorthy-ocean/C-Star/pull/1013>`_)
