@@ -1445,6 +1445,22 @@ def test_locked_holds_an_exclusive_lock_until_exit(tmp_path: Path) -> None:
     assert not _is_locked(lock_path)
 
 
+def test_locked_shared_admits_other_shared_holders_only(tmp_path: Path) -> None:
+    """Verify shared holders hold the lock together and keep an exclusive one out."""
+    lock_path = tmp_path / "entry.lock"
+
+    with locked(lock_path, shared=True), locked(lock_path, shared=True):
+        with (
+            mock.patch("cstar.execution.file_system.LOCK_POLL_INTERVAL", 0.01),
+            pytest.raises(LockTimeoutError),
+            locked(lock_path, timeout=0.05),
+        ):
+            pytest.fail("an exclusive lock was taken beside shared holders")
+
+    with locked(lock_path, timeout=0.05):
+        pass
+
+
 def test_locked_with_timeout_logs_the_wait_and_gives_up(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

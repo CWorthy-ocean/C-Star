@@ -16,7 +16,13 @@ from cstar.base.env import ENV_CSTAR_RUNID, ENV_CSTAR_STATE_HOME
 from cstar.cli.blueprint import app as blueprint_app
 from cstar.cli.blueprint.submit import app
 from cstar.cli.workplan.run import compose_blueprint_workplan
-from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME, ARG_RUN_ID
+from cstar.entrypoint.utils import (
+    ARG_BUILD_FIRST,
+    ARG_CLOBBER,
+    ARG_PRE_RUN,
+    ARG_RESUME,
+    ARG_RUN_ID,
+)
 from cstar.execution.file_system import StateDirectoryManager
 from cstar.orchestration.dag_runner import DagStatus
 from cstar.orchestration.models import KEY_PRE_RUN, Step, Workplan
@@ -54,6 +60,7 @@ async def fake_build_and_run_dag(
     pre_run: bool = False,
     blueprint_sources: "Mapping[str, Path] | None" = None,
     clobber_hint: "Callable[[Sequence[str]], str] | None" = None,
+    build_first: bool = False,
 ) -> WorkplanRun:
     """Stand in for scheduling: the run directory of the workplan is all it leaves."""
     output_path = StateDirectoryManager.data_dir(run_id)
@@ -547,3 +554,43 @@ def test_blueprint_help_lists_submit() -> None:
 
     assert result.exit_code == 0, result.output
     assert "submit" in result.output
+
+
+def test_build_first_with_pre_run_is_refused(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--build-first` with `--pre-run` is refused, naming both options,
+    before the workplan is composed or anything is scheduled.
+    """
+    with mock.patch("cstar.cli.blueprint.submit.preprocess_path") as compose:
+        result = _submit(hello_world_bp_path, ARG_BUILD_FIRST, ARG_PRE_RUN)
+
+    compose.assert_not_called()
+    assert result.exit_code == 2
+    output = flatten_cli_output(result.output)
+    assert ARG_BUILD_FIRST in output
+    assert ARG_PRE_RUN in output
+    build_and_run_dag.assert_not_awaited()
+
+
+def test_build_first_warns_and_is_forwarded(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--build-first` warns that it is experimental and is forwarded."""
+    result = _submit(hello_world_bp_path, ARG_BUILD_FIRST)
+
+    assert result.exit_code == 0, result.output
+    assert build_and_run_dag.call_args.kwargs["build_first"] is True
+    assert "experimental" in flatten_cli_output(result.stderr)
+
+
+def test_build_first_is_hidden_from_help() -> None:
+    """Verify `--build-first` is not listed in `--help`."""
+    result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert result.exit_code == 0
+    assert ARG_BUILD_FIRST not in result.output

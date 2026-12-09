@@ -38,6 +38,7 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
+    ARG_PREBUILT,
     ARG_RESUME,
     ARG_STEP,
     ARG_VERBOSE,
@@ -1302,3 +1303,64 @@ def test_blueprint_run_step_option_names_the_recorded_step(
     record = read_step_record(root)
     assert record is not None
     assert record.step == "A"
+
+
+def test_blueprint_run_prebuilt_reaches_runner_request(
+    complete_blueprint_path: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify `--prebuilt` reaches the runner via a `RunnerRequest` carrying the
+    entry as a `Path`.
+    """
+    mock_sim_instance = mock.Mock()
+    mock_sim_instance.name = "test simulation"
+    entry = tmp_path / "builds" / "ucla_roms" / "abc"
+
+    async def modify_runner(
+        self: BlueprintRunner[UclaRomsBlueprint],
+    ) -> RunnerResult[UclaRomsBlueprint]:
+        self.add_state(ExecutionStatus.COMPLETED)
+        return self.result
+
+    with (
+        mock.patch.object(
+            ROMSSimulation, "from_blueprint", return_value=mock_sim_instance
+        ),
+        mock.patch.object(
+            UclaRomsRunner, "execute", side_effect=modify_runner, autospec=True
+        ),
+        mock.patch(
+            "cstar.cli.blueprint.run.RunnerRequest", wraps=RunnerRequest
+        ) as mock_request_cls,
+    ):
+        result = CliRunner().invoke(
+            app,
+            [complete_blueprint_path.as_posix(), ARG_PREBUILT, str(entry)],
+            color=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_request_cls.call_args.kwargs["prebuilt"] == entry
+
+
+def test_blueprint_run_prebuilt_unsupported_app_fails_fast(
+    hello_world_bp_path: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--prebuilt` against an application that does not build ahead is
+    refused with a usage error naming the option.
+    """
+    result = _run_hello_world(hello_world_bp_path, ARG_PREBUILT, "/c/builds/x")
+
+    assert result.exit_code == 2
+    stderr_flat = flatten_cli_output(result.stderr)
+    assert ARG_PREBUILT in stderr_flat
+    assert "does not support" in stderr_flat
+
+
+def test_blueprint_run_help_hides_prebuilt() -> None:
+    """Verify `--prebuilt` is not listed in `--help`."""
+    result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert result.exit_code == 0
+    assert ARG_PREBUILT not in result.output

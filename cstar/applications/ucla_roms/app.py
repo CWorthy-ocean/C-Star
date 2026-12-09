@@ -9,6 +9,7 @@ from cstar.applications.core import (
     ApplicationDefinition,
     ArtifactKind,
     ArtifactSpec,
+    BuildSupport,
     RunnerRequest,
     RunnerResult,
     register_application,
@@ -53,7 +54,7 @@ from cstar.roms.outputs import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from cstar.entrypoint.config import ServiceConfiguration
     from cstar.roms.simulation import ROMSSimulation
@@ -303,7 +304,9 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self.simulation.attach()
         else:
             self.log.trace("Setting up simulation")
-            self.simulation.setup(clobber=self.request.clobber)
+            self.simulation.setup(
+                clobber=self.request.clobber, prebuilt=self.request.prebuilt
+            )
             self.log.trace("Building simulation")
             self.simulation.build()
             self.log.trace("Executing simulation pre-run")
@@ -399,6 +402,7 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
     )
     resumable = True
     pre_runnable = True
+    build_support = BuildSupport.AHEAD
     migrations = (
         UclaRomsSchemaAdapter2025v1,
         UclaRomsSchemaAdapterV2V21,
@@ -420,6 +424,37 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
             The step's `output/` directory.
         """
         return (RomsFileSystemManager(root).output_dir,)
+
+    @override
+    def build_ahead(
+        self,
+        blueprint: UclaRomsBlueprint,
+        *,
+        rebuild: bool = False,
+        fresh: "Collection[Path]" = (),
+    ) -> Path:
+        """Make sure the shared build cache holds the ROMS build of `blueprint`.
+
+        See `ROMSSimulation.build_ahead`.
+
+        Parameters
+        ----------
+        blueprint : UclaRomsBlueprint
+            The step's merged blueprint.
+        rebuild : bool
+            Rebuild a matching entry that already exists, unless it is in `fresh`.
+        fresh : Collection[Path]
+            Entries this submit has already rebuilt.
+
+        Returns
+        -------
+        Path
+            The build cache entry holding the build.
+        """
+        # deferred: `cstar.roms.simulation` imports this package
+        from cstar.roms.simulation import ROMSSimulation
+
+        return ROMSSimulation.build_ahead(blueprint, rebuild=rebuild, fresh=fresh)
 
     @override
     def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
@@ -552,6 +587,7 @@ def main() -> int:
         resume=args.resume,
         pre_run=args.pre_run,
         clobber=args.clobber,
+        prebuilt=args.prebuilt,
         step=args.step,
     )
 

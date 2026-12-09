@@ -21,6 +21,8 @@ from cstar.cli.workplan.run import (
 )
 from cstar.cli.workplan.shared import list_runs
 from cstar.entrypoint.utils import (
+    ARG_BUILD_FIRST,
+    ARG_BUILD_FIRST_HELP,
     ARG_CLOBBER,
     ARG_CLOBBER_HELP,
     ARG_PRE_RUN,
@@ -30,6 +32,7 @@ from cstar.entrypoint.utils import (
     ARG_RUN_ID,
     OPT_CLOBBER_ALL,
 )
+from cstar.orchestration.dag_runner import BUILD_FIRST_WITH_PRE_RUN
 from cstar.orchestration.models import BlueprintCore, Workplan
 from cstar.orchestration.orchestration import is_transformed_workplan
 from cstar.orchestration.serialization import (
@@ -161,6 +164,10 @@ def submit(
         bool,
         typer.Option(ARG_PRE_RUN, help=ARG_PRE_RUN_BLUEPRINT_SUBMIT_HELP),
     ] = False,
+    build_first: t.Annotated[
+        bool,
+        typer.Option(ARG_BUILD_FIRST, help=ARG_BUILD_FIRST_HELP, hidden=True),
+    ] = False,
 ) -> None:
     """Submit a blueprint as a single-step workplan.
 
@@ -174,6 +181,7 @@ def submit(
         for condition, msg in (
             (resume and clobber, f"{ARG_RESUME} cannot be combined with {ARG_CLOBBER}"),
             (resume and pre_run, f"{ARG_RESUME} cannot be combined with {ARG_PRE_RUN}"),
+            (build_first and pre_run, BUILD_FIRST_WITH_PRE_RUN),
         )
         if condition
     ]
@@ -196,6 +204,7 @@ def submit(
         resubmit=lambda _workplan: f"cstar blueprint {CMD_NAME} {path}",
         # a flag here: it re-runs the only step, whose name the user never gave
         clobber_hint=lambda _steps: ARG_CLOBBER,
+        build_first=build_first,
     )
 
 
