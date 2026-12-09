@@ -6,7 +6,7 @@ from pathlib import Path
 import typer
 from pydantic import Field
 
-from cstar.cli.common import exit_on_failure
+from cstar.cli.common import console, exit_on_failure
 from cstar.entrypoint.utils import (
     ARG_APPLICATION_HELP,
     ARG_APPLICATION_LONG,
@@ -186,7 +186,6 @@ def ls_blueprints(
     from cstar.applications.forge.blueprint import DEFAULT_APPLICATION as FORGE
     from cstar.base.application_names import canonical_application
     from cstar.catalog.domain_catalog import default_catalog_stack
-    from cstar.cli.workplan.shared import console
 
     with exit_on_failure():
         catalog = default_catalog_stack()
