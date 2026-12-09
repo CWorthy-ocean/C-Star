@@ -150,12 +150,6 @@ blueprint it came from with your catalog:
 Run a listed blueprint with ``cstar blueprint run <path>``, or name its path in
 a workplan. ``--format json`` prints the same list for scripts.
 
-Two kinds of run are not listed:
-
-- a run of a forge blueprint that is not in your catalog and sets its own
-  ``working_dir``;
-- a run kept only in the project area.
-
 Checking a blueprint
 --------------------
 
