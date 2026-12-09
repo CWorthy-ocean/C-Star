@@ -17,6 +17,8 @@ from cstar.entrypoint.utils import (
 from cstar.orchestration.models import ConfiguredBaseModel
 
 if t.TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from rich.table import Table
 
 app = typer.Typer()
@@ -48,6 +50,20 @@ Use `{ARG_APPLICATION_SHORT} ucla_roms` to list just the ROMS blueprints.
 
 FORMATS: t.TypeAlias = t.Literal["table", "json"]
 """Output format options."""
+
+APPLICATION_STYLES: t.Final[tuple[str, ...]] = (
+    "bold cyan",
+    "bold magenta",
+    "bold bright_blue",
+)
+"""The styles the table gives applications in turn, to tell them apart.
+
+Green and yellow are left to the catalog and status cells, and plain blue is hard
+to read on a dark background.
+"""
+
+CATALOG_STYLE: t.Final[str] = "green"
+"""The style of the `from` cell of a catalog entry, to set it apart from a run's."""
 
 
 class BlueprintListing(ConfiguredBaseModel):
@@ -137,8 +153,40 @@ def canonical_application_option(value: str) -> str:
     return application
 
 
-def _table(rows: list[BlueprintListing]) -> "Table":
+def application_styles(applications: "Iterable[str]") -> dict[str, str]:
+    """Give each application its style in the table.
+
+    Styles go to the applications in sorted order, so an application keeps its
+    style as long as the same applications are listed.
+
+    Parameters
+    ----------
+    applications : Iterable[str]
+        The applications of every row, before any filter.
+
+    Returns
+    -------
+    dict[str, str]
+        The style of each application.
+    """
+    return {
+        name: APPLICATION_STYLES[i % len(APPLICATION_STYLES)]
+        for i, name in enumerate(sorted(set(applications)))
+    }
+
+
+def _table(rows: list[BlueprintListing], styles: dict[str, str]) -> "Table":
     from rich.table import Column, Table
+    from rich.text import Text
+
+    from cstar.catalog.outputs import OutputStatus
+
+    # green for a blueprint in step with its catalog entry, yellow for one that
+    # has drifted from it; the other statuses stay plain
+    status_styles: dict[str, str] = {
+        OutputStatus.CURRENT: "green",
+        OutputStatus.CHANGED: "yellow",
+    }
 
     # names, run-ids and paths have few spaces to wrap at: fold them rather than
     # cut them short, and give the path, which the reader copies, the most room
@@ -152,14 +200,15 @@ def _table(rows: list[BlueprintListing]) -> "Table":
         row_styles=["", "dim"],
         expand=True,
     )
+    # Text cells, not strings: rich would read a `[...]` in a name or path as markup
     for row in rows:
         table.add_row(
-            row.application,
-            row.name,
-            row.origin,
-            row.status,
-            row.generated,
-            str(row.path),
+            Text(row.application, style=styles.get(row.application, "")),
+            Text(row.name),
+            Text(row.origin, style=CATALOG_STYLE if row.catalog else ""),
+            Text(row.status, style=status_styles.get(row.status, "")),
+            Text(row.generated),
+            Text(str(row.path)),
         )
     return table
 
@@ -214,6 +263,8 @@ def ls_blueprints(
             for o in asyncio.run(catalog.blueprint_outputs(FORGE))
         )
 
+    # styles from every row, so filtering keeps an application's style
+    styles = application_styles(row.application for row in rows)
     rows = sorted(
         (row for row in rows if not application or row.application == application),
         key=lambda row: row.application,
@@ -224,7 +275,7 @@ def ls_blueprints(
     elif not rows:
         typer.echo("No blueprints found.")
     else:
-        console.print(_table(rows))
+        console.print(_table(rows, styles))
 
 
 # `list` is an alias for `ls`: the same command under a second name, hidden

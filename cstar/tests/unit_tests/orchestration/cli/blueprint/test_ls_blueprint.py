@@ -1,12 +1,23 @@
 import json
+import typing as t
 from pathlib import Path
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
-from cstar.cli.blueprint.ls import BlueprintListing, app
+from cstar.cli.blueprint import ls as ls_module
+from cstar.cli.blueprint.ls import (
+    APPLICATION_STYLES,
+    CATALOG_STYLE,
+    BlueprintListing,
+    app,
+    application_styles,
+)
 from cstar.execution.file_system import StateDirectoryManager
+
+if t.TYPE_CHECKING:
+    from rich.table import Table
 
 runner = CliRunner()
 
@@ -28,6 +39,13 @@ def emitted() -> Path:
     )
     path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump({"name": "mydomain", "application": "roms_marbl"}))
+    return path
+
+
+def _emit(slug: str, name: str) -> Path:
+    path = StateDirectoryManager.blueprint_run_dir("forge", slug) / "output" / "B.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump({"name": name, "application": "roms_marbl"}))
     return path
 
 
@@ -117,3 +135,48 @@ def test_origin_names_the_producer_only_when_it_differs(
     )
 
     assert row.origin == origin
+
+
+def test_application_styles_go_in_sorted_order_and_cycle() -> None:
+    names = [f"app{i}" for i in range(len(APPLICATION_STYLES) + 1)]
+
+    styles = application_styles([*reversed(names), names[0]])
+
+    assert [styles[n] for n in names] == [*APPLICATION_STYLES, APPLICATION_STYLES[0]]
+
+
+def _cell_styles(table: "Table") -> dict[tuple[str, str], tuple[str, str]]:
+    """Map each row's (application, name) to its application and origin styles."""
+    application, name, origin = (table.columns[i].cells for i in range(3))
+    return {
+        (a.plain, n.plain): (str(a.style), str(o.style))
+        for a, n, o in zip(application, name, origin, strict=True)
+    }
+
+
+def test_table_colors(emitted: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An application keeps its style under a filter; catalog rows get their own."""
+    tables: list[Table] = []
+    monkeypatch.setattr(ls_module.console, "print", tables.append)
+
+    for args in (["ls"], ["ls", "-a", "ucla_roms"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+    unfiltered, filtered = (_cell_styles(table) for table in tables)
+
+    assert filtered.items() <= unfiltered.items()
+    forge_entry = unfiltered["forge", "wio-toy-simple"]
+    roms_emitted = unfiltered["ucla_roms", "mydomain"]
+    assert forge_entry[1] == CATALOG_STYLE
+    assert roms_emitted[1] == ""
+    assert forge_entry[0] != roms_emitted[0]
+
+
+def test_brackets_in_a_name_print_as_written() -> None:
+    """Rich reads `[...]` in a plain string as markup; the table must not."""
+    _emit("odd", "[bold]odd")
+
+    result = runner.invoke(app, ["ls", "-a", "ucla_roms"], env={"COLUMNS": "300"})
+
+    assert result.exit_code == 0, result.output
+    assert "[bold]odd" in result.stdout
