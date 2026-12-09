@@ -1,11 +1,11 @@
-schema_version: 2.0.0
-description: ucla-roms main + PIO enabled
+schema_version: 2.1.0
+description: Generated blueprint (ucla-roms 0.17.1, has no cppdefs.opt and takes every former CPP key as a namelist setting, regroups the namelist, records the settings in a global attribute of the output files in place of CPPS and SRCS, writes monthly restarts at the month start, writes the passive and CDR_LITE tracers to the history file, and computes the calc_pflx pressure fluxes without DIAGNOSTICS; calc_pflx is off here, and Forge turns it on for a parent that extracts child boundaries and for sponge tuning)
 bgc_mode: marbl
 use_pio: true
 code:
   roms:
     location: https://github.com/CWorthy-ocean/ucla-roms.git
-    commit: main
+    commit: 0.17.1
   marbl:
     location: https://github.com/CWorthy-ocean/MARBL.git
     commit: marbl0.45.0-max-it-10
@@ -13,6 +13,15 @@ code:
     location: https://github.com/CWorthy-ocean/ParallelIO.git
     commit: 2.7.1-fork
   templates_commit: 1d3f643e03651e493369a68871012e5b980d66ee  # C-Star: templates DIAGNOSTICS on cppdefs.diagnostics
+  # `file_hashes` is the sha256 hex digest of each listed file AS IT EXISTS AT
+  # `templates_commit` in the C-Star repo -- authored by hand, not
+  # computed from the templates bundled in this C-Star checkout (which may be a
+  # newer commit than this pin). ForgeExecutor's local fast path only stages
+  # directly from the bundled copy when it matches these hashes exactly; otherwise
+  # it fetches `templates_commit` via AdditionalCode and verifies the fetch against
+  # these hashes instead. Regenerate after re-pinning `templates_commit` with, from
+  # a checkout of https://github.com/CWorthy-ocean/C-Star.git:
+  #   git show <templates_commit>:<directory>/<file> | shasum -a 256
   templates_compile_time:
     directory: cstar/additional_files/templates/forge/compile-time
     files:
@@ -32,7 +41,10 @@ model_settings:
     nox_forcing: true
     auto_tiling: false
     diagnostics: false  # DIAGNOSTICS: momentum/tracer term-balance (_dia) output; the wizard's diagnostics switch
-    # ucla-roms >= 0.8.0 tracer-advection switches (PR #361); main carries them.
+    # ucla-roms >= 0.8.0 tracer-advection switches (PR #361), both off = the 0.8.0
+    # defaults (thickness-aware C4/U3 vertical scheme; full UPSTREAM_TS curvature).
+    # Exposed in the wizard's "Physics & subgrid tuning" pane. Deliberately absent
+    # from specs pinned to older ucla-roms tags, which ignore both keys.
     parabolic_splines: false
     upstream_ts_land_curv: false
   lateral_visc:
@@ -56,8 +68,8 @@ model_settings:
     fs_tol: 1.0e-08
     fs_verbose: 0
   v_sponge:
-    # Maximum tracer diffusivity in the sponge layer (ucla-roms >= 0.13.0, on main): 0 for
-    # a sponge on currents only, negative for the same as v_sponge (what earlier releases
+    # Maximum tracer diffusivity in the sponge layer (ucla-roms >= 0.13.0): 0 for a
+    # sponge on currents only, negative for the same as v_sponge (what earlier releases
     # always did). v_sponge itself is derived from the grid spacing.
     v_sponge_trc: -1.0
   gamma2: 1.0
@@ -66,8 +78,8 @@ model_settings:
     nt_passive: 0
     ntrc_bio: 32
   pio_settings:
-    pio_stride: 1  # PIO I/O-task rank stride; unread by ucla-roms releases predating the PIO_SETTINGS namelist group
-    pio_direct_read: 'on'  # grid and initial files: 'on' direct O_DIRECT read of classic netCDF, 'off' through PIO, 'verify' both ways
+    pio_stride: null  # null: one PIO I/O task per node, set by C-Star at launch (an integer is kept)
+    pio_direct_read: 'on'  # grid and initial files: 'on' direct O_DIRECT read of classic netCDF, 'off' through PIO, 'verify' both ways (ucla-roms >= 0.16.0)
   bgc:
     nbgc_flx: 2
     interp_frc: 0
@@ -92,12 +104,15 @@ model_settings:
     spn_avg: true
     sp_timscale: 86400
     wrt_sponge: false
-    nrpf: 7
+    # nrpf * output_period (one file per day) evenly divides the restart period
+    # for both the daily- and weekly-restarts OutputSpecs -- required by the
+    # ucla-roms >= 0.5.0 check_output_divides_rst precheck when enabled.
+    nrpf: 1
     output_period: 86400
   flux_frc:
     interp_flux_frc: true
   calc_pflx:
-    calc_pflx: true
+    calc_pflx: false  # Forge turns it on for a parent that extracts child boundaries, and for sponge tuning
     timescale: 86400
   pipe_frc:
     pipe_source: false
@@ -111,7 +126,10 @@ model_settings:
     exchange_facy: 0.1
     exchange_facc: 0.01
     output_period: 400
-    nrpf: 100
+    # 216 * 400 s = one file per day, which evenly divides the restart period
+    # for both the daily- and weekly-restarts OutputSpecs -- required by the
+    # ucla-roms >= 0.5.0 check_output_divides_rst precheck when enabled.
+    nrpf: 216
     ppm3: 1.0e-06
     pmin: 200
   lin_rho_eos:
@@ -127,11 +145,14 @@ model_settings:
     dcdt: 7.777
   marbl_bgc:
     marbl_config_file: marbl_in
+    # ucla-roms >= 0.13.0 (PR #400) stops at startup unless the _cdr and _bgc_dia_avg
+    # averaging periods are whole multiples of this, rounded down to a multiple of dt.
     marbl_timestep: 3600.0
-    # Constant-iron option (ucla-roms >= 0.11.0, PR #391, on main); off by default. Fe is in mmol/m^3 (1 nM = 1e-3).
+    # Constant-iron option (ucla-roms >= 0.11.0, PR #391); off by default. Fe is in mmol/m^3 (1 nM = 1e-3).
     use_constant_fe: false
     constant_fe_value: 3.0e-3
   cdr_lite:
     # Time interpolation of the carbonate sensitivities read from forcing files
-    # (ucla-roms >= 0.12.0, PR #396, on main); on by default.
+    # (ucla-roms >= 0.12.0, PR #396); on by default, as earlier releases always did.
+    # Read only for bgc_mode cdr_lite with file-based sensitivities.
     cdr_carbonate_sensitivity_time_interpolation: true

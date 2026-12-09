@@ -268,3 +268,16 @@ def _nested_config_at_1800():
     assert cfg is not None, wiz.review_card.derived.value
     assert cfg.domain.nest_period == 1800.0
     return cfg
+
+
+GPU_APP = "ucla_roms_gpu"
+GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+
+
+def _gpu_wizard(catalog=None) -> ForgeBlueprintWizard:
+    """A wizard with a short run, switched to the GPU ocean model."""
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    wiz.run_card.start.value = date(2012, 1, 1)
+    wiz.run_card.end.value = date(2012, 1, 2)
+    wiz.model_card.application_dd.value = GPU_APP
+    return wiz

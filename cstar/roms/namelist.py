@@ -42,9 +42,24 @@ subclasses:
 - :class:`RomsNamelistV0_15_0` — the schema for ucla-roms **>= 0.15.0, < 0.16.0**.
   Adds the optional ``&IMPLICIT_FS`` group (the barotropic scheme: split-explicit
   or implicit free surface), on top of 0.14.0.
-- :class:`RomsNamelistV0_16_0` — the schema for ucla-roms **>= 0.16.0**. Adds
-  ``pio_direct_read`` to ``&PIO_SETTINGS`` (how the grid and initial/restart files
-  are read; ucla-roms PR #462), on top of 0.15.0.
+- :class:`RomsNamelistV0_16_0` — the schema for ucla-roms **>= 0.16.0, < 0.17.0**.
+  Adds ``pio_direct_read`` to ``&PIO_SETTINGS`` (how the grid and initial/restart
+  files are read; ucla-roms PR #462), on top of 0.15.0.
+- :class:`RomsNamelistV0_17_0` — the schema for ucla-roms **>= 0.17.0**, the first
+  release without ``cppdefs.opt`` (ucla-roms PRs #503-#521). Every former CPP key is
+  a namelist setting, and the groups follow the release's template ``namelist.nml``:
+  only eight groups and the keys marked "(required ...)" must be given. It merges
+  ``&PERIODIC_SETTINGS``, ``&OPEN_BOUNDARY_SETTINGS`` and ``&UBIND_SETTINGS`` into
+  ``&BOUNDARY_SETTINGS``, the three ``&..._CORRECTION`` groups into
+  ``&SURFACE_RESTORING_SETTINGS``, and ``&RHO0_SETTINGS``, ``&LIN_RHO_EOS_SETTINGS``
+  and ``eos`` into ``&EOS_SETTINGS``, ``&LATERAL_VISC_SETTINGS``, ``&TRACER_DIFF2``
+  and ``&GAMMA2_SETTINGS`` into ``&HORIZONTAL_MIXING_SETTINGS``, and
+  ``&REFERENCE_DATE_SETTINGS`` and ``&STDOUT_DIAG_SETTINGS`` into
+  ``&TIME_STEPPING``, and adds ``&NUMERICS_SETTINGS`` and ``&NHMG_SETTINGS``.
+  It subclasses :class:`RomsNamelistBase` and not the 0.16.0
+  schema (:func:`namelist_schema_release` orders schemas), and refuses the names of
+  :data:`RETIRED_IN_0_17_0`. Its :attr:`~RomsNamelistBase.reads_cppdefs_opt` is
+  ``False``.
 
 Later breaking releases add a further ``RomsNamelistV<major>_<minor>_<patch>``
 subclass following the same ``V<major>_<minor>_<patch>`` suffix convention.
@@ -58,8 +73,10 @@ runtime namelist, apply simulation overrides, and write the run-time copy.
 The GPU application's namelist follows a separate, much shorter registry,
 :data:`GPU_NAMELIST_SCHEMA_REGISTRY`, keyed on roms-marbl-gpu versions rather than
 ucla-roms ones: a roms-marbl-gpu release reads the namelist vocabulary of one
-ucla-roms release (today :class:`RomsNamelistV0_11_0` for every release), and
-:func:`gpu_namelist_schema_for_ref` selects it from the pinned roms-marbl-gpu ref.
+ucla-roms release (:class:`RomsNamelistV0_11_0` up to v0.1.3-beta, and from 0.2.0
+:class:`RomsGpuNamelistV0_2_0`, the CPU's 0.17.0 namelist with the GPU-only
+groups), and :func:`gpu_namelist_schema_for_ref` selects it from the pinned
+roms-marbl-gpu ref.
 
 Every group of a forge-produced namelist (which mirrors the pinned ucla-roms
 namelist) is modeled. The models are strict (``extra="forbid"``): an unknown
@@ -80,7 +97,8 @@ from __future__ import annotations
 import functools
 import re
 import warnings
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, cast
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, Self, cast
 
 import f90nml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -100,6 +118,21 @@ log = get_logger(__name__)
 # overflow the declared array at run time.
 MARBL_TRACERS_TO_WRITE_MAX = 40
 MARBL_DIAGNOSTICS_TO_WRITE_MAX = 64
+
+# ucla-roms releases with breaking namelist changes, as comparable version
+# tuples (named so registry entries read as versions, not bare tuples).
+UCLA_ROMS_0_4_0: Final[tuple[int, int, int]] = (0, 4, 0)
+UCLA_ROMS_0_5_0: Final[tuple[int, int, int]] = (0, 5, 0)
+UCLA_ROMS_0_6_0: Final[tuple[int, int, int]] = (0, 6, 0)
+UCLA_ROMS_0_7_0: Final[tuple[int, int, int]] = (0, 7, 0)
+UCLA_ROMS_0_9_0: Final[tuple[int, int, int]] = (0, 9, 0)
+UCLA_ROMS_0_11_0: Final[tuple[int, int, int]] = (0, 11, 0)
+UCLA_ROMS_0_12_0: Final[tuple[int, int, int]] = (0, 12, 0)
+UCLA_ROMS_0_13_0: Final[tuple[int, int, int]] = (0, 13, 0)
+UCLA_ROMS_0_14_0: Final[tuple[int, int, int]] = (0, 14, 0)
+UCLA_ROMS_0_15_0: Final[tuple[int, int, int]] = (0, 15, 0)
+UCLA_ROMS_0_16_0: Final[tuple[int, int, int]] = (0, 16, 0)
+UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
 
 
 def _namelist_str_list(
@@ -148,6 +181,16 @@ class _NmlGroup(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(
         extra="forbid", validate_assignment=True, use_attribute_docstrings=True
     )
+
+    empty_value_keys: ClassVar[frozenset[str]] = frozenset()
+    """The keys whose ``None`` is written as an empty value (``key = ,``). Anywhere
+    else ``None`` means the key is not set, and :meth:`RomsNamelistBase.to_f90nml_dict`
+    leaves it out."""
+
+    omitted_at_defaults: ClassVar[bool] = False
+    """Whether :meth:`RomsNamelistBase.to_f90nml_dict` leaves the group out while it
+    equals its defaults: for a group one ROMS model reads and the other accepts
+    and ignores, so a namelist that does not set it is written as the template."""
 
 
 class SimulationNameSettings(_NmlGroup):
@@ -227,6 +270,10 @@ class ParamSettingsV0_4_0(ParamSettings):
 class PioSettings(_NmlGroup):
     """Parallel-IO (PIO) library run-time settings (ucla-roms `&PIO_SETTINGS`)."""
 
+    # Written empty when None: a namelist written outside a scheduler job keeps the
+    # stride unset, for the launching job to fill (ROMSSimulation._fill_pio_stride).
+    empty_value_keys: ClassVar[frozenset[str]] = frozenset({"pio_stride"})
+
     pio_stride: int | None = Field(default=1, ge=1)
     """Stride between MPI ranks assigned as PIO I/O tasks (requires PARALLEL_IO).
 
@@ -286,7 +333,7 @@ class ImplicitFsSettings(_NmlGroup):
     fs_tol: float = Field(default=1.0e-8, gt=0.0)
     """Relative residual of the elliptic solve (volume is exact regardless)"""
     fs_verbose: int = Field(default=0, ge=0)
-    """1 FS_SOLVE line per step, FS_COST cost table at the end; 2 + FS_VOL volume budget and FS_SRC source volumes (FS_SRC also with fs_mode = 'split')"""
+    """1 FS_SOLVE line per step, FS_COST cost table at the end; 2 + FS_VOL volume budget, FS_SRC source volumes (FS_SRC also with fs_mode = 'split') and FS_WALL closed-face velocities"""
 
 
 class InitialConditions(_NmlGroup):
@@ -312,6 +359,10 @@ class SurfFrcSettings(_NmlGroup):
     """Check units of input vars if T"""
     interp_flux_frc: bool
     """Interpolate forcing from coarser input grid if T"""
+
+
+SurfFrcType = Literal["bulk", "flux", "none"]
+"""The surface-flux choices `surf_frc_type` offers (ucla-roms `&SURF_FRC_SETTINGS`)."""
 
 
 class RiverFrcSettings(_NmlGroup):
@@ -583,9 +634,14 @@ def extract_children_problems(values: Mapping[str, Any], do_extract: bool) -> li
     return problems
 
 
-class SpongeTuneSettings(_NmlGroup):
-    ub_tune: bool
-    """Tune boundary "sponge" to match parent bry conditions"""
+class _SpongeTuneSettingsCommon(_NmlGroup):
+    """The ``&SPONGE_TUNE_SETTINGS`` keys every release shares.
+
+    The switch is the one key that differs (``ub_tune`` before ucla-roms 0.17.0,
+    ``apply_sponge_tune`` from it on), and a subclass cannot drop a field, so each
+    release's group is this class plus its own switch.
+    """
+
     sponge_timescale: float
     """Filtering time scale (s)"""
     wrt_sponge: bool
@@ -596,6 +652,17 @@ class SpongeTuneSettings(_NmlGroup):
     """Number of records per sponge file"""
     output_period_sponge: float
     """Output frequency of sponge tuning file"""
+
+
+class _UbTuneSwitch(_NmlGroup):
+    ub_tune: bool
+    """Tune boundary "sponge" to match parent bry conditions"""
+
+
+# The switch is a separate base, listed last, so that `ub_tune` stays the first key
+# written (pydantic orders fields from the last base to the first).
+class SpongeTuneSettings(_SpongeTuneSettingsCommon, _UbTuneSwitch):
+    """``&SPONGE_TUNE_SETTINGS`` before ucla-roms 0.17.0, where the switch is ``ub_tune``."""
 
 
 class CalcPflxSettings(_NmlGroup):
@@ -709,6 +776,29 @@ class MarblBiogeochemistrySettingsV0_11_0(MarblBiogeochemistrySettings):
     """Hold MARBL's dissolved iron (Fe) at constant_Fe_value everywhere, overriding MARBL, transport and inputs"""
     constant_fe_value: float = Field(default=3.0e-3, ge=0.0)
     """Fe imposed when use_constant_Fe (mmol/m^3, Fe's units; 1 nM = 1e-3)"""
+
+
+class MarblBiogeochemistrySettingsV0_17_0(MarblBiogeochemistrySettingsV0_11_0):
+    """``&MARBL_BIOGEOCHEMISTRY_SETTINGS`` for ucla-roms >= 0.17.0: adds
+    ``use_marbl``, the former cpp key MARBL (now also the build option
+    ``make MARBL=yes``), and takes the forcing keys of ``&BGC_SETTINGS``
+    (``interp_bgc_frc``, ``use_xco2air_forcing``, ``xco2air_default``,
+    ``use_nox_forcing``, ``use_nhy_forcing``; the three ``use_*`` are the former
+    cpp keys PCO2AIR_FORCING, NOX_FORCING and NHY_FORCING).
+    """
+
+    use_marbl: bool = Field(default=False)
+    """Run MARBL (needs a build made with make MARBL=yes); nt_bgc must be its tracer count"""
+    interp_bgc_frc: bool = Field(default=False)
+    """Interpolate forcing from coarser input grid if T"""
+    use_xco2air_forcing: bool = Field(default=True)
+    """Read xco2_air and xco2_air_alt from the forcing files; if F, use xco2air_default"""
+    xco2air_default: float = Field(default=284.7)
+    """Atmospheric xCO2 (ppm) when use_xco2air_forcing = F"""
+    use_nox_forcing: bool = Field(default=True)
+    """Read nox (NOx deposition) from the forcing files; if F, none"""
+    use_nhy_forcing: bool = Field(default=True)
+    """Read nhy (NHy deposition) from the forcing files; if F, none"""
 
 
 class CdrFrcSettings(_NmlGroup):
@@ -935,6 +1025,16 @@ class BottomDragSettings(_NmlGroup):
     """Bottom roughness height (m)"""
 
 
+class BottomDragSettingsV0_17_0(BottomDragSettings):
+    """``&BOTTOM_DRAG_SETTINGS`` for ucla-roms >= 0.17.0: adds ``linear_drag``, the
+    former cpp key LINEAR_DRAG_ONLY (Fortran initializer ``.false.``,
+    ``src/scalars.F90``).
+    """
+
+    linear_drag: bool = Field(default=False)
+    """T: linear drag rdrg only (no quadratic or log-layer drag)"""
+
+
 class VerticalMixingSettings(_NmlGroup):
     akv_bak: float
     """Vertical viscosity (m2/s)"""
@@ -972,6 +1072,10 @@ class VSpongeSettingsV0_13_0(VSpongeSettings):
 
     v_sponge_trc: float = Field(default=-1.0)
     """Maximum tracer diffusivity in sponge layer (m2/s); 0 for a sponge on currents only, negative for the same as v_sponge"""
+
+
+SpongeProfile = Literal["linear", "cosine"]
+"""The sponge profiles `sponge_profile` offers (ucla-roms `&V_SPONGE_SETTINGS`)."""
 
 
 class SssCorrection(_NmlGroup):
@@ -1091,10 +1195,1022 @@ class ParticlesSettingsV0_5_0(_ParticlesSettingsCommon):
     """Number of records per file"""
 
 
+ObcM2 = Literal["flather", "specified", "gradient"]
+"""The `obc_m2` schemes for zeta, ubar and vbar (ucla-roms `&BOUNDARY_SETTINGS`)."""
+ObcM3 = Literal["orlanski", "gradient"]
+"""The `obc_m3` schemes for u and v (ucla-roms `&BOUNDARY_SETTINGS`)."""
+ObcT = Literal["orlanski", "gradient"]
+"""The `obc_t` schemes for the tracers (ucla-roms `&BOUNDARY_SETTINGS`)."""
+ObcRad = Literal["oblique", "normal", "npo"]
+"""The `obc_rad` phase-speed choices of the orlanski scheme (ucla-roms `&BOUNDARY_SETTINGS`)."""
+
+
+EosType = Literal["nonlinear", "linear"]
+"""The equations of state `eos` offers (ucla-roms `&EOS_SETTINGS`)."""
+
+
+class NhmgSettings(_NmlGroup):
+    """Non-hydrostatic solver (ucla-roms `&NHMG_SETTINGS`, ucla-roms >= 0.17.0).
+
+    Optional in ucla-roms: without the group ``nhmg`` is off. The library is
+    always built; ``nhmg = .true.`` switches it on (the former cpp key NHMG).
+    Untested and unmaintained upstream; ROMS stops with ``fs_mode = 'implicit'``
+    or ``mpi_masking``. The default is the Fortran initializer
+    (``src/nhmg_settings_mod.F90``).
+    """
+
+    nhmg: bool = Field(default=False)
+    """Non-hydrostatic solver on (T) or off (F)"""
+
+
+VmixScheme = Literal["lmd", "background", "analytical"]
+"""The vertical-mixing schemes `vmix_scheme` offers (ucla-roms `&VERTICAL_MIXING_SETTINGS`)."""
+
+CdrForcingType = Literal["parameterized", "depth_profiles", "3d"]
+"""The release forms `cdr_forcing_type` offers (ucla-roms `&CDR_FRC_SETTINGS`); the
+empty string it has by default is not one, and ROMS stops on it with `cdr_source`."""
+
+
+# ---- Groups of ucla-roms >= 0.17.0 (RomsNamelistV0_17_0). The template namelist
+# (`src/namelist.nml`) lists every group; all but eight may be left out, and every
+# key not marked "(required ...)" may be too, so each default below is the template's
+# value, which is the code default.
+
+
+class SimulationNameSettingsV0_17_0(SimulationNameSettings):
+    """``&SIMULATION_NAME_SETTINGS`` for ucla-roms >= 0.17.0: every key has a default."""
+
+    output_root_name: str = Field(default="roms")
+    """output file prefix (e.g. `roms_bgc.20120101120000.nc`)"""
+    title: str = Field(default="my roms run")
+    """title used in output metadata"""
+
+
+class ParamSettingsV0_17_0(ParamSettingsV0_4_0):
+    """``&PARAM_SETTINGS`` for ucla-roms >= 0.17.0: adds ``salinity`` and ``mpi_masking`` (former cpp keys SALINITY and MPI_MASKING), and gives every key but ``llm``, ``mmm`` and ``nz`` a default."""
+
+    np_xi: int = Field(default=1)
+    """Number of processors following X"""
+    np_eta: int = Field(default=1)
+    """Number of processors following Y"""
+    nt_passive: int = Field(default=0)
+    """Number of passive tracers; must be named passive_tracer1, etc."""
+    nt_cdr_oae: int = Field(default=0, ge=0)
+    """Number of OAE (ALK-mimicking) passive CDR_LITE tracers"""
+    nt_cdr_dor: int = Field(default=0, ge=0)
+    """Number of DOR (DIC-mimicking) passive CDR_LITE tracers"""
+    nt_bgc: int = Field(default=0)
+    """Number of BGC tracers (32 with MARBL)"""
+    salinity: bool = Field(default=True)
+    """Carry salinity; .false. for temperature-only cases"""
+    mpi_masking: bool = Field(default=False)
+    """Choose NP_XI x NP_ETA at start-up from the land mask, without all-land tiles; needs a build with PIO (make PIO=yes) and a joined grid file"""
+
+
+class SurfFrcSettingsV0_17_0(SurfFrcSettings):
+    """``&SURF_FRC_SETTINGS`` for ucla-roms >= 0.17.0: adds ``surf_frc_type`` (former cpp keys BULK_FRC/ANA_*FLUX); the restoring switches moved to ``&SURFACE_RESTORING_SETTINGS``. ROMS stops on any other ``surf_frc_type``."""
+
+    surf_frc_type: SurfFrcType = Field(default="bulk")
+    """Surface fluxes: 'bulk' (bulk formulae), 'flux' (read from the forcing files) or 'none' (all zero)"""
+    interp_bulk_frc: bool = Field(default=False)
+    """Interpolate bulk forcing from coarser input grid if T"""
+    check_bulk_frc_units: bool = Field(default=False)
+    """Check units of input vars if T (bulk forcing)"""
+    interp_flux_frc: bool = Field(default=False)
+    """Interpolate flux forcing from coarser input grid if T"""
+
+
+class RiverFrcSettingsV0_17_0(RiverFrcSettings):
+    river_source: bool = Field(default=False)
+    """T if river inputs used, else F"""
+    river_analytical: bool = Field(default=False)
+    """T if river inputs specified analytically"""
+    nriv: int = Field(default=0)
+    """Number of rivers (needed with river_source)"""
+
+
+class TidalFrcSettingsV0_17_0(TidalFrcSettings):
+    bry_tides: bool = Field(default=False)
+    """Barotropic tides at domain boundaries"""
+    pot_tides: bool = Field(default=False)
+    """Surface potential tides"""
+    ana_tides: bool = Field(default=False)
+    """Tidal forcing specified analytically"""
+    ntides: int = Field(default=0)
+    """Number of tidal constituents (needed with tidal forcing)"""
+
+
+class PipeFrcSettingsV0_17_0(PipeFrcSettings):
+    pipe_source: bool = Field(default=False)
+    """T if pipe inputs used, else F"""
+    p_analytical: bool = Field(default=False)
+    """T if pipe inputs specified analytically"""
+    npip: int = Field(default=0)
+    """Number of pipe inputs (needed with pipe_source)"""
+
+
+MAX_NML_TRACERS: Final[int] = 512
+"""Most tracers a ``tnu2`` or ``akt_bak`` list may hold (``max_nml_tracers`` in
+ucla-roms ``src/scalars.F90``)."""
+
+MAX_ZSLICE_DEPTHS: Final[int] = 20
+"""Most depths ``&ZSLICE_SETTINGS`` may list (``max_ndep`` in ``zslice_output.F90``)."""
+
+MAX_ZSLICE_TRACERS: Final[int] = 10
+"""Most tracers ``&ZSLICE_SETTINGS`` may list (``max_nt_z`` in ``zslice_output.F90``)."""
+
+
+class VerticalMixingSettingsV0_17_0(VerticalMixingSettings):
+    """``&VERTICAL_MIXING_SETTINGS`` for ucla-roms >= 0.17.0: ``vmix_scheme`` replaces the cpp keys LMD_MIXING and ANA_VMIX, and the ``lmd_*`` switches are the former cpp keys LMD_KPP, LMD_BKPP, LMD_NONLOCAL, LMD_RIMIX and LMD_CONVEC."""
+
+    akv_bak: float = Field(default=0.0)
+    """Background vertical viscosity (m2/s)"""
+    akt_bak: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0], max_length=MAX_NML_TRACERS
+    )
+    """Background vertical diffusivity (m2/s) for each tracer; values beyond the number of tracers are ignored"""
+    vmix_scheme: VmixScheme = Field(default="lmd")
+    """'lmd': Large et al. (1994); 'background': Akv, Akt = akv_bak, akt_bak; 'analytical': Akv, Akt from the case's ana_vmix.h"""
+    lmd_kpp: bool = Field(default=True)
+    """T: with vmix_scheme = 'lmd', the KPP surface boundary layer"""
+    lmd_bkpp: bool = Field(default=True)
+    """T: with vmix_scheme = 'lmd', the KPP bottom boundary layer"""
+    lmd_nonlocal: bool = Field(default=True)
+    """T: with lmd_kpp, the nonlocal flux of the surface boundary layer"""
+    lmd_rimix: bool = Field(default=True)
+    """T: with vmix_scheme = 'lmd', interior mixing by shear instability (gradient Richardson number)"""
+    lmd_convec: bool = Field(default=False)
+    """T: with lmd_rimix, convective adjustment where the Richardson number is negative"""
+
+    @model_validator(mode="after")
+    def _check_convec(self) -> Self:
+        """Refuse ``lmd_convec`` without ``vmix_scheme = 'lmd'`` and ``lmd_rimix``,
+        as ucla-roms stops on it.
+        """
+        if self.lmd_convec and not (self.vmix_scheme == "lmd" and self.lmd_rimix):
+            raise ValueError(
+                "lmd_convec = .true. needs vmix_scheme = 'lmd' and lmd_rimix = .true.: "
+                "the convective adjustment acts where the gradient Richardson number "
+                "of lmd_rimix is negative"
+            )
+        return self
+
+
+class HorizontalMixingSettings(_NmlGroup):
+    """``&HORIZONTAL_MIXING_SETTINGS`` for ucla-roms >= 0.17.0, which holds the keys of
+    the retired ``&LATERAL_VISC_SETTINGS``, ``&TRACER_DIFF2`` and ``&GAMMA2_SETTINGS``.
+
+    ``tnu2`` takes at most one value per tracer, and more than the model has are
+    ignored.
+    """
+
+    visc2: float = Field(default=0.0)
+    """Horizontal Laplacian kinematic viscosity (m2/s); 0 for none"""
+    tnu2: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0], max_length=MAX_NML_TRACERS
+    )
+    """Horizontal Laplacian diffusion (m2/s) for each tracer; 0 for none"""
+    gamma2: float = Field(default=1.0)
+    """Wall slipperiness: free slip = +1, no slip = -1 (not used on a doubly periodic grid)"""
+
+    @field_validator("tnu2", mode="before")
+    @classmethod
+    def _wrap(cls, v: Any) -> list:
+        """Re-wrap a scalar `tnu2` value into a list (f90nml read collapse)."""
+        return _as_list(v)
+
+
+class VSpongeSettingsV0_17_0(VSpongeSettingsV0_13_0):
+    """``&V_SPONGE_SETTINGS`` for ucla-roms >= 0.17.0: adds ``sponge_profile`` (former cpp key PACIFIC); ``use_boundary_sponge`` is gone, a sponge of ``v_sponge = 0`` (and ``v_sponge_trc = 0``) being none."""
+
+    v_sponge: float = Field(default=0.0, ge=0.0)
+    """Maximum viscosity in sponge layer (m2/s)"""
+    v_sponge_trc: float = Field(default=-1.0)
+    """Maximum tracer diffusivity in sponge layer (m2/s); 0 for a sponge on currents only, negative for the same as v_sponge"""
+    sponge_profile: SpongeProfile = Field(default="linear")
+    """Profile of the sponge across its width: 'linear' or 'cosine'"""
+
+
+class ExtractDataSettingsV0_17_0(ExtractDataSettingsV0_12_0):
+    """``&EXTRACT_DATA_SETTINGS`` for ucla-roms >= 0.17.0: every key has a default, and ``n_chd`` must be set when ``do_extract`` is on."""
+
+    do_extract: bool = Field(default=False)
+    """Generate boundary files for nested domains"""
+    output_period_extract: float = Field(default=0.0)
+    """(needed with do_extract) Output period of these files (s)"""
+    nrpf_extract: int = Field(default=0)
+    """(needed with do_extract) Number of time records per file"""
+    n_chd: int | list[int] = Field(default=0)
+    """(required with do_extract) Number of vertical levels in nested domain(s)"""
+    extract_file: str | list[str] = Field(default="sample_edata.nc")
+    """File path(s) containing nesting info (set it with do_extract)"""
+    theta_s_chd: float | list[float] = Field(default=5.0)
+    """`theta_s` of nested domain(s)"""
+    theta_b_chd: float | list[float] = Field(default=2.0)
+    """`theta_b` of nested domain(s)"""
+    hc_chd: float | list[float] = Field(default=250.0)
+    """`hc` of nested domain(s)"""
+    extract_root_name: str | list[str] = Field(default="")
+    """Output file root(s) (PIO build; needed with several children)"""
+
+    @model_validator(mode="after")
+    def _check_n_chd_set(self) -> Self:
+        """Require a positive `n_chd` for every child when `do_extract` is on.
+
+        ROMS stops on ``N_chd <= 0`` there (``extract_data.F90``); 0 is its default.
+        """
+        levels = self.n_chd if isinstance(self.n_chd, list) else [self.n_chd]
+        if self.do_extract and any(n <= 0 for n in levels):
+            raise ValueError(
+                "n_chd must be set (> 0) for each child when do_extract is true"
+            )
+        return self
+
+
+class BasicOutputSettingsV0_17_0(BasicOutputSettingsV0_5_0):
+    wrt_file_his: bool = Field(default=False)
+    """Write instantaneous ocean physical state to output"""
+    output_period_his: float = Field(default=100.0)
+    """Period of instantaneous output (s)"""
+    nrpf_his: int = Field(default=20)
+    """Number of time records in instantaneous output file"""
+    wrt_z: bool = Field(default=True)
+    """Include `zeta`"""
+    wrt_ub: bool = Field(default=True)
+    """Include `ubar`"""
+    wrt_vb: bool = Field(default=True)
+    """Include `vbar`"""
+    wrt_u: bool = Field(default=True)
+    """Include `u`"""
+    wrt_v: bool = Field(default=True)
+    """Include `v`"""
+    wrt_r: bool = Field(default=True)
+    """Include `rho`"""
+    wrt_o: bool = Field(default=True)
+    """Include `omega`"""
+    wrt_w: bool = Field(default=True)
+    """Include `w`"""
+    wrt_akv: bool = Field(default=True)
+    """Include `Akv`"""
+    wrt_akt: bool = Field(default=True)
+    """Include `Akt`"""
+    wrt_aks: bool = Field(default=True)
+    """Include `Aks`"""
+    wrt_hbls: bool = Field(default=True)
+    """Include `hbls`"""
+    wrt_hbbl: bool = Field(default=True)
+    """Include `hbbl`"""
+    wrt_file_avg: bool = Field(default=False)
+    """Write averages of ocean physical state to output"""
+    output_period_avg: float = Field(default=100.0)
+    """Averaging and output period (s)"""
+    nrpf_avg: int = Field(default=20)
+    """Number of time records in averaged output file"""
+    wrt_avg_z: bool = Field(default=True)
+    """Include `zeta`"""
+    wrt_avg_ub: bool = Field(default=True)
+    """Include `ubar`"""
+    wrt_avg_vb: bool = Field(default=True)
+    """Include `vbar`"""
+    wrt_avg_u: bool = Field(default=True)
+    """Include `u`"""
+    wrt_avg_v: bool = Field(default=True)
+    """Include `v`"""
+    wrt_avg_r: bool = Field(default=True)
+    """Include `rho`"""
+    wrt_avg_o: bool = Field(default=True)
+    """Include `omega`"""
+    wrt_avg_w: bool = Field(default=True)
+    """Include `w`"""
+    wrt_avg_akv: bool = Field(default=True)
+    """Include `Akv`"""
+    wrt_avg_akt: bool = Field(default=True)
+    """Include `Akt`"""
+    wrt_avg_aks: bool = Field(default=True)
+    """Include `Aks`"""
+    wrt_avg_hbls: bool = Field(default=True)
+    """Include `hbls`"""
+    wrt_avg_hbbl: bool = Field(default=True)
+    """Include `hbbl`"""
+    wrt_file_rst: bool = Field(default=False)
+    """Write restart files (containing full model state)"""
+    monthly_restarts: bool = Field(default=False)
+    """Write restart files at start of calendar month"""
+    output_period_rst: float = Field(default=100.0)
+    """Period of restart output (s)"""
+
+
+class TsOutputSettingsV0_17_0(TsOutputSettingsV0_14_0):
+    """``&TS_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0: adds ``wrt_passive`` (ucla-roms PR #488) and writes ``temp`` and ``salt`` by default."""
+
+    wrt_temp: bool = Field(default=True)
+    """Include `temp` in history files"""
+    wrt_salt: bool = Field(default=True)
+    """Include `salt` in history files"""
+    wrt_avg_temp: bool = Field(default=True)
+    """Include `temp` in averages files"""
+    wrt_avg_salt: bool = Field(default=True)
+    """Include `salt` in averages files"""
+    wrt_temp_dia: bool = Field(default=False)
+    """Include temperature terms in the diagnostics file (needs diag_trc)"""
+    wrt_salt_dia: bool = Field(default=False)
+    """Include salinity terms in the diagnostics file (needs diag_trc)"""
+    wrt_passive: bool = Field(default=True)
+    """Include the passive and CDR_LITE tracers in history files"""
+
+
+class FrcOutputSettingsV0_17_0(FrcOutputSettings):
+    wrt_frc: bool = Field(default=False)
+    """Write model forcing to its own output file"""
+    wrt_frc_avg: bool = Field(default=False)
+    """Forcing output averaged (T) or instantaneous (F)"""
+    output_period_frc: float = Field(default=0.0)
+    """Averaging and output period of forcing output (s) (needed with wrt_frc)"""
+    nrpf_frc: int = Field(default=0)
+    """Number of time records in forcing files (needed with wrt_frc)"""
+
+
+class SurfFlxOutputSettingsV0_17_0(SurfFlxOutputSettings):
+    wrt_smflx: bool = Field(default=False)
+    """Output surface momentum flux"""
+    wrt_stflx: bool = Field(default=False)
+    """Output surface tracer flux"""
+    wrt_rstflx: bool = Field(default=False)
+    """Output surface restoring fluxes (shflx_rst, ssflx_rst, dicflx_rst, alkflx_rst; heat adds to shflx, the others are their tracer's whole flux)"""
+    wrt_swflx: bool = Field(default=False)
+    """Output surface water flux (P-E)"""
+    sflx_avg: bool = Field(default=False)
+    """Output average (T) or instantaneous (F) fields"""
+    output_period_sflx: float = Field(default=120.0)
+    """Period of surface flux output (s)"""
+    nrpf_sflx: int = Field(default=10)
+    """Number of records per surface flux file"""
+
+
+class CalcPflxSettingsV0_17_0(CalcPflxSettings):
+    calc_pflx: bool = Field(default=False)
+    """Enable baroclinic pressure flux calculation"""
+    pflx_timescale: float = Field(default=0.0)
+    """(needed with calc_pflx) timescale for filtering pressure fluxes (s), e.g. 86400"""
+
+    @model_validator(mode="after")
+    def _check_timescale(self) -> Self:
+        """Require ``pflx_timescale > 0`` with ``calc_pflx``, as ucla-roms stops."""
+        if self.calc_pflx and self.pflx_timescale <= 0:
+            raise ValueError("pflx_timescale must be > 0 (s) when calc_pflx is true")
+        return self
+
+
+class ZsliceSettingsV0_17_0(ZsliceSettings):
+    do_zslice: bool = Field(default=False)
+    """Output certain variables on regular z-levels"""
+    zslice_avg: bool = Field(default=False)
+    """Averaged output (T) or instantaneous (F)"""
+    wrt_t_zslice: bool = Field(default=False)
+    """Write tracers to z-level output"""
+    wrt_u_zslice: bool = Field(default=False)
+    """Write zonal velocity to z-level output"""
+    wrt_v_zslice: bool = Field(default=False)
+    """Write meridional velocity to z-level output"""
+    output_period_zslice: float = Field(default=1200.0)
+    """Period of z-level output (s)"""
+    nrpf_zslice: int = Field(default=72)
+    """Number of records per file"""
+    ndep: int = Field(default=0)
+    """Number of depth levels on which to write"""
+    vecdep: list[float] | None = Field(  # type: ignore[assignment]
+        default=None, max_length=MAX_ZSLICE_DEPTHS
+    )
+    """Depths of levels on which to write; not set unless ``do_zslice`` (the template's
+    ``0.0`` is an example)"""
+    nt_zslice: int = Field(default=0)
+    """Number of tracers to include"""
+    trc2zsc: list[int] | None = Field(  # type: ignore[assignment]
+        default=None, max_length=MAX_ZSLICE_TRACERS
+    )
+    """Indices of tracers to include; not set unless ``wrt_t_zslice`` (the template's
+    ``0`` is an example)"""
+
+    @model_validator(mode="after")
+    def _check_levels(self) -> Self:
+        """With ``do_zslice``, require exactly ``ndep`` depths (1 to 20) and, with
+        ``wrt_t_zslice``, exactly ``nt_zslice`` tracer indices (1 to 10), as
+        ucla-roms stops.
+        """
+        problems = []
+        if self.do_zslice:
+            problems += self._count_problems(
+                "ndep", self.ndep, "vecdep", self.vecdep, MAX_ZSLICE_DEPTHS, "depths"
+            )
+            if self.wrt_t_zslice:
+                problems += self._count_problems(
+                    "nt_zslice",
+                    self.nt_zslice,
+                    "trc2zsc",
+                    self.trc2zsc,
+                    MAX_ZSLICE_TRACERS,
+                    "tracer indices",
+                )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+    @staticmethod
+    def _count_problems(
+        count_key: str,
+        count: int,
+        list_key: str,
+        values: list[Any] | None,
+        most: int,
+        what: str,
+    ) -> list[str]:
+        if not 1 <= count <= most:
+            return [f"{count_key} must be between 1 and {most}; it is {count}"]
+        listed = len(values or [])
+        if listed != count:
+            return [
+                f"{count_key} = {count} but {list_key} lists {listed} {what}: "
+                f"give exactly {count_key} {what}"
+            ]
+        return []
+
+
+class DiagnosticsSettingsV0_17_0(DiagnosticsSettings):
+    diag_avg: bool = Field(default=False)
+    """Output physics diags as avgs (T) or snapshots (F)"""
+    diag_uv: bool = Field(default=False)
+    """Output momentum diagnostics"""
+    diag_trc: bool = Field(default=False)
+    """Output tracer diagnostics"""
+    output_period_diag: int = Field(default=0)
+    """Output period (s) (needed with diag_uv or diag_trc)"""
+    nrpf_diag: int = Field(default=0)
+    """Number of records per output file (needed with diag_uv or diag_trc)"""
+
+
+class RandomOutputSettingsV0_17_0(RandomOutputSettings):
+    do_random: bool = Field(default=False)
+    """Output user-customized output fields"""
+    output_period_random: float = Field(default=3600.0)
+    """Period of custom output (s)"""
+    nrpf_random: int = Field(default=10)
+    """Number of records per output file"""
+
+
+class ParticlesSettingsV0_17_0(ParticlesSettingsV0_5_0):
+    """``&PARTICLES_SETTINGS`` for ucla-roms >= 0.17.0: adds ``full_seed``."""
+
+    floats: bool = Field(default=False)
+    """Release Lagrangian particles (T) or not (F)"""
+    np: int = Field(default=50)
+    """Local number of particles"""
+    extra_space_fac: float = Field(default=1.5)
+    """Buffer space to receive extra exchanged particles"""
+    exchange_facx: float = Field(default=0.1)
+    """Maximum number of particles for transfer in N-S"""
+    exchange_facy: float = Field(default=0.1)
+    """Maximum number of particles for transfer in E-W"""
+    exchange_facc: float = Field(default=0.01)
+    """Maximum number of particles for transfer in corners"""
+    output_period_particles: float = Field(default=400.0)
+    """Output period (s)"""
+    nrpf_particles: int = Field(default=100)
+    """Number of records per file"""
+    ppm3: float = Field(default=1e-6)
+    """Target particles per cubic meter"""
+    full_seed: bool = Field(default=False)
+    """T: seed at the constant density ppm3; F: np particles at random"""
+    pmin: int = Field(default=200)
+    """Minimum of allocated space for particle array"""
+
+
+class CdrOutputSettingsV0_17_0(CdrOutputSettings):
+    """``&CDR_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0, with the template's defaults."""
+
+    do_cdr_output: bool = Field(default=False)
+    """Output CDR-relevant fields"""
+    wrt_cdr_avg: bool = Field(default=False)
+    """Write averaged (T) or instantaneous (F) output"""
+    cdr_monthly_averages: bool = Field(default=False)
+    """Write averaged outputs per calendar month"""
+    output_period_cdr: float = Field(default=3600.0)
+    """Period of CDR-relevant output (s)"""
+    nrpf_cdr: int = Field(default=4)
+    """Time records per output file"""
+
+
+class CdrLiteOutputSettingsV0_17_0(CdrLiteOutputSettings):
+    """``&CDR_LITE_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0: the defaults of the template (several switches default off where earlier releases' C-Star defaults were on)."""
+
+    do_cdr_lite_output: bool = Field(default=False)
+    """Output CDR_LITE tracers"""
+    wrt_cdr_lite_avg: bool = Field(default=False)
+    """Write averaged (T) or instantaneous (F)"""
+    cdr_lite_monthly_averages: bool = Field(default=False)
+    """Write averaged outputs per calendar month"""
+    output_period_cdr_lite: float = Field(default=3600.0)
+    """Period of CDR_LITE tracer output (s)"""
+    nrpf_cdr_lite: int = Field(default=4)
+    """Time records per output file"""
+    wrt_tracers: bool = Field(default=False)
+    """Write CDR_LITE tracer concentrations"""
+    wrt_vertical_integrals: bool = Field(default=False)
+    """Write int_z_* fields"""
+    wrt_thickness_weighted: bool = Field(default=False)
+    """Write h* and h*_avg fields"""
+    wrt_sources: bool = Field(default=False)
+    """Write *_source fields (if cdr_source)"""
+    wrt_alk: bool = Field(default=True)
+    """Write CDR_OAE_ALK and its variants"""
+    wrt_dic: bool = Field(default=True)
+    """Write CDR_OAE_DIC, CDR_DOR_DIC and variants"""
+    wrt_gas_exchange: bool = Field(default=False)
+    """Write FG_CDR_*_DIC: air-sea CO2 flux into each CDR_LITE DIC tracer (mmol/m^2/s, + into ocean)"""
+
+
+class CdrGasExchOutputSettingsV0_17_0(CdrGasExchOutputSettings):
+    """``&CDR_GAS_EXCH_OUTPUT_SETTINGS`` for ucla-roms >= 0.17.0, with the template's defaults."""
+
+    do_cdr_gas_exch_output: bool = Field(default=False)
+    """Output CDR gas-exchange sensitivities"""
+    wrt_cdr_gas_avg: bool = Field(default=False)
+    """Write averaged (T) or instantaneous (F)"""
+    cdr_gas_monthly_averages: bool = Field(default=False)
+    """Write averaged outputs per calendar month"""
+    output_period_cdr_gas: float = Field(default=3600.0)
+    """Period of CDR gas-exchange output (s)"""
+    nrpf_cdr_gas: int = Field(default=4)
+    """Time records per output file"""
+
+
+class SpongeTuneSettingsV0_17_0(_SpongeTuneSettingsCommon):
+    """``&SPONGE_TUNE_SETTINGS`` for ucla-roms >= 0.17.0: ``ub_tune`` is renamed ``apply_sponge_tune`` (ucla-roms PR #486), and ROMS stops with a read error on ``ub_tune``. ROMS also stops on ``apply_sponge_tune = .true.`` without ``calc_pflx`` in ``&CALC_PFLX_SETTINGS``."""
+
+    apply_sponge_tune: bool = Field(default=False)
+    """Tune boundary "sponge" to match parent bry conditions (needs calc_pflx)"""
+    sponge_timescale: float = Field(default=86400.0)
+    """Filtering time scale (s)"""
+    wrt_sponge: bool = Field(default=False)
+    """Write out sponge tuning values"""
+    sponge_avg: bool = Field(default=True)
+    """Sponge tuning output averaged (T) or instantaneous (F)"""
+    nrpf_sponge: int = Field(default=7)
+    """Number of records per sponge file"""
+    output_period_sponge: float = Field(default=86400.0)
+    """Output period of the sponge tuning file (s)"""
+
+    @model_validator(mode="after")
+    def _check_timescale(self) -> Self:
+        """Require ``sponge_timescale > 0`` with ``apply_sponge_tune``, as ucla-roms
+        stops.
+        """
+        if self.apply_sponge_tune and self.sponge_timescale <= 0:
+            raise ValueError(
+                "sponge_timescale must be > 0 when apply_sponge_tune is true"
+            )
+        return self
+
+
+class TimeSteppingV0_17_0(_NmlGroup):
+    """``&TIME_STEPPING`` for ucla-roms >= 0.17.0: adds ``reference_date`` and ``code_check_mode``; ``ndtfast`` is optional here, and required by :class:`RomsNamelistV0_17_0` unless ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'`` (it needs the group above it)."""
+
+    ntimes: int
+    """(required) Number of time steps in this run"""
+    dt: float
+    """(required) Time step (seconds)"""
+    ndtfast: int | None = Field(default=None)
+    """(required with the split free surface) Number of fast time-steps per slow timestep; not used with fs_mode = 'implicit'"""
+    ninfo: int = Field(default=1)
+    """Number of steps between runtime diagnostics (STDOUT)"""
+    reference_date: list[int] = Field(
+        default_factory=lambda: [2000, 1, 1], min_length=3, max_length=3
+    )
+    """Model reference date (t=0): year, month, day"""
+    code_check_mode: bool = Field(default=False)
+    """Runtime diagnostics (STDOUT) formatted for code testing"""
+
+    @field_validator("reference_date", mode="before")
+    @classmethod
+    def _wrap(cls, v: Any) -> list:
+        """Re-wrap a scalar `reference_date` value into a list (f90nml read collapse)."""
+        return _as_list(v)
+
+
+class GridSettingsV0_17_0(GridSettings):
+    """``&GRID_SETTINGS`` for ucla-roms >= 0.17.0: adds the former cpp keys ANA_GRID,
+    SPHERICAL and CURVGRID. ``grdname`` stays required, although ROMS reads no file
+    with ``ana_grid``: C-Star always names the grid file.
+    """
+
+    ana_grid: bool = Field(default=False)
+    """T: the grid from the case's ana_grid.h (grdname not used)"""
+    spherical: bool = Field(default=True)
+    """T: longitudes and latitudes (lon_rho, lat_rho; f from the latitude); F: Cartesian x_rho, y_rho, f"""
+    curvgrid: bool = Field(default=True)
+    """T: orthogonal curvilinear grid (grid angle; with uv_adv the curvilinear metric terms)"""
+
+
+class InitialConditionsV0_17_0(InitialConditions):
+    """``&INITIAL_CONDITIONS`` for ucla-roms >= 0.17.0: adds ``ana_initial`` (former
+    cpp key ANA_INITIAL). ``inifile`` stays required, although ROMS reads no file
+    with ``ana_initial``: C-Star always names the initial conditions file.
+    """
+
+    ana_initial: bool = Field(default=False)
+    """T: start from the case's ana_init.h; a file named by inifile is read over it"""
+
+
+class BoundarySettings(_NmlGroup):
+    """``&BOUNDARY_SETTINGS`` for ucla-roms >= 0.17.0: the former cpp keys EW_PERIODIC, NS_PERIODIC, OBC_*, M3_FRC_BRY, T_FRC_BRY and the ``OBC_*ORLANSKI``/``OBC_M2*``/``OBC_RAD_*`` choices, with ``ubind``. It replaces ``&PERIODIC_SETTINGS``, ``&OPEN_BOUNDARY_SETTINGS`` and ``&UBIND_SETTINGS``. A side that is not open is closed (a wall), and sides in a periodic direction are never open."""
+
+    ew_periodic: bool = Field(default=False)
+    """The domain is periodic in the west-east direction"""
+    ns_periodic: bool = Field(default=False)
+    """The domain is periodic in the south-north direction"""
+    obc_west: bool = Field(default=True)
+    """The sides that are open"""
+    obc_east: bool = Field(default=True)
+    """The sides that are open"""
+    obc_south: bool = Field(default=True)
+    """The sides that are open"""
+    obc_north: bool = Field(default=True)
+    """The sides that are open"""
+    obc_m2: ObcM2 = Field(default="flather")
+    """Scheme of zeta, ubar and vbar: 'flather', 'specified' or 'gradient'"""
+    obc_m3: ObcM3 = Field(default="orlanski")
+    """Scheme of u and v (and w): 'orlanski' or 'gradient'"""
+    obc_t: ObcT = Field(default="orlanski")
+    """Scheme of the tracers: 'orlanski' or 'gradient'"""
+    obc_rad: ObcRad = Field(default="oblique")
+    """Phase speed of the orlanski scheme of u and v: 'oblique', 'normal' or 'npo'"""
+    use_m3_boundary_data: bool = Field(default=True)
+    """Relax u and v toward boundary data (with obc_m3 = 'orlanski')"""
+    use_t_boundary_data: bool = Field(default=True)
+    """Relax the tracers toward boundary data (with obc_t = 'orlanski')"""
+    ubind: float = Field(default=0.0)
+    """Open boundary binding velocity (m/s); used only with an open side, obc_m3 = 'orlanski' and use_m3_boundary_data = T"""
+
+
+class SurfaceRestoringSettings(_NmlGroup):
+    """``&SURFACE_RESTORING_SETTINGS`` for ucla-roms >= 0.17.0: the surface restoring terms (former cpp keys SFLX_CORR, QCORRECTION and CFLX_CORR) with their piston velocities, which replace ``&SSS_CORRECTION``, ``&SST_CORRECTION`` and ``&DIC_ALK_CORRECTION``. A rate left as ``None`` is not written (ROMS reads -9.99e30 as unset) and is required once its switch is on."""
+
+    restore_sss: bool = Field(default=False)
+    """Restore salinity toward sss if T (needs salinity = .true.)"""
+    dsssdt: float | None = Field(default=None)
+    """(required with restore_sss) SSS restoring coefficient as piston velocity (cm/day)"""
+    restore_sst: bool = Field(default=False)
+    """Restore temperature toward sst if T"""
+    dsstdt: float | None = Field(default=None)
+    """(required with restore_sst) SST restoring coefficient as piston velocity (cm/day)"""
+    restore_dic_alk: bool = Field(default=False)
+    """Restore DIC and ALK toward sDIC and sALK if T (needs MARBL)"""
+    dcdt: float | None = Field(default=None)
+    """(required with restore_dic_alk) DIC/ALK restoring coefficient as piston velocity (cm/day)"""
+
+    @model_validator(mode="after")
+    def _check_rates(self) -> Self:
+        """Require each restoring rate once its switch is on."""
+        missing = [
+            f"{rate} (with {switch})"
+            for switch, rate in (
+                ("restore_sss", "dsssdt"),
+                ("restore_sst", "dsstdt"),
+                ("restore_dic_alk", "dcdt"),
+            )
+            if getattr(self, switch) and getattr(self, rate) is None
+        ]
+        if missing:
+            raise ValueError(f"a restoring rate is required: {', '.join(missing)}")
+        return self
+
+
+class EosSettings(_NmlGroup):
+    """``&EOS_SETTINGS`` for ucla-roms >= 0.17.0: ``eos`` (from ``&NUMERICS_SETTINGS``), ``rho0`` (from ``&RHO0_SETTINGS``) and the linear-EOS coefficients (from ``&LIN_RHO_EOS_SETTINGS``). A coefficient left as ``None`` is not written (ROMS reads -9.99e33 as unset); :class:`RomsNamelistV0_17_0` requires ``tcoef`` and ``t0`` with ``eos = 'linear'``, and ``scoef`` and ``s0`` with ``salinity``."""
+
+    eos: EosType = Field(default="nonlinear")
+    """equation of state: 'nonlinear' (Jackett and McDougall 1995, split form) or 'linear'"""
+    rho0: float
+    """(required) Boussinesq reference density (kg/m3)"""
+    tcoef: float | None = Field(default=None)
+    """(required with eos = 'linear') Thermal expansion coefficient    (kg/m3/K)"""
+    t0: float | None = Field(default=None)
+    """(required with eos = 'linear') Reference temperature            (*C)"""
+    scoef: float | None = Field(default=None)
+    """(required with eos = 'linear' and salinity) Saline contraction coefficient   (kg/m3/psu)"""
+    s0: float | None = Field(default=None)
+    """(required with eos = 'linear' and salinity) Reference salinity               (psu)"""
+
+
+class NumericsSettings(_NmlGroup):
+    """``&NUMERICS_SETTINGS`` for ucla-roms >= 0.17.0: the former cpp keys ADV_ISONEUTRAL, UPSTREAM_TS_LAND_CURV, PARABOLIC_SPLINES, UV_ADV and UV_COR (``eos`` moved to ``&EOS_SETTINGS``)."""
+
+    adv_isoneutral: bool = Field(default=False)
+    """T: isoneutral biharmonic tracer hyperdiffusion, with 4th-order centred (not upstream) horizontal tracer advection in the corrector step"""
+    upstream_ts_land_curv: bool = Field(default=False)
+    """T: drop the curvature term of upstream tracer advection at faces whose stencil touches land (2nd-order centred there; ignored with adv_isoneutral)"""
+    parabolic_splines: bool = Field(default=False)
+    """T: vertical tracer advection with parabolic splines instead of thickness-aware C4 (predictor) and U3 (corrector)"""
+    uv_adv: bool = Field(default=True)
+    """T: advection of momentum (with curvgrid in GRID_SETTINGS, also the curvilinear metric terms)"""
+    uv_cor: bool = Field(default=True)
+    """T: Coriolis force in the momentum equations"""
+
+
+class BgcSettingsV0_17_0(_NmlGroup):
+    """``&BGC_SETTINGS`` for ucla-roms >= 0.17.0: the BGC output streams only. The forcing keys moved to ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``, and the diagnostics streams are named ``*_bgc_dia_his`` and ``*_bgc_dia_avg``."""
+
+    wrt_bgc_his: bool = Field(default=False)
+    """Write instantaneous BGC tracers to output"""
+    output_period_bgc_his: float = Field(default=0.0)
+    """Period of instantaneous BGC output (s)"""
+    nrpf_bgc_his: int = Field(default=0)
+    """Number of time records per BGC output file"""
+    wrt_bgc_avg: bool = Field(default=False)
+    """Write averaged BGC tracers to output"""
+    output_period_bgc_avg: float = Field(default=0.0)
+    """Averaging and output period (s)"""
+    nrpf_bgc_avg: int = Field(default=0)
+    """Number of time records per BGC average file"""
+    wrt_bgc_dia_his: bool = Field(default=False)
+    """Write instantaneous BGC diagnostics to output"""
+    output_period_bgc_dia_his: float = Field(default=0.0)
+    """Period of diagnostics output (s)"""
+    nrpf_bgc_dia_his: int = Field(default=0)
+    """Number of time records per BGC diagnostics file"""
+    wrt_bgc_dia_avg: bool = Field(default=False)
+    """Write averaged BGC diagnostics to output"""
+    output_period_bgc_dia_avg: float = Field(default=0.0)
+    """Averaging and output period of diagnostics (s)"""
+    nrpf_bgc_dia_avg: int = Field(default=0)
+    """Number of time records per BGC diagnostics file"""
+
+
+class UpscaleSettingsV0_17_0(_NmlGroup):
+    """``&UPSCALE_SETTINGS`` for ucla-roms >= 0.17.0: ``output_period_uscl`` and ``nrpf_uscl`` are named ``output_period_upscale`` and ``nrpf_upscale``."""
+
+    do_upscale: bool = Field(default=False)
+    """Record CDR tracer fluxes through domain boundaries"""
+    nrpf_upscale: int = Field(default=48)
+    """Number of records per file"""
+    output_period_upscale: float = Field(default=100.0)
+    """Output period (s)"""
+
+
+class CdrFrcSettingsV0_17_0(_NmlGroup):
+    """``&CDR_FRC_SETTINGS`` for ucla-roms >= 0.17.0: ``cdr_forcing_type`` replaces the three ``cdr_forcing_*`` switches, and is required with ``cdr_source``."""
+
+    cdr_source: bool = Field(default=False)
+    """Apply CDR perturbation (T) or not (F)"""
+    cdr_file: str = Field(default="cdr_release.nc")
+    """File path to CDR perturbation"""
+    cdr_ncdr_parm: int = Field(default=0)
+    """Parameterized releases: number of releases"""
+    cdr_nz_chd: int = Field(default=0)
+    """Depth profiles: levels in the forcing file (0: take from its s_rho)"""
+    cdr_forcing_type: CdrForcingType | Literal[""] = Field(default="")
+    """(required with cdr_source) 'parameterized' (Gaussian parameters), 'depth_profiles' or '3d' (fully 3D distribution)"""
+    cdr_time_interpolation: bool = Field(default=False)
+    """Interpolate linearly between forcing records"""
+    cdr_relocate_to_wet_pts: bool = Field(default=False)
+    """Relocate CDR perturbation to sea if on land"""
+    cdr_volume: bool = Field(default=False)
+    """Read in volume flux/tracer concentration"""
+
+    @model_validator(mode="after")
+    def _check_forcing_type(self) -> Self:
+        """Require `cdr_forcing_type` with `cdr_source`."""
+        if self.cdr_source and not self.cdr_forcing_type:
+            raise ValueError("cdr_forcing_type is required when cdr_source is true")
+        return self
+
+
+GPU_MAX_TILE_CUTS: Final = 64
+"""The size of roms-marbl-gpu's ``tile_xcut`` and ``tile_ycut`` arrays
+(``src/host/case_io.F90``, 0.2.0): a longer list stops the model at the read."""
+
+TileBalance = Literal["wet", "uniform", "explicit"]
+"""How roms-marbl-gpu cuts the grid into tiles (``&TILE_SETTINGS tile_balance``)."""
+
+PassiveInitMode = Literal["zero", "blob", "mirror_salt"]
+"""The initial generic passive tracers of roms-marbl-gpu (``&PASSIVE_TRACERS
+init_mode``)."""
+
+
+class GpuTileSettings(_NmlGroup):
+    """``&TILE_SETTINGS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0): how the grid is cut into ``np_xi`` x ``np_eta``
+    tiles, one per GPU. ucla-roms 0.17.0 accepts the group and ignores it
+    (``src/namelist_scan_mod.F90``), so :class:`RomsNamelistV0_17_0` has it too and
+    one namelist serves both models. Written only when it differs from the
+    defaults. A cut list left as ``None`` is not written (no cuts given).
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    tile_balance: TileBalance = Field(default="wet")
+    """'wet': cuts from the land mask, equal cost per tile | 'uniform': equal widths | 'explicit': tile_xcut, tile_ycut"""
+    tile_land_weight: float = Field(default=0.10)
+    """Cost of a land cell relative to a wet cell, for 'wet'"""
+    tile_max_cells_ratio: float = Field(default=0.0)
+    """Largest tile area allowed, as a multiple of the mean; the land weight is raised to comply. 0: off"""
+    tile_max_mem_gb: float = Field(default=0.0)
+    """Largest estimated tile memory (GB) for 'wet'. 0: 92% of the smallest device memory"""
+    tile_mem_cell_kb: float = Field(default=0.0)
+    """Memory model: kB per tile cell. 0: 0.532 * nz"""
+    tile_mem_wet_kb: float = Field(default=0.0)
+    """Memory model: kB per wet cell (passive tracers). 0: from the passive tracer count and storage"""
+    tile_xcut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_xi - 1 interior cut positions in X (cells from the west edge)"""
+    tile_ycut: list[int] | None = Field(default=None, max_length=GPU_MAX_TILE_CUTS)
+    """'explicit': the np_eta - 1 interior cut positions in Y"""
+
+    @field_validator("tile_xcut", "tile_ycut", mode="before")
+    @classmethod
+    def _wrap_scalar(cls, v: Any) -> Any:
+        """Re-wrap a single cut into a list (f90nml read collapse)."""
+        return None if v is None else _as_list(v)
+
+
+class GpuPassiveTracersSettings(_NmlGroup):
+    """``&PASSIVE_TRACERS``, read by roms-marbl-gpu only (the GPU-only section of its
+    ``src/namelist.nml``, 0.2.0). ucla-roms 0.17.0 accepts the group and ignores it,
+    as for :class:`GpuTileSettings`; written only when it differs from the
+    defaults. The number of generic passive tracers is ``nt_passive`` in
+    ``&PARAM_SETTINGS``.
+    """
+
+    omitted_at_defaults: ClassVar[bool] = True
+
+    init_mode: PassiveInitMode = Field(default="zero")
+    """Initial passive tracers: 'zero' | 'blob' (Gaussian blob, decaying with depth) | 'mirror_salt' (tracer 1 = salinity; not with MARBL or CDR_LITE)"""
+
+
+class GroupsRetiredIn0_17_0(BaseModel):
+    """The groups ucla-roms 0.17.0 retired, which every older schema still has.
+
+    A separate base of the two roots of the older schemas (:class:`RomsNamelist` and
+    :class:`RomsNamelistV0_5_0`), so that :class:`RomsNamelistV0_17_0`, which
+    subclasses :class:`RomsNamelistBase` alone, does not inherit them. It also holds
+    the older schemas' :attr:`reference_date` and :attr:`rho0`, so list it before the
+    base in the bases of a root.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", validate_assignment=True, use_attribute_docstrings=True
+    )
+
+    lin_rho_eos_settings: LinRhoEosSettings
+    rho0_settings: Rho0Settings
+    ubind_settings: UbindSettings
+    sss_correction: SssCorrection
+    sst_correction: SstCorrection
+    dic_alk_correction: DicAlkCorrection
+    reference_date_settings: ReferenceDateSettings = Field(
+        default_factory=ReferenceDateSettings
+    )
+    stdout_diag_settings: StdoutDiagSettings
+    lateral_visc_settings: LateralViscSettings
+    tracer_diff2: TracerDiff2
+    gamma2_settings: Gamma2Settings
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day."""
+        return self.reference_date_settings.reference_date
+
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3)."""
+        return self.rho0_settings.rho0
+
+
+class RetiredName(NamedTuple):
+    """Where a namelist group or key that a release retired went (see
+    :data:`RETIRED_IN_0_17_0`).
+    """
+
+    new_group: str | None
+    """The group that holds it now; ``None`` when it is gone with no replacement."""
+    new_key: str | None
+    """The key there; ``None`` when the keys keep their names (a whole group moved), or
+    when it is gone."""
+    note: str = ""
+    """Why it is gone, when there is no ``new_group``; otherwise what to add to
+    the hint (e.g. the switch a rate needs)."""
+    new_value: str | None = None
+    """For a switch that became a value of ``new_key``: the value that stands for the
+    old switch being true."""
+    release: tuple[int, int, int] = UCLA_ROMS_0_17_0
+    """The ucla-roms release that retired it."""
+
+    def describe(self) -> str:
+        """What to do instead, as the hint of an error message."""
+        if self.new_group is None:
+            return self.note
+        where = (
+            f"{self.new_key} in {self.new_group}"
+            if self.new_key
+            else f"its keys in {self.new_group}"
+        )
+        to = f" to '{self.new_value}'" if self.new_value is not None else ""
+        return f"set {where}{to}" + (f" {self.note}" if self.note else "")
+
+
+RETIRED_IN_0_17_0: Final[Mapping[tuple[str, str | None], RetiredName]] = {
+    ("sponge_tune_settings", "ub_tune"): RetiredName(
+        "sponge_tune_settings", "apply_sponge_tune"
+    ),
+    ("tides_settings", None): RetiredName("tidal_frc_settings", None),
+    ("periodic_settings", None): RetiredName("boundary_settings", None),
+    ("open_boundary_settings", None): RetiredName("boundary_settings", None),
+    ("ubind_settings", None): RetiredName("boundary_settings", "ubind"),
+    ("sss_correction", None): RetiredName(
+        "surface_restoring_settings", "dsssdt", "(with restore_sss)"
+    ),
+    ("sst_correction", None): RetiredName(
+        "surface_restoring_settings", "dsstdt", "(with restore_sst)"
+    ),
+    ("dic_alk_correction", None): RetiredName(
+        "surface_restoring_settings", "dcdt", "(with restore_dic_alk)"
+    ),
+    ("rho0_settings", None): RetiredName("eos_settings", "rho0"),
+    ("reference_date_settings", None): RetiredName("time_stepping", "reference_date"),
+    ("stdout_diag_settings", None): RetiredName("time_stepping", "code_check_mode"),
+    ("lateral_visc_settings", None): RetiredName("horizontal_mixing_settings", "visc2"),
+    ("tracer_diff2", None): RetiredName("horizontal_mixing_settings", "tnu2"),
+    ("gamma2_settings", None): RetiredName("horizontal_mixing_settings", "gamma2"),
+    ("lin_rho_eos_settings", None): RetiredName("eos_settings", None),
+    ("surf_frc_settings", "sflx_corr"): RetiredName(
+        "surface_restoring_settings", "restore_sss"
+    ),
+    ("surf_frc_settings", "qcorrection"): RetiredName(
+        "surface_restoring_settings", "restore_sst"
+    ),
+    ("surf_frc_settings", "cflx_corr"): RetiredName(
+        "surface_restoring_settings", "restore_dic_alk"
+    ),
+    ("numerics_settings", "eos"): RetiredName("eos_settings", "eos"),
+    **{
+        ("bgc_settings", key): RetiredName("marbl_biogeochemistry_settings", key)
+        for key in (
+            "use_xco2air_forcing",
+            "use_nox_forcing",
+            "use_nhy_forcing",
+            "xco2air_default",
+            "interp_bgc_frc",
+        )
+    },
+    ("cdr_frc_settings", "cdr_forcing_parameterized"): RetiredName(
+        "cdr_frc_settings", "cdr_forcing_type", new_value="parameterized"
+    ),
+    ("cdr_frc_settings", "cdr_forcing_depth_profiles"): RetiredName(
+        "cdr_frc_settings", "cdr_forcing_type", new_value="depth_profiles"
+    ),
+    ("cdr_frc_settings", "cdr_forcing_3d"): RetiredName(
+        "cdr_frc_settings", "cdr_forcing_type", new_value="3d"
+    ),
+    ("vertical_mixing_settings", "lmd_mixing"): RetiredName(
+        "vertical_mixing_settings",
+        "vmix_scheme",
+        "('lmd', or 'background' where lmd_mixing was false)",
+    ),
+    ("vertical_mixing_settings", "ana_vmix"): RetiredName(
+        "vertical_mixing_settings", "vmix_scheme", new_value="analytical"
+    ),
+    ("v_sponge_settings", "use_boundary_sponge"): RetiredName(
+        None, None, "v_sponge = 0 (and v_sponge_trc = 0) means no sponge"
+    ),
+    ("pio_settings", "parallel_io"): RetiredName(
+        None,
+        None,
+        "parallel I/O is decided by the build (make PIO=yes), not the namelist",
+    ),
+    ("bgc_settings", "output_period_bgc_his_dia"): RetiredName(
+        "bgc_settings", "output_period_bgc_dia_his"
+    ),
+    ("bgc_settings", "nrpf_bgc_his_dia"): RetiredName(
+        "bgc_settings", "nrpf_bgc_dia_his"
+    ),
+    ("bgc_settings", "output_period_bgc_avg_dia"): RetiredName(
+        "bgc_settings", "output_period_bgc_dia_avg"
+    ),
+    ("bgc_settings", "nrpf_bgc_avg_dia"): RetiredName(
+        "bgc_settings", "nrpf_bgc_dia_avg"
+    ),
+    ("upscale_settings", "output_period_uscl"): RetiredName(
+        "upscale_settings", "output_period_upscale"
+    ),
+    ("upscale_settings", "nrpf_uscl"): RetiredName("upscale_settings", "nrpf_upscale"),
+}
+"""The groups and keys ucla-roms 0.17.0 retired, mirroring ``retired`` in its
+``src/namelist_scan_mod.F90``: ``(old group, old key or None for the whole group)``
+to where it went. Names are the lowercase ones of the models here. The older
+schemas accept the old names; :class:`RomsNamelistV0_17_0` refuses them with the
+replacement named, and never translates them (Forge does, from this table)."""
+
+
 class RomsNamelistBase(BaseModel):
     """Base model for a complete ROMS ``namelist.nml``, round-trippable via ``f90nml``.
-
-    Group order matches ``write_roms_namelist`` / the reference namelist.
 
     Not meant to be instantiated directly: use a versioned subclass
     (:class:`RomsNamelist` for ucla-roms < 0.4.0, :class:`RomsNamelistV0_4_0`
@@ -1116,9 +2232,22 @@ class RomsNamelistBase(BaseModel):
     the averages-file switches ``wrt_avg_temp`` and ``wrt_avg_salt``, or
     :class:`RomsNamelistV0_15_0` for ucla-roms >= 0.15.0, < 0.16.0, which adds
     ``&IMPLICIT_FS``, or :class:`RomsNamelistV0_16_0` for ucla-roms >= 0.16.0,
-    which adds ``pio_direct_read`` to ``&PIO_SETTINGS``) or select one
+    < 0.17.0, which adds ``pio_direct_read`` to ``&PIO_SETTINGS``, or
+    :class:`RomsNamelistV0_17_0` for ucla-roms >= 0.17.0, which takes every former
+    cpp key from the namelist and reorganizes the groups) or select one
     automatically with :func:`namelist_schema_for_ref`.
     """
+
+    reads_cppdefs_opt: ClassVar[bool] = True
+    """Whether the release reads a compile-time ``cppdefs.opt`` and takes MARBL and
+    ParallelIO from it, rather than from the namelist and ``make MARBL=... PIO=...``.
+
+    A plain class attribute (not a field): never validated or written to a namelist.
+    """
+
+    retired_names: ClassVar[Mapping[tuple[str, str | None], RetiredName]] = {}
+    """The groups and keys the release retired, empty for a release before 0.17.0:
+    :data:`RETIRED_IN_0_17_0`."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(
         extra="forbid", validate_assignment=True, use_attribute_docstrings=True
@@ -1143,11 +2272,32 @@ class RomsNamelistBase(BaseModel):
             raise TypeError(cls._NOT_A_USABLE_SCHEMA_MSG)
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_retired_names(cls, data: Any) -> Any:
+        """Refuse a group or key the release retired, naming what replaces it.
+
+        Reports every one at once. Without this, ``extra="forbid"`` would refuse
+        each as an unknown name, with no word of where it went.
+        """
+        if not cls.retired_names or not isinstance(data, Mapping):
+            return data
+        hints = []
+        for group, entries in data.items():
+            if hint := cls.retired_hint(str(group).lower()):
+                hints.append(hint)
+            elif isinstance(entries, Mapping):
+                hints.extend(
+                    hint
+                    for key in entries
+                    if (hint := cls.retired_hint(str(group).lower(), str(key).lower()))
+                )
+        if hints:
+            raise ValueError("\n".join(hints))
+        return data
+
     simulation_name_settings: SimulationNameSettings
     time_stepping: TimeStepping
-    reference_date_settings: ReferenceDateSettings = Field(
-        default_factory=ReferenceDateSettings
-    )
     grid_settings: GridSettings
     s_coord: SCoord
     param_settings: ParamSettings
@@ -1160,7 +2310,7 @@ class RomsNamelistBase(BaseModel):
     ts_output_settings: TsOutputSettings
     frc_output_settings: FrcOutputSettings
     extract_data_settings: ExtractDataSettings
-    sponge_tune_settings: SpongeTuneSettings
+    sponge_tune_settings: _SpongeTuneSettingsCommon
     calc_pflx_settings: CalcPflxSettings
     zslice_settings: ZsliceSettings
     bgc_settings: BgcSettings
@@ -1168,24 +2318,28 @@ class RomsNamelistBase(BaseModel):
     cdr_frc_settings: CdrFrcSettings
     cdr_output_settings: CdrOutputSettings
     upscale_settings: UpscaleSettings
-    lin_rho_eos_settings: LinRhoEosSettings
-    rho0_settings: Rho0Settings
-    gamma2_settings: Gamma2Settings
-    tracer_diff2: TracerDiff2
     bottom_drag_settings: BottomDragSettings
     vertical_mixing_settings: VerticalMixingSettings
-    lateral_visc_settings: LateralViscSettings
-    ubind_settings: UbindSettings
     v_sponge_settings: VSpongeSettings
-    sss_correction: SssCorrection
-    sst_correction: SstCorrection
-    dic_alk_correction: DicAlkCorrection
     diagnostics_settings: DiagnosticsSettings
-    stdout_diag_settings: StdoutDiagSettings
     random_output_settings: RandomOutputSettings
     surf_flx_output_settings: SurfFlxOutputSettings
     pipe_frc_settings: PipeFrcSettings
     particles_settings: _ParticlesSettingsCommon
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day; each schema says where
+        its release keeps it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not give reference_date")
+
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3); each schema says where its
+        release keeps it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not give rho0")
 
     @classmethod
     def unknown_override_keys(cls, overrides: dict[str, dict[str, Any]]) -> list[str]:
@@ -1214,15 +2368,61 @@ class RomsNamelistBase(BaseModel):
             field = cls.model_fields.get(group)
             annotation = field.annotation if field is not None else None
             if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
-                violations.append(f"unknown namelist group {group!r}")
+                violations.append(
+                    cls._with_retired_hint(f"unknown namelist group {group!r}", group)
+                )
                 continue
             group_model = cast("type[BaseModel]", annotation)
             violations.extend(
-                f"unknown key {key!r} in namelist group {group!r}"
+                cls._with_retired_hint(
+                    f"unknown key {key!r} in namelist group {group!r}", group, key
+                )
                 for key in entries
                 if key not in group_model.model_fields
             )
         return violations
+
+    @classmethod
+    def retired_entry(cls, group: str, key: str | None = None) -> RetiredName | None:
+        """The record of ``(group, key)`` in :attr:`retired_names`, else of the whole
+        group, else ``None``. Names are lowercase.
+        """
+        return cls.retired_names.get((group, key)) or cls.retired_names.get(
+            (group, None)
+        )
+
+    @classmethod
+    def retired_hint(cls, group: str, key: str | None = None) -> str | None:
+        """Say where a group or key the release retired went.
+
+        Parameters
+        ----------
+        group : str
+            The namelist group.
+        key : str, optional
+            The key in it; leave it out to ask about the whole group.
+
+        Returns
+        -------
+        str or None
+            ``"<old> is gone in ucla-roms <release>: set <new>"``, or the reason
+            it is gone; ``None`` when the release did not retire the name.
+        """
+        entry = cls.retired_entry(group, key)
+        if entry is None:
+            return None
+        whole = key is None or (group, key) not in cls.retired_names
+        old = f"group {group!r}" if whole else f"key {key!r} of group {group!r}"
+        release = format_roms_version(entry.release)
+        return f"{old} is gone in ucla-roms {release}: {entry.describe()}"
+
+    @classmethod
+    def _with_retired_hint(
+        cls, violation: str, group: str, key: str | None = None
+    ) -> str:
+        """`violation`, with the hint for a retired name appended."""
+        hint = cls.retired_hint(group, key)
+        return f"{violation}; {hint}" if hint else violation
 
     # ---- f90nml round-trip ----
     @classmethod
@@ -1266,7 +2466,9 @@ class RomsNamelistBase(BaseModel):
 
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
-        is written.
+        is written. A key whose value is ``None`` is left out (it is not set), except
+        where the group names it in ``empty_value_keys``, and so is a group marked
+        ``omitted_at_defaults`` that equals its defaults.
 
         Returns
         -------
@@ -1274,6 +2476,15 @@ class RomsNamelistBase(BaseModel):
             A nested dict suitable for constructing an ``f90nml.Namelist``.
         """
         d = self.model_dump()
+        for name in list(d):
+            model = getattr(self, name)
+            if type(model).omitted_at_defaults and model == type(model)():
+                del d[name]
+                continue
+            empty_ok = type(model).empty_value_keys
+            d[name] = {
+                k: v for k, v in d[name].items() if v is not None or k in empty_ok
+            }
         # match write_roms_namelist: omit frcfiles entirely when empty
         if not d["forcing_files"].get("frcfiles"):
             d["forcing_files"] = {}
@@ -1290,7 +2501,7 @@ class RomsNamelistBase(BaseModel):
         f90nml.Namelist(self.to_f90nml_dict()).write(str(path), force=True)
 
 
-class RomsNamelist(RomsNamelistBase):
+class RomsNamelist(GroupsRetiredIn0_17_0, RomsNamelistBase):
     """The ROMS namelist schema for ucla-roms < 0.4.0.
 
     Kept unversioned (no suffix) for backward compatibility: this is the name
@@ -1299,6 +2510,7 @@ class RomsNamelist(RomsNamelistBase):
 
     basic_output_settings: BasicOutputSettings
     particles_settings: ParticlesSettings
+    sponge_tune_settings: SpongeTuneSettings
 
 
 class RomsNamelistV0_4_0(RomsNamelist):
@@ -1312,7 +2524,7 @@ class RomsNamelistV0_4_0(RomsNamelist):
     param_settings: ParamSettingsV0_4_0
 
 
-class RomsNamelistV0_5_0(RomsNamelistBase):
+class RomsNamelistV0_5_0(GroupsRetiredIn0_17_0, RomsNamelistBase):
     """The ROMS namelist schema for ucla-roms >= 0.5.0, < 0.6.0 (PR #336).
 
     Carries the >= 0.4.0 `&PARAM_SETTINGS` (CDR tracer counts).
@@ -1321,6 +2533,7 @@ class RomsNamelistV0_5_0(RomsNamelistBase):
     param_settings: ParamSettingsV0_4_0
     basic_output_settings: BasicOutputSettingsV0_5_0
     particles_settings: ParticlesSettingsV0_5_0
+    sponge_tune_settings: SpongeTuneSettings
 
 
 class RomsNamelistV0_6_0(RomsNamelistV0_5_0):
@@ -1440,7 +2653,7 @@ class RomsNamelistV0_15_0(RomsNamelistV0_14_0):
 
 
 class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
-    """The ROMS namelist schema for ucla-roms >= 0.16.0.
+    """The ROMS namelist schema for ucla-roms >= 0.16.0, < 0.17.0.
 
     Adds `pio_direct_read` to `&PIO_SETTINGS` (see :class:`PioSettingsV0_16_0`) on
     top of the 0.15.0 schema. It is always written, which is why earlier releases
@@ -1450,34 +2663,216 @@ class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
     pio_settings: PioSettingsV0_16_0 = Field(default_factory=PioSettingsV0_16_0)
 
 
+class RomsNamelistV0_17_0(RomsNamelistBase):
+    """The ROMS namelist schema for ucla-roms >= 0.17.0.
+
+    The first release without ``cppdefs.opt`` (ucla-roms PRs #503-#521): every
+    former CPP key is a namelist setting, and MARBL and ParallelIO are build
+    options (``make MARBL=yes PIO=yes``), so :attr:`reads_cppdefs_opt` is
+    ``False``. The namelist is reorganized to the template ``src/namelist.nml``
+    of ucla-roms: eight groups are required (``&SIMULATION_NAME_SETTINGS``,
+    ``&TIME_STEPPING``, ``&PARAM_SETTINGS``, ``&GRID_SETTINGS``, ``&S_COORD``,
+    ``&INITIAL_CONDITIONS``, ``&EOS_SETTINGS`` and ``&BOTTOM_DRAG_SETTINGS``), the
+    others may be left out, and so may every key without a "(required ...)" note,
+    each of which then has the template's value. A key a setting needs
+    (``ndtfast`` unless the free surface is implicit, the linear-EOS coefficients,
+    a restoring rate, ``cdr_forcing_type``) is checked here, with the other
+    conditions ROMS stops on (``apply_sponge_tune`` without ``calc_pflx``,
+    ``use_marbl`` without ``salinity``, ...). The groups and keys
+    of :data:`RETIRED_IN_0_17_0` are refused with their replacement named.
+
+    It subclasses :class:`RomsNamelistBase` and not :class:`RomsNamelistV0_16_0`,
+    which has the groups this release retired, so order releases with
+    :func:`namelist_schema_release`, not ``issubclass``. All new keys are always
+    written, which is why earlier releases (which stop on unknown keys) keep the
+    0.16.0 schema.
+    """
+
+    reads_cppdefs_opt: ClassVar[bool] = False
+    retired_names: ClassVar[Mapping[tuple[str, str | None], RetiredName]] = (
+        RETIRED_IN_0_17_0
+    )
+
+    # The four overrides below that carry `type: ignore[assignment]` give a group a
+    # class that is not a subclass of the one `RomsNamelistBase` annotates, since a
+    # subclass cannot drop a key or make a required one optional; pydantic accepts
+    # it, and `sponge_tune_settings` of earlier schemas did the same.
+    simulation_name_settings: SimulationNameSettingsV0_17_0
+    time_stepping: TimeSteppingV0_17_0  # type: ignore[assignment]
+    param_settings: ParamSettingsV0_17_0
+    grid_settings: GridSettingsV0_17_0
+    initial_conditions: InitialConditionsV0_17_0
+    eos_settings: EosSettings
+    bottom_drag_settings: BottomDragSettingsV0_17_0
+    boundary_settings: BoundarySettings = Field(default_factory=BoundarySettings)
+    pio_settings: PioSettingsV0_16_0 = Field(default_factory=PioSettingsV0_16_0)
+    surf_frc_settings: SurfFrcSettingsV0_17_0 = Field(
+        default_factory=lambda: SurfFrcSettingsV0_17_0(surf_frc_type="none")
+    )
+    surface_restoring_settings: SurfaceRestoringSettings = Field(
+        default_factory=SurfaceRestoringSettings
+    )
+    river_frc_settings: RiverFrcSettingsV0_17_0 = Field(
+        default_factory=RiverFrcSettingsV0_17_0
+    )
+    tidal_frc_settings: TidalFrcSettingsV0_17_0 = Field(
+        default_factory=TidalFrcSettingsV0_17_0
+    )
+    pipe_frc_settings: PipeFrcSettingsV0_17_0 = Field(
+        default_factory=PipeFrcSettingsV0_17_0
+    )
+    numerics_settings: NumericsSettings = Field(default_factory=NumericsSettings)
+    vertical_mixing_settings: VerticalMixingSettingsV0_17_0 = Field(
+        default_factory=VerticalMixingSettingsV0_17_0
+    )
+    horizontal_mixing_settings: HorizontalMixingSettings = Field(
+        default_factory=HorizontalMixingSettings
+    )
+    v_sponge_settings: VSpongeSettingsV0_17_0 = Field(
+        default_factory=VSpongeSettingsV0_17_0
+    )
+    sponge_tune_settings: SpongeTuneSettingsV0_17_0 = Field(
+        default_factory=SpongeTuneSettingsV0_17_0
+    )
+    implicit_fs: ImplicitFsSettings = Field(default_factory=ImplicitFsSettings)
+    nhmg_settings: NhmgSettings = Field(default_factory=NhmgSettings)
+    marbl_biogeochemistry_settings: MarblBiogeochemistrySettingsV0_17_0 = Field(
+        default_factory=MarblBiogeochemistrySettingsV0_17_0
+    )
+    cdr_frc_settings: CdrFrcSettingsV0_17_0 = Field(  # type: ignore[assignment]
+        default_factory=CdrFrcSettingsV0_17_0
+    )
+    cdr_lite_settings: CdrLiteSettingsV0_12_0 = Field(
+        default_factory=CdrLiteSettingsV0_12_0
+    )
+    extract_data_settings: ExtractDataSettingsV0_17_0 = Field(
+        default_factory=ExtractDataSettingsV0_17_0
+    )
+    upscale_settings: UpscaleSettingsV0_17_0 = Field(  # type: ignore[assignment]
+        default_factory=UpscaleSettingsV0_17_0
+    )
+    basic_output_settings: BasicOutputSettingsV0_17_0 = Field(
+        default_factory=BasicOutputSettingsV0_17_0
+    )
+    ts_output_settings: TsOutputSettingsV0_17_0 = Field(
+        default_factory=TsOutputSettingsV0_17_0
+    )
+    frc_output_settings: FrcOutputSettingsV0_17_0 = Field(
+        default_factory=FrcOutputSettingsV0_17_0
+    )
+    surf_flx_output_settings: SurfFlxOutputSettingsV0_17_0 = Field(
+        default_factory=SurfFlxOutputSettingsV0_17_0
+    )
+    calc_pflx_settings: CalcPflxSettingsV0_17_0 = Field(
+        default_factory=CalcPflxSettingsV0_17_0
+    )
+    zslice_settings: ZsliceSettingsV0_17_0 = Field(
+        default_factory=ZsliceSettingsV0_17_0
+    )
+    diagnostics_settings: DiagnosticsSettingsV0_17_0 = Field(
+        default_factory=DiagnosticsSettingsV0_17_0
+    )
+    random_output_settings: RandomOutputSettingsV0_17_0 = Field(
+        default_factory=RandomOutputSettingsV0_17_0
+    )
+    particles_settings: ParticlesSettingsV0_17_0 = Field(
+        default_factory=ParticlesSettingsV0_17_0
+    )
+    bgc_settings: BgcSettingsV0_17_0 = Field(  # type: ignore[assignment]
+        default_factory=BgcSettingsV0_17_0
+    )
+    cdr_output_settings: CdrOutputSettingsV0_17_0 = Field(
+        default_factory=CdrOutputSettingsV0_17_0
+    )
+    cdr_lite_output_settings: CdrLiteOutputSettingsV0_17_0 = Field(
+        default_factory=CdrLiteOutputSettingsV0_17_0
+    )
+    cdr_gas_exch_output_settings: CdrGasExchOutputSettingsV0_17_0 = Field(
+        default_factory=CdrGasExchOutputSettingsV0_17_0
+    )
+    # roms-marbl-gpu's groups, which ucla-roms accepts and ignores: one namelist
+    # serves both models. Written only when set (`omitted_at_defaults`).
+    tile_settings: GpuTileSettings = Field(default_factory=GpuTileSettings)
+    passive_tracers: GpuPassiveTracersSettings = Field(
+        default_factory=GpuPassiveTracersSettings
+    )
+
+    @property
+    def reference_date(self) -> list[int]:
+        """The model reference date (t=0): year, month, day."""
+        return self.time_stepping.reference_date
+
+    @property
+    def rho0(self) -> float:
+        """The Boussinesq reference density (kg/m3)."""
+        return self.eos_settings.rho0
+
+    @model_validator(mode="after")
+    def _check_conditional_keys(self) -> Self:
+        """Require the keys a setting of another group needs: ``ndtfast`` unless
+        ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'``, and with ``eos = 'linear'``
+        the coefficients ``tcoef`` and ``t0`` (``scoef`` and ``s0`` as well with
+        ``salinity``). Also the other settings ROMS stops on across groups:
+        ``apply_sponge_tune`` needs ``calc_pflx``, and ``use_marbl`` needs
+        ``salinity``.
+        """
+        problems = []
+        if (
+            self.time_stepping.ndtfast is None
+            and self.implicit_fs.fs_mode != "implicit"
+        ):
+            problems.append(
+                "time_stepping.ndtfast is required unless implicit_fs.fs_mode is "
+                "'implicit': the split free surface takes its fast time-steps from it"
+            )
+        if (
+            self.sponge_tune_settings.apply_sponge_tune
+            and not self.calc_pflx_settings.calc_pflx
+        ):
+            problems.append(
+                "sponge_tune_settings.apply_sponge_tune needs "
+                "calc_pflx_settings.calc_pflx to be true"
+            )
+        if (
+            self.marbl_biogeochemistry_settings.use_marbl
+            and not self.param_settings.salinity
+        ):
+            problems.append(
+                "marbl_biogeochemistry_settings.use_marbl needs "
+                "param_settings.salinity to be true: MARBL and its CDR outputs read "
+                "salinity"
+            )
+        eos = self.eos_settings
+        if eos.eos == "linear":
+            needed = ["tcoef", "t0"]
+            if self.param_settings.salinity:
+                needed += ["scoef", "s0"]
+            problems.extend(
+                f"eos_settings.{key} is required with eos = 'linear'"
+                + (" and salinity" if key in ("scoef", "s0") else "")
+                for key in needed
+                if getattr(eos, key) is None
+            )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
 # ---- Schema version selection ----
 
-# ucla-roms releases with breaking namelist changes, as comparable version
-# tuples (named so registry entries read as versions, not bare tuples).
-UCLA_ROMS_0_4_0: Final[tuple[int, int, int]] = (0, 4, 0)
-UCLA_ROMS_0_5_0: Final[tuple[int, int, int]] = (0, 5, 0)
-UCLA_ROMS_0_6_0: Final[tuple[int, int, int]] = (0, 6, 0)
-UCLA_ROMS_0_7_0: Final[tuple[int, int, int]] = (0, 7, 0)
-UCLA_ROMS_0_9_0: Final[tuple[int, int, int]] = (0, 9, 0)
-UCLA_ROMS_0_11_0: Final[tuple[int, int, int]] = (0, 11, 0)
-UCLA_ROMS_0_12_0: Final[tuple[int, int, int]] = (0, 12, 0)
-UCLA_ROMS_0_13_0: Final[tuple[int, int, int]] = (0, 13, 0)
-UCLA_ROMS_0_14_0: Final[tuple[int, int, int]] = (0, 14, 0)
-UCLA_ROMS_0_15_0: Final[tuple[int, int, int]] = (0, 15, 0)
-UCLA_ROMS_0_16_0: Final[tuple[int, int, int]] = (0, 16, 0)
 
 # Half-open ucla-roms version ranges ``[lower, upper)`` mapped to the schema
 # class that applies; `None` bounds are unbounded. Ranges must be contiguous
 # and non-overlapping, ordered oldest-first; the last entry's upper bound
 # must be `None` (it covers "latest known release and beyond").
 #
-# Recipe for the next breaking namelist release (e.g. 0.17.0):
+# Recipe for the next breaking namelist release (e.g. 0.18.0):
 #   1. Add the release constant:
-#        UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
+#        UCLA_ROMS_0_18_0: Final[tuple[int, int, int]] = (0, 18, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (UCLA_ROMS_0_16_0, UCLA_ROMS_0_17_0, RomsNamelistV0_16_0),
+#        (UCLA_ROMS_0_17_0, UCLA_ROMS_0_18_0, RomsNamelistV0_17_0),
 #   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_0_17_0, None, RomsNamelistV0_17_0),
+#        (UCLA_ROMS_0_18_0, None, RomsNamelistV0_18_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS (below) to the new release.
 NAMELIST_SCHEMA_REGISTRY: tuple[
     tuple[
@@ -1496,7 +2891,8 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
     (UCLA_ROMS_0_13_0, UCLA_ROMS_0_14_0, RomsNamelistV0_13_0),
     (UCLA_ROMS_0_14_0, UCLA_ROMS_0_15_0, RomsNamelistV0_14_0),
     (UCLA_ROMS_0_15_0, UCLA_ROMS_0_16_0, RomsNamelistV0_15_0),
-    (UCLA_ROMS_0_16_0, None, RomsNamelistV0_16_0),
+    (UCLA_ROMS_0_16_0, UCLA_ROMS_0_17_0, RomsNamelistV0_16_0),
+    (UCLA_ROMS_0_17_0, None, RomsNamelistV0_17_0),
 )
 
 # The newest ucla-roms release whose namelist C-Star has been checked against.
@@ -1505,7 +2901,38 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
 # with every new tier (recipe step 4 above) and also for a release that changes
 # no namelist key (a patch release such as 0.12.1), once checked. Never below the last entry's
 # lower bound.
-NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_16_0
+NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = (0, 17, 1)  # no namelist change
+
+
+def namelist_schema_release(schema: type[RomsNamelistBase]) -> tuple[int, int, int]:
+    """The oldest ucla-roms release that reads namelist schema ``schema``.
+
+    Schemas are ordered by this, not by ``issubclass``: a schema need not subclass
+    the one before it (:class:`RomsNamelistV0_17_0` does not subclass
+    :class:`RomsNamelistV0_16_0`). A subclass of a registered schema takes its
+    release.
+
+    Parameters
+    ----------
+    schema : type[RomsNamelistBase]
+        A schema of :data:`NAMELIST_SCHEMA_REGISTRY`, or a subclass of one.
+
+    Returns
+    -------
+    tuple[int, int, int]
+        The lower bound of the schema's range in :data:`NAMELIST_SCHEMA_REGISTRY`;
+        ``(0, 0, 0)`` for the schema of every release before 0.4.0.
+
+    Raises
+    ------
+    ValueError
+        If neither ``schema`` nor a class it inherits from is registered.
+    """
+    for klass in schema.__mro__:
+        for lower, _, registered in NAMELIST_SCHEMA_REGISTRY:
+            if registered is klass:
+                return lower or (0, 0, 0)
+    raise ValueError(f"{schema.__name__} is not a schema of NAMELIST_SCHEMA_REGISTRY")
 
 
 def _parse_semver(ref: str) -> tuple[int, int, int] | None:
@@ -1738,9 +3165,8 @@ def namelist_schema_named(name: str) -> type[RomsNamelistBase] | None:
     Reads back a schema recorded by its class name (e.g. ``"RomsNamelistV0_12_0"``),
     such as the one a compiled ROMS executable was built for.
     """
-    return next(
-        (cls for _, _, cls in NAMELIST_SCHEMA_REGISTRY if cls.__name__ == name), None
-    )
+    registered = (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
+    return next((cls for _, _, cls in registered if cls.__name__ == name), None)
 
 
 @functools.cache
@@ -1806,31 +3232,75 @@ def release_ref_for_remote(location: str, checkout_target: str) -> str:
 
 # roms-marbl-gpu releases, as comparable version tuples (named so registry entries
 # read as versions). The repository tags them with a pre-release suffix
-# (``v0.1.3-beta``), which `_parse_gpu_release` drops.
+# (``v0.1.3-beta``), which `_parse_gpu_release` drops, or plainly (``0.2.0``).
 UCLA_ROMS_GPU_0_1_3: Final[tuple[int, int, int]] = (0, 1, 3)
+UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+
+FsGpuCoarse = Literal["device", "host"]
+"""Where roms-marbl-gpu solves the global multigrid levels (``fs_gpu_coarse``)."""
+
+
+class GpuImplicitFsSettings(ImplicitFsSettings):
+    """``&IMPLICIT_FS`` for roms-marbl-gpu 0.2.0: the five keys of the ucla-roms
+    template and the GPU tuning keys, which ucla-roms stops on (so its template, and
+    :class:`ImplicitFsSettings`, leave them out; ``NAMELIST_COMPAT`` and
+    ``src/device/implicit_fs_data.F90`` describe them). A tuning key left as ``None``
+    is not written: the model's default applies.
+    """
+
+    fs_gpu_gather: int | None = Field(default=None, ge=0)
+    """> 0: gather the multigrid hierarchy into one global grid at the first coarse level with at most this many global cells; 0: the CPU's rule alone (default 40000)"""
+    fs_gpu_coarse: FsGpuCoarse | None = Field(default=None)
+    """'device': the global levels on every GPU, the coarsest Cholesky solve on the host; 'host': all global levels on the host, as the CPU (default 'device')"""
+    fs_gpu_graph: int | None = Field(default=None)
+    """1: the device global levels' down and up legs as CUDA graphs (default 0)"""
+    fs_gpu_opt: int | None = Field(default=None, ge=0, le=65535)
+    """Bit mask of the latency levers of the solve; bit 512 changes the rounding of the PCG sums, every other bit is bit-identical to 0 (default 65495)"""
+    fs_gpu_timers: int | None = Field(default=None, ge=0, le=2)
+    """1: FS_COST pieces with a device synchronisation at each piece boundary; 2: the FS window only (timing runs; default 0)"""
+
+
+class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
+    """The namelist schema of roms-marbl-gpu >= 0.2.0: the ucla-roms 0.17.0 namelist
+    (:class:`RomsNamelistV0_17_0`, the template of both models, which also has the
+    GPU-only groups ``&TILE_SETTINGS`` and ``&PASSIVE_TRACERS`` that ucla-roms
+    ignores) and the GPU tuning keys of ``&IMPLICIT_FS``, the one part of the GPU's
+    ``src/namelist.nml`` ucla-roms stops on. It is no schema of ucla-roms, so it is
+    not in :data:`NAMELIST_SCHEMA_REGISTRY`; :func:`namelist_schema_release` gives
+    it 0.17.0's release.
+    """
+
+    implicit_fs: GpuImplicitFsSettings = Field(default_factory=GpuImplicitFsSettings)
+
 
 # Half-open roms-marbl-gpu version ranges ``[lower, upper)`` mapped to the schema
 # class C-Star writes for them, in the shape of `NAMELIST_SCHEMA_REGISTRY`.
 #
 # roms-marbl-gpu is a CUDA-Fortran port of ucla-roms. Each release reads the
 # namelist vocabulary of one ucla-roms release, recorded in the repository's
-# ``NAMELIST_COMPAT`` file and README: every release up to v0.1.3-beta reads the
-# ucla-roms 0.11.0 vocabulary (the file's table has no v0.1.3-beta row yet; the
-# README names 0.11.0), and v0.1.3-beta takes ``akt_bak`` and ``tnu2`` with one
-# value per tracer, as ucla-roms writes them. From v0.1.2-beta a key
-# the GPU does not know, in a group it reads, stops the run, so C-Star writes
-# the 0.11.0 tier (`RomsNamelistV0_11_0`) and never a newer one: ucla-roms
-# 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and 0.13.0 adds
-# ``v_sponge_trc``, and the GPU rejects both.
+# ``NAMELIST_COMPAT`` file and README. From v0.1.2-beta a key the GPU does not
+# know, in a group it reads, stops the run, so C-Star writes exactly that
+# vocabulary:
+#
+# - up to v0.1.3-beta, the ucla-roms 0.11.0 vocabulary (`RomsNamelistV0_11_0`;
+#   the file's table has no v0.1.3-beta row, the README names 0.11.0), with
+#   ``akt_bak`` and ``tnu2`` taking one value per tracer from v0.1.3-beta.
+#   ucla-roms 0.12.0 adds ``cdr_carbonate_sensitivity_time_interpolation`` and
+#   0.13.0 adds ``v_sponge_trc``, which these releases reject.
+# - from 0.2.0 (tagged ``0.2.0``), the ucla-roms 0.17.0 namelist
+#   (`RomsGpuNamelistV0_2_0`): the GPU's ``src/namelist.nml`` is ucla-roms'
+#   template unchanged plus a GPU-only section, so one namelist runs on both
+#   models. It stops on the retired 0.16 names, as ucla-roms does.
 #
 # Recipe for a roms-marbl-gpu release that moves to a newer vocabulary (e.g. a
-# v0.2.0 reading the ucla-roms 0.14.0 namelist, `RomsNamelistV0_14_0`):
+# 0.3.0 reading the ucla-roms 0.18.0 namelist):
 #   1. Add the release constant:
-#        UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+#        UCLA_ROMS_GPU_0_3_0: Final[tuple[int, int, int]] = (0, 3, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
-#   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_GPU_0_2_0, None, RomsNamelistV0_14_0),
+#        (UCLA_ROMS_GPU_0_2_0, UCLA_ROMS_GPU_0_3_0, RomsGpuNamelistV0_2_0),
+#   3. Append a new open-ended entry for the new schema (a subclass of the
+#      ucla-roms tier with the GPU-only section):
+#        (UCLA_ROMS_GPU_0_3_0, None, RomsGpuNamelistV0_3_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS_GPU (below) to the new release.
 # A release that only adds keys to the vocabulary it already reads needs no new
 # entry, only the bump in step 4 once checked.
@@ -1839,12 +3309,15 @@ GPU_NAMELIST_SCHEMA_REGISTRY: tuple[
         tuple[int, int, int] | None, tuple[int, int, int] | None, type[RomsNamelistBase]
     ],
     ...,
-] = ((None, None, RomsNamelistV0_11_0),)
+] = (
+    (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
+    (UCLA_ROMS_GPU_0_2_0, None, RomsGpuNamelistV0_2_0),
+)
 
 # The newest roms-marbl-gpu release whose namelist vocabulary C-Star has checked
 # (``NAMELIST_COMPAT`` at that release). A release above it still selects the
 # last registry entry, but warns: it may read a vocabulary C-Star does not write.
-NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_1_3
+NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_2_0
 
 # The oldest roms-marbl-gpu release C-Star drives. Earlier releases read two
 # ``akt_bak`` values where C-Star writes one per tracer, so they stop at start-up;
@@ -1887,7 +3360,7 @@ def _parse_gpu_release(ref: str) -> tuple[int, int, int] | None:
     r"""Parse the ``(major, minor, patch)`` out of a roms-marbl-gpu release tag.
 
     Unlike :func:`_parse_semver`, accepts a pre-release suffix: roms-marbl-gpu
-    tags its releases ``v0.1.3-beta``.
+    tagged its releases ``v0.1.3-beta`` up to that one (and ``0.2.0`` since).
 
     Parameters
     ----------
@@ -1988,7 +3461,7 @@ def gpu_namelist_schema_for_ref(
             f"the namelist schema of the latest known release ({last_cls.__name__}). "
             f"If this ref changed the namelist vocabulary it reads, the GPU model "
             f"may stop on the generated namelist. Pin a roms-marbl-gpu release tag "
-            f"(e.g. 'v0.1.3-beta') to get version-matched validation.",
+            f"(e.g. '0.2.0') to get version-matched validation.",
             UserWarning,
             stacklevel=2,
         )

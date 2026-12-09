@@ -13,13 +13,14 @@ Tests cover:
 """
 
 import asyncio
+import copy
 import logging
 import re
 import shutil
 import sys
 import warnings
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
@@ -371,7 +372,7 @@ class TestInputData:
         assert nc_path.exists()
 
     def test_inputdata_ensure_empty_or_clobber_with_files_clobber(self, tmp_path):
-        """Test _ensure_empty_or_clobber when files exist and clobber=True."""
+        """With clobber the method leaves removal to the step-level clear."""
         data = InputGenerator(
             domain_name="test_grid",
             start_date=datetime(2012, 1, 1),
@@ -385,7 +386,7 @@ class TestInputData:
 
         result = data._ensure_empty_or_clobber(clobber=True)
         assert result is True
-        assert len(list(data.input_data_dir.glob("*.nc"))) == 0
+        assert len(list(data.input_data_dir.glob("*.nc"))) == 2
 
     def test_inputdata_generate_all_not_implemented(self, tmp_path):
         """Test that InputGenerator.generate_all raises NotImplementedError."""
@@ -4176,6 +4177,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.save.side_effect = grid_save
         mock_grid_instance.to_yaml = MagicMock()
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_ic_instance = MagicMock()
 
@@ -4357,6 +4360,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.theta_b = 2.0
         mock_grid_instance.theta_s = 5.0
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_boundary_instance = MagicMock()
 
@@ -4424,6 +4429,8 @@ class TestRomsInputGeneratorGenerateAll:
         mock_grid_instance.save.side_effect = grid_save
         mock_grid_instance.to_yaml = MagicMock()
         sample_roms_input_generator.grid = mock_grid_instance
+        # A MagicMock is not a dataclass, which the fingerprint reads the fields of.
+        sample_roms_input_generator._grid_parameters = MagicMock(return_value={})
 
         mock_ic_instance = MagicMock()
 
@@ -5778,6 +5785,36 @@ class TestBgcOutputSuffix:
         )
 
 
+class TestGlorysRestoringFileName:
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("GLORYS", "restoring-glorys"),
+            ("glorys", "restoring-glorys"),
+            ("WOA", "restoring"),
+            ("UNIFIED", "restoring"),
+        ],
+    )
+    def test_only_glorys_restoring_is_named_for_its_source(self, source, expected):
+        assert (
+            RomsInputGenerator._forcing_detail_suffix("restoring", source) == expected
+        )
+
+    def test_a_reused_name_stays_the_same_without_a_legacy_file(self, tmp_path):
+        assert (
+            RomsInputGenerator.forcing_detail_in_dir(
+                tmp_path, "d", "surface", "restoring", "GLORYS"
+            )
+            == "restoring-glorys"
+        )
+
+    def test_the_source_block_keeps_time_resolution(self, sample_roms_input_generator):
+        result = sample_roms_input_generator._resolve_source_block(
+            {"name": "GLORYS", "time_resolution": "daily"}
+        )
+        assert result["time_resolution"] == "daily"
+
+
 class TestLegacyBgcFileNames:
     """A bgc file generated before long ``use_vars`` tags were shortened keeps its
     legacy (fully joined) name: planned, reused, recorded and registered as before,
@@ -6231,3 +6268,85 @@ class TestExecutorOwnedSettings:
                 source={"name": "UNIFIED", "climatology": True},
                 type="physics",
             )
+
+
+class TestRunDatesRead:
+    """A step that declares fewer run dates must not read the others: its settings
+    fingerprint leaves them out, so a file made under another value of them is
+    reused (``InputStep.run_dates``).
+    """
+
+    NARROWED: ClassVar[dict[str, str]] = {
+        "initial_conditions": "InitialConditions",
+        "forcing.tidal": "TidalForcing",
+    }
+
+    def test_every_narrowed_step_is_checked(self) -> None:
+        narrowed = {
+            name
+            for name, step in INPUT_REGISTRY.items()
+            if name != "grid" and set(step.run_dates) != {"start_date", "end_date"}
+        }
+        assert narrowed == set(self.NARROWED)
+
+    @pytest.mark.parametrize("key", sorted(NARROWED))
+    def test_unread_dates_do_not_reach_roms_tools(
+        self,
+        key: str,
+        tmp_path: Path,
+        sample_grid,
+        sample_forcing_override,
+        sample_open_boundaries,
+        sample_source_data,
+        sample_partitioning,
+    ) -> None:
+        step = INPUT_REGISTRY[key]
+        unread = {"start_date", "end_date"} - set(step.run_dates)
+        saved = tmp_path / "saved.nc"
+        saved.touch()
+        other_source = sample_source_data.path_for_source.return_value
+
+        calls = []
+        for shift in (timedelta(0), timedelta(days=40)):
+            dates: dict[str, Any] = {
+                "start_date": datetime(2012, 1, 1),
+                "end_date": datetime(2012, 1, 2),
+            }
+            for name in unread:
+                dates[name] += shift
+            # Forge stages daily GLORYS files for the whole window, a day either side
+            first = dates["start_date"] - timedelta(days=1)
+            daily = [
+                tmp_path / f"GLORYS_REGIONAL_test_{first + timedelta(days=d):%Y%m%d}.nc"
+                for d in range((dates["end_date"] - first).days + 2)
+            ]
+            for path in daily:
+                path.touch()
+            sample_source_data.path_for_source.side_effect = (
+                lambda name, *args, daily=daily, **kwargs: (
+                    daily if name == "GLORYS" else other_source
+                )
+            )
+            gen = RomsInputGenerator(
+                domain_name="test_grid",
+                **dates,
+                forcing_override=copy.deepcopy(sample_forcing_override),
+                grid=sample_grid,
+                boundaries=sample_open_boundaries,
+                source_data=sample_source_data,
+                ucla_roms_blueprint_dir=tmp_path / "blueprints",
+                partitioning=sample_partitioning,
+                use_dask=False,
+                input_data_dir=tmp_path / "input_data",
+            )
+            # the step's settings, as generate_all passes them
+            ((_, kwargs),) = [item for item in gen.input_list if item[0] == key]
+            with patch(
+                f"cstar.applications.forge.input_generator.rt.{self.NARROWED[key]}"
+            ) as mock_cls:
+                mock_cls.return_value.save.return_value = [saved]
+                step.handler(gen, key=key, **copy.deepcopy(kwargs))
+            calls.append(mock_cls.call_args)
+
+        assert calls[0].kwargs["source"]["path"]
+        assert calls[0] == calls[1]

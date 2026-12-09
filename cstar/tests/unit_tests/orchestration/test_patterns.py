@@ -616,6 +616,13 @@ class TestNormalizeLegacy:
             "directives.continue-from.path",
             "depends_on",
         ]
+        reasons = dict(by_step["spin-up"])
+        assert reasons["directives.nest-from.rst_path"] == (
+            "rst_path was removed in 0.20.0; the restart moved to continue-from"
+        )
+        assert reasons["directives.nest-from.bry_path"] == (
+            "bry_path was removed in 0.20.0; use path"
+        )
         conflict = by_step["segment1"][0]
         assert conflict[1].startswith("conflict: continue-from already present")
         assert (

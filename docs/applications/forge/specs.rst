@@ -68,7 +68,7 @@ A ModelSpec file has this shape:
 
 .. code-block:: yaml
 
-   schema_version: 2.0.0
+   schema_version: 2.1.0
    bgc_mode: marbl   # marbl, none or cdr_lite; the default for the wizard's biogeochemistry choice
    use_pio: false    # default for the wizard's ParallelIO checkbox
 
@@ -83,7 +83,7 @@ A ModelSpec file has this shape:
        location: https://github.com/CWorthy-ocean/ParallelIO.git
        commit: 2.7.1-fork
      templates_commit: <C-Star commit>
-     templates_compile_time:
+     templates_compile_time:    # optional; used for ucla-roms before 0.17.0
        directory: cstar/additional_files/templates/forge/compile-time
        files: [cppdefs.opt.j2]
        file_hashes: {cppdefs.opt.j2: <sha256>}
@@ -119,9 +119,17 @@ A ModelSpec file has this shape:
    The repositories to build, each a ``location`` with a ``commit`` or
    ``branch``, and the render templates: the compile-time template that
    becomes ``cppdefs.opt`` and the run-time files copied alongside the
-   namelist. Templates are pinned to a commit and, per file, to a checksum of
-   its content, so a model spec always renders with the templates it was
-   validated against even as C-Star's bundled copy moves on. Details are in
+   namelist. ucla-roms 0.17.0 and later read no ``cppdefs.opt``: Forge writes
+   the ``cppdefs`` settings into the namelist and leaves the compile-time
+   template out of the blueprint. A spec pinned to such a release may omit
+   ``templates_compile_time``, but keeping it lets you set an older ucla-roms
+   version on that model; a spec pinned to an earlier release needs it.
+   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so
+   ``roms-marbl-gpu-0.2.0-default`` has no ``templates_compile_time``.
+   Templates are pinned to a commit and, per file,
+   to a checksum of its content, so a model spec always renders with the
+   templates it was validated against even as C-Star's bundled copy moves on.
+   Details are in
    :doc:`../../developers/forge_templates`.
 
    The ucla-roms pin decides which namelist Forge writes. A release tag
@@ -153,12 +161,16 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``roms-marbl-0.16-default`` (ucla-roms 0.16.0) is the wizard's default. With
-ParallelIO it reads the grid and initial files directly, which shortens start-up on
-large domains: ``pio_settings.pio_direct_read`` is ``on`` (``off`` reads through
-ParallelIO, ``verify`` reads both ways and reports differing values; in the wizard,
-under Advanced settings, Physics & subgrid tuning, Parallel I/O). Older
-``roms-marbl-0.N-default`` entries pin earlier releases (``roms-marbl-0.15-default``
+``roms-marbl-0.17-default`` (ucla-roms 0.17.1) is the wizard's default. ucla-roms
+0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
+the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
+files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
+entries pin earlier releases (``roms-marbl-0.16-default`` stays for ucla-roms
+0.16.0, to reproduce 0.16.0 answers: 0.17.0 writes monthly restarts at the month
+start, puts the passive and CDR-LITE tracers in the history file and computes the
+``calc_pflx`` pressure fluxes without ``DIAGNOSTICS``; it is also the release to pin
+for a ``cppdefs.opt`` that ROMS reads;
+``roms-marbl-0.15-default``
 stays for ucla-roms 0.15.0, to reproduce 0.15.0 answers: 0.16.0 changes the 3-D
 results, the averages files and the vertical velocity output;
 ``roms-marbl-0.14-default``
@@ -175,9 +187,10 @@ stays for ucla-roms 0.12.0, which predates the sponge's tracer diffusivity
 ``roms-marbl-0.10-default`` stays for ucla-roms 0.10.1, which predates the
 constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
-``cdr_lite`` mode's minimum), and ``pio-dev`` tracks
-ucla-roms ``main`` with PIO enabled. The bundled domains and the example
-blueprint use ``roms-marbl-0.16-default``.
+``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
+``roms-marbl-0.17-default``. To build ucla-roms ``main``, pick
+``roms-marbl-0.17-default`` as the Model preset and set its ucla-roms version to
+``main``.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain
@@ -186,7 +199,7 @@ dropdown lists them only when "Show archived" is checked (loading a blueprint
 that uses one checks the box for you). ``archived`` works the same way in a
 spec of your own catalog.
 
-.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.16-default.yaml
+.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.17-default.yaml
    :language: yaml
    :lines: 1-36
 

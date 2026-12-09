@@ -1,18 +1,21 @@
 """A ROMS simulation that runs on roms-marbl-gpu, the CUDA-Fortran port of ucla-roms.
 
 The GPU model is built from its own source (MARBL included, as a git submodule)
-by `make gpu`, takes no cppdefs or compile-time code, reads the ucla-roms 0.11.0
-namelist vocabulary, reads whole input files and writes whole NetCDF-4 outputs.
-It runs on the `gpu` toolchain profile of the system (see
+by `make gpu`, takes no cppdefs or compile-time code, reads whole input files and
+writes whole NetCDF-4 outputs. Releases before 0.2.0 (v0.1.3-beta) read the
+ucla-roms 0.11.0 namelist vocabulary; 0.2.0 and later read the 0.17 vocabulary
+(see `cstar.roms.namelist.GPU_NAMELIST_SCHEMA_REGISTRY`). It runs on the `gpu`
+toolchain profile of the system (see
 `cstar.system.manager.CStarSystemManager.environment_for`).
 
-Two of the executable's inputs are fixed at build time: the reference density
-`rho0` (the model stops at start-up when the namelist differs) and the storage
-precision of the passive tracers. :class:`GpuBuildKey` holds the build's inputs
-beyond its source, so a build is reused only for a namelist it suits.
+The executable's inputs fixed at build time are the storage precision of the
+passive tracers and, in v0.1.3-beta only, the reference density `rho0` (the model
+stops at start-up when the namelist differs). 0.2.0 reads `rho0` at run time from
+`&eos_settings`. :class:`GpuBuildKey` holds the build's inputs beyond its source,
+so a build is reused only for a namelist it suits.
 
 See https://github.com/CWorthy-ocean/roms-marbl-gpu (README: "Build" and "Run"),
-pinned at ``v0.1.3-beta``.
+default release ``0.2.0``.
 """
 
 from __future__ import annotations
@@ -109,23 +112,25 @@ GPU_BUILD_RECORD_KEY: Final = "gpu_build"
 built for."""
 
 GPU_RESTORING_DATA: Final[tuple[tuple[str, str, str], ...]] = (
-    ("sss", "sflx_corr", "SFLX_CORR"),
-    ("sst", "qcorrection", "QCORRECTION"),
-    ("sDIC", "cflx_corr", "CFLX_CORR"),
-    ("sALK", "cflx_corr", "CFLX_CORR"),
+    ("sss", "restore_sss", "SFLX_CORR"),
+    ("sst", "restore_sst", "QCORRECTION"),
+    ("sDIC", "restore_dic_alk", "CFLX_CORR"),
+    ("sALK", "restore_dic_alk", "CFLX_CORR"),
 )
-"""Surface restoring data roms-marbl-gpu v0.1.3-beta looks for in the forcing files
-(`warn_unused_restoring`, `src/host/frc_io.F90`), as (variable, the GPU-only
-`&surf_frc_settings` switch that uses it, the ucla-roms cpp key the switch stands
-in for). The names are case-sensitive: a flux file's upper-case `SST` and `SSS` are
-not restoring data."""
+"""Surface restoring data roms-marbl-gpu looks for in the forcing files, as
+(variable, the `&surface_restoring_settings` switch of 0.2.0 that uses it, the
+ucla-roms cpp key the switch stands in for). The model binds `sss`, `sst`, and
+`sDIC` with `sALK` only when the switch is on, and warns at start-up about data
+whose switch is off (`init_forcing` and `warn_unused_restoring`,
+`src/host/frc_io.F90`, roms-marbl-gpu 0.2.0). The names are case-sensitive: a flux
+file's upper-case `SST` and `SSS` are not restoring data."""
 
 
 def fortran_double_literal(value: float) -> str:
     """Write a number as a Fortran double-precision literal.
 
-    The GPU model takes its reference density from a preprocessor macro,
-    ``rho0 = real(ROMS_RHO0, rp)``, and stops at start-up when the namelist's
+    roms-marbl-gpu v0.1.3-beta takes its reference density from a preprocessor
+    macro, ``rho0 = real(ROMS_RHO0, rp)``, and stops at start-up when the namelist's
     `rho0` differs from it by more than 1e-6 (`src/host/case_io.F90`,
     roms-marbl-gpu v0.1.3-beta). A plain ``1025.3`` is a default-real (single
     precision) literal, about 1025.30005, so it must be written ``1025.3d0``.
@@ -166,8 +171,9 @@ class GpuBuildKey:
     """The Fortran compiler, e.g. ``nvfortran``."""
     gpu_arch: str
     """The GPU architecture the code is generated for, e.g. ``cc80`` (A100)."""
-    rho0: float
-    """The reference density the model is compiled with; the namelist must agree."""
+    rho0: float | None
+    """The reference density v0.1.3-beta is compiled with; the namelist must agree.
+    `None` for 0.2.0 and later, which read it at run time from `&eos_settings`."""
     passive_fp64: bool
     """Whether the MARBL and passive tracers are stored in double precision. Set
     when the run has MARBL tracers: the validated configuration for MARBL, whose
@@ -187,8 +193,9 @@ class GpuBuildKey:
         flags = ["-O2", "-g", "-cuda", f"-gpu={self.gpu_arch}", "-DUSE_CUDA"]
         if self.passive_fp64:
             flags.append("-DPASSIVE_FP64")
+        if self.rho0 is not None:
+            flags.append(f"-DROMS_RHO0={fortran_double_literal(self.rho0)}")
         flags += [
-            f"-DROMS_RHO0={fortran_double_literal(self.rho0)}",
             "-Mpreprocess",
             "-Mfree",
             "-Mnofma",
@@ -500,6 +507,10 @@ class ROMSGpuSimulation(ROMSSimulation):
                 "code (cppdefs.opt or source files); remove the compile-time code."
             )
 
+    def _compile_time_code_required(self) -> bool:
+        """`False`: the GPU model is built from its own source."""
+        return False
+
     @property
     def io_layout(self) -> IOLayout:
         """The GPU model reads whole input files and writes joined NetCDF-4
@@ -526,8 +537,8 @@ class ROMSGpuSimulation(ROMSSimulation):
     def _select_namelist_schema(self) -> type[RomsNamelistBase]:
         """Select the namelist schema for this simulation's roms-marbl-gpu pin.
 
-        Every roms-marbl-gpu release reads the ucla-roms 0.11.0 vocabulary (see
-        `gpu_namelist_schema_for_ref`).
+        Releases before 0.2.0 read the ucla-roms 0.11.0 vocabulary; 0.2.0 and later
+        read the 0.17 vocabulary (see `gpu_namelist_schema_for_ref`).
         """
         codebase_copy = self.codebase.working_copy
         return gpu_namelist_schema_for_ref(
@@ -558,7 +569,8 @@ class ROMSGpuSimulation(ROMSSimulation):
         """Prepare this simulation locally, in the system's GPU toolchain.
 
         Switches to the GPU toolchain profile first, so a system without one
-        fails before anything is staged; then stages as `ROMSSimulation.setup`.
+        fails before anything is staged; then stages as `ROMSSimulation.setup`
+        and checks the staged forcing's restoring data (`_check_restoring_data`).
 
         Parameters
         ----------
@@ -571,12 +583,14 @@ class ROMSGpuSimulation(ROMSSimulation):
         CstarError
             If the system has no GPU toolchain.
         ValueError
-            If the staged forcing holds surface restoring data (see
-            `_refuse_restoring_data`).
+            If the staged forcing and the namelist's surface restoring switches
+            disagree so the run would fail or restore nothing (see
+            `_check_restoring_data`, which also logs a warning for restoring data
+            whose switch is off).
         """
         self._gpu_environment()
         super().setup(clobber=clobber)
-        self._refuse_restoring_data()
+        self._check_restoring_data()
 
     def attach(self) -> None:
         """Adopt a previously staged and built working directory, in the system's
@@ -593,21 +607,30 @@ class ROMSGpuSimulation(ROMSSimulation):
         CstarExpectationFailed
             Listing every previously staged component that is missing or invalid.
         ValueError
-            If the staged forcing holds surface restoring data (see
-            `_refuse_restoring_data`).
+            If the staged forcing and the namelist's surface restoring switches
+            disagree so the run would fail or restore nothing (see
+            `_check_restoring_data`, which also logs a warning for restoring data
+            whose switch is off).
         """
         self._gpu_environment()
         super().attach()
-        self._refuse_restoring_data()
+        self._check_restoring_data()
 
-    def _refuse_restoring_data(self) -> None:
-        """Refuse a run whose staged forcing holds surface restoring data.
+    def _check_restoring_data(self) -> None:
+        """Check the staged forcing's surface restoring data against the namelist.
 
-        roms-marbl-gpu restores sea-surface salinity, temperature or DIC/ALK only
-        when GPU-only `&surf_frc_settings` switches (`sflx_corr`, `qcorrection`,
-        `cflx_corr`, default off) are on, where ucla-roms uses cpp keys. C-Star's
-        0.11.0 namelist cannot write those switches, so the model would ignore the
-        data and only warn in its log. Refused instead until C-Star models them.
+        roms-marbl-gpu 0.2.0 restores sea-surface salinity, temperature or DIC/ALK
+        when `&surface_restoring_settings` `restore_sss`, `restore_sst` or
+        `restore_dic_alk` is on. A switch on binds `sss`; `sst`; or `sDIC` and
+        `sALK`, and stops the run when a variable is missing from the forcing
+        files (`init_forcing`, `src/host/frc_io.F90`, lines 294 to 316). Data
+        whose switch is off make the model warn at start-up
+        (`warn_unused_restoring`, lines 1206 to 1219), which this check does at
+        setup instead.
+
+        v0.1.3-beta has no such switches (its GPU-only `&surf_frc_settings`
+        switches are outside C-Star's 0.11.0 namelist), so the model would ignore
+        the data: any restoring data is refused.
 
         Reads the header of the first staged file of each forcing dataset (all
         files of one dataset come from one writer) for the variables in
@@ -617,34 +640,70 @@ class ROMSGpuSimulation(ROMSSimulation):
         Raises
         ------
         ValueError
-            Naming each forcing file that holds restoring data and its variables.
+            On v0.1.3-beta, naming each forcing file that holds restoring data and
+            its variables; on 0.2.0, naming each switch on without the variables
+            it needs.
         """
-        found: list[str] = []
+        held_by_file: list[tuple[str, set[str]]] = []
         for dataset in self._forcing_datasets:
             files = dataset._working_copy_files()
             if not files or not files[0].exists():
                 continue
             names = netcdf_variable_names(files[0])
-            held = [
-                f"{var} ({switch})"
-                for var, switch, _ in GPU_RESTORING_DATA
-                if var in names
+            held_by_file.append(
+                (
+                    files[0].name,
+                    {var for var, _, _ in GPU_RESTORING_DATA if var in names},
+                )
+            )
+        present = set().union(*(held for _, held in held_by_file))
+
+        if self._reads_cppdefs_opt():
+            found = [
+                f"{name}: {', '.join(sorted(held))}"
+                for name, held in held_by_file
+                if held
             ]
-            if held:
-                found.append(f"{files[0].name}: {', '.join(held)}")
-        if not found:
-            return
-        cpp_keys = ", ".join(dict.fromkeys(key for _, _, key in GPU_RESTORING_DATA))
-        raise ValueError(
-            "The staged forcing holds surface restoring data that roms-marbl-gpu "
-            f"would ignore: {'; '.join(found)}. The GPU model restores only when "
-            "the named &surf_frc_settings switch is on, and C-Star cannot set "
-            "these switches yet (ucla-roms uses the cpp keys "
-            f"{cpp_keys} instead; C-Star cannot tell whether this case's CPU "
-            "build defined them). To run without restoring, remove the restoring "
-            "file from the blueprint's forcing; to run with restoring, use the "
-            "ucla_roms application."
-        )
+            if not found:
+                return
+            raise ValueError(
+                "The staged forcing holds surface restoring data that "
+                f"roms-marbl-gpu {self.codebase.source.checkout_target} would "
+                f"ignore: {'; '.join(found)}. Restoring needs roms-marbl-gpu 0.2.0 "
+                "or later, whose &surface_restoring_settings switches turn it on, "
+                "or the ucla_roms application. To run without restoring, remove "
+                "the restoring file from the blueprint's forcing."
+            )
+
+        settings = self._composed_namelist().surface_restoring_settings
+        switches = {
+            switch: bool(getattr(settings, switch))
+            for _, switch, _ in GPU_RESTORING_DATA
+        }
+        problems: list[str] = []
+        for switch, on in switches.items():
+            needed = [var for var, sw, _ in GPU_RESTORING_DATA if sw == switch]
+            if on:
+                missing = [var for var in needed if var not in present]
+                if missing:
+                    problems.append(
+                        f"{switch} is on but the forcing files lack {', '.join(missing)}"
+                    )
+            else:
+                unused = [var for var in needed if var in present]
+                if unused:
+                    self.log.warning(
+                        f"The staged forcing holds {', '.join(unused)} (restoring "
+                        f"data) but &surface_restoring_settings {switch} is off, so "
+                        "roms-marbl-gpu does not restore; set it to true to restore."
+                    )
+        if problems:
+            raise ValueError(
+                "&surface_restoring_settings asks for restoring that the staged "
+                f"forcing cannot give: {'; '.join(problems)}. roms-marbl-gpu stops "
+                "at start-up on this. Add the variables to the forcing or switch "
+                "the restoring off."
+            )
 
     @property
     def _build_dir(self) -> Path | None:
@@ -666,21 +725,6 @@ class ROMSGpuSimulation(ROMSSimulation):
         """The file name of the GPU executable in `_build_dir`."""
         return GPU_EXECUTABLE_NAME
 
-    def _composed_namelist(self) -> RomsNamelistBase:
-        """Read the runtime namelist and layer `namelist_overrides` onto it.
-
-        What the model would read, but for the settings C-Star derives from the
-        staged inputs: enough to answer for the build's constants and features.
-
-        Raises
-        ------
-        ValueError
-            If the namelist is not staged, or it or the overrides fail
-            validation.
-        """
-        nml, schema, chosen_by = self._read_raw_namelist()
-        return self._layer_namelist_overrides(nml, schema, chosen_by)
-
     def _check_runtime_settings(self, nml: RomsNamelistBase) -> None:
         """Check the composed namelist against what roms-marbl-gpu needs.
 
@@ -688,17 +732,22 @@ class ROMSGpuSimulation(ROMSSimulation):
         it declares smaller than ucla-roms (also checked before the build), then
         the base class's rules. Of those, rule D (file names too long to read)
         mirrors the model, with ucla-roms' shorter name buffers; rule E (forcing
-        files) allows ucla-roms 0.11.0's 360, more than the GPU's 64, which
-        Rule G checks first;
+        files) allows ucla-roms' limit for the namelist's vocabulary (360 for
+        0.11.0, 10000 for 0.17), more than the GPU's 64, which Rule G checks
+        first;
         rule A (every output stream's rollover divides the restart period) the
         GPU model does not check, but it names and splits files as ucla-roms
         does, so a rollover that does not divide the restart period leaves a
         partial file at every restart that resume and `continue-from` start
-        from; and rule C applies to ucla-roms 0.13 namelists only, never to the
-        0.11.0 vocabulary the GPU reads. With no cppdefs, rule A checks only the
-        streams no ucla-roms cppdef gates. Rules H, I and K (output periods and
-        the MARBL step against dt, a run that writes nothing) are left out; see
-        `_check_output_cadence`.
+        from. On the 0.11.0 vocabulary (v0.1.3-beta), with no cppdefs, rule A
+        checks only the streams no ucla-roms cppdef gates and rule C never
+        applies. On the 0.17 vocabulary (0.2.0) rule A checks the streams the
+        namelist switches gate (`_build_switches`) and rule C applies: the
+        averaged `_bgc_dia_avg` and `_cdr` streams must end on a MARBL step,
+        which the model also checks at start-up (`src/host/bgc_out.F90` line 140
+        and `src/host/cdr_out.F90` line 108, roms-marbl-gpu 0.2.0). Rules H, I
+        and K (output periods and the MARBL step against dt, a run that writes
+        nothing) are left out; see `_check_output_cadence`.
 
         When `rank_layout` has fewer writer ranks than
         `suggested_writers_per_node` gives, says so: a warning when one history
@@ -718,7 +767,7 @@ class ROMSGpuSimulation(ROMSSimulation):
             output stream whose rollover does not divide the restart period, or
             names a file too long for the model to read.
         """
-        check_gpu_features(nml)
+        check_gpu_features(nml, type(nml))
         check_gpu_array_sizes(nml)
         super()._check_runtime_settings(nml)
 
@@ -785,8 +834,10 @@ class ROMSGpuSimulation(ROMSSimulation):
         Returns
         -------
         GpuBuildKey
-            The system's GPU compiler and architecture, with the `rho0` and the
-            tracer storage precision the composed namelist asks for.
+            The system's GPU compiler and architecture, with the tracer storage
+            precision the composed namelist asks for and, on v0.1.3-beta, its
+            `rho0` (0.2.0 reads `rho0` at run time from `&eos_settings`, so it is
+            `None`).
 
         Raises
         ------
@@ -805,7 +856,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         return GpuBuildKey(
             compiler=toolchain.compiler,
             gpu_arch=toolchain.gpu_arch,
-            rho0=float(nml.rho0_settings.rho0),
+            rho0=float(nml.rho0) if self._reads_cppdefs_opt(nml) else None,
             passive_fp64=nml.param_settings.nt_bgc > 0,
         )
 
@@ -896,9 +947,10 @@ class ROMSGpuSimulation(ROMSSimulation):
         """Compile the GPU executable from the roms-marbl-gpu source.
 
         Runs ``make gpu`` in the clone, with the system's GPU compiler,
-        architecture and link flags and the `rho0` and tracer precision this
-        simulation's namelist needs (see `GpuBuildKey`). An executable already
-        built, unchanged and for the same key is reused unless `rebuild` is set.
+        architecture and link flags and the tracer precision (and, on v0.1.3-beta,
+        the `rho0`) this simulation's namelist needs (see `GpuBuildKey`). An
+        executable already built, unchanged and for the same key is reused unless
+        `rebuild` is set.
         The build is verified for a single toolchain stack and consistent
         linkage, and a record of the namelist schema and the build key is written
         beside the executable for `attach`.
@@ -1030,7 +1082,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         Called by `attach` before it adopts a previously compiled executable.
         Every build C-Star makes records its key, so an executable without one
         was built by hand or left by a failed rebuild (`build` removes the
-        record before it compiles); it is refused, since the model checks only
+        record before it compiles); it is refused, since v0.1.3-beta checks only
         `rho0` at start-up and would run with the wrong tracer precision.
 
         Parameters
@@ -1048,7 +1100,8 @@ class ROMSGpuSimulation(ROMSSimulation):
         if recorded is None:
             raise ValueError(
                 f"it has no GPU build record ({build_dir / BUILD_RECORD_NAME}), so "
-                "C-Star cannot tell which rho0 and tracer precision it was built "
+                "C-Star cannot tell which build settings (tracer precision, and rho0 on "
+                "v0.1.3-beta) it was built "
                 f"for. Re-run the step with {ARG_CLOBBER} to rebuild it"
             )
 

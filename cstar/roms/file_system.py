@@ -1,9 +1,7 @@
-import os
 import shutil
 import typing as t
 from pathlib import Path
 
-from cstar.base.exceptions import CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager
 
 ROMS_EXECUTABLE_NAME: t.Final[str] = "roms"
@@ -12,6 +10,10 @@ ROMS_EXECUTABLE_NAME: t.Final[str] = "roms"
 BUILD_RECORD_NAME: t.Final[str] = "cstar_build.json"
 """The name of the record C-Star writes beside the compiled ROMS executable: the
 namelist schema it was built for, which a resumed run writes its namelist with."""
+
+CPPDEFS_FILE_NAME: t.Final[str] = "cppdefs.opt"
+"""The name of the compile-time file of CPP keys that ucla-roms releases before
+0.17.0 read from the compile-time code directory."""
 
 GENERATED_NAMELIST_NAME: t.Final[str] = "cstar_generated_roms.nml"
 """The name of the namelist C-Star generates for a run, in the run directory."""
@@ -110,21 +112,7 @@ class RomsFileSystemManager(JobFileSystemManager):
             self.temp_output_dir,
             self.output_dir,
         ]
-        # the root is resolved, so only these can lead the removal elsewhere
-        for directory in [self.input_dir, *directories]:
-            if directory.is_symlink():
-                msg = (
-                    f"{directory} is a link to {os.readlink(directory)}, and "
-                    "C-Star does not clear a linked directory. Remove the link "
-                    "(or empty its target yourself) and run again."
-                )
-                raise CstarExpectationFailed(msg)
-            if directory.exists() and not directory.is_dir():
-                msg = (
-                    f"{directory} is not a directory, so C-Star cannot clear it. "
-                    "Move it aside and run again."
-                )
-                raise CstarExpectationFailed(msg)
+        self._refuse_unclearable([self.input_dir, *directories])
 
         if self.output_dir.is_dir():
             n_entries = sum(1 for _ in self.output_dir.iterdir())

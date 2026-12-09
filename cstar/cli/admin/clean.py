@@ -33,6 +33,8 @@ from cstar.execution.file_system import DirectoryManager, StateDirectoryManager
 from cstar.orchestration.tracking import (
     TrackingRepository,
     WorkplanRun,
+    kept_data_dirs,
+    not_own_reason,
     require_writable,
 )
 
@@ -254,19 +256,6 @@ def _removable(path: Path, keeps: Sequence[Path]) -> Iterator[Path]:
             yield from _removable(child, keeps)
 
 
-def _data_keep_paths() -> list[Path]:
-    """Return the durable paths that must survive a clean of the data directory."""
-    # imported lazily: the catalog package pulls in fsspec, which the CLI otherwise avoids
-    from cstar.catalog.domain_catalog import user_catalog_root
-
-    keeps = [DirectoryManager.source_data_home()]
-    try:
-        keeps.append(user_catalog_root())
-    except ValueError:  # first CSTAR_CATALOG entry is `local` or a URL
-        pass
-    return keeps
-
-
 def get_default_cleanup_actions() -> list[CleanupAction]:
     """Return a list of all available clean-up actions.
 
@@ -296,7 +285,7 @@ def get_default_cleanup_actions() -> list[CleanupAction]:
                     name="C-Star Data",
                     description="All datasets and assets created during a run.",
                     asset_paths=[DirectoryManager.data_home()],
-                    keep_paths=_data_keep_paths(),
+                    keep_paths=[path for _, path in kept_data_dirs()],
                 ),
                 FileSystemCleanupAction(
                     name="C-Star configuration",
@@ -483,10 +472,16 @@ def get_run_actions(run_id: str) -> list[CleanupAction]:
     else:
         # if we can't load a run, check the default data path.
         data_dir = StateDirectoryManager.data_dir(run_id=run_id)
-        if data_dir.exists():
-            rundata_paths.append(data_dir)
-        else:
+        if not data_dir.exists():
             log.debug(f"Run {run_id!r} not found")
+        elif why := not_own_reason(data_dir, run_id):
+            reason = (
+                f"The data directory of run {run_id!r}, {data_dir}, {why}, so "
+                "`admin clean` leaves it alone and removes only the run's state."
+            )
+            console.print(reason, markup=False, soft_wrap=True)
+        else:
+            rundata_paths.append(data_dir)
 
     runstate_paths = run_repo.removal_paths(run_id)
 

@@ -41,7 +41,8 @@ which a boundary-guard test enforces.
                     |                             portable)           |
     wizard UI ------+                                                 v
                                                         input NetCDFs, namelist.nml,
-                                                        cppdefs.opt, ucla_roms blueprint
+                                                        ucla_roms blueprint, and
+                                                        cppdefs.opt (before ucla-roms 0.17.0)
 
 Directory map
 --------------------
@@ -59,7 +60,9 @@ Directory map
     |   |   |                              # sources_to_forcing_override()
     |   |   +-- executor.py                # ForgeExecutor -- the processing engine
     |   |   +-- host.py                    # HostPaths -- frozen host-boundary contract injected into the executor
+    |   |   +-- file_system.py             # ForgeFileSystemManager: step-directory layout and clear()
     |   |   +-- input_generator.py         # Input file generation
+    |   |   +-- input_record.py            # .forge-inputs.json: which generated inputs are complete
     |   |   +-- source_datasets.py         # Dataset download and preparation
     |   |   +-- source_registry.py         # Dataset alias map / provenance metadata (stdlib-only)
     |   |   +-- glorys_subchunk.py         # Just-in-time kerchunk subchunking for GLORYS
@@ -130,8 +133,9 @@ Defined in ``cstar/applications/forge/blueprint.py``, which subclasses
 C-Star application (see `Forge as a real C-Star application`_ below), not
 just a Pydantic model that happens to carry an ``application`` string.
 
-Top-level shape: ``forge_blueprint_version`` (int, bump only on breaking
-change; currently 12) - ``application`` (=``"forge"``, C-Star app
+Top-level shape: ``forge_blueprint_version`` (int, currently 13; bumped on a
+breaking change or when an older build would reject a file, see below) -
+``application`` (=``"forge"``, C-Star app
 discriminator, required by the ``Blueprint`` base) - ``name``/``description``
 (required top-level fields on the ``Blueprint`` base; ``name`` is the single
 user-editable canonical name -- ``casename``/``working_dir``/
@@ -147,7 +151,9 @@ none/simple/yaml/netcdf/upscaled -- carrying the compiled roms-tools
 catalog spec, independent of ``forcing``) - ``datasets`` (host-independent
 list of resolved dataset keys) - ``model_settings`` (flat dict: cppdefs + ~35
 namelist sections) - ``code`` (roms/marbl repos +
-``templates_compile_time``/``_run_time`` repo refs) - ``composition``
+``templates_compile_time``/``_run_time`` repo refs; ``templates_compile_time``
+is left out where the ucla-roms pin reads no ``cppdefs.opt``, see
+:doc:`forge_templates`) - ``composition``
 (which catalog specs produced this + overrides layer) - ``provenance``
 (``ForgeProvenance``: the ``Blueprint`` base's ``generated_at``/``generated_by``/
 ``derived_from`` plus ``content_hash``, ``notes`` and the legacy version
@@ -182,6 +188,19 @@ hand-authored composition spec's ``name: null`` into ``""`` (``SpecRef.name`` is
 plain string; also applied on every load) and adds the
 ``provenance.generated_by``/``derived_from`` keys, which a v9 install rejects as
 unknown, so the bump makes it say "upgrade cstar-ocean" instead.
+
+v11 and v12 need no migration step. Each was bumped because a file it writes
+could fail the previous build's validation, so that build asks for an upgrade
+instead. v11 lets ``model_settings.pio_settings.pio_stride`` be null, which a
+v10 build rejects. v12 lets ``code.templates_compile_time`` be left out (the
+resolver leaves it out where the ucla-roms pin reads no ``cppdefs.opt``) and
+adds the optional ``emitted_application`` and
+``domain.partitioning.nodes``/``writers_per_node`` of the GPU target (`The GPU
+target (experimental)`_), which a v11 build rejects. v13 moves the one child
+of ``domain.grid_kwargs_child``/``metadata_child``/
+``nesting_include_pressure_fluxes`` into ``domain.children`` and
+``domain.nest_period`` (``nest_children_from_legacy``).
+
 ``model_name``/``grid_name`` live in ``composition.model.name``/``domain.grid_name``;
 ``grid_name`` is results-affecting -- ``SourceDatasets`` keys cache
 filenames off it.
@@ -279,7 +298,7 @@ Two ways to run a forge blueprint:
    sub-app, a native typer command with the full executor option set,
    calling ``cstar.applications.forge.runtime.run_blueprint``. Reach for
    this for per-run options ``cstar blueprint run`` doesn't expose (stage
-   selection, ``--clobber``, dask tuning, ``--only-inputs``, verbosity).
+   selection, dask tuning, ``--only-inputs``, verbosity).
 
 Both publish the emitted blueprint through
 ``cstar.applications.forge.runtime.publish_emitted_blueprint``, which copies
@@ -288,6 +307,88 @@ Both publish the emitted blueprint through
 reference looks in, and the one ``ForgeApplication.emitted_blueprint``
 documents. ``cstar forge run`` prints that copy as the blueprint to run, unless
 it stopped before ``configure_build`` (``--no-configure``, ``--only-inputs``).
+
+The Forge step directory
+------------------------
+
+A Forge run writes everything under ``host.working_dir``: the blueprint's
+``effective_working_dir``, which is the step directory under a workplan.
+``ForgeFileSystemManager`` (``cstar/applications/forge/file_system.py``) owns
+the layout; ``executor.py`` and ``app.py`` take the directory names from it.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Directory
+     - Holds
+     - On ``--clobber``
+   * - ``input_data/``
+     - the generated input NetCDF files and ``.forge-inputs.json``
+     - removed
+   * - ``blueprints/``
+     - ``B_{name}.yaml``, its settings sidecar, the roms-tools YAML sidecars
+     - removed
+   * - ``builds/compile-time/``, ``builds/run-time/``
+     - the rendered ``namelist.nml`` and ``marbl_in`` in ``run-time/``, and
+       ``cppdefs.opt`` in ``compile-time/``, which exists only for a ucla-roms
+       release before 0.17.0
+     - removed
+   * - ``templates/``
+     - the template repositories the build was rendered from
+     - removed
+   * - ``output/``
+     - the published copy of ``B_{name}.yaml``
+     - emptied in place
+   * - ``logs/``, ``tasks/``, root files such as ``cstar-step.yaml``
+     - the launcher's records and ``forge_*.log``
+     - kept
+
+The shared source-data cache (``DirectoryManager.source_data_home()``) is never
+part of a step.
+
+**Clobber.** ``--clobber`` reaches Forge from ``cstar forge run``,
+``cstar blueprint run``/``submit`` and ``cstar workplan submit``:
+``ForgeRunner.run`` passes ``RunnerRequest.clobber`` to ``process_forge_blueprint``.
+After its blueprint refusals it calls ``ForgeFileSystemManager.refuse_clear()``,
+and it calls ``clear()`` only once the executor is built and the source data is
+staged, just before ``generate_inputs``: a refused blueprint, a missing grid file
+or a failed download leaves the step as it was. The refusals follow
+``RomsFileSystemManager.clear()`` (``JobFileSystemManager._refuse_unclearable``):
+a directory that is a symbolic link or not a directory. Forge also refuses when
+the source-data cache, or a user-provided file the blueprint names
+(``user_files.user_file_paths``), lies inside the step: a custom river, CDR or
+carbonate-sensitivity file may be authored directly into ``input_data/``, where
+it is the user's only copy. ``--clobber`` with ``--only-inputs``,
+``--no-generate`` or ``--no-configure`` is refused, since that run would not
+recreate what the clear deletes.
+
+**Reuse.** Without clobber, ``RomsInputGenerator.generate_all`` reuses a planned
+input only when ``input_data/.forge-inputs.json`` vouches for it
+(``cstar/applications/forge/input_record.py``). After each input step returns,
+the record stores, per file, the step that made it, its size and a fingerprint
+of the settings that made it. The fingerprint is a hash of the grid parameters
+(``Grid.grid_to_dict()``, child and parent grids included), ``use_pio`` and the
+roms-tools version, plus, for every step but the grid, the step's entry in
+``input_list``, the run dates the step reads, the model reference date, the open
+boundaries, the BGC and CDR modes and the nesting settings. A step reads both run
+dates unless ``register_input`` names fewer (``run_dates``): the initial
+conditions read only the start date and tidal forcing neither, so extending a run
+reuses them. It never reads NetCDF contents.
+Before any step runs, a planned file is deleted, and so regenerated, when the
+record has no entry for it (an earlier attempt stopped while writing it), when
+its size changed, or when its fingerprint differs. A user-provided file is never
+deleted this way. Files that match no planned
+output of the run are left alone and are not reported as products. A step
+directory written before the record existed has no record file: its planned
+inputs are adopted once, with a warning, and recorded.
+
+**Retries.** The launcher empties a step whose prior attempt failed before it
+runs again, unless the step is resumed. ``ForgeApplication`` sets
+``clobber_after_failure = False``, so a failed Forge step runs again without
+clobber and reuses only the inputs the record vouches for. An explicit
+``--clobber`` still starts it over; ``ForgeApplication.clobbered_dirs`` names
+``input_data/`` and ``output/`` so ``warn_of_clobbered_output`` can say at
+submission how many files the job will delete when it starts.
 
 The call chain end to end
 ---------------------------------
@@ -376,7 +477,8 @@ The call chain end to end
    minted once for the call (``emitted_provenance``; ``run_id`` is read from the
    ``CSTAR_RUNID`` a workplan step inherits, and is empty for a standalone run).
 7. Outputs land under ``host.working_dir``: input NetCDFs, ``namelist.nml``,
-   ``cppdefs.opt``, and the emitted downstream ``ucla_roms`` blueprint YAML
+   ``cppdefs.opt`` (for a ucla-roms release before 0.17.0), and the emitted
+   downstream ``ucla_roms`` blueprint YAML
    (``B_{name}.yaml``, persisted once by ``configure_build()`` -- there is
    no per-stage blueprint file). The emitted blueprint leaves ``working_dir``
    unset, so it runs under
@@ -411,14 +513,19 @@ Each ucla-roms release that changes ``namelist.nml`` gets its own schema
 older ROMS stops on a key it doesn't know.
 
 - **C-Star** keeps the tiers in ``cstar/roms/namelist.py`` (``RomsNamelist`` and
-  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_16_0``, each a subclass of an
-  earlier one), registered in ``NAMELIST_SCHEMA_REGISTRY``.
+  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_17_0``), registered in
+  ``NAMELIST_SCHEMA_REGISTRY``. Most subclass an earlier tier, but
+  ``RomsNamelistV0_5_0`` and ``RomsNamelistV0_17_0`` subclass
+  ``RomsNamelistBase``: ``namelist_schema_release`` orders the tiers by the
+  registry, not by inheritance. The GPU model's tiers have a registry of their
+  own, and one of them subclasses the 0.17.0 tier (`The GPU target
+  (experimental)`_).
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
   describe``); a branch, an unresolvable hash, or a release newer than
   ``NEWEST_KNOWN_UCLA_ROMS`` gets the newest tier with a warning.
 - **Forge** mirrors the tiers in ``namelist_model.py`` (``RunTimeSettings`` through
-  ``RunTimeSettingsV0_16_0``), selected by ``run_time_settings_for_ref``. C-Star's
+  ``RunTimeSettingsV0_17_0``), selected by ``run_time_settings_for_ref``. C-Star's
   registry is the single source of the version boundaries. Forge has no ucla-roms
   clone, so ``process_forge_blueprint`` and ``configure_build`` resolve a hash pin
   to its release tag with ``release_ref_for_remote``; the resolver, called on every
@@ -434,6 +541,20 @@ older ROMS stops on a key it doesn't know.
   variable name, ``nbgc_flx``) goes in its section's ``_carried_keys``, so stored
   blueprints keep processing. ``cppdefs`` has no model: ``CPPDEFS_KEYS`` lists every
   key a ``cppdefs.opt.j2`` template has read.
+- **From ucla-roms 0.17.0 there is no ``cppdefs.opt``.** The ``cppdefs`` section
+  stays Forge's vocabulary for every tier; on a tier whose schema has
+  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0``), ``build_namelist``
+  translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``, after ucla-roms'
+  ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
+  ``configure_build`` renders no compile-time code and emits a blueprint without
+  ``code.compile_time``. Forge keeps its section and key names on every tier;
+  ``_namelist_name`` writes each one where the tier's schema keeps it, from the
+  schema's ``retired_names`` (``RETIRED_IN_0_17_0`` in ``cstar/roms/namelist.py``,
+  which mirrors ucla-roms' ``namelist_scan_mod.F90``), so ``rho0`` lands in
+  ``eos_settings`` and ``ub_tune`` is written as ``apply_sponge_tune``. The three
+  ``cdr_frc`` flags become ``cdr_forcing_type`` (``_FLAG_MODES``). Every other key
+  the tier adds is written at its schema default. A new ``CPPDEFS_KEYS`` entry
+  must be classified (translated, partner, or no effect); a test fails otherwise.
 - **Version-gated sections** (``pio_settings``, ``cdr_lite_output``,
   ``cdr_gas_exch_output``, ``cdr_lite``) exist only in some tiers.
   ``prune_version_gated_sections`` drops one the pinned release doesn't read,
@@ -453,6 +574,46 @@ and the MARBL-step average rules in ``roms_runtime_settings``, just before launc
 
 A namelist key from a new ucla-roms release therefore means a new tier on both
 sides, not an edit to an existing one, plus a golden namelist for it (see below).
+
+The GPU target (experimental)
+-----------------------------
+
+The ``ucla_roms_gpu`` application (``cstar/applications/ucla_roms_gpu/``) runs
+roms-marbl-gpu, a CUDA-Fortran port of ucla-roms, through ``ROMSGpuSimulation``
+(``cstar/roms/gpu_simulation.py``) and the system file's ``gpu`` toolchain. Its
+blueprint, ``UclaRomsGpuBlueprint``, has only ``code.roms`` (cloned with its
+MARBL submodule) and ``code.run_time``, and a ``tiling`` section in place of
+``partitioning``. From 0.2.0 the GPU model reads no ``cppdefs.opt``, and it has
+no ParallelIO. Forge can emit a ``ucla_roms_gpu`` blueprint in place of the
+``ucla_roms`` one; where this page says the emitted ``ucla_roms`` blueprint, it
+means that one for such a Forge blueprint.
+
+- **Namelists.** ``GPU_NAMELIST_SCHEMA_REGISTRY`` in ``cstar/roms/namelist.py``
+  is keyed on roms-marbl-gpu releases, and ``gpu_namelist_schema_for_ref``
+  selects from it. Each release reads the namelist of one ucla-roms release:
+  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, and from 0.2.0
+  ``RomsGpuNamelistV0_2_0``, a subclass of ``RomsNamelistV0_17_0`` that adds the
+  GPU tuning keys of ``&IMPLICIT_FS``. A change to the 0.17.0 tier therefore
+  changes what the GPU model is given, and the GPU model stops on a key it does
+  not know. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.2.0) is the newest release C-Star
+  has checked and ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it
+  drives. The comment above the registry is the recipe for a release that moves
+  to a newer ucla-roms namelist.
+- **Forge.** A ModelSpec with ``application: ucla_roms_gpu``
+  (``roms-marbl-gpu-0.2.0-default``) makes the resolver set the Forge blueprint's
+  ``emitted_application``. ``namelist_ref_for_application`` maps the
+  roms-marbl-gpu pin to the ucla-roms release whose tier Forge writes (0.17.0
+  for 0.2.0) and refuses a release that reads ``cppdefs.opt``, so Forge emits
+  GPU blueprints for 0.2.0 and later only (the GPU spec has no compile-time
+  template, see :doc:`forge_templates`).
+  ``ForgeBlueprint._application_fits_partitioning`` requires
+  ``n_procs_x``/``n_procs_y`` (no ``auto_tiling``) and refuses ``use_pio``;
+  ``domain.partitioning.nodes`` and ``writers_per_node`` set the emitted
+  blueprint's ``tiling`` and are refused for ``ucla_roms``.
+- **Tests.** The Tier 1 ``gpu`` case (``forge/test_forge_gpu.py``) runs Forge
+  for roms-marbl-gpu 0.2.0 without building the model and compares the emitted
+  namelist and blueprint with ``golden_namelist_gpu.nml`` and
+  ``golden_blueprint_gpu.yaml``.
 
 ``models.py`` vs ``blueprint.py``
 ------------------------------------------
@@ -483,8 +644,9 @@ diff is a behavior change to justify, not noise:
   byte, from the real ``generate_inputs()`` -> ``configure_build()`` chain with
   only the roms-tools classes mocked.
 
-Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``)
-plus a ``bgc_mode: cdr_lite`` variant, all under
+Each comes in one variant per namelist tier (``-roms050`` through ``-roms0160``;
+``-roms0160-main`` is the 0.16 spec's case on the 0.17 namelist) plus a
+``bgc_mode: cdr_lite`` variant, all under
 ``cstar/tests/unit_tests/applications/forge/fixtures/``. Regenerate one at a time
 with ``UPDATE_GOLDEN=1`` and ``-k <test name>``; the run fails after writing, and a
 rerun without the variable confirms it. The integration tests keep namelist goldens

@@ -41,20 +41,27 @@ from typing import (
 )
 
 from cstar.applications.forge.blueprint import (
+    GPU_TILING_KEYS,
     CoarseGridMode,
+    Code,
     ForgeBlueprint,
     SurfaceType,
+    compile_time_templates_problem,
     emitted_provenance,
 )
+from cstar.applications.forge.file_system import ForgeFileSystemManager
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
     check_cdr_releases,
     check_forcing_coverage,
     check_marbl_bgc_inputs,
+    namelist_ref_for_application,
     validate_run_time_sections,
 )
+from cstar.applications.forge.user_files import user_file_paths
+from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.env import ENV_CSTAR_RUNID
-from cstar.base.exceptions import InvalidForgeBlueprintError
+from cstar.base.exceptions import CstarExpectationFailed, InvalidForgeBlueprintError
 from cstar.roms.namelist import per_child_value, release_ref_for_remote
 
 if TYPE_CHECKING:
@@ -322,6 +329,8 @@ def sources_to_forcing_override(cfg: ForgeBlueprint) -> dict[str, Any]:
         d: dict[str, Any] = {"name": spec.name, "climatology": spec.climatology}
         if spec.glorys_layout:
             d["glorys_layout"] = spec.glorys_layout
+        if spec.time_resolution:
+            d["time_resolution"] = spec.time_resolution
         if spec.path:
             d["path"] = spec.path
         if spec.constants:
@@ -409,6 +418,16 @@ def sources_to_forcing_override(cfg: ForgeBlueprint) -> dict[str, Any]:
     return out
 
 
+def builds_marbl(code: Code, application: str) -> bool:
+    """Whether a build from `code` for `application` includes the MARBL library.
+
+    The ``ucla_roms`` build compiles the ``code.marbl`` repository; the
+    ``ucla_roms_gpu`` build carries MARBL as a submodule of its own repository
+    and lists none.
+    """
+    return code.marbl is not None or application == GPU_APP_NAME
+
+
 def forge_blueprint_to_builder_kwargs(cfg: ForgeBlueprint) -> dict[str, Any]:
     """Map a ``ForgeBlueprint``'s atomic inputs to ``ForgeExecutor`` constructor kwargs.
 
@@ -429,10 +448,14 @@ def forge_blueprint_to_builder_kwargs(cfg: ForgeBlueprint) -> dict[str, Any]:
         # ForgeExecutor construction time (auto_tiling requires use_pio) --
         # forge's own Partitioning model doesn't carry use_pio, so inject it
         # here from the reviewed model_settings' cppdefs section.
+        # (The cstar PartitioningParameterSet forbids the GPU-only layout keys,
+        # which travel on ``tiling``.)
         partitioning={
-            **cfg.domain.partitioning.model_dump(),
+            **cfg.domain.partitioning.model_dump(exclude=set(GPU_TILING_KEYS)),
             "use_pio": cfg.use_pio,
         },
+        emitted_application=cfg.emitted_application,
+        tiling=cfg.tiling,
         start_time=cfg.run.start_date,
         end_time=cfg.run.end_date,
         # CDR now lives on the blueprint's own top-level `cdr` section (CdrSpec),
@@ -506,7 +529,9 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     """The settings problems that refuse ``cfg`` before any source data is staged.
 
     Validates ``model_settings`` against the run-time schema of the pinned ucla-roms
-    release, then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
+    release and requires ``code.templates_compile_time`` where that release reads
+    ``cppdefs.opt`` (:func:`~cstar.applications.forge.blueprint.compile_time_templates_problem`),
+    then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
     :func:`check_cdr_releases` and :func:`check_derived_overrides`. Each reads only
     the blueprint; the checks that need source data or the grid run later, during
     generation. A commit-hash ``code.roms`` pin is first resolved to its release tag
@@ -521,15 +546,25 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     list[str]
         One message per problem; empty when the blueprint can be processed.
     """
-    roms_ref = cfg.code.roms.commit or cfg.code.roms.branch
-    if roms_ref:
-        roms_ref = release_ref_for_remote(cfg.code.roms.location, roms_ref)
+    pin = cfg.code.roms.commit or cfg.code.roms.branch
+    if pin:
+        pin = release_ref_for_remote(cfg.code.roms.location, pin)
+    try:
+        roms_ref = namelist_ref_for_application(cfg.emitted_application, pin)
+    except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
+        return [str(exc)]
     problems = validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
+    # Loading already refused a release tag; a commit hash is decided here, once
+    # it is resolved to its release.
+    if templates_problem := compile_time_templates_problem(
+        cfg.code.templates_compile_time, pin, cfg.emitted_application
+    ):
+        problems.append(templates_problem)
     try:
         check_forcing_coverage(
             cfg.forcing,
             cppdefs=cfg.model_settings.get("cppdefs") or {},
-            marbl_code=cfg.code.marbl is not None,
+            marbl_code=builds_marbl(cfg.code, cfg.emitted_application),
             open_boundaries=cfg.domain.open_boundaries.model_dump(),
             is_child=cfg.domain.is_child,
         )
@@ -669,6 +704,23 @@ def process_forge_blueprint(
     if validate and (problems := blueprint_problems(cfg)):
         raise InvalidForgeBlueprintError(problems)
 
+    if clobber and (only_inputs is not None or not generate or not configure):
+        raise CstarExpectationFailed(
+            "--clobber empties the whole Forge step directory and cannot be "
+            "combined with --only-inputs, --no-generate or --no-configure, "
+            "which would not recreate what it deletes."
+        )
+    # Without a host there is no step directory to empty; the executor's own
+    # clobber still disables reuse. The clear is refused here, before any work,
+    # but only done once the executor is built and the source data is staged, so
+    # a failure in either leaves the step as it was.
+    step_dir = None
+    user_files: set[Path] = set()
+    if clobber and host is not None:
+        step_dir = ForgeFileSystemManager(host.working_dir)
+        user_files = user_file_paths(cfg)
+        step_dir.refuse_clear(user_files)
+
     resolved_only = None
     if only_inputs is not None:
         from cstar.applications.forge.input_generator import resolve_input_selection
@@ -698,6 +750,8 @@ def process_forge_blueprint(
 
     if ensure_data:
         executor.ensure_source_data()
+    if step_dir is not None:
+        step_dir.clear(user_files)
     if generate:
         executor.generate_inputs(
             clobber=clobber,

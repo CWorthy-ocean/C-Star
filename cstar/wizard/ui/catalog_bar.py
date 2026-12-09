@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 #: Strips HTML tags from a status string to build its ``title=`` plain-text.
 _TAG_RE = re.compile(r"<[^>]+>")
 
+#: A `backticked` command in an error message, shown as code.
+_CODE_RE = re.compile(r"`([^`]+)`")
+
 #: Seconds a two-click confirm (reload, overwrite) stays armed before resetting.
 CONFIRM_TIMEOUT = 5.0
 
@@ -94,7 +97,8 @@ class CatalogBar:
         for hover -- CSS truncates the rendered line with an ellipsis when it
         doesn't fit on one line.
         """
-        plain = _TAG_RE.sub("", html_value)
+        # Unescaped first so an escaped "<Kind>" hovers as itself, not "&lt;Kind&gt;".
+        plain = html.unescape(_TAG_RE.sub("", html_value))
         self._cat_status.value = (
             f'<span title="{html.escape(plain, quote=True)}">{html_value}</span>'
         )
@@ -147,14 +151,18 @@ class CatalogBar:
             + ro_note
         )
 
-    def set_error(self, val: str, exc: Exception) -> None:
-        """Set the status line to a load failure for input ``val``."""
-        self._set_status_html(
-            components.status_span(
-                "err",
-                f"Failed to load catalog {val or '(default)'!r}: {exc}",
-            )
-        )
+    def set_error(self, val: str, exc: Exception) -> str:
+        """Set the status line to a load failure for input ``val``.
+
+        Returns the message as HTML, for showing it in full elsewhere: the
+        status line is cut to one line. Escaped because messages name layouts
+        like ``specs/<Kind>/<name>.yaml``, which HTML would hide; a
+        `backticked` command, the way out, shows as code.
+        """
+        message = html.escape(f"Failed to load catalog {val or '(default)'!r}: {exc}")
+        message = _CODE_RE.sub(r"<code>\1</code>", message)
+        self._set_status_html(components.status_span("err", message))
+        return message
 
     def _reset_confirm(self) -> None:
         """Restore the reload button to its unarmed state."""

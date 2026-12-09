@@ -3,10 +3,13 @@
 Each spec kind has its own `schema_version`, semver read from an older file's
 point of view as for blueprints: a file without one is ``1.0.0``; a major bump
 means older files need a migration, registered as a `SchemaAdapter` in
-``cstar.applications.forge.migration.SPEC_MIGRATIONS``; a minor bump only adds
-top-level keys. `read_spec` applies that rule to a spec's parsed content, and
-writers stamp `SPEC_SCHEMA_VERSIONS`. Reading never writes the file:
-``cstar admin migrate-catalog`` does that.
+``cstar.applications.forge.migration.SPEC_MIGRATIONS``; a minor bump adds
+top-level keys or relaxes a nested field (ModelSpec 2.1.0: ``code.templates_compile_time``
+may be left out), so an older file reads unchanged. `read_spec` applies that rule
+to a spec's parsed content, and writers stamp `SPEC_SCHEMA_VERSIONS`. A newer
+minor is read as it is unless it holds a top-level key this build does not know;
+a relaxed nested field it uses fails the spec's own validation. Reading never
+writes the file: ``cstar admin migrate-catalog`` does that.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ if t.TYPE_CHECKING:
 log = get_logger(__name__)
 
 SPEC_SCHEMA_VERSIONS: t.Final[Mapping[str, str]] = {
-    "ModelSpec": "2.0.0",
+    "ModelSpec": "2.1.0",
     "DomainSpec": "2.0.0",
     "ForcingSpec": "2.0.0",
     "OutputSpec": "2.0.0",
@@ -181,6 +184,10 @@ def migrate_spec(
         dumped = {**deepcopy(original), KEY_APP: kind, KEY_SV: found}
         migrated = migration.migrate(dumped, migration.plan(dumped)).migrated
         content = {k: v for k, v in migrated.items() if k not in (KEY_APP, KEY_SV)}
+        if KEY_APP in original:
+            # A ModelSpec's own `application` key shares the planner's name;
+            # the planner's value was only a stand-in, so keep the file's.
+            content[KEY_APP] = original[KEY_APP]
 
     if kind in _STRICT_KINDS and (
         unknown := sorted(set(content) - known_spec_keys(kind))

@@ -136,8 +136,9 @@ _ACCORDION_EXCLUDED_FIELDS: dict[str, frozenset[str]] = {
     "v_sponge": frozenset({"v_sponge"}),
     # extract_data is the parent side of nesting: the child grids, their names,
     # extraction period and files come from the Grid card's nesting widgets
-    # (nest_period, the child rows), resolved by build_forge_blueprint. Only nrpf
-    # stays editable in the Output card.
+    # (nest_period, the child rows), resolved by build_forge_blueprint. C-Star puts
+    # each extract_root_name under the run's output directory at run time
+    # (ROMSSimulation). Only nrpf stays editable in the Output card.
     "extract_data": frozenset(
         {
             "do_extract",
@@ -231,8 +232,8 @@ _FORCED_ON_BY_BGC_MODE: dict[str, dict[tuple[str, str], str]] = {
 # (``roms-marbl-0.8-default``, ``roms-marbl-0.9-default``, ``roms-marbl-0.10-default``,
 # ``roms-marbl-0.11-default``, ``roms-marbl-0.12-default``, ``roms-marbl-0.13-default``,
 # ``roms-marbl-0.14-default``, ``roms-marbl-0.15-default``, ``roms-marbl-0.16-default``,
-# ``pio-dev``) -- the editor type-infers a checkbox from the composed bool, so a spec
-# that omits the key shows no widget for it.
+# ``roms-marbl-0.17-default``) -- the editor type-infers a checkbox from
+# the composed bool, so a spec that omits the key shows no widget for it.
 #
 # ``bgc``/``marbl_bgc`` are SPLIT at field granularity along the existing
 # ``PARTIAL_OUTPUT_SECTIONS`` seam (the same split the OutputSpec dropdown seeds):

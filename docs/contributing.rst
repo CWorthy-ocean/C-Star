@@ -52,7 +52,8 @@ for this; a tier is selected by path.
    Runs the forge application with real ``roms-tools`` against the pinned
    source data, without building ROMS. It checks the generated input
    files (classic-format netCDF that ParallelIO can read), the emitted
-   ``ucla_roms`` blueprint, the rendered namelist and ``cppdefs``, and
+   ``ucla_roms`` blueprint, the rendered namelist (and ``cppdefs.opt``
+   when the ucla-roms release under test is older than 0.17.0), and
    compares the namelist to a golden file. It takes about a minute (about
    ten seconds per case after the first fetch) and runs on Ubuntu and
    macOS for every pull request::
@@ -78,7 +79,7 @@ for this; a tier is selected by path.
 **Tier 3: extended** (``extended/``)
    Not part of the pull request checks. The weekly
    ``integration_extended.yaml`` workflow runs the suite against ucla-roms
-   ``0.16.0`` and ``main``, on Python 3.12, 3.13 and 3.14 on Ubuntu and on
+   ``0.17.1`` and ``main``, on Python 3.12, 3.13 and 3.14 on Ubuntu and on
    Python 3.14 on macOS. The ``CSTAR_IT_ROMS_REF`` environment variable
    overrides the ucla-roms ref of the model spec. Failures are an early
    warning for upstream changes, not a merge blocker.
@@ -106,7 +107,7 @@ Shared pieces are in ``cstar/tests/integration_tests``:
   physics-only ``test-glorys-era5-physics``) and a
   minimal output spec (``test-minimal``). ``${TEST_DATA}`` in these files
   is replaced by the data cache directory. Model specs come from the
-  bundled catalog; ``roms-marbl-0.16-default`` pins ucla-roms 0.16.0.
+  bundled catalog; ``roms-marbl-0.17-default`` pins ucla-roms 0.17.1.
 - ``conftest.py``: the ``integration_test_data``, ``test_catalog_root``,
   ``test_catalog``, ``forge_blueprint_factory`` and ``cstar_shim`` fixtures.
 - ``cli_harness.py``: ``make_shim``, ``make_cli_env`` and ``run_cstar``,
@@ -347,7 +348,11 @@ ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a
 ``cstar/applications/forge/migration.py``, a major bump of that kind in
 ``SPEC_SCHEMA_VERSIONS`` (``cstar/catalog/spec_schema.py``), and the bundled
 specs restamped. The adapter must leave content that is already current
-unchanged. An additive optional key is a minor bump with no adapter.
+unchanged. An additive optional key is a minor bump with no adapter, and so
+is a relaxed field (ModelSpec 2.1.0 lets ``code.templates_compile_time`` be
+left out). Unlike a blueprint, a newer-minor spec gets an older build's request
+to upgrade only for a top-level key that build does not know. A spec that
+leaves out a relaxed nested field fails the older build's validation instead.
 
 **Deprecating.** The old form keeps working, and the code that detects it
 calls ``cstar.base.deprecation.deprecated``:
@@ -384,6 +389,21 @@ which warns once per process::
 **Removing.** When the removal release comes, delete the code that still
 honors the old form, but keep the code that detects it, and raise an error
 naming the migration command, or the edit to make if there is no command.
+Word the error with ``cstar.base.deprecation.removal_message``:
+
+.. code:: python
+
+   removal_message(
+       f"The {cls.key()!r} key {cls.KEY_BRY_PATH!r}",
+       repr(cls.KEY_PATH),
+       removed_in="0.20.0",
+   )
+
+which reads::
+
+   The 'nest-from' key 'bry_path' was removed in cstar-ocean 0.20.0; use
+   'path' instead.
+
 Never let an old form silently stop meaning anything: a catalog file in a
 removed layout must not just disappear from listings, and an unknown key
 must not be ignored. Add a ``breaking`` release note:

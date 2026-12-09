@@ -2,22 +2,32 @@
 
 Every roms-marbl-gpu release up to v0.1.3-beta reads the ucla-roms 0.11.0 namelist
 vocabulary (``NAMELIST_COMPAT``), so C-Star writes `RomsNamelistV0_11_0` for it
-and never the 0.12/0.13 tiers, whose extra keys the GPU model rejects.
+and never the 0.12/0.13 tiers, whose extra keys the GPU model rejects. From 0.2.0
+it reads the ucla-roms 0.17.0 namelist, the CPU model's own, plus a GPU-only
+section, so C-Star writes `RomsGpuNamelistV0_2_0`.
 """
 
+import json
 import warnings
+from pathlib import Path
 from unittest import mock
 
+import f90nml
 import pytest
+from pydantic import ValidationError
 
 from cstar.roms.namelist import (
     GPU_NAMELIST_SCHEMA_REGISTRY,
     NEWEST_KNOWN_UCLA_ROMS_GPU,
+    UCLA_ROMS_GPU_0_2_0,
+    RomsGpuNamelistV0_2_0,
     RomsNamelistV0_11_0,
     RomsNamelistV0_12_0,
+    RomsNamelistV0_17_0,
     _parse_gpu_release,
     gpu_namelist_schema_for_ref,
     namelist_schema_named,
+    namelist_schema_release,
 )
 
 NOT_A_RELEASE = "is not a release tag"
@@ -59,18 +69,33 @@ def test_parse_gpu_release_rejects_non_release_refs(ref):
     assert _parse_gpu_release(ref) is None
 
 
-def test_registry_is_one_open_entry_mapping_to_the_0_11_0_tier():
-    assert GPU_NAMELIST_SCHEMA_REGISTRY == ((None, None, RomsNamelistV0_11_0),)
-    assert NEWEST_KNOWN_UCLA_ROMS_GPU == (0, 1, 3)
+def test_registry_maps_releases_before_0_2_0_to_0_11_0_and_later_to_0_17_0():
+    assert UCLA_ROMS_GPU_0_2_0 == (0, 2, 0)
+    assert GPU_NAMELIST_SCHEMA_REGISTRY == (
+        (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
+        (UCLA_ROMS_GPU_0_2_0, None, RomsGpuNamelistV0_2_0),
+    )
+    assert NEWEST_KNOWN_UCLA_ROMS_GPU == UCLA_ROMS_GPU_0_2_0
 
 
-def test_the_gpu_tier_is_findable_by_name_for_a_build_record():
-    assert namelist_schema_named("RomsNamelistV0_11_0") is RomsNamelistV0_11_0
+@pytest.mark.parametrize("schema", [RomsNamelistV0_11_0, RomsGpuNamelistV0_2_0])
+def test_the_gpu_tiers_are_findable_by_name_for_a_build_record(schema):
+    assert namelist_schema_named(schema.__name__) is schema
 
 
-@pytest.mark.parametrize("ref", ["v0.1.3-beta", "0.1.3-beta", "0.1.3", "v0.1.3"])
-def test_release_tags_select_the_0_11_0_tier_without_warning(ref, recwarn):
+@pytest.mark.parametrize(
+    "ref", ["v0.1.3-beta", "0.1.3-beta", "0.1.3", "v0.1.3", "v0.1.4-beta"]
+)
+def test_release_tags_before_0_2_0_select_the_0_11_0_tier_without_warning(ref, recwarn):
     assert gpu_namelist_schema_for_ref(ref) is RomsNamelistV0_11_0
+    assert len(recwarn) == 0
+
+
+@pytest.mark.parametrize("ref", ["0.2.0", "v0.2.0", "v0.2.0-beta"])
+def test_release_tags_from_0_2_0_select_the_gpu_0_2_0_tier_without_warning(
+    ref, recwarn
+):
+    assert gpu_namelist_schema_for_ref(ref) is RomsGpuNamelistV0_2_0
     assert len(recwarn) == 0
 
 
@@ -113,11 +138,11 @@ def test_a_commit_after_an_older_release_is_refused_naming_the_commit():
 def test_a_ref_that_is_not_a_release_warns_and_uses_the_last_entry(ref):
     with pytest.warns(UserWarning, match=NOT_A_RELEASE) as record:
         schema = gpu_namelist_schema_for_ref(ref)
-    assert schema is RomsNamelistV0_11_0
+    assert schema is RomsGpuNamelistV0_2_0
     message = str(record[0].message)
     assert "roms-marbl-gpu" in message
-    assert "RomsNamelistV0_11_0" in message
-    assert "v0.1.3-beta" in message  # what to pin instead
+    assert "RomsGpuNamelistV0_2_0" in message
+    assert "0.2.0" in message  # what to pin instead
     assert record[0].filename == __file__
 
 
@@ -126,19 +151,19 @@ def test_a_hash_without_a_clone_warns_and_never_asks_git():
         mock.patch("cstar.roms.namelist._describe_nearest_tag") as describe,
         pytest.warns(UserWarning, match=NOT_A_RELEASE),
     ):
-        assert gpu_namelist_schema_for_ref(HASH) is RomsNamelistV0_11_0
+        assert gpu_namelist_schema_for_ref(HASH) is RomsGpuNamelistV0_2_0
     describe.assert_not_called()
 
 
-@pytest.mark.parametrize("ref", ["v0.1.4-beta", "0.2.0", "v1.0.0", "v0.13.0", "0.12.0"])
+@pytest.mark.parametrize("ref", ["0.2.1", "0.3.0", "v1.0.0", "v0.13.0", "0.12.0"])
 def test_a_release_newer_than_known_warns_and_uses_the_last_entry(ref):
     """A ucla-roms-looking tag (``v0.13.0``) is just a newer roms-marbl-gpu one."""
     with pytest.warns(UserWarning, match=NEWER_THAN_KNOWN) as record:
         schema = gpu_namelist_schema_for_ref(ref)
-    assert schema is RomsNamelistV0_11_0
+    assert schema is RomsGpuNamelistV0_2_0
     message = str(record[0].message)
-    assert "RomsNamelistV0_11_0" in message
-    assert "0.1.3" in message  # what to pin at or below
+    assert "RomsGpuNamelistV0_2_0" in message
+    assert "0.2.0" in message  # what to pin at or below
     assert record[0].filename == __file__
 
 
@@ -153,6 +178,9 @@ def test_a_commit_hash_is_resolved_to_its_nearest_release_tag(recwarn):
 
 
 def test_a_commit_ahead_of_its_release_warns():
+    """A commit after v0.1.3-beta (and before 0.2.0) resolves to v0.1.3-beta and
+    gets the 0.11.0 tier, with a warning.
+    """
     with (
         mock.patch(
             "cstar.roms.namelist._describe_nearest_tag",
@@ -168,16 +196,25 @@ def test_a_commit_ahead_of_its_release_warns():
     assert record[0].filename == __file__
 
 
+def test_a_commit_on_the_0_2_0_release_selects_the_gpu_0_2_0_tier(recwarn):
+    with mock.patch(
+        "cstar.roms.namelist._describe_nearest_tag", return_value=("0.2.0", 0)
+    ):
+        schema = gpu_namelist_schema_for_ref(HASH, repo_path="/some/repo")
+    assert schema is RomsGpuNamelistV0_2_0
+    assert len(recwarn) == 0
+
+
 def test_a_commit_on_a_newer_release_warns_about_it():
     with (
         mock.patch(
-            "cstar.roms.namelist._describe_nearest_tag", return_value=("v0.2.0-beta", 0)
+            "cstar.roms.namelist._describe_nearest_tag", return_value=("v0.3.0-beta", 0)
         ),
         pytest.warns(UserWarning, match=NEWER_THAN_KNOWN) as record,
     ):
         schema = gpu_namelist_schema_for_ref(HASH, repo_path="/some/repo")
-    assert schema is RomsNamelistV0_11_0
-    assert "release v0.2.0-beta" in str(record[0].message)
+    assert schema is RomsGpuNamelistV0_2_0
+    assert "release v0.3.0-beta" in str(record[0].message)
 
 
 @pytest.mark.parametrize("described", [None, ("not-semver", 0)])
@@ -187,7 +224,7 @@ def test_an_unresolvable_hash_warns_and_uses_the_last_entry(described):
         pytest.warns(UserWarning, match=NOT_A_RELEASE),
     ):
         schema = gpu_namelist_schema_for_ref(HASH, repo_path="/some/repo")
-    assert schema is RomsNamelistV0_11_0
+    assert schema is RomsGpuNamelistV0_2_0
 
 
 def test_a_branch_is_never_resolved_through_the_clone():
@@ -196,27 +233,156 @@ def test_a_branch_is_never_resolved_through_the_clone():
         pytest.warns(UserWarning, match=NOT_A_RELEASE),
     ):
         schema = gpu_namelist_schema_for_ref("main", repo_path="/some/repo")
-    assert schema is RomsNamelistV0_11_0
+    assert schema is RomsGpuNamelistV0_2_0
     describe.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    "ref",
+    ("ref", "expected"),
     [
-        None,
-        "main",
-        HASH,
-        "v0.1.3-beta",
-        "0.12.0",
-        "v0.13.0",
-        "v0.14.0",
-        "v9.9.9",
+        ("v0.1.3-beta", RomsNamelistV0_11_0),
+        ("v0.1.4-beta", RomsNamelistV0_11_0),
+        ("0.2.0", RomsGpuNamelistV0_2_0),
+        (None, RomsGpuNamelistV0_2_0),
+        ("main", RomsGpuNamelistV0_2_0),
+        (HASH, RomsGpuNamelistV0_2_0),
+        ("0.12.0", RomsGpuNamelistV0_2_0),
+        ("v0.13.0", RomsGpuNamelistV0_2_0),
+        ("v9.9.9", RomsGpuNamelistV0_2_0),
     ],
 )
-def test_the_gpu_never_gets_a_newer_namelist_tier(ref):
-    """0.12.0 and 0.13.0 add keys the GPU model stops on (``NAMELIST_COMPAT``)."""
+def test_the_gpu_gets_only_the_tiers_it_reads(ref, expected):
+    """Up to v0.1.3-beta the 0.11.0 tier (0.12.0 and 0.13.0 add keys it stops on);
+    from 0.2.0 the 0.17.0 namelist with the GPU-only section, never a tier in between (``NAMELIST_COMPAT``).
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         schema = gpu_namelist_schema_for_ref(ref)
-    assert schema is RomsNamelistV0_11_0
-    assert not issubclass(schema, RomsNamelistV0_12_0)
+    assert schema is expected
+    if expected is RomsNamelistV0_11_0:
+        assert not issubclass(schema, RomsNamelistV0_12_0)
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+GPU_KEYS: dict[str, list[str]] = json.loads(
+    (FIXTURES / "gpu_0_2_0_namelist_keys.json").read_text()
+)["groups"]
+"""The namelist groups roms-marbl-gpu 0.2.0 (af284cd) reads, and the keys it
+declares in each: a key outside them in a group it reads stops the model at the
+read, and so does a group no reader knows."""
+GPU_TEMPLATE = FIXTURES / "gpu_namelist_template_0_2_0.nml"
+"""roms-marbl-gpu 0.2.0's ``src/namelist.nml``: ucla-roms' template unchanged and the
+GPU-only section."""
+
+
+def _written_groups(nml: RomsGpuNamelistV0_2_0, path: Path) -> dict[str, set[str]]:
+    """The groups and keys of `nml` as C-Star writes it to `path`."""
+    nml.write(path)
+    return {
+        group.lower(): {key.lower() for key in keys}
+        for group, keys in f90nml.read(str(path)).items()
+    }
+
+
+def test_the_gpu_tier_is_the_0_17_0_namelist_with_the_gpu_tuning_keys():
+    """The GPU tier adds no group: the GPU-only groups are on the ucla-roms tier,
+    which ignores them; only `&IMPLICIT_FS` gains the tuning keys ucla-roms stops on.
+    """
+    assert issubclass(RomsGpuNamelistV0_2_0, RomsNamelistV0_17_0)
+    assert namelist_schema_release(RomsGpuNamelistV0_2_0) == (0, 17, 0)
+    assert not RomsGpuNamelistV0_2_0.reads_cppdefs_opt
+    assert set(RomsGpuNamelistV0_2_0.model_fields) == set(
+        RomsNamelistV0_17_0.model_fields
+    )
+    assert {"tile_settings", "passive_tracers"} <= set(RomsNamelistV0_17_0.model_fields)
+    gpu_fs = RomsGpuNamelistV0_2_0.model_fields["implicit_fs"].annotation
+    cpu_fs = RomsNamelistV0_17_0.model_fields["implicit_fs"].annotation
+    added = set(gpu_fs.model_fields) - set(cpu_fs.model_fields)  # type: ignore[union-attr]
+    assert added == {
+        f"fs_gpu_{k}" for k in ("gather", "coarse", "graph", "opt", "timers")
+    }
+
+
+def test_the_gpu_template_reads_with_its_gpu_only_section():
+    """The GPU's own template, every group and key of it, validates."""
+    nml = RomsGpuNamelistV0_2_0.read(GPU_TEMPLATE)
+    template = f90nml.read(str(GPU_TEMPLATE))
+    assert {g.lower() for g in template} <= set(RomsGpuNamelistV0_2_0.model_fields)
+    assert nml.tile_settings.tile_balance == "wet"
+    assert nml.tile_settings.tile_xcut == [0] * 64
+    assert nml.passive_tracers.init_mode == "zero"
+    assert nml.rho0 == nml.eos_settings.rho0
+
+
+@pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, RomsGpuNamelistV0_2_0])
+def test_both_tiers_read_the_gpu_template(schema):
+    """ucla-roms 0.17.0 accepts `&TILE_SETTINGS` and `&PASSIVE_TRACERS` and ignores
+    them (`src/namelist_scan_mod.F90`), so a namelist with them runs on both models.
+    """
+    nml = schema.read(GPU_TEMPLATE)
+    assert nml.tile_settings.tile_xcut == [0] * 64
+
+
+def test_only_the_gpu_tier_takes_the_gpu_tuning_keys(tmp_path):
+    """ucla-roms stops on an `&IMPLICIT_FS` key it does not declare, so the CPU tier
+    refuses the GPU tuning keys before the run.
+    """
+    text = GPU_TEMPLATE.read_text().replace(
+        "&IMPLICIT_FS", "&IMPLICIT_FS\nfs_gpu_opt = 471", 1
+    )
+    (tmp_path / "namelist.nml").write_text(text)
+    gpu = RomsGpuNamelistV0_2_0.read(tmp_path / "namelist.nml")
+    assert gpu.implicit_fs.fs_gpu_opt == 471
+    with pytest.raises(ValidationError, match="fs_gpu_opt"):
+        RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
+
+
+@pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, RomsGpuNamelistV0_2_0])
+def test_the_gpu_only_groups_are_written_only_when_set(schema, tmp_path):
+    """A namelist that does not set them is written as the ucla-roms template."""
+    nml = schema.read(FIXTURES / "example_namelist_v0_17_0.nml")
+    gpu_groups = {"tile_settings", "passive_tracers"}
+    assert not gpu_groups & set(_written_groups(nml, tmp_path / "a.nml"))
+    nml.passive_tracers.init_mode = "blob"
+    nml.tile_settings.tile_balance = "uniform"
+    assert gpu_groups <= set(_written_groups(nml, tmp_path / "b.nml"))
+
+
+def test_a_single_tile_cut_reads_as_a_list(tmp_path):
+    text = GPU_TEMPLATE.read_text().replace("tile_xcut = 64*0", "tile_xcut = 12")
+    (tmp_path / "namelist.nml").write_text(text)
+    assert RomsGpuNamelistV0_2_0.read(
+        tmp_path / "namelist.nml"
+    ).tile_settings.tile_xcut == [12]
+
+
+def test_the_gpu_tuning_keys_are_written_only_when_set(tmp_path):
+    nml = RomsGpuNamelistV0_2_0.read(GPU_TEMPLATE)
+    assert not {
+        k
+        for k in _written_groups(nml, tmp_path / "a.nml")["implicit_fs"]
+        if k.startswith("fs_gpu_")
+    }
+    nml.implicit_fs.fs_gpu_opt = 471
+    assert "fs_gpu_opt" in _written_groups(nml, tmp_path / "b.nml")["implicit_fs"]
+
+
+def test_the_gpu_tier_models_only_keys_gpu_0_2_0_reads():
+    """Every key the tier can write is one 0.2.0 declares, in a group it reads."""
+    unknown = {
+        group: sorted(set(field.annotation.model_fields) - set(GPU_KEYS[group]))  # type: ignore[union-attr]
+        for group, field in RomsGpuNamelistV0_2_0.model_fields.items()
+    }
+    assert {group: keys for group, keys in unknown.items() if keys} == {}
+
+
+@pytest.mark.parametrize("source", ["example_namelist_v0_17_0.nml", GPU_TEMPLATE.name])
+def test_the_namelist_written_for_gpu_0_2_0_has_no_name_it_stops_on(source, tmp_path):
+    nml = RomsGpuNamelistV0_2_0.read(FIXTURES / source)
+    written = _written_groups(nml, tmp_path / "namelist.nml")
+
+    assert set(written) <= set(GPU_KEYS)
+    unknown = {
+        group: sorted(keys - set(GPU_KEYS[group])) for group, keys in written.items()
+    }
+    assert {group: keys for group, keys in unknown.items() if keys} == {}

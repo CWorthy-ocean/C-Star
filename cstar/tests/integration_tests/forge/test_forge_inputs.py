@@ -9,8 +9,11 @@ Regenerate the namelist goldens after an intentional change with
 diff, and commit it. Regenerate one case's golden with ``-k "golden and <case>"``.
 """
 
+import json
 import os
 import re
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +25,7 @@ import xarray as xr
 import yaml
 from typer.testing import CliRunner
 
+import cstar
 from cstar.applications.forge.engine import process_forge_blueprint
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import check_cdr_lite_mode_roms
@@ -42,6 +46,7 @@ from cstar.tests.integration_tests.cases import (
     ROMS_REF,
     RUN_END,
     RUN_START,
+    roms_ref_reads_cppdefs,
 )
 
 if TYPE_CHECKING:
@@ -281,7 +286,11 @@ class TestBlueprint:
         assert locations
         assert all(loc.startswith("../input_data/") for loc in locations), locations
         assert raw["code"]["run_time"]["location"] == "../builds/run-time"
-        assert raw["code"]["compile_time"]["location"] == "../builds/compile-time"
+        if roms_ref_reads_cppdefs():
+            assert raw["code"]["compile_time"]["location"] == "../builds/compile-time"
+        else:
+            # a release without cppdefs.opt needs no compile-time code
+            assert raw["code"].get("compile_time") is None, raw["code"]
 
     def test_data_locations_exist_under_input_data(self, run: Run) -> None:
         bp = _load_blueprint(run.blueprint_path)
@@ -358,9 +367,21 @@ class TestNamelist:
 
 
 class TestCppdefs:
-    """The rendered ``cppdefs.opt``."""
+    """The build switches: the rendered ``cppdefs.opt``, or the namelist for a
+    ucla-roms release without one (0.17.0 on).
+    """
 
     def test_flags(self, run: Run, expect: Expectation) -> None:
+        if not roms_ref_reads_cppdefs():
+            assert not (run.working_dir / "builds" / "compile-time").exists()
+            nml = _raw_namelist(run)
+            assert "parallel_io" not in nml["pio_settings"]  # the build decides
+            assert nml["marbl_biogeochemistry_settings"]["use_marbl"] is expect.marbl
+            param = nml["param_settings"]
+            assert (param["nt_cdr_oae"] + param["nt_cdr_dor"] > 0) is expect.cdr_lite
+            for key in ("use_nhy_forcing", "use_nox_forcing"):
+                assert nml["marbl_biogeochemistry_settings"][key] is expect.nhy_nox, key
+            return
         text = _cppdefs(run)
         assert re.search(r"^#define PARALLEL_IO\b", text, re.MULTILINE)
         for keys, enabled in (
@@ -395,6 +416,10 @@ class TestCdrLite:
         assert nml["cdr_output_settings"]["do_cdr_output"] is False
 
     def test_cppdefs_cdr_forcing(self, run: Run) -> None:
+        if not roms_ref_reads_cppdefs():
+            # cdr_frc_settings.cdr_source is the switch (test_cdr_namelist_switches)
+            assert not (run.working_dir / "builds" / "compile-time").exists()
+            return
         assert re.search(r"^#define CDR_FORCING\b", _cppdefs(run), re.MULTILINE)
 
     def test_carbonate_sensitivity_left_to_directive(self, run: Run) -> None:
@@ -443,6 +468,54 @@ def test_rerun_reuses_inputs(
     assert (
         rerun_provenance["generated_by"]["id"] != first_provenance["generated_by"]["id"]
     )
+
+
+_RERUN_SCRIPT = """
+import sys
+from pathlib import Path
+
+from cstar.applications.forge.blueprint import ForgeBlueprint
+from cstar.applications.forge.engine import process_forge_blueprint
+from cstar.applications.forge.host import HostPaths
+
+working_dir = Path(sys.argv[1])
+process_forge_blueprint(
+    ForgeBlueprint.from_yaml(sys.argv[2]),
+    host=HostPaths(
+        working_dir=working_dir,
+        source_data_cache=working_dir / "source_cache",
+        system="test",
+    ),
+    use_dask=False,
+)
+"""
+
+
+def test_rerun_in_a_new_process_reuses_inputs(
+    tmp_path: Path,
+    forge_blueprint_factory: Callable[..., tuple["ForgeBlueprint", Path]],
+) -> None:
+    """A retry is a new process: the settings fingerprints in the input record must
+    match across processes and hash seeds, or every retry regenerates everything.
+    """
+    first = _generate("unified", tmp_path, forge_blueprint_factory)
+    mtimes = {p: p.stat().st_mtime_ns for p in first.input_files}
+    record = json.loads((tmp_path / "input_data" / ".forge-inputs.json").read_text())
+    assert set(record["files"]) == {p.name for p in first.input_files}
+
+    checkout = str(Path(cstar.__file__).resolve().parents[1])
+    pythonpath = os.pathsep.join(filter(None, [checkout, os.environ.get("PYTHONPATH")]))
+    rerun = subprocess.run(
+        [sys.executable, "-c", _RERUN_SCRIPT, str(tmp_path), str(first.forge_yaml)],
+        env={**os.environ, "PYTHONHASHSEED": "1", "PYTHONPATH": pythonpath},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert rerun.returncode == 0, rerun.stderr[-4000:]
+    assert "regenerating it" not in rerun.stdout + rerun.stderr
+    assert {p: p.stat().st_mtime_ns for p in first.input_files} == mtimes
 
 
 def test_blended_surface_forcing_records_its_recipe_and_reuses(

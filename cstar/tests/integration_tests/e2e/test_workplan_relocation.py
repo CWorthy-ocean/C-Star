@@ -128,7 +128,7 @@ def relocated_run(
 
 
 def test_status_reads_the_copy(relocated_run: RelocatedRun) -> None:
-    """``workplan status`` loads the copied workplan and tabulates every step.
+    """``run status`` loads the copied workplan and tabulates every step.
 
     A load failure is printed as a traceback and still exits 0, so the table rows,
     which only a loaded workplan produces, are what is asserted.
@@ -146,7 +146,7 @@ def test_status_reads_the_copy(relocated_run: RelocatedRun) -> None:
 
 
 def test_path_reports_directories_in_the_copy(relocated_run: RelocatedRun) -> None:
-    """``workplan path`` prints the run and step directories under the copy."""
+    """``run path`` prints the run and step directories under the copy."""
     run_proc = run_cstar(relocated_run.env, "run", "path", RUN_ID)
     step_proc = run_cstar(relocated_run.env, "run", "path", RUN_ID, "B")
 
@@ -157,7 +157,7 @@ def test_path_reports_directories_in_the_copy(relocated_run: RelocatedRun) -> No
 
 
 def test_gather_links_output_in_the_copy(relocated_run: RelocatedRun) -> None:
-    """``workplan gather`` finds a step's output through the rebased working directory
+    """``run gather`` finds a step's output through the rebased working directory
     and builds the gathered directory inside the copy.
     """
     proc = run_cstar(relocated_run.env, "run", "gather", RUN_ID)

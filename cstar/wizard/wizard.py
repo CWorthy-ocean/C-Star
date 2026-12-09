@@ -35,6 +35,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from cstar.applications.forge.blueprint import (
+    GPU_TILING_KEYS,
     BgcSourceItem,
     BoundaryForcing,
     Composition,
@@ -49,6 +50,7 @@ from cstar.applications.forge.blueprint import (
     TidalForcingItem,
 )
 from cstar.applications.forge.namelist_model import (
+    namelist_ref_for_application,
     run_time_settings_for_ref,
     validate_run_time_sections,
 )
@@ -57,7 +59,7 @@ from cstar.applications.forge.resolve import (
     PARTIAL_OUTPUT_SECTIONS,
     build_forge_blueprint,
     extract_output_settings,
-    force_switches_without_input_off,
+    force_run_time_switches,
     load_model_spec_data,
     resolver_warnings,
 )
@@ -680,6 +682,7 @@ class ForgeBlueprintWizard:
             suspend=self._suspend,
             is_suspended=lambda: self._suspended,
             cdr_lite=lambda: self.model_card.is_cdr_lite,
+            gpu=lambda: self.model_card.is_gpu,
             grid_center=lambda: self.domain_card.grid_center,
             grid_fingerprint=lambda: self.domain_card.grid_fingerprint,
             # Late-bound: tests replace build_grid_from_widgets on the card.
@@ -858,6 +861,9 @@ class ForgeBlueprintWizard:
         # The card's own observers first: on bgc_dd, its visibility syncs run before
         # the reactions of the other cards below.
         self.model_card.wire()
+        self.model_card.application_dd.observe(
+            self._on_application_change, names="value"
+        )
         self.model_card.bgc_dd.observe(self._sync_cdr_lite_hint, names="value")
         self.model_card.bgc_dd.observe(
             self._sync_marbl_forcing_visibility, names="value"
@@ -894,7 +900,22 @@ class ForgeBlueprintWizard:
         self._wizard_default_keys = set(_WIZARD_SETTING_DEFAULTS)
         self.model_card.apply_spec_defaults()
         self.run_card.set_use_pio(self.model_card.default_use_pio())
+        self.run_card.sync_application()
         self._rebuild()
+
+    def _on_application_change(self, change):
+        # The user picked an Ocean model: select that model's default preset. A load
+        # never comes here (it sets the dropdown suspended, from the file's spec).
+        # Switching to the GPU model also seeds the tiling it needs, which the
+        # CPU model's (auto tiling, ParallelIO, its tile counts) cannot supply.
+        if self._suspended:
+            return
+        if self.model_card.is_gpu:
+            self.run_card.seed_gpu_tiling()
+        if self.model_card.select_default_model():
+            self._on_model_change(None)
+        else:
+            self._rebuild()
 
     def _on_editor_edit(self, section, field):
         # a user edit in the advanced editor -> record as an override (vs composed)
@@ -1246,7 +1267,15 @@ class ForgeBlueprintWizard:
                     kw["v_sponge"] = d["v_sponge"]
                 if d.get("dt") is not None:
                     kw["dt"] = d["dt"]
-                kw["partitioning"] = d.get("partitioning", {})
+                # (a DomainSpec carries no GPU keys: the live ones stay)
+                kw["partitioning"] = {
+                    **d.get("partitioning", {}),
+                    **{
+                        k: v
+                        for k, v in kw["partitioning"].items()
+                        if k in GPU_TILING_KEYS
+                    },
+                }
                 kw["topography_source"] = d.get("topography_source", "ETOPO5")
                 kw.pop("topography_path", None)
                 if d.get("topography_path"):
@@ -1262,7 +1291,7 @@ class ForgeBlueprintWizard:
             return False
         eff2 = _apply_overrides(cfg2.model_settings, overrides2)
         # As _show_editor does for self.config.
-        force_switches_without_input_off(
+        force_run_time_switches(
             eff2,
             is_child=cfg2.domain.grid_kwargs_parent is not None,
             has_tidal_forcing=bool(cfg2.forcing.tidal),
@@ -1452,8 +1481,12 @@ class ForgeBlueprintWizard:
         actually round-trips (see ``_verify_spec_roundtrip``); ``register_domain``
         (the ForgeExecutor-driven path) predates these and omits them.
         """
+        kw = self._gather()
+        kw["partitioning"] = {
+            k: v for k, v in kw["partitioning"].items() if k not in GPU_TILING_KEYS
+        }
         return self.domain_card.spec_data(
-            self._gather(),
+            kw,
             description=self.review_card.spec_description(),
             model_name=self.model_card.name,
             dates=self.run_card.domain_dates(),
@@ -1580,9 +1613,18 @@ class ForgeBlueprintWizard:
         # authored against -- not the (possibly different) currently-selected
         # model's default. The Model card seeds its roms_ref from the same
         # _pinned_roms_ref, so the two never drift apart.
-        loaded_problems = validate_run_time_sections(
-            cfg.model_settings, roms_ref=_pinned_roms_ref(cfg) or None
-        )
+        # A GPU file's ref pins roms-marbl-gpu: its settings are checked in the
+        # vocabulary of the ucla-roms release that ref reads.
+        try:
+            schema_ref = namelist_ref_for_application(
+                cfg.emitted_application, _pinned_roms_ref(cfg) or None
+            )
+        except ValueError as exc:
+            loaded_problems = [str(exc)]
+        else:
+            loaded_problems = validate_run_time_sections(
+                cfg.model_settings, roms_ref=schema_ref
+            )
         with self._suspend():
             # One call per card, in page order. The Model card loads before the Run
             # card, which compares a loaded simple CDR release with what its fields
@@ -1739,7 +1781,7 @@ class ForgeBlueprintWizard:
 
         effective = _apply_overrides(settings, self._active_overrides)
         if cfg is not None:
-            force_switches_without_input_off(
+            force_run_time_switches(
                 effective,
                 is_child=cfg.domain.grid_kwargs_parent is not None,
                 has_tidal_forcing=bool(cfg.forcing.tidal),

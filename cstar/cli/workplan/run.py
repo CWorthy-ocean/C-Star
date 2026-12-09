@@ -117,7 +117,7 @@ log = get_logger(__name__)
 COMMAND_SUBMIT: t.Final[str] = "submit"
 """Name under which the workplan launch command is listed."""
 ALIAS = "run"
-"""Earlier name of the launch command, still registered but hidden from `--help`."""
+"""Removed name of the launch command; `cstar workplan` keeps it hidden to refuse it."""
 HELP_SHORT = "Submit a workplan: schedule every step and exit."
 HELP_LONG = f"""\
 {HELP_SHORT}

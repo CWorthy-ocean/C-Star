@@ -3,6 +3,7 @@ compress blueprint, and `cstar run compress`.
 """
 
 import contextlib
+import errno
 import logging
 import typing as t
 from collections.abc import Iterable, Iterator
@@ -34,6 +35,7 @@ from cstar.applications.compress.run import (
     PARTIAL_SUFFIX,
     REPORT_NAME,
     FileJob,
+    FileOutcome,
     _compress_one,
     compress_run,
     login_node_warning,
@@ -460,12 +462,14 @@ class TestCompressRun:
             run_root / ORIGINALS_DIR_NAME / STEP / "output/output_cdr.20140301000000.nc"
         )
         assert kept.is_file()
-        report = yaml.safe_load((run_root / REPORT_NAME).read_text())
+        written = (run_root / REPORT_NAME).read_text()
+        report = yaml.safe_load(written)
         assert report["summary"]["compressed"] == 2
         assert "first and last record" in report["summary"]["verified"]
 
-        # a second pass finds the files already compressed
+        # a second pass finds the files already compressed and keeps the report
         assert compress_run(bp) == []
+        assert (run_root / REPORT_NAME).read_text() == written
 
     def test_delete_originals(self, run_root: Path) -> None:
         bp = CompressBlueprint(
@@ -1004,6 +1008,176 @@ class TestInterruptedRuns:
         compress_run(_cdr_blueprint(run_root))  # the restart is not compressed
 
         assert not stray.exists()
+
+
+def _outcome(
+    path: str, status: t.Literal["compressed", "failed"], before: int, after: int = 0
+) -> FileOutcome:
+    problems = ["boom"] if status == "failed" else []
+    return FileOutcome(STEP, path, "cdr", status, before, after, problems=problems)
+
+
+def _report(root: Path) -> dict[str, t.Any]:
+    return yaml.safe_load((root / REPORT_NAME).read_text())
+
+
+class TestReportAcrossPasses:
+    """Regression: a second pass over a compressed run replaced its report with an empty one."""
+
+    def test_a_later_pass_merges_its_files_into_the_report(
+        self, run_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(run_mod, "ProcessPoolExecutor", _InProcessPool)
+        monkeypatch.setattr(run_mod, "as_completed", iter)
+        first = "output/output_cdr.20140301000000.nc"
+        second = "output/output_cdr.20140302000000.nc"
+        compress_run(_cdr_blueprint(run_root, glob=first))
+        earlier = _report(run_root)
+        assert f"{STEP}/{second}" in earlier["unmatched"]
+
+        outcomes = compress_run(_cdr_blueprint(run_root))
+
+        assert [o.relative_path for o in outcomes] == [second]
+        report = _report(run_root)
+        assert [f["path"] for f in report["files"]] == [first, second]
+        assert report["files"][0] == earlier["files"][0]
+        assert f"{STEP}/{second}" not in report["unmatched"]  # this pass's
+        summary = report["summary"]
+        assert (summary["compressed"], summary["failed"]) == (2, 0)
+        assert summary["bytes_before"] == sum(
+            f["bytes_before"] for f in report["files"]
+        )
+        assert summary["bytes_after"] == sum(f["bytes_after"] for f in report["files"])
+        assert summary["ratio"] == round(
+            summary["bytes_before"] / summary["bytes_after"], 2
+        )
+
+    def test_a_retried_file_replaces_its_earlier_entry(self, tmp_path: Path) -> None:
+        run_mod._write_report(
+            tmp_path,
+            [_outcome("a.nc", "failed", 10), _outcome("b.nc", "compressed", 10, 4)],
+            [],
+        )
+        run_mod._write_report(tmp_path, [_outcome("a.nc", "compressed", 10, 6)], [])
+
+        report = _report(tmp_path)
+        assert [(f["path"], f["status"]) for f in report["files"]] == [
+            ("a.nc", "compressed"),
+            ("b.nc", "compressed"),
+        ]
+        assert "problems" not in report["files"][0]
+        summary = report["summary"]
+        assert (summary["compressed"], summary["failed"]) == (2, 0)
+        assert (summary["bytes_before"], summary["bytes_after"]) == (20, 10)
+        assert summary["ratio"] == 2.0
+
+    def test_a_pass_with_no_outcomes_writes_a_report_only_when_there_is_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run_mod._write_report(tmp_path, [], [])
+        assert _report(tmp_path)["summary"]["compressed"] == 0
+
+        run_mod._write_report(tmp_path, [_outcome("a.nc", "compressed", 10, 5)], [])
+        written = (tmp_path / REPORT_NAME).read_text()
+        info = mock.Mock()
+        monkeypatch.setattr(run_mod.log, "info", info)
+        run_mod._write_report(tmp_path, [], [])
+
+        assert (tmp_path / REPORT_NAME).read_text() == written
+        assert "kept" in info.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        ("earlier", "warned", "paths"),
+        [
+            ("summary: [unclosed", "Could not parse", ["a.nc"]),
+            ("- a list, not a report\n", "has no list of files", ["a.nc"]),
+            (
+                yaml.safe_dump(
+                    {
+                        "files": [
+                            {
+                                "step": STEP,
+                                "path": "b.nc",
+                                "status": "compressed",
+                                "bytes_before": 10,
+                                "bytes_after": 5,
+                            },
+                            {"step": STEP, "path": "c.nc"},
+                            {
+                                "step": STEP,
+                                "path": "d.nc",
+                                "status": "compressed",
+                                "bytes_before": True,
+                                "bytes_after": 5,
+                            },
+                        ]
+                    }
+                ),
+                "Dropped 2",
+                ["b.nc", "a.nc"],
+            ),
+        ],
+    )
+    def test_an_unreadable_earlier_report_warns(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        earlier: str,
+        warned: str,
+        paths: list[str],
+    ) -> None:
+        (tmp_path / REPORT_NAME).write_text(earlier)
+        warning = mock.Mock()
+        monkeypatch.setattr(run_mod.log, "warning", warning)
+
+        run_mod._write_report(tmp_path, [_outcome("a.nc", "compressed", 10, 5)], [])
+
+        assert [f["path"] for f in _report(tmp_path)["files"]] == paths
+        assert warned in warning.call_args.args[0]
+
+    def test_an_error_reading_the_earlier_report_leaves_it_as_it_was(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A transient read error (EIO on a parallel file system) must not
+        replace a good report with this pass's files alone.
+        """
+        run_mod._write_report(tmp_path, [_outcome("a.nc", "compressed", 10, 5)], [])
+        written = (tmp_path / REPORT_NAME).read_text()
+        real = Path.read_text
+
+        def flaky(self: Path, *args: t.Any, **kwargs: t.Any) -> str:
+            if self.name == REPORT_NAME:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky)
+        with pytest.raises(OSError, match="Input/output"):
+            run_mod._write_report(tmp_path, [_outcome("b.nc", "compressed", 10, 5)], [])
+        monkeypatch.undo()
+
+        assert (tmp_path / REPORT_NAME).read_text() == written
+
+    def test_a_report_that_cannot_be_written_warns(
+        self, run_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def full(*args: t.Any, **kwargs: t.Any) -> None:
+            raise OSError("No space left on device")
+
+        warning = mock.Mock()
+        monkeypatch.setattr(run_mod, "ProcessPoolExecutor", _InProcessPool)
+        monkeypatch.setattr(run_mod, "as_completed", iter)
+        monkeypatch.setattr(run_mod, "write_text_atomic", full)
+        monkeypatch.setattr(run_mod.log, "warning", warning)
+
+        outcomes = compress_run(_cdr_blueprint(run_root))
+
+        assert [o.status for o in outcomes] == ["compressed", "compressed"]
+        assert not (run_root / REPORT_NAME).exists()
+        (message,) = (
+            c.args[0] for c in warning.call_args_list if REPORT_NAME in c.args[0]
+        )
+        assert "not updated" in message
+        assert "No space left" in message
 
 
 class TestCliWorkers:

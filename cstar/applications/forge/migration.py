@@ -112,7 +112,10 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
     rather than an unknown-key error.
     v11 needs no step: ``pio_settings.pio_stride`` may now be null, which every
     v10 file already satisfies.
-    **v11 -> v12**: ``domain.grid_kwargs_child``, ``metadata_child`` and
+    v12 needs no step: ``code.templates_compile_time`` may now be left out, and
+    every v11 file carries it; ``emitted_application`` and ``partitioning.nodes``/
+    ``writers_per_node`` are optional and absent from every earlier file.
+    **v12 -> v13**: ``domain.grid_kwargs_child``, ``metadata_child`` and
     ``nesting_include_pressure_fluxes`` become ``domain.children`` (the one child,
     named by its metadata ``prefix`` when that is a valid child name, else
     ``child``) and ``domain.nest_period`` (see :func:`nest_children_from_legacy`).
@@ -215,7 +218,7 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
             if working_dir.rstrip("/") in legacy_defaults:
                 del data["working_dir"]
 
-    if version is None or version < 12:
+    if version is None or version < 13:
         if isinstance(legacy_domain := data.get("domain"), dict):
             nest_children_from_legacy(legacy_domain)
         # Older wizards saved these; C-Star always replaced them at run time.
@@ -252,7 +255,7 @@ def migrate_forge_blueprint_data(data: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def nest_children_from_legacy(domain: dict[str, Any]) -> None:
-    """Rewrite the pre-v12 single-child keys IN PLACE as ``children`` / ``nest_period``.
+    """Rewrite the pre-v13 single-child keys IN PLACE as ``children`` / ``nest_period``.
 
     Shared by :func:`migrate_forge_blueprint_data` (``domain``) and
     :class:`DomainSpecAdapterV1V2` (the spec's top level). The three old keys

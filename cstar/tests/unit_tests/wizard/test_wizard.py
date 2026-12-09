@@ -18,12 +18,13 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 
 from cstar.applications.forge.blueprint import ForgeBlueprint, ForgeProvenance
 from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
     RunTimeSettingsV0_14_0,
-    RunTimeSettingsV0_16_0,
+    RunTimeSettingsV0_17_0,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint, cfl_dt
 from cstar.catalog.spec_schema import known_spec_keys
@@ -32,6 +33,8 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _CDR_SAMPLE_YAML,
     _INTERP_KEY,
     _LITE_STREAM,
+    GPU_APP,
+    GPU_MODEL,
     _built_fields,
     _cdr_lite_wizard,
     _descendants,
@@ -39,6 +42,7 @@ from cstar.tests.unit_tests.wizard.helpers import (
     _downloaded_yaml,
     _fake_cdr_forcing_class,
     _find_card,
+    _gpu_wizard,
     _is_in_tree,
     _iter_widget_tree,
     _nested_config_at_1800,
@@ -1027,11 +1031,11 @@ def test_output_spec_defaults_to_daily_restarts():
 
 
 def test_default_model_uses_latest_settings_schema():
-    """The default catalog model (``roms-marbl-0.16-default``) is pinned to
-    ucla-roms ``0.16.0`` -- the newest registered schema boundary, which both
+    """The default catalog model (``roms-marbl-0.17-default``) is pinned to
+    ucla-roms ``0.17.0`` -- the newest registered schema boundary, which both
     the wizard and the executor (``write_roms_namelist`` ->
     ``run_time_settings_for_ref``) resolve to the *latest* known schema
-    (currently ``RunTimeSettingsV0_16_0``), not the legacy one. This is an
+    (currently ``RunTimeSettingsV0_17_0``), not the legacy one. This is an
     intentional behavior change from before this ref-awareness was added (the
     editor used to hardcode legacy ``RunTimeSettings``) -- it pins that the
     wizard now agrees with what the executor will actually write. (The tests in tests/test_forge_blueprint.py
@@ -1042,7 +1046,7 @@ def test_default_model_uses_latest_settings_schema():
     wiz.run_card.start.value = date(2012, 1, 1)
     wiz.run_card.end.value = date(2012, 1, 2)
     wiz._rebuild()
-    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_16_0
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_17_0
     assert ("ocean_vars", "nrpf_rst") not in wiz.editor._widgets
 
 
@@ -1354,6 +1358,10 @@ def test_wizard_editor_cdr_output_streams_gated_by_model_spec_pin():
             "roms-marbl-0.16-default",
             {"cdr_carbonate_sensitivity_time_interpolation": True},
         ),
+        (
+            "roms-marbl-0.17-default",
+            {"cdr_carbonate_sensitivity_time_interpolation": True},
+        ),
     ):
         wiz.model_card.model_dd.value = model
         wiz._rebuild()
@@ -1562,9 +1570,9 @@ def test_avg_ts_widgets_built_in_the_averages_grid_for_the_0_14_model():
     for (section, field), label in zip(
         _AVG_TS_KEYS, ("Temperature", "Salinity"), strict=True
     ):
-        assert wiz.config.model_settings[section][field] is False
+        assert wiz.config.model_settings[section][field] is True
         widget, _ = editor._widgets[(section, field)]
-        assert widget.value is False
+        assert widget.value is True
         assert widget.description == label
         assert widget.tooltip.startswith(field)
 
@@ -1585,7 +1593,7 @@ def test_avg_ts_widgets_built_in_the_averages_grid_for_the_0_14_model():
 def test_avg_ts_widgets_absent_for_the_0_13_model():
     """``roms-marbl-0.13-default`` pins a ucla-roms that stops on the unknown keys:
     the tier does not model them, so the editor builds neither widget although the
-    OutputSpec carries both (switched off).
+    OutputSpec carries both (switched on: the resolver drops them for this pin).
     """
     wiz = ForgeBlueprintWizard()
     wiz.run_card.start.value = date(2012, 1, 1)
@@ -3280,6 +3288,37 @@ def test_extract_data_nesting_fields_never_become_overrides():
     assert wiz2._overrides[("extract_data", "nrpf")] == 48
 
 
+def test_an_older_files_extract_root_name_override_loads_and_saves(tmp_path):
+    """C-Star sets extract_root_name when it runs the model, so the Output card no
+    longer edits it. A file saved with an override for it still loads and saves;
+    the override is dropped, with no widget left to show or clear it.
+    """
+    cfg = _nested_config_at_1800()
+    settings = copy.deepcopy(cfg.model_settings)
+    settings["extract_data"]["extract_root_name"] = "my_child"
+    composition = cfg.composition.model_copy(
+        update={"overrides": {"extract_data": {"extract_root_name": "my_child"}}}
+    )
+    older = tmp_path / "older.yaml"
+    cfg.model_copy(
+        update={"model_settings": settings, "composition": composition}
+    ).to_yaml(older)
+
+    wiz2 = _new_wizard()
+    wiz2.load_path.value = str(older)
+    wiz2._on_load_path(None)
+
+    assert not wiz2._load_status_is_error, wiz2.load_status.value
+    assert ("extract_data", "extract_root_name") not in wiz2._overrides
+    assert ("extract_data", "extract_root_name") not in wiz2.editor._widgets
+    assert wiz2.config is not None, wiz2.review_card.derived.value
+    saved = tmp_path / "saved.yaml"
+    wiz2.config.to_yaml(saved)
+    data = yaml.safe_load(saved.read_text())
+    assert "extract_data" not in data["composition"]["overrides"]
+    assert data["model_settings"]["extract_data"]["extract_root_name"] == "child"
+
+
 def test_the_specs_the_wizard_saves_have_only_known_keys():
     """A spec at a newer minor with a key this build does not know is refused, so
     every key a writer saves must be in ``known_spec_keys`` -- here for a nested
@@ -3597,3 +3636,68 @@ def test_card_eight_panes_start_closed_with_their_summaries():
     sub = _find_section(wiz.widget, "Run it as a workplan")
     assert sub is not None
     assert not hasattr(sub, "selected_index")
+
+
+# ---------------------------------------------------------------------------
+# the Ocean model choice (the experimental GPU application): the reactions
+# across the Model and Run cards
+# ---------------------------------------------------------------------------
+
+
+class TestSwitchingTheOceanModel:
+    def test_cpu_to_gpu_selects_the_gpu_model_and_seeds_the_tiling(self):
+        wiz = ForgeBlueprintWizard()
+        run = wiz.run_card
+        run.npx.value, run.npy.value = 3, 5
+        run.auto_tiling_chk.value = True
+        assert run.use_pio_chk.value is True
+
+        wiz.model_card.application_dd.value = GPU_APP
+
+        assert wiz.model_card.name == GPU_MODEL
+        assert (run.npx.value, run.npy.value) == (2, 2)
+        assert (run.nodes.value, run.writers_per_node.value) == (1, 1)
+        assert run.auto_tiling_chk.value is False
+        assert run.use_pio_chk.value is False
+        assert not run.use_pio_chk.disabled
+
+    def test_gpu_to_cpu_selects_the_cpu_default_and_hides_nodes_and_writers(self):
+        wiz = _gpu_wizard()
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert wiz.model_card.name == "roms-marbl-0.17-default"
+        assert _display(wiz.run_card.nodes) == "none"
+        assert _display(wiz.run_card.writers_per_node) == "none"
+
+    def test_the_gathered_gpu_blueprint_is_valid(self):
+        wiz = _gpu_wizard()
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert "Invalid blueprint" not in wiz.review_card.derived.value
+        assert wiz.config.emitted_application == GPU_APP
+        assert wiz.config.domain.partitioning.nodes == 1
+        assert wiz.config.domain.partitioning.writers_per_node == 1
+        assert wiz.config.tiling is not None
+
+    def test_a_gpu_wizard_with_a_nesting_role_still_resolves(self):
+        wiz = _gpu_wizard()
+        wiz.domain_card.nest_enable.value = True
+        assert wiz.model_card.is_gpu
+        assert wiz.domain_card.nest_enable.value is True
+        assert not wiz.domain_card.nest_enable.disabled
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert "Invalid blueprint" not in wiz.review_card.derived.value
+
+    def test_a_gpu_blueprint_that_the_resolver_refuses_shows_the_banner(self):
+        wiz = _gpu_wizard()
+        wiz.run_card.npx.value = 0
+        assert wiz.config is None
+        assert "Invalid blueprint" in wiz.review_card.derived.value
+
+    def test_a_domain_spec_save_keeps_the_tile_counts_only(self):
+        wiz = _gpu_wizard()
+        wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value = 2, 2
+        assert wiz._domain_spec_data()["partitioning"] == {
+            "n_procs_x": 2,
+            "n_procs_y": 2,
+        }

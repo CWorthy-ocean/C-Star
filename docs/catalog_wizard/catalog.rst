@@ -118,9 +118,9 @@ in a directory of its own (``ModelSpec/<name>/model.yaml``,
 ``DomainSpec/<name>/Domain.yaml`` with an ``Assets/`` directory beside it,
 ...), and blueprints as flat ``<name>.forge_blueprint.yaml`` and
 ``B_<name>.yaml`` files, per-machine ``blueprints/<machine>/<name>/``
-directories, or a ``blueprints/roms_marbl/`` directory. C-Star reads them,
-with a warning, until 0.20.0, which refuses such a catalog until it is
-migrated. To move them into the current layout, run:
+directories, or a ``blueprints/roms_marbl/`` directory. C-Star no longer
+reads these. It refuses a catalog that still holds any of them, naming the
+files, until you migrate it. To move them into the current layout, run:
 
 .. code-block:: bash
 

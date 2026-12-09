@@ -9,6 +9,7 @@ from cstar.base.env import (
     is_remote_catalog_entry,
     split_catalog,
 )
+from cstar.wizard.ui import components
 from cstar.wizard.ui.catalog_bar import CatalogBar
 
 if TYPE_CHECKING:
@@ -28,7 +29,9 @@ class ForgeBlueprintWizardApp:
     catalog appended at the bottom). Entering a single GitHub/http URL or the
     literal ``"local"`` loads exactly that one store, read-only, for browsing
     (saves then default to CWD-relative filenames, and the status line says so).
-    Clicking Reload rebuilds the wizard against the new catalog.
+    Clicking Reload rebuilds the wizard against the new catalog. A catalog that
+    fails to load leaves the current wizard in place, with the error in the
+    bar; when no wizard has loaded yet, the full error also shows below the bar.
 
     Usage (in a Jupyter notebook)::
 
@@ -48,7 +51,8 @@ class ForgeBlueprintWizardApp:
 
         self._bar = CatalogBar(W, on_reload=self._load)
 
-        self._outer = W.VBox([])
+        # The bar is there from the start, so a failed first load still shows it.
+        self._outer = W.VBox([self._bar.widget])
         self._load(catalog_root)
 
     @property
@@ -100,7 +104,16 @@ class ForgeBlueprintWizardApp:
                     cat = build_catalog_stack(entries)
             inner = ForgeBlueprintWizard(catalog=cat)
         except Exception as exc:
-            self._bar.set_error(val, exc)
+            message = self._bar.set_error(val, exc)
+            if self.inner is None:
+                # No wizard to keep: show the whole message under the bar,
+                # whose status line cuts it (and any command in it) short.
+                # The stylesheet otherwise comes in the wizard's own widget.
+                self._outer.children = [
+                    components.style_widget(self.W),
+                    self._bar.widget,
+                    components.banner_widget(self.W, "err", message),
+                ]
             return
 
         inner.set_workplan_hooks(self._workplan_hooks)

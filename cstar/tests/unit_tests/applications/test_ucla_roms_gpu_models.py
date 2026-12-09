@@ -284,6 +284,17 @@ class TestNamelistOverrides:
         with pytest.raises(ValidationError, match="wrt_frc"):
             UclaRomsGpuBlueprint.model_validate(data)
 
+    def test_tiling_compute_needs_is_the_blueprints(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        bp = UclaRomsGpuBlueprint.model_validate(template_dict)
+
+        assert bp.compute_needs == bp.tiling.compute_needs
+        assert (
+            bp.tiling.compute_needs
+            == TilingParameterSet(n_procs_x=4, n_procs_y=2, nodes=2).compute_needs
+        )
+
     def test_the_same_switch_off_is_accepted(
         self, template_dict: dict[str, t.Any]
     ) -> None:
@@ -292,6 +303,60 @@ class TestNamelistOverrides:
         )
 
         UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_a_value_stop_is_rejected_for_a_0_2_0_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = "0.2.0"
+        data = _with_overrides(template_dict, {"eos_settings": {"eos": "linear"}})
+
+        with pytest.raises(
+            ValidationError, match="eos_settings eos is not 'nonlinear'"
+        ):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_the_default_value_is_accepted_for_a_0_2_0_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = "0.2.0"
+        data = _with_overrides(template_dict, {"eos_settings": {"eos": "nonlinear"}})
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_a_0_2_0_pin_has_no_warn_switch(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        """`diag_uv` only warns at v0.1.3-beta and stops from 0.2.0."""
+        data = _with_overrides(
+            template_dict, {"diagnostics_settings": {"diag_uv": True}}
+        )
+        with pytest.warns(UserWarning, match="momentum budget diagnostics"):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+        data["code"]["roms"]["commit"] = "0.2.0"
+        with pytest.raises(ValidationError, match="diag_uv = .true."):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_a_value_stop_for_a_branch_pin_uses_the_latest_schema_without_a_warning(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"] = {
+            "location": "https://github.com/CWorthy-ocean/roms-marbl-gpu.git",
+            "branch": "main",
+        }
+        data = _with_overrides(template_dict, {"eos_settings": {"eos": "nonlinear"}})
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UclaRomsGpuBlueprint.model_validate(data)
+
+        data = _with_overrides(template_dict, {"eos_settings": {"eos": "linear"}})
+        with pytest.raises(
+            ValidationError, match="eos_settings eos is not 'nonlinear'"
+        ):
+            UclaRomsGpuBlueprint.model_validate(data)
 
     @pytest.mark.parametrize("tag", ["v0.1.2-beta", "v0.1.0-beta"])
     def test_a_release_older_than_supported_is_rejected(

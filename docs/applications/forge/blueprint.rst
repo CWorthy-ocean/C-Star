@@ -54,7 +54,9 @@ normally omits), a forge blueprint has these sections:
    (derived from ``forcing``; see :doc:`source_datasets`). If you change a
    source by hand, such as a GLORYS ``glorys_layout``, add its dataset here
    too (``GLORYS_GLOBAL`` or ``GLORYS_REGIONAL``); ``cstar blueprint check``
-   names any that are missing.
+   names any that are missing. A GLORYS source on a ``type: restoring``
+   surface item also takes ``time_resolution`` (``monthly`` or ``daily``); see
+   :doc:`source_datasets`.
 ``model_settings``
    The resolved UCLA-ROMS settings, one section per namelist group plus the
    compile-time ``cppdefs`` switches. These start from the model spec's
@@ -193,8 +195,14 @@ The options you are most likely to want:
    configuration. Useful for a slow input you want to check by hand before
    generating the rest.
 ``--clobber``
-   Regenerate inputs that already exist. Without it, existing files are
-   reused. To run the emitted UCLA-ROMS blueprint again in the same
+   Empty the working directory (generated inputs, build configuration,
+   blueprints and ``output/``; ``logs/`` is kept) and generate everything
+   again. Without it, Forge reuses an input only if an earlier run finished
+   writing it with the same settings, and regenerates the others. It cannot
+   be combined with ``--only-inputs``, ``--no-generate`` or
+   ``--no-configure``. ``cstar blueprint run --clobber`` and
+   ``cstar workplan submit --clobber <step-name>`` do the same for a Forge
+   step. To run the emitted UCLA-ROMS blueprint again in the same
    directory, pass ``--clobber`` to ``cstar blueprint run``, as for any
    application.
 ``--no-data``, ``--no-generate``, ``--no-configure``
@@ -220,9 +228,11 @@ Everything goes under the blueprint's working directory: by default
 .. code-block:: text
 
    <working directory>/
-     input_data/              grid, initial conditions, forcing netCDF files
+     input_data/              grid, initial conditions, forcing netCDF files,
+                              and .forge-inputs.json, the record of which are complete
      builds/compile-time/     cppdefs.opt
      builds/run-time/         namelist.nml, marbl_in
+     templates/               the templates those were rendered from
      blueprints/
        B_<name>.yaml          the UCLA-ROMS blueprint
        settings_B_<name>.yaml the resolved model settings, for reference

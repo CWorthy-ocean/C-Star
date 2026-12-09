@@ -26,10 +26,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cstar.applications.forge.blueprint import (
     CDR_MODES,
+    DEFAULT_EMITTED_APPLICATION,
     BgcSourceItem,
     BoundaryForcing,
     CdrSpec,
     CodeRepo,
+    EmittedApplication,
     RiverForcingItem,
     SourceSpec,
     SurfaceBlend,
@@ -38,6 +40,7 @@ from cstar.applications.forge.blueprint import (
     TidalForcingItem,
     TopographySource,
     UserProvidedFile,
+    compile_time_templates_problem,
 )
 from cstar.applications.forge.blueprint import (
     InitialConditions as InitialConditionsInput,
@@ -115,7 +118,12 @@ class ModelCode(BaseModel):
     marbl: CodeRepo | None = None
     pio: CodeRepo | None = None
     templates_commit: str | None = None
-    templates_compile_time: ModelTemplates
+    templates_compile_time: ModelTemplates | None = None
+    """May be left out when the pinned code reads no ``cppdefs.opt`` (ucla-roms
+    0.17.0 and later, roms-marbl-gpu 0.2.0 and later); kept, it serves a
+    ``roms_ref`` override onto an older release. ``ModelSpec`` checks it against
+    the pin (see
+    :func:`~cstar.applications.forge.blueprint.roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: ModelTemplates
 
 
@@ -125,9 +133,12 @@ class ModelSpec(BaseModel):
     Parameters
     ----------
     name : str
-        Logical name of the model (e.g., "roms-marbl-0.16-default").
+        Logical name of the model (e.g., "roms-marbl-0.17-default").
     description : str, optional
         Human-readable one-liner for catalogs/wizard display.
+    application : EmittedApplication
+        The C-Star application a run of this model uses: ``"ucla_roms"``, or
+        ``"ucla_roms_gpu"`` (roms-marbl-gpu; experimental).
     code : ModelCode
         Code repository refs (roms/marbl/pio) + template refs.
     bgc_mode : BgcMode
@@ -158,11 +169,27 @@ class ModelSpec(BaseModel):
 
     name: str
     description: str | None = None
+    application: EmittedApplication = Field(default=DEFAULT_EMITTED_APPLICATION)
     code: ModelCode
     bgc_mode: BgcMode = "marbl"
     use_pio: bool = False
     archived: bool = Field(default=False)
     model_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> ModelSpec:
+        """``code.templates_compile_time`` is present where the pinned code reads
+        ``cppdefs.opt``; the pin names a release of the codebase ``application``
+        builds.
+        """
+        roms = self.code.roms
+        if problem := compile_time_templates_problem(
+            self.code.templates_compile_time,
+            roms.commit or roms.branch,
+            self.application,
+        ):
+            raise ValueError(problem)
+        return self
 
     @model_validator(mode="after")
     def _validate_settings_templates_cross_ref(self) -> ModelSpec:
@@ -171,10 +198,21 @@ class ModelSpec(BaseModel):
 
         Only files ending with ``.j2`` in ``code.templates_compile_time.files``
         are validated. Each ``.j2`` template file should have a corresponding
-        top-level key in ``model_settings`` (e.g. ``cppdefs.opt.j2`` -> ``"cppdefs"``
-        -- this also guarantees ``cppdefs`` itself is present, since it's always
-        one of the compile-time template files).
+        top-level key in ``model_settings`` (e.g. ``cppdefs.opt.j2`` -> ``"cppdefs"``).
+
+        Without compile-time templates (a ucla-roms release without
+        ``cppdefs.opt``), ``model_settings`` still needs ``cppdefs``: Forge writes
+        those settings into the namelist there, where a key left out is off.
         """
+        if self.code.templates_compile_time is None:
+            if "cppdefs" not in self.model_settings:
+                raise ValueError(
+                    "model_settings has no cppdefs section: without "
+                    "code.templates_compile_time, Forge writes its cppdefs "
+                    "settings into the namelist, where a key left out is off. "
+                    f"Available keys: {sorted(self.model_settings.keys())}"
+                )
+            return self
         template_files = self.code.templates_compile_time.files or []
         template_base_names: set[str] = set()
         for f in template_files:
@@ -207,6 +245,8 @@ class ModelSpec(BaseModel):
             ("compile_time", self.code.templates_compile_time),
             ("run_time", self.code.templates_run_time),
         ):
+            if stage is None:
+                continue
             template_dir = bundled_template_dir(stage.directory)
             if template_dir is None:
                 continue

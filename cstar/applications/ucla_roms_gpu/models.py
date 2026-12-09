@@ -1,4 +1,5 @@
 import typing as t
+import warnings
 from datetime import datetime
 
 from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
@@ -47,9 +48,10 @@ class GpuCodeRepositories(ConfiguredBaseModel):
     run_time: CodeRepository
     """The namelist and MARBL settings (`marbl_in`) the model reads at run time.
 
-    The GPU model reads the namelist vocabulary of one ucla-roms release (0.11.0
-    for every roms-marbl-gpu release so far), so the namelist file may only use
-    that release's groups and keys."""
+    The GPU model reads the namelist vocabulary of one ucla-roms release, so the
+    namelist file may only use that release's groups and keys: 0.11.0 up to
+    roms-marbl-gpu v0.1.3-beta, and from 0.2.0 the 0.17.0 namelist the CPU model
+    reads, with the GPU-only groups of the GPU's template."""
 
 
 class TilingParameterSet(ParameterSet):
@@ -89,6 +91,14 @@ class TilingParameterSet(ParameterSet):
             writers_per_node=self.writers_per_node,
         )
 
+    @property
+    def compute_needs(self) -> ComputeNeeds:
+        """The MPI tasks, GPUs and nodes the run needs."""
+        layout = self.layout
+        return ComputeNeeds(
+            tasks=layout.tasks, gpu_tasks=layout.tiles, nodes=layout.nodes
+        )
+
     @model_validator(mode="after")
     def _validate_tiling(self) -> "TilingParameterSet":
         """Reject a layout the GPU model would stop on.
@@ -103,7 +113,7 @@ class TilingParameterSet(ParameterSet):
 class UclaRomsGpuBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation on GPUs with roms-marbl-gpu."""
 
-    schema_version: str = Field(default="1.0.1")
+    schema_version: str = Field(default="1.0.2")
     """The blueprint schema version."""
 
     application: str = Field(default=APP_NAME)
@@ -234,16 +244,17 @@ class UclaRomsGpuBlueprint(Blueprint):
         if violations:
             raise ValueError("invalid namelist_overrides: " + "; ".join(violations))
 
-        check_gpu_features(self.namelist_overrides)
+        with warnings.catch_warnings():
+            # a ref that is not a release tag warns when it selects the schema
+            warnings.simplefilter("ignore", UserWarning)
+            schema = gpu_namelist_schema_for_ref(ref)
+        check_gpu_features(self.namelist_overrides, schema)
         check_gpu_array_sizes(self.namelist_overrides)
 
     @property
     def compute_needs(self) -> ComputeNeeds:
         """The MPI tasks, GPUs and nodes the run needs (from the tiling)."""
-        layout = self.tiling.layout
-        return ComputeNeeds(
-            tasks=layout.tasks, gpu_tasks=layout.tiles, nodes=layout.nodes
-        )
+        return self.tiling.compute_needs
 
     @property
     def processor_grid(self) -> tuple[int | None, int | None]:

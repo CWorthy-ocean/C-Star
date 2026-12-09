@@ -42,6 +42,7 @@ from cstar.tests.integration_tests.cases import (
     ROMS_REF,
     RUN_END,
     RUN_START,
+    roms_ref_reads_cppdefs,
 )
 from cstar.tests.integration_tests.cli_harness import (
     DONE,
@@ -483,6 +484,14 @@ def _output(proc: subprocess.CompletedProcess[str]) -> str:
     return f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
+def _config_roles() -> set[str]:
+    """The configuration files a forge -> ucla_roms run records: no ``cppdefs.opt``
+    for a ucla-roms release without one (0.17.0 on).
+    """
+    roles = {"namelist", "marbl_in"}
+    return roles | {"cppdefs"} if roms_ref_reads_cppdefs() else roles
+
+
 def test_forge_record_lists_its_products(e2e_run: E2ERun) -> None:
     """The forge step record lists its inputs, blueprint, configuration and log."""
     record = read_step_record(e2e_run.forge_root)
@@ -501,7 +510,7 @@ def test_forge_record_lists_its_products(e2e_run: E2ERun) -> None:
     assert expected <= kinds, sorted(kinds)
 
     roles = {p.metadata["role"] for p in record.products if p.kind == "config"}
-    assert roles == {"cppdefs", "namelist", "marbl_in"}
+    assert roles == _config_roles()
 
     (grid,) = (p for p in record.products if p.kind == "grid")
     assert "sidecar" in grid.metadata, grid
@@ -525,7 +534,7 @@ def test_roms_record_lists_its_products(e2e_run: E2ERun) -> None:
     kinds = {p.kind for p in record.products}
     assert {"build", "log", "gas_exchange"} <= kinds, sorted(kinds)
     roles = {p.metadata["role"] for p in record.products if p.kind == "config"}
-    assert {"namelist", "cppdefs", "marbl_in"} <= roles, roles
+    assert _config_roles() <= roles, roles
 
 
 def test_show_totals_and_check_finds_no_product_problem(e2e_run: E2ERun) -> None:
@@ -734,10 +743,18 @@ def test_cdr_lite_namelist(e2e_run: E2ERun) -> None:
 
 
 def test_cdr_lite_cppdefs(e2e_run: E2ERun) -> None:
-    """The CDR-LiTE build defines ``CDR_LITE`` and leaves MARBL out."""
-    text = (
-        e2e_run.cdr_working_dir / "input" / "compile_time_code" / "cppdefs.opt"
-    ).read_text()
+    """The CDR-LiTE build defines ``CDR_LITE`` and leaves MARBL out (from ucla-roms
+    0.17.0: no ``cppdefs.opt``, MARBL off in the namelist, CDR_LITE on by its
+    tracers).
+    """
+    cppdefs = e2e_run.cdr_working_dir / "input" / "compile_time_code" / "cppdefs.opt"
+    if not roms_ref_reads_cppdefs():
+        assert not cppdefs.exists()
+        nml = cdr_namelist(e2e_run)
+        assert nml["marbl_biogeochemistry_settings"]["use_marbl"] is False
+        assert nml["param_settings"]["nt_cdr_oae"] > 0
+        return
+    text = cppdefs.read_text()
     assert re.search(r"^#define CDR_LITE\b", text, re.MULTILINE)
     assert re.search(r"^#undef MARBL\b", text, re.MULTILINE)
 
@@ -940,7 +957,7 @@ def test_segmented_flux_metrics_match_whole_run(e2e_run: E2ERun) -> None:
 
 
 def test_workplan_status_names_all_steps(e2e_run: E2ERun) -> None:
-    """``cstar workplan status`` succeeds and shows every step as done."""
+    """``cstar run status`` succeeds and shows every step as done."""
     # a wide terminal keeps rich from truncating step names
     proc = run_cstar({**e2e_run.env, "COLUMNS": "200"}, "run", "status", e2e_run.run_id)
     assert proc.returncode == 0, proc.stderr

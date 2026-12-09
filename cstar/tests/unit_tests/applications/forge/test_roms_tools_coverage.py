@@ -162,6 +162,7 @@ _SKIP = {
         # but rt.InitialConditions' own wrapper constructor still accepts it);
         # use_vars lives on BgcSourceItem, forwarded per item.
         "use_vars",
+        "convention",  # rt 5.5.0 myroms (Rutgers) output; Forge builds UCLA-ROMS only
     },
     "SurfaceForcing": {
         "chunks",
@@ -172,6 +173,7 @@ _SKIP = {
         # as a Forge option (same gap as BoundaryForcing's).
         "start_time_pad",
         "end_time_pad",
+        "convention",  # rt 5.5.0 myroms (Rutgers) output; Forge builds UCLA-ROMS only
     },
     "BoundaryForcing": {
         "chunks",
@@ -182,9 +184,11 @@ _SKIP = {
         # case, not yet exposed as a Forge option.
         "start_time_pad",
         "end_time_pad",
+        "convention",  # rt 5.5.0 myroms (Rutgers) output; Forge builds UCLA-ROMS only
     },
     "TidalForcing": {
         "bypass_validation",
+        "convention",  # rt 5.5.0 myroms (Rutgers) output; Forge builds UCLA-ROMS only
     },
     "RiverForcing": {
         "indices",  # manual river grid placement; advanced, expose later
@@ -193,10 +197,15 @@ _SKIP = {
         # ``options`` passthrough; a typed ``RiverForcingItem`` field changes every
         # stored blueprint's content_hash and needs a restamp, so it is a follow-up.
         "min_discharge_m3s",
+        "convention",  # rt 5.5.0 myroms (Rutgers) output; Forge builds UCLA-ROMS only
+        "myroms_point_source",  # rt 5.5.0 myroms-only river source type
     },
     "Grid": {
         "verbose",  # debug/dev only
         "filename",  # for loading an existing grid file, not generating
+        # rt 5.5.0 myroms only; UCLA-ROMS uses only Vtransform 2, Vstretching 4
+        "vtransform",
+        "vstretching",
     },
 }
 

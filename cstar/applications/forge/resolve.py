@@ -39,6 +39,7 @@ import yaml
 from pydantic import TypeAdapter
 
 from cstar.applications.forge.blueprint import (
+    DEFAULT_EMITTED_APPLICATION,
     NESTING_PERIOD_DEFAULT,
     PLACEHOLDER_DESCRIPTION,
     BgcSourceItem,
@@ -68,6 +69,8 @@ from cstar.applications.forge.blueprint import (
     TopographySource,
     UserProvidedFile,
     infer_cdr_mode,
+    require_grid_file_vertical_coordinate,
+    roms_pin_reads_cppdefs_opt,
     sanitize_name,
     vert_kwargs_from_grid_kwargs,
 )
@@ -80,6 +83,7 @@ from cstar.applications.forge.engine import (
 # Canonical CDR-output diagnostics helper lives in namelist_model (forge side) so
 # the executor can share it.
 from cstar.applications.forge.namelist_model import (
+    GPU_PRECHECK_SECTIONS,
     BgcMode,
     NamelistConsistencyError,
     RunTimeSettingsV0_12_0,
@@ -106,7 +110,9 @@ from cstar.applications.forge.namelist_model import (
     check_settings_supported,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
+    drop_shared_ts_output_keys,
     ensure_cdr_output_marbl_diagnostics,
+    namelist_ref_for_application,
     normalize_legacy_sections,
     online_carbonate_sensitivity_requested,
     output_precheck_applies_to,
@@ -124,8 +130,10 @@ from cstar.applications.forge.source_registry import (
     resolve_source,
     snapshot_applies,
 )
+from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.utils import netcdf_format
 from cstar.roms.namelist import (
+    gpu_namelist_schema_for_ref,
     is_commit_hash,
     long_child_name_problems,
     roms_version_from_ref,
@@ -133,6 +141,7 @@ from cstar.roms.namelist import (
 from cstar.roms.outputs import DEFAULT_CHILD_NAME
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
+    check_gpu_features,
     is_whole_multiple,
     marbl_step,
 )
@@ -175,7 +184,8 @@ def _parse_source(block: Any) -> SourceSpec:
     Forwards every ``SourceSpec`` field a source dict may carry -- ``path`` (a
     custom dataset path, or the required PyESPER package directory for an
     ``ESPER`` source), ``constants`` (a ``name="constants"`` source's value
-    mapping), and ``esper_method``/``esper_equation``/``esper_salinity_conditioning``
+    mapping), ``time_resolution`` (a GLORYS restoring source's monthly/daily choice),
+    and ``esper_method``/``esper_equation``/``esper_salinity_conditioning``
     (an ``ESPER`` source's PyESPER knobs) -- not just ``name``/``climatology``/
     ``glorys_layout``, so a
     constants/ESPER/custom-path source authored via the wizard (or any
@@ -198,6 +208,8 @@ def _parse_source(block: Any) -> SourceSpec:
         kw["path"] = d["path"]
     if d.get("constants"):
         kw["constants"] = d["constants"]
+    if d.get("time_resolution"):
+        kw["time_resolution"] = d["time_resolution"]
     if d.get("esper_method"):
         kw["esper_method"] = d["esper_method"]
     if d.get("esper_equation"):
@@ -343,10 +355,7 @@ def _check_carbonate_sensitivity_applies(
 
 
 def _nested_children_problems(
-    nested: dict[str, NestedChild],
-    settings_cls: type[Any],
-    use_pio: bool,
-    roms_ref: str | None,
+    nested: dict[str, NestedChild], settings_cls: type[Any], use_pio: bool
 ) -> list[str]:
     problems = []
     if not issubclass(settings_cls, RunTimeSettingsV0_12_0) and list(nested) not in (
@@ -363,8 +372,6 @@ def _nested_children_problems(
             f"children have different N ({sizes}): without PIO ucla-roms needs the "
             "same N for all of them"
         )
-    if not use_pio:
-        problems.extend(long_child_name_problems(nested, roms_ref))
     return problems
 
 
@@ -955,6 +962,8 @@ def build_forge_blueprint(
     C-Star's: ``n_procs_x``/``n_procs_y`` are nulled under ``auto_tiling``).
     ``n_procs_x``/``n_procs_y`` are required only when ``auto_tiling`` is off, and
     ``n_cores`` is rejected when it is off.
+    ``partitioning["nodes"]``/``["writers_per_node"]`` are for a ``ucla_roms_gpu``
+    ModelSpec only: the emitted blueprint's ``tiling.nodes``/``writers_per_node``.
 
     ``cdr`` is the full CDR-forcing selection (a :class:`CdrSpec` or an
     equivalent dict, e.g. a catalog CDR-spec entry's data), covering all five
@@ -1016,7 +1025,11 @@ def build_forge_blueprint(
     ``dt``/``v_sponge`` are not supplied explicitly, ``size_x``/``size_y`` for
     their derivation -- which raises a clear ``ValueError`` if the file lacks
     those attrs (a hand-made file roms-tools never wrote), since there is then
-    no way to derive them and an explicit value must be passed instead.
+    no way to derive them and an explicit value must be passed instead. A grid
+    that loads with no vertical coordinate (a file without the vertical attrs,
+    under a roms-tools that no longer fills in defaults) raises a
+    ``ValueError`` unless ``grid_kwargs`` supplies all four vertical-coord keys
+    (:func:`require_grid_file_vertical_coordinate`).
     ``grid_kwargs`` itself must then carry only the vertical-coord keys (the
     schema validator rejects generation-geometry keys and nesting alongside
     ``grid_file`` -- see ``Domain._grid_file_excludes_generation_geometry``).
@@ -1166,15 +1179,18 @@ def build_forge_blueprint(
     if grid_file is not None:
         grid_file_obj = _normalize_user_file(grid_file, label="grid_file")
 
-        if grid is not None:
+        vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
+        if grid is not None and not vert:
             # A caller (the wizard, rebuilding on every widget edit) may pass the
             # already-loaded grid to avoid re-reading the netCDF each rebuild.
+            # Vertical keys in grid_kwargs win over however that grid was loaded:
+            # the executor loads the file with them, so the namelist's N must too.
             loaded_grid = grid
         else:
-            vert = vert_kwargs_from_grid_kwargs(grid_kwargs)
             import roms_tools as rt
 
             loaded_grid = rt.Grid(filename=grid_file_obj.location, **vert)
+        require_grid_file_vertical_coordinate(loaded_grid, grid_file_obj.location)
 
     if loaded_grid is not None:
         nx = loaded_grid.nx
@@ -1257,7 +1273,17 @@ def build_forge_blueprint(
     # keystroke, so no clone): process_forge_blueprint and configure_build
     # resolve it to its release (release_ref_for_remote), re-prune, and set the
     # upscaled cdr_nz_chd below.
-    effective_roms_ref = str(pinned_roms_ref) if pinned_roms_ref is not None else None
+    code_roms_ref = str(pinned_roms_ref) if pinned_roms_ref is not None else None
+    effective_roms_ref = code_roms_ref
+    # The application the blueprint runs with (the ModelSpec's own default when the
+    # spec does not say). A GPU spec keys the tier and every version gate below on
+    # the ucla-roms release whose namelist its roms-marbl-gpu pin reads; code.roms
+    # keeps the roms-marbl-gpu pin itself.
+    application = model.get("application", DEFAULT_EMITTED_APPLICATION)
+    if effective_roms_ref is not None:
+        effective_roms_ref = namelist_ref_for_application(
+            application, effective_roms_ref
+        )
     # river_frc/cdr_frc are Forcing-owned, not a ModelSpec default: seed the disabled
     # baseline, then let the ForcingSpec's own top-level river_frc/cdr_frc (if any)
     # override it. Generation later overwrites the presence/count leaves for real
@@ -1406,9 +1432,18 @@ def build_forge_blueprint(
             ),
         }
 
+    # Which run-time settings tier the pinned ucla-roms ref selects decides
+    # which OutputSpec keys apply, what gets pruned below and which prechecks
+    # apply.
+    with warnings.catch_warnings():
+        # A non-semver pin (e.g. a branch such as 'main') warns on every schema
+        # selection; this internal version probe shouldn't repeat it -- the
+        # engine/executor selection paths already surface it once per run.
+        warnings.simplefilter("ignore", UserWarning)
+        settings_cls = run_time_settings_for_ref(effective_roms_ref)
     # OutputSpec spec: deep-merge the output-settings selection over the model
     # defaults (before manual overrides, so a hand override still wins).
-    _deep_merge(settings, output_settings)
+    _deep_merge(settings, drop_shared_ts_output_keys(output_settings, settings_cls))
 
     # overrides win (mirror ForgeExecutor.configure_build precedence)
     if compile_time_overrides:
@@ -1432,7 +1467,7 @@ def build_forge_blueprint(
         )
 
     # After the override merge, so an explicit override can't win.
-    force_switches_without_input_off(
+    force_run_time_switches(
         settings,
         is_child=grid_kwargs_parent is not None,
         has_tidal_forcing=bool(tidal_items),
@@ -1510,19 +1545,13 @@ def build_forge_blueprint(
             marbl.get("marbl_diagnostics_to_write")
         )
 
-    # ----- schema selection + version-gated section pruning -----------------
-    # Which run-time settings tier the pinned ucla-roms ref selects decides
-    # both what gets pruned here and which prechecks below apply.
-    with warnings.catch_warnings():
-        # A non-semver pin (e.g. pio-dev's 'main') warns on every schema
-        # selection; this internal version probe shouldn't repeat it -- the
-        # engine/executor selection paths already surface it once per run.
-        warnings.simplefilter("ignore", UserWarning)
-        settings_cls = run_time_settings_for_ref(effective_roms_ref)
-    if problems := _nested_children_problems(
-        nested, settings_cls, use_pio, effective_roms_ref
-    ):
+    problems = _nested_children_problems(nested, settings_cls, use_pio)
+    # roms-marbl-gpu writes fixed dimension names, so only ucla-roms cuts them.
+    if not use_pio and application != GPU_APP_NAME:
+        problems += long_child_name_problems(nested, effective_roms_ref)
+    if problems:
         raise ValueError("; ".join(problems))
+    # ----- version-gated section pruning ------------------------------------
     # Drop any version-gated section (e.g. cdr_lite_output, ucla-roms >= 0.7.0)
     # this pin's schema doesn't model. OutputSpecs are shared across ModelSpecs
     # pinned to different ucla-roms releases (the same "daily-restarts"
@@ -1667,7 +1696,9 @@ def build_forge_blueprint(
             check_output_streams_divide_rst(
                 canonical_output_sections_for_precheck(precheck_settings, settings_cls),
                 cppdefs_for_precheck(
-                    settings.get("cppdefs", {}), settings.get("upscale_output", {})
+                    settings.get("cppdefs", {}),
+                    settings.get("upscale_output", {}),
+                    settings_cls,
                 ),
                 settings_cls=settings_cls,
             )
@@ -1685,6 +1716,13 @@ def build_forge_blueprint(
                     keys=exc.keys,
                 ) from exc
             raise
+    if application == GPU_APP_NAME:
+        _check_gpu_target(
+            settings,
+            settings_cls,
+            roms_ref=code_roms_ref,
+            marbl_ref=marbl_ref,
+        )
     # Averaged MARBL streams vs the MARBL timestep (ucla-roms >= 0.13.0's
     # check_avg_ends_on_marbl_step, precheck.F90): checked after do_cdr_output
     # and dt are final, before any generation.
@@ -1827,9 +1865,11 @@ def build_forge_blueprint(
         bgc_mode=bgc_mode,
         roms_ref=roms_ref,
         marbl_ref=marbl_ref,
+        application=application,
     )
 
     bp = ForgeBlueprint(
+        emitted_application=application,
         name=name or default_name,
         # Replaced below when omitted: the default describes the resolved blueprint.
         description=description or PLACEHOLDER_DESCRIPTION,
@@ -1858,6 +1898,10 @@ def build_forge_blueprint(
                 n_procs_y=npy if not auto_tiling else None,
                 auto_tiling=auto_tiling,
                 n_cores=n_cores,
+                # GPU only; the ForgeBlueprint validator refuses them for the CPU
+                # application.
+                nodes=partitioning.get("nodes"),
+                writers_per_node=partitioning.get("writers_per_node"),
             ),
             children=nested,
             nest_period=nest_period,
@@ -1931,6 +1975,62 @@ def resolver_warnings(cfg: ForgeBlueprint, *, roms_ref: str | None) -> list[str]
         roms_ref=roms_ref,
     )
     return [message] if message else []
+
+
+def _check_gpu_target(
+    settings: dict[str, Any],
+    settings_cls: type[Any],
+    *,
+    roms_ref: str | None,
+    marbl_ref: str | None,
+) -> None:
+    """Refuse, before any input is generated, what a ``ucla_roms_gpu`` build cannot
+    take from Forge (the GPU target is experimental).
+
+    One ``ValueError`` lists the problems found in the run's own arguments
+    (``marbl_ref``); then the namelist switches and values roms-marbl-gpu stops on
+    (Rule F, :func:`cstar.roms.precheck.check_gpu_features`) raise
+    ``NamelistConsistencyError``, on the canonical groups of the sections that
+    :data:`GPU_PRECHECK_SECTIONS` lists and of the ``cppdefs`` section, which the
+    ucla-roms 0.17 namelist takes as its own keys. The ForgeBlueprint validator
+    refuses PIO and auto tiling for GPU, and ``namelist_ref_for_application`` (the
+    effective ref) a roms-marbl-gpu release that reads ``cppdefs.opt``, so none of
+    that is checked here. Rule G (array sizes) needs ``frcfiles``, which exist only
+    after the inputs are generated, so ``ForgeExecutor.configure_build`` makes it.
+
+    Parameters
+    ----------
+    settings : dict
+        The resolved run-time settings.
+    settings_cls : type
+        The run-time settings tier of the effective ref.
+    roms_ref : str or None
+        The roms-marbl-gpu ref ``code.roms`` pins, which selects the guard.
+    marbl_ref : str or None
+        The per-run MARBL checkout override, refused for GPU.
+    """
+    problems: list[str] = []
+    if marbl_ref:
+        problems.append(
+            "marbl_ref is set, and MARBL is the roms-marbl-gpu submodule, not a "
+            "separate checkout"
+        )
+    if problems:
+        raise ValueError(
+            "This run cannot use the experimental roms-marbl-gpu target:\n  - "
+            + "\n  - ".join(problems)
+        )
+    canonical = canonical_output_sections_for_precheck(
+        settings,
+        settings_cls,
+        sections=GPU_PRECHECK_SECTIONS,
+        cppdefs=settings["cppdefs"],
+    )
+    with warnings.catch_warnings():
+        # The ref was probed once already (namelist_ref_for_application).
+        warnings.simplefilter("ignore", UserWarning)
+        schema = gpu_namelist_schema_for_ref(roms_ref)
+    check_gpu_features(canonical, schema)
 
 
 def _build_forcing(
@@ -2123,6 +2223,7 @@ def _build_code(
     bgc_mode: str = "marbl",
     roms_ref: str | None = None,
     marbl_ref: str | None = None,
+    application: str = DEFAULT_EMITTED_APPLICATION,
 ) -> Code:
     code_block = model.get("code", {}) or {}
 
@@ -2171,8 +2272,10 @@ def _build_code(
         # store the override in `commit` and clear `branch` to satisfy C-Star's
         # "exactly one of commit/branch" validator.
         roms = CodeRepo(location=roms.location, commit=roms_ref, branch=None)
+    # MARBL is a submodule of roms-marbl-gpu, and the GPU build uses no ParallelIO.
+    separate_checkouts = application != GPU_APP_NAME
     pio = None
-    if use_pio:
+    if use_pio and separate_checkouts:
         pio = _repo("pio")
         if pio is None:
             raise ValueError(
@@ -2180,7 +2283,7 @@ def _build_code(
                 "(Forge pins codebases for reproducibility)"
             )
     marbl = None
-    if bgc_mode == "marbl":
+    if bgc_mode == "marbl" and separate_checkouts:
         marbl = _repo("marbl")
         if marbl is None:
             raise ValueError(
@@ -2195,7 +2298,17 @@ def _build_code(
         roms=roms,
         marbl=marbl,
         pio=pio,
-        templates_compile_time=_template("compile_time"),
+        # The blueprint carries the compile-time templates only where the pinned
+        # code may read cppdefs.opt: a ModelSpec keeps them for a roms_ref override
+        # onto an older release, and ForgeBlueprint refuses a pin that reads
+        # cppdefs.opt without them (a ModelSpec that has none).
+        templates_compile_time=(
+            None
+            if code_block.get("templates_compile_time") is None
+            or roms_pin_reads_cppdefs_opt(roms.commit or roms.branch, application)
+            is False
+            else _template("compile_time")
+        ),
         templates_run_time=_template("run_time"),
     )
 
@@ -2223,14 +2336,14 @@ def _compute_v_sponge_default(grid_kwargs: dict[str, Any], grid: Any = None) -> 
     return compute_v_sponge_from_grid(grid_kwargs["size_x"], grid_kwargs["nx"])
 
 
-def force_switches_without_input_off(
+def force_run_time_switches(
     settings: dict[str, Any], *, is_child: bool, has_tidal_forcing: bool
 ) -> None:
-    """Turn off, in place, the run-time switches that would make ROMS read input
-    this blueprint never generates.
+    """Set, in place, the run-time switches the blueprint's inputs decide: off where
+    ROMS would read input this blueprint never generates, on where ROMS needs them.
 
     Applied last, over every override, by the resolver and by the wizard's
-    override layer, so no explicit value can switch one back on.
+    override layer, so no explicit value can switch one back.
 
     - A child grid (one with a parent) gets its boundaries from the parent's
       ``nesting.nc`` extraction: no boundary tides and no sponge ``ub_tune``.
@@ -2239,6 +2352,11 @@ def force_switches_without_input_off(
       attribute), so the ModelSpec's defaults would send ROMS looking for tidal
       input that was never generated -- except with ``ana_tides``, which
       computes tides analytically and needs no input file.
+    - ``calc_pflx`` goes on for a parent that extracts its children's boundaries
+      (``extract_data.do_extract``) and for sponge tuning (``sponge_tune.ub_tune``
+      with ``cppdefs.sponge_tune``): ucla-roms >= 0.17.0 stops without the
+      pressure fluxes there, and computes them every step when on, so a ModelSpec
+      may leave it off for every other run.
     """
     if is_child:
         settings.setdefault("tides", {})["bry_tides"] = False
@@ -2247,6 +2365,12 @@ def force_switches_without_input_off(
         tides_settings = settings.setdefault("tides", {})
         tides_settings["bry_tides"] = False
         tides_settings["pot_tides"] = False
+    extracts = bool((settings.get("extract_data") or {}).get("do_extract"))
+    tunes_sponge = bool((settings.get("sponge_tune") or {}).get("ub_tune")) and bool(
+        (settings.get("cppdefs") or {}).get("sponge_tune")
+    )
+    if extracts or tunes_sponge:
+        settings.setdefault("calc_pflx", {})["calc_pflx"] = True
 
 
 def cfl_dt(grid_kwargs: dict[str, Any], loaded_grid: Any = None) -> float:

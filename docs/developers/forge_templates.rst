@@ -10,7 +10,22 @@ A model specification (a ``specs/ModelSpec/<name>.yaml`` file) references its co
 ``code.templates_compile_time`` and ``code.templates_run_time``.
 
 Compile-time options use a Jinja2 template, ``cppdefs.opt.j2``, which renders
-the ROMS CPP defines. For example:
+the ROMS CPP defines for a ucla-roms release that reads ``cppdefs.opt``
+(before 0.17.0). From 0.17.0 Forge writes the ``cppdefs`` settings into the
+namelist (``_CPPDEFS_TO_NAMELIST`` in ``namelist_model.py``) and renders no
+compile-time code, so the resolver leaves ``code.templates_compile_time`` out
+of a Forge blueprint whose pin reads no ``cppdefs.opt`` (a release tag from
+0.17.0, or a branch) and copies the ModelSpec's otherwise; a commit hash keeps
+it until it is resolved. The pin names a release of the codebase the
+blueprint's application builds (``roms_pin_reads_cppdefs_opt``): a
+``ucla_roms_gpu`` pin is a roms-marbl-gpu release, and 0.2.0 and later, the only
+ones Forge emits for, read no ``cppdefs.opt``, so the GPU spec has no template.
+The bundled CPU ModelSpecs keep the template, so a ``roms_ref`` override onto an
+older release still renders ``cppdefs.opt``; a spec of your own may omit it. Leaving it out under a release tag that reads
+``cppdefs.opt`` is refused when the spec or blueprint loads, and under a commit
+hash by ``blueprint_problems`` once the hash is resolved to its release
+(``roms_pin_reads_cppdefs_opt`` and ``compile_time_templates_problem`` in
+``blueprint.py``). For example:
 
 .. code-block:: jinja
 

@@ -59,7 +59,7 @@ def test_legacy_layout_scan_and_migration_ignore_systems(tmp_path: Path) -> None
     (root / "blueprints" / "B_flat.yaml").write_text("flat\n")
     before = _tree(root / SYSTEMS)
 
-    catalog = DomainCatalog(root, suppress_validation=True)
+    catalog = DomainCatalog(root, suppress_validation=True, allow_legacy_layout=True)
     assert catalog.legacy_specs  # the legacy layout is seen
     assert not [p for p in _catalog_paths(catalog) if SYSTEMS in p.parts]
 

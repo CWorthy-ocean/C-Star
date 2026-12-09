@@ -8,22 +8,37 @@ There is no tides case yet: the TPXO source needs a ``{grid, h, u}`` path mappin
 ``SourceSpec.path`` is typed ``str | None`` (see ``catalog/README.md``).
 """
 
+import functools
 import os
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from cstar.applications.forge.namelist_model import BgcMode
+from cstar.roms.namelist import namelist_schema_for_ref, release_ref_for_remote
 
 RUN_START = datetime(2012, 1, 1, 12)
 RUN_END = datetime(2012, 1, 1, 13)
 MODEL_REFERENCE_DATE = datetime(2000, 1, 1)
 DT = 60.0
-MODEL_SPEC = "roms-marbl-0.16-default"
-PINNED_ROMS_REF = "0.16.0"
-# the ucla-roms ref the bundled ``roms-marbl-0.16-default`` ModelSpec pins
+MODEL_SPEC = "roms-marbl-0.17-default"
+PINNED_ROMS_REF = "0.17.1"
+# the ucla-roms ref the bundled ``roms-marbl-0.17-default`` ModelSpec pins
 ROMS_REF = os.environ.get("CSTAR_IT_ROMS_REF") or PINNED_ROMS_REF
 """The ucla-roms ref under test; ``CSTAR_IT_ROMS_REF`` is the weekly extended workflow's override."""
+UCLA_ROMS_URL = "https://github.com/CWorthy-ocean/ucla-roms.git"
+"""The ucla-roms repository the test ModelSpec pins."""
+
+
+@functools.cache
+def roms_ref_reads_cppdefs() -> bool:
+    """Whether the ucla-roms ref under test reads ``cppdefs.opt`` (releases before
+    0.17.0). Later releases take every build switch from the namelist and
+    ``make``, and Forge writes no ``cppdefs.opt`` for them. Resolved as Forge
+    resolves it: a commit hash to its nearest release tag.
+    """
+    release = release_ref_for_remote(UCLA_ROMS_URL, ROMS_REF)
+    return namelist_schema_for_ref(release).reads_cppdefs_opt
 
 
 @dataclass(frozen=True)
@@ -41,6 +56,8 @@ class ForgeCase:
     run_time_overrides: dict[str, Any] | None = None
     bgc_mode: BgcMode = "marbl"
     cdr: dict[str, Any] | None = None
+    model_spec: str = MODEL_SPEC
+    """The bundled ModelSpec to resolve with; a GPU spec targets ``ucla_roms_gpu``."""
 
 
 CDR_LITE_FORCING: dict[str, Any] = {
@@ -109,4 +126,10 @@ FORGE_CASES = {
         cdr={"mode": "simple", "cdr_forcing": CDR_LITE_FORCING},
     ),
     "blend": ForgeCase("na-test-8x8", "test-glorys-era5-blend"),
+    # experimental: roms-marbl-gpu 0.2.0
+    "gpu": ForgeCase(
+        "na-test-8x8",
+        "test-glorys-era5-unified",
+        model_spec="roms-marbl-gpu-0.2.0-default",
+    ),
 }

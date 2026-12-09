@@ -170,7 +170,7 @@ def migrate_catalog_layout(
 
     root = root.expanduser().resolve()
     report = CatalogMigrationReport()
-    catalog = DomainCatalog(root, suppress_validation=True)
+    catalog = DomainCatalog(root, suppress_validation=True, allow_legacy_layout=True)
     # Winners first, in the catalog's order: a legacy file that lost to another
     # for the same destination is then reported as a collision, not moved.
     legacy = catalog.legacy_blueprints
@@ -240,7 +240,9 @@ def migrate_catalog_layout(
         for directory in report.removed_dirs:
             directory.rmdir()
         # The moved files now sit at their new places: rescan to find them.
-        catalog = DomainCatalog(root, suppress_validation=True)
+        catalog = DomainCatalog(
+            root, suppress_validation=True, allow_legacy_layout=True
+        )
 
     _migrate_spec_schemas(catalog, report, dry_run=dry_run)
     return report
@@ -296,7 +298,12 @@ def _migrate_spec_schemas(
     moved_to = dict(report.moved) if dry_run else {}
     kinds = t.cast("Iterable[t.Any]", SPEC_SCHEMA_VERSIONS)
     for kind in kinds:
-        for source in catalog.spec_paths(kind).values():
+        # A dry run has not moved the removed-layout specs, which the catalog
+        # does not serve: add the ones the moves would place.
+        moving = (
+            src for k, _, src in catalog.legacy_specs if k == kind and src in moved_to
+        )
+        for source in [*catalog.spec_paths(kind).values(), *moving]:
             path = moved_to.get(source, source)
             data: t.Any = None
             try:

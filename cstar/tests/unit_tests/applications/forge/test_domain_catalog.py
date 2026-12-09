@@ -19,7 +19,9 @@ import fsspec
 import pytest
 import yaml
 
+from cstar.applications.forge.models import ModelSpec
 from cstar.base.deprecation import CstarDeprecationWarning
+from cstar.base.exceptions import CatalogLocationError
 from cstar.catalog.domain_catalog import (
     _DEFAULT_CATALOG_ROOT,
     DomainCatalog,
@@ -814,9 +816,52 @@ class TestBlueprintLayout:
         assert "Blueprint 'zzz' for application 'forge' not found in catalog at" in msg
         assert "Available: a, b, c" in msg
 
-    def test_legacy_layouts_are_readable_with_one_warning_per_grace(
-        self, tmp_path, caplog
-    ):
+    def test_removed_layouts_are_refused_and_name_the_migration(self, tmp_path):
+        root = tmp_path / "cat"
+        _write_bp(root / "blueprints" / "old.forge_blueprint.yaml", "forge")
+        _write_bp(root / "blueprints" / "B_flat.yaml")
+        _write_bp(root / "blueprints" / "some-machine" / "nested" / "B_nested.yaml")
+        _write_bp(root / "blueprints" / "roms_marbl" / "earlier.yaml")
+        _write_bp(root / "blueprints" / "forge" / "new.yaml", "forge")
+
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+
+        text = str(exc.value)
+        # The command first; the files, relative to the catalog, last.
+        assert text.startswith(
+            "The old catalog file layout was removed in cstar-ocean 0.20.0; use "
+            f"`cstar admin migrate-catalog {root.resolve()}` to update your catalog."
+        )
+        for entry in (
+            "blueprints/old.forge_blueprint.yaml",
+            "blueprints/B_flat.yaml",
+            "blueprints/some-machine/nested/B_nested.yaml",
+            "blueprints/roms_marbl/earlier.yaml",
+        ):
+            assert entry in text.split("Files in the old layout: ")[1]
+        assert str(root.resolve() / "blueprints") not in text
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "blueprints/old.forge_blueprint.yaml",
+            "blueprints/B_flat.yaml",
+            "blueprints/some-machine/nested/B_nested.yaml",
+            "blueprints/roms_marbl/earlier.yaml",
+        ],
+    )
+    def test_each_removed_blueprint_layout_is_refused_by_name(self, tmp_path, relative):
+        root = tmp_path / "cat"
+        path = _write_bp(root / relative)
+
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+
+        assert str(path.resolve().relative_to(root.resolve())) in str(exc.value)
+        assert "cstar admin migrate-catalog" in str(exc.value)
+
+    def test_allow_legacy_layout_records_but_does_not_serve(self, tmp_path):
         root = tmp_path / "cat"
         flat_forge = _write_bp(
             root / "blueprints" / "old.forge_blueprint.yaml", "forge"
@@ -826,10 +871,9 @@ class TestBlueprintLayout:
             root / "blueprints" / "some-machine" / "nested" / "B_nested.yaml"
         )
         earlier = _write_bp(root / "blueprints" / "roms_marbl" / "earlier.yaml")
-        _write_bp(root / "blueprints" / "forge" / "new.yaml", "forge")
+        new = _write_bp(root / "blueprints" / "forge" / "new.yaml", "forge")
 
-        with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         legacy = {(a, n): p for a, n, p in catalog.legacy_blueprints}
         assert set(legacy) == {
@@ -842,54 +886,58 @@ class TestBlueprintLayout:
         assert legacy[("ucla_roms", "flat")].samefile(flat_rm)
         assert legacy[("ucla_roms", "nested")].samefile(nested)
         assert legacy[("ucla_roms", "earlier")].samefile(earlier)
-        # the public API reads every entry, new layout and legacy alike
-        assert catalog.blueprint_names("forge") == ["new", "old"]
-        assert catalog.ucla_roms_blueprint_names == ["earlier", "flat", "nested"]
-        assert catalog.forge_blueprint_path("old").samefile(flat_forge)
-        assert catalog.ucla_roms_blueprint("nested").samefile(nested)
-        assert any(
+        # only the current layout is served
+        assert catalog.blueprint_applications == ["forge"]
+        assert catalog.blueprint_names("forge") == ["new"]
+        assert catalog.forge_blueprint_path("new").samefile(new)
+        assert catalog.ucla_roms_blueprint_names == []
+        with pytest.raises(KeyError):
+            catalog.forge_blueprint_path("old")
+        with pytest.raises(KeyError):
+            catalog.ucla_roms_blueprint_path("nested")
+        assert not any(
             f.samefile(nested) for f in catalog._find_ucla_roms_blueprint_files()
         )
         # a returned list is a copy
         catalog.legacy_blueprints.clear()
         assert len(catalog.legacy_blueprints) == 4
 
-        # the 0.16.0 layouts and the application's earlier name are separate
-        # deprecations, each naming the migration and the removal release
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        layouts, renamed = (w.getMessage() for w in warnings)
-        for entry in ("forge/old", "ucla_roms/flat", "ucla_roms/nested"):
-            assert entry in layouts
-        assert "blueprints/<application>/<name>.yaml" in layouts
-        assert "ucla_roms/earlier" in renamed
-        assert "ucla_roms/earlier" not in layouts
-        for text in (layouts, renamed):
-            assert f"cstar admin migrate-catalog {catalog.catalog_root}" in text
-            assert "stops working in cstar-ocean 0.20.0" in text
+    def test_a_current_layout_catalog_is_not_refused(self, tmp_path):
+        root = tmp_path / "cat"
+        _write_bp(root / "blueprints" / "forge" / "new.yaml", "forge")
+        _write_bp(root / "blueprints" / "ucla_roms" / "x.yaml")
 
-    def test_current_layout_shadows_legacy_entry(self, tmp_path, caplog):
+        assert _catalog(root).legacy_blueprints == []
+
+    def test_a_removed_blueprint_with_a_current_name_is_marked_for_hand_removal(
+        self, tmp_path
+    ):
         root = tmp_path / "cat"
         new = _write_bp(root / "blueprints" / "forge" / "same.yaml", "forge")
-        _write_bp(root / "blueprints" / "same.forge_blueprint.yaml", "forge")
+        old = _write_bp(root / "blueprints" / "same.forge_blueprint.yaml", "forge")
 
-        with caplog.at_level(logging.DEBUG, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+        assert (
+            "blueprints/same.forge_blueprint.yaml (same name as a blueprint in "
+            "blueprints/: move or delete it by hand)"
+        ) in str(exc.value)
+
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.blueprint_path("forge", "same").samefile(new)
-        assert catalog.legacy_blueprints == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert "shadowed" in caplog.text
+        [(application, name, path)] = catalog.legacy_blueprints
+        assert (application, name) == ("forge", "same")
+        assert path.samefile(old)
 
-    def test_flat_legacy_file_wins_and_loser_is_still_recorded(self, tmp_path, caplog):
+    def test_flat_legacy_file_wins_and_loser_is_still_recorded(self, tmp_path):
         root = tmp_path / "cat"
         nested = _write_bp(root / "blueprints" / "m" / "dup" / "B_dup.yaml")
         flat = _write_bp(root / "blueprints" / "B_dup.yaml")
         other = _write_bp(root / "blueprints" / "m" / "zed" / "B_zed.yaml")
 
-        with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert catalog.ucla_roms_blueprint_path("dup").samefile(flat)
         legacy = catalog.legacy_blueprints
         # winners first (flat dup, per-machine zed), then the loser
         assert [(a, n) for a, n, _ in legacy] == [
@@ -900,27 +948,23 @@ class TestBlueprintLayout:
         assert legacy[0][2].samefile(flat)
         assert legacy[1][2].samefile(other)
         assert legacy[2][2].samefile(nested)
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert str(nested) in warnings[0].getMessage()
-        assert "ignored: duplicate" in warnings[0].getMessage()
+        assert catalog.ucla_roms_blueprint_names == []
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+        assert "blueprints/m/dup/B_dup.yaml" in str(exc.value)
 
-    def test_earlier_application_name_directory_is_a_legacy_layout(
-        self, tmp_path, caplog
-    ):
+    def test_earlier_application_name_directory_is_a_removed_layout(self, tmp_path):
         root = tmp_path / "cat"
         old = _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
 
-        with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError, match="blueprints/roms_marbl/x.yaml"):
+            _catalog(root)
 
-        assert catalog.blueprint_applications == ["ucla_roms"]
-        assert catalog.blueprint_names("ucla_roms") == ["x"]
-        # a caller written against the earlier name keeps working
-        assert catalog.blueprint_names("roms_marbl") == ["x"]
-        assert catalog.ucla_roms_blueprint_names == ["x"]
-        assert catalog.blueprint_path("roms_marbl", "x").samefile(old)
-        assert catalog.blueprint_path("ucla_roms", "x").samefile(old)
+        catalog = _catalog(root, allow_legacy_layout=True)
+
+        assert catalog.blueprint_applications == []
+        assert catalog.blueprint_names("roms_marbl") == []
+        assert catalog.ucla_roms_blueprint_names == []
         [(application, name, path)] = catalog.legacy_blueprints
         assert (application, name) == ("ucla_roms", "x")
         assert path.samefile(old)
@@ -929,54 +973,43 @@ class TestBlueprintLayout:
             catalog.blueprint_dir("roms_marbl") == catalog.blueprints_dir / "ucla_roms"
         )
 
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        text = warnings[0].getMessage()
-        assert "ucla_roms/x" in text
-        assert str(path) in text
-        assert f"cstar admin migrate-catalog {catalog.catalog_root}" in text
-
-    def test_current_layout_shadows_earlier_application_name_directory(
-        self, tmp_path, caplog
+    def test_an_earlier_name_directory_beside_its_current_entry_is_refused(
+        self, tmp_path
     ):
         root = tmp_path / "cat"
         new = _write_bp(root / "blueprints" / "ucla_roms" / "x.yaml")
-        _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
+        old = _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
 
-        with caplog.at_level(logging.DEBUG, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError, match="move or delete it by hand"):
+            _catalog(root)
+
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.blueprint_names("ucla_roms") == ["x"]
         assert catalog.blueprint_path("ucla_roms", "x").samefile(new)
         assert catalog.blueprint_path("roms_marbl", "x").samefile(new)
-        assert catalog.legacy_blueprints == []
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert "shadowed" in caplog.text
+        [(_, _, path)] = catalog.legacy_blueprints
+        assert path.samefile(old)
 
     def test_earlier_application_name_directory_loses_to_a_flat_legacy_file(
-        self, tmp_path, caplog
+        self, tmp_path
     ):
         # Flat files are classified before application directories, so among
-        # legacy forms the flat file wins and the earlier-name entry is the
+        # removed forms the flat file wins and the earlier-name entry is the
         # duplicate that is reported and left alone.
         root = tmp_path / "cat"
         flat = _write_bp(root / "blueprints" / "B_x.yaml")
         old = _write_bp(root / "blueprints" / "roms_marbl" / "x.yaml")
 
-        with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert catalog.blueprint_path("ucla_roms", "x").samefile(flat)
         legacy = catalog.legacy_blueprints
         assert [(a, n) for a, n, _ in legacy] == [("ucla_roms", "x")] * 2
         assert legacy[0][2].samefile(flat)
         assert legacy[1][2].samefile(old)
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        layouts, renamed = (w.getMessage() for w in warnings)
-        assert f"{old}, ignored: duplicate" in renamed
-        assert f"({flat})" in layouts
+        assert catalog.ucla_roms_blueprint_names == []
 
-    def test_bundled_catalog_logs_no_legacy_warning(self, caplog):
+    def test_bundled_catalog_has_no_removed_layout(self, caplog):
         with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
             bundled = DomainCatalog(read_only=True)
 
@@ -1009,30 +1042,31 @@ class TestBlueprintLayout:
         nested = _write_bp(bp / "machine" / "n1" / "B_n1.yaml")
 
         with caplog.at_level(logging.DEBUG, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+            catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert catalog.blueprint_applications == ["ucla_roms"]
+        assert catalog.blueprint_applications == []
         assert catalog.blueprint_names("machine") == []
-        assert catalog.ucla_roms_blueprint_path("n1").samefile(nested)
+        assert [p for _, _, p in catalog.legacy_blueprints] == [nested]
         assert "Ignoring files in legacy machine directory" in caplog.text
         assert "_grid.yaml" in caplog.text
         assert catalog.blueprint_names("empty") == []
 
-    def test_every_file_in_a_legacy_name_directory_is_registered(self, tmp_path):
+    def test_every_file_in_a_legacy_name_directory_is_recorded(self, tmp_path):
         root = tmp_path / "cat"
         one = _write_bp(root / "blueprints" / "m" / "single" / "B_whatever.yaml")
         a = _write_bp(root / "blueprints" / "m" / "multi" / "B_a.yaml")
         b = _write_bp(root / "blueprints" / "m" / "multi" / "B_b.yml")
         _write_bp(root / "blueprints" / "m" / "multi" / "settings_B_a.yaml")
 
-        catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         # one file: named after its directory; several: each by its stem minus B_
-        assert catalog.ucla_roms_blueprint_names == ["a", "b", "single"]
-        assert catalog.ucla_roms_blueprint_path("single").samefile(one)
-        assert catalog.ucla_roms_blueprint_path("a").samefile(a)
-        assert catalog.ucla_roms_blueprint_path("b").samefile(b)
-        assert len(catalog.legacy_blueprints) == 3
+        legacy = {n: p for _, n, p in catalog.legacy_blueprints}
+        assert sorted(legacy) == ["a", "b", "single"]
+        assert legacy["single"].samefile(one)
+        assert legacy["a"].samefile(a)
+        assert legacy["b"].samefile(b)
+        assert catalog.ucla_roms_blueprint_names == []
 
     def test_yaml_wins_over_yml_for_the_same_stem(self, tmp_path):
         root = tmp_path / "cat"
@@ -1062,11 +1096,11 @@ class TestBlueprintLayout:
 
         monkeypatch.setattr(DomainCatalog, "_fs_list", flaky)
         with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
-            catalog = _catalog(root)
+            catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.blueprint_names("forge") == ["ok"]
         assert catalog.blueprint_names("bad") == []
-        assert catalog.ucla_roms_blueprint_names == ["flat", "n"]
+        assert sorted(n for _, n, _ in catalog.legacy_blueprints) == ["flat", "n"]
         failures = [
             r.getMessage() for r in caplog.records if "Failed to scan" in r.getMessage()
         ]
@@ -1085,7 +1119,7 @@ class TestBlueprintLayout:
             return real(self, path)
 
         monkeypatch.setattr(DomainCatalog, "_fs_list", counting)
-        _catalog(root)
+        _catalog(root, allow_legacy_layout=True)
 
         assert len(calls) == len(set(calls))
         assert len(calls) == 4  # blueprints/, forge/, m/, m/n/
@@ -1153,7 +1187,10 @@ class TestLayeredBlueprints:
         _write_bp(top_root / "blueprints" / "B_x.yaml")
         _write_bp(bottom_root / "blueprints" / "y.forge_blueprint.yaml", "forge")
         layered = LayeredCatalog(
-            [_catalog(top_root, label="top"), _catalog(bottom_root, read_only=True)]
+            [
+                _catalog(top_root, label="top", allow_legacy_layout=True),
+                _catalog(bottom_root, read_only=True, allow_legacy_layout=True),
+            ]
         )
 
         assert [(a, n) for a, n, _ in layered.legacy_blueprints] == [
@@ -1274,6 +1311,40 @@ def _write_model(root: Path, name: str, text: str | None = None, **extra) -> Pat
         text = yaml.safe_dump({**base, **extra})
     path.write_text(text)
     return path
+
+
+class TestModelApplications:
+    def test_bundled_gpu_spec_is_the_only_gpu_model(self):
+        applications = DomainCatalog(read_only=True).model_applications
+        default = ModelSpec.model_fields["application"].default
+        assert applications["roms-marbl-gpu-0.2.0-default"] == "ucla_roms_gpu"
+        assert applications["roms-marbl-0.17-default"] == default
+        assert [n for n, a in applications.items() if a != default] == [
+            "roms-marbl-gpu-0.2.0-default"
+        ]
+        assert sorted(applications) == DomainCatalog(read_only=True).model_names
+
+    def test_specs_are_read_once_and_the_cache_follows_a_registration(
+        self, isolated_catalog, tmp_path
+    ):
+        real = DomainCatalog.load_model_spec
+        with patch.object(
+            DomainCatalog, "load_model_spec", autospec=True, side_effect=real
+        ) as load:
+            first = isolated_catalog.model_applications
+            assert isolated_catalog.model_applications == first
+        assert load.call_count == len(first)
+        new_spec = _write_model(
+            tmp_path / "src", "my-gpu-model", application="ucla_roms_gpu"
+        )
+        isolated_catalog.register_model(new_spec)
+        assert isolated_catalog.model_applications["my-gpu-model"] == "ucla_roms_gpu"
+
+    def test_unreadable_spec_is_left_out(self, tmp_path):
+        _write_model(tmp_path, "good")
+        _write_model(tmp_path, "broken", text="not: [valid")
+        catalog = DomainCatalog(catalog_root=tmp_path, suppress_validation=True)
+        assert list(catalog.model_applications) == ["good"]
 
 
 class TestArchivedModelNames:
@@ -1451,36 +1522,51 @@ class TestSpecLayout:
         assert catalog.domain_names == []
         assert catalog.legacy_specs == []
 
-    def test_legacy_directories_are_readable_with_one_warning(self, tmp_path):
+    def test_removed_spec_layouts_are_refused_and_name_the_migration(self, tmp_path):
         root = tmp_path / "cat"
-        legacy = {
-            kind: _write_legacy(root, kind, f"old-{kind}") for kind in _LEGACY_STEMS
-        }
+        old = {kind: _write_legacy(root, kind, f"old-{kind}") for kind in _LEGACY_STEMS}
+        _write_spec(root / "specs" / "DomainSpec" / "new.yaml")
+
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+
+        message = str(exc.value)
+        assert "removed in cstar-ocean 0.20.0" in message
+        assert f"`cstar admin migrate-catalog {root.resolve()}`" in message
+        for path in old.values():
+            assert str(path.resolve().relative_to(root.resolve())) in message
+        assert "by hand" not in message
+
+    @pytest.mark.parametrize("kind", list(_LEGACY_STEMS))
+    @pytest.mark.parametrize("form", ["flat", "directory"])
+    def test_each_removed_spec_layout_is_refused_by_file(self, tmp_path, kind, form):
+        root = tmp_path / "cat"
+        if form == "flat":
+            path = _write_spec(root / kind / "old.yaml")
+        else:
+            path = _write_legacy(root, kind, "old")
+
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+
+        assert str(path.resolve().relative_to(root.resolve())) in str(exc.value)
+        assert "cstar admin migrate-catalog" in str(exc.value)
+
+    def test_allow_legacy_layout_records_specs_but_does_not_serve_them(self, tmp_path):
+        root = tmp_path / "cat"
+        for kind in _LEGACY_STEMS:
+            _write_legacy(root, kind, f"old-{kind}")
         yml = _write_legacy(root, "ForcingSpec", "old-yml", suffix=".yml")
         (root / "DomainSpec" / "old-DomainSpec" / "Assets").mkdir()
         _write_spec(root / "specs" / "DomainSpec" / "new.yaml")
 
-        with pytest.warns(CstarDeprecationWarning) as record:
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert len(record) == 1
-        message = str(record[0].message)
-        assert f"catalog {catalog.catalog_root}" in message
-        assert f"cstar admin migrate-catalog {catalog.catalog_root}" in message
-        assert f"The legacy spec layout in catalog {catalog.catalog_root} (" in message
-        assert "use specs/<Kind>/<name>.yaml (" in message
-        assert "stops working in cstar-ocean 0.20.0" in message
-        for kind in _LEGACY_STEMS:
-            assert f"{kind}/old-{kind} (" in message
-        assert "ignored: duplicate" not in message
-        # every entry reads through the public API
-        assert catalog.domain_names == ["new", "old-DomainSpec"]
-        assert catalog.forcing_names == ["old-ForcingSpec", "old-yml"]
-        assert catalog.model_path("old-ModelSpec").samefile(legacy["ModelSpec"])
-        assert catalog.domain_path("old-DomainSpec").samefile(legacy["DomainSpec"])
-        assert catalog.forcing_data("old-yml") == {"description": "old-yml"}
-        assert catalog.cdr_data("old-CdrSpec") == {"description": "old-CdrSpec"}
-        assert spec_entry_name(catalog.model_path("old-ModelSpec")) == "old-ModelSpec"
+        assert catalog.domain_names == ["new"]
+        assert catalog.model_names == catalog.forcing_names == []
+        assert catalog.output_names == catalog.cdr_names == []
+        with pytest.raises(KeyError):
+            catalog.model_path("old-ModelSpec")
         assert {(k, n) for k, n, _ in catalog.legacy_specs} == {
             *((kind, f"old-{kind}") for kind in _LEGACY_STEMS),
             ("ForcingSpec", "old-yml"),
@@ -1490,62 +1576,87 @@ class TestSpecLayout:
         catalog.legacy_specs.clear()
         assert len(catalog.legacy_specs) == 6
 
-        # the same catalog read again in this process does not warn again
-        _no_deprecation_warning(lambda: _catalog(root))
+    def test_a_remote_store_names_its_owner_as_the_one_to_migrate(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "cat"
+        _write_legacy(root, "ModelSpec", "old")
+        catalog = _catalog(root, allow_legacy_layout=True)
+        catalog._allow_legacy_layout = False
+        monkeypatch.setattr(DomainCatalog, "_is_local", property(lambda self: False))
 
-    def test_specs_file_wins_and_the_legacy_one_is_reported_ignored(self, tmp_path):
+        with pytest.raises(CatalogLocationError) as exc:
+            catalog._refuse_legacy_layout()
+
+        message = str(exc.value)
+        assert "removed in cstar-ocean 0.20.0" in message
+        assert "owner of this catalog can move the files" in message
+        assert "cstar admin migrate-catalog`" in message
+        assert f"migrate-catalog {root.resolve()}" not in message
+
+    def test_a_write_neither_serves_nor_refuses_a_file_that_appeared_later(
+        self, tmp_path
+    ):
+        # The refusal belongs to loading: a write that has already happened is
+        # not failed after the fact. The next load refuses the catalog.
+        root = tmp_path / "cat"
+        catalog = _catalog(root)
+        _write_legacy(root, "OutputSpec", "late")
+
+        catalog.register_output("o", {})
+
+        assert "late" not in catalog.output_names
+        assert "o" in catalog.output_names
+        with pytest.raises(CatalogLocationError, match="OutputSpec/late"):
+            _catalog(root)
+
+    def test_a_removed_spec_with_a_current_name_is_marked_for_hand_removal(
+        self, tmp_path
+    ):
         root = tmp_path / "cat"
         loser = _write_legacy(root, "ModelSpec", "dup")
         flat = _write_spec(root / "specs" / "ModelSpec" / "dup.yml")
         winner = _write_legacy(root, "CdrSpec", "only-legacy")
 
-        with pytest.warns(CstarDeprecationWarning) as record:
-            catalog = _catalog(root)
+        with pytest.raises(CatalogLocationError) as exc:
+            _catalog(root)
+
+        message = str(exc.value)
+        loser_file = loser.resolve().relative_to(root.resolve())
+        winner_file = winner.resolve().relative_to(root.resolve())
+        assert f"{loser_file} (same name as a spec in specs/" in message
+        assert str(winner_file) in message
+        assert f"{winner_file} (same name" not in message
+
+        catalog = _catalog(root, allow_legacy_layout=True)
 
         assert catalog.model_path("dup").samefile(flat)
-        # read from the legacy layout first, then the ignored ones
+        # found in a removed layout first, then the ignored ones
         assert [(k, n) for k, n, _ in catalog.legacy_specs] == [
             ("CdrSpec", "only-legacy"),
             ("ModelSpec", "dup"),
         ]
         assert catalog.legacy_specs[0][2].samefile(winner)
         assert catalog.legacy_specs[1][2].samefile(loser)
-        message = str(record[0].message)
-        assert f"ModelSpec/dup ({catalog.legacy_specs[1][2]}, ignored: duplicate)" in (
-            message
-        )
-        assert f"CdrSpec/only-legacy ({catalog.legacy_specs[0][2]})" in message
 
     def test_root_flat_files_are_legacy_and_rank_between_the_other_forms(
         self, tmp_path
     ):
         root = tmp_path / "cat"
-        flat = {
-            kind: _write_spec(root / kind / f"flat-{kind}.yaml")
-            for kind in _LEGACY_STEMS
-        }
-        current = _write_spec(root / "specs" / "ForcingSpec" / "both.yaml")
+        for kind in _LEGACY_STEMS:
+            _write_spec(root / kind / f"flat-{kind}.yaml")
+        _write_spec(root / "specs" / "ForcingSpec" / "both.yaml")
         shadowed = _write_spec(root / "ForcingSpec" / "both.yaml")
         flat_winner = _write_spec(root / "OutputSpec" / "two-legacy.yml")
         dir_loser = _write_legacy(root, "OutputSpec", "two-legacy")
 
-        with pytest.warns(CstarDeprecationWarning) as record:
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert len(record) == 1
-        message = str(record[0].message)
-        for kind in _LEGACY_STEMS:
-            assert f"{kind}/flat-{kind} (" in message
-            assert catalog.spec_paths(kind)[f"flat-{kind}"].samefile(flat[kind])
-        assert catalog.model_names == ["flat-ModelSpec"]
-        assert catalog.forcing_data("flat-ForcingSpec") == {
-            "description": "flat-ForcingSpec"
-        }
-        # specs/ beats a root flat file, which beats a per-entry directory
-        assert catalog.spec_paths("ForcingSpec")["both"].samefile(current)
-        assert catalog.output_names == ["flat-OutputSpec", "two-legacy"]
-        assert catalog.spec_paths("OutputSpec")["two-legacy"].samefile(flat_winner)
-        # read from a legacy form first, then the ignored ones
+        # only specs/ is served
+        assert catalog.model_names == []
+        assert catalog.output_names == []
+        assert catalog.forcing_names == ["both"]
+        # a removed form that wins is listed first, then the ignored ones
         dups = [
             (k, n, p) for k, n, p in catalog.legacy_specs if n in ("both", "two-legacy")
         ]
@@ -1557,7 +1668,6 @@ class TestSpecLayout:
         assert dups[0][2].samefile(flat_winner)
         assert dups[1][2].samefile(shadowed)
         assert dups[2][2].samefile(dir_loser)
-        assert message.count("ignored: duplicate") == 2
 
     def test_each_form_is_scanned_on_its_own(self, tmp_path, monkeypatch, caplog):
         root = tmp_path / "cat"
@@ -1571,14 +1681,12 @@ class TestSpecLayout:
             return glob(self, directory, stem_pattern)
 
         monkeypatch.setattr(DomainCatalog, "_fs_glob_dual", failing_specs_glob)
-        with (
-            caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"),
-            pytest.warns(CstarDeprecationWarning),
-        ):
-            catalog = _catalog(root)
+        with caplog.at_level(logging.WARNING, logger="cstar.catalog.domain_catalog"):
+            catalog = _catalog(root, allow_legacy_layout=True)
 
-        assert catalog.model_names == ["old"]
-        assert catalog.model_path("old").samefile(legacy)
+        assert catalog.model_names == []
+        [(_, _, path)] = catalog.legacy_specs
+        assert path.samefile(legacy)
         assert any("no such directory" in r.getMessage() for r in caplog.records)
 
     def test_initialize_from_copies_the_specs_tree(self, tmp_path):
@@ -1629,17 +1737,16 @@ class TestSpecLayout:
             "specs/OutputSpec/o.yaml",
         ]
 
-    def test_writers_refuse_a_name_held_by_a_legacy_entry(self, tmp_path):
+    def test_writers_refuse_a_name_held_by_a_removed_layout_file(self, tmp_path):
         root = tmp_path / "cat"
         legacy = _write_legacy(root, "OutputSpec", "taken")
-        with pytest.warns(CstarDeprecationWarning):
-            catalog = _catalog(root)
+        catalog = _catalog(root, allow_legacy_layout=True)
 
-        with pytest.raises(FileExistsError, match="OutputSpec 'taken' already exists"):
-            catalog.register_output("taken", {})
+        catalog.register_output("taken", {})
 
-        assert not (root / "specs" / "OutputSpec" / "taken.yaml").exists()
-        assert catalog.output_data("taken") == {}
+        # the removed-layout file is not served, so the name is free; the
+        # new file lands in specs/ and the old one is left alone
+        assert (root / "specs" / "OutputSpec" / "taken.yaml").exists()
         assert legacy.is_file()
 
     def test_register_model_takes_a_spec_file(self, tmp_path):
@@ -1662,42 +1769,31 @@ class TestSpecLayout:
         with pytest.raises(ValueError, match="model spec .yaml file"):
             catalog.register_model(legacy.parent)
 
-    def test_copy_writes_one_file_from_either_layout(self, tmp_path):
+    def test_copy_writes_one_file_per_entry(self, tmp_path):
         src_root = tmp_path / "src"
-        _write_legacy(src_root, "DomainSpec", "old-domain")
+        _write_domain(src_root, "d")
         _write_model(src_root, "m")
-        with pytest.warns(CstarDeprecationWarning):
-            source = _catalog(src_root)
+        source = _catalog(src_root)
         target = _catalog(tmp_path / "target")
 
-        source.copy_domain("old-domain", target)
+        source.copy_domain("d", target)
         source.copy_model("m", target)
 
-        assert target.domain_path("old-domain") == (
-            target.specs_dir / "DomainSpec" / "old-domain.yaml"
-        )
+        assert target.domain_path("d") == target.specs_dir / "DomainSpec" / "d.yaml"
         assert target.model_path("m") == target.specs_dir / "ModelSpec" / "m.yaml"
-        assert target.domain_data("old-domain") == {"description": "old-domain"}
         assert not (target.catalog_root / "DomainSpec").exists()
         assert target.legacy_specs == []
 
-    def test_layered_legacy_specs_and_uniqueness_span_the_layers(self, tmp_path):
+    def test_layered_legacy_specs_span_the_layers(self, tmp_path):
         top_root = tmp_path / "top"
         bottom_root = tmp_path / "bottom"
         top_legacy = _write_legacy(top_root, "OutputSpec", "top-old")
         bottom_legacy = _write_legacy(bottom_root, "DomainSpec", "bottom-old")
         _write_domain(bottom_root, "bottom-new")
-        with pytest.warns(CstarDeprecationWarning):
-            top = DomainCatalog(
-                catalog_root=top_root, suppress_validation=True, label="top"
-            )
-        with pytest.warns(CstarDeprecationWarning):
-            bottom = DomainCatalog(
-                catalog_root=bottom_root,
-                suppress_validation=True,
-                read_only=True,
-                label="shared",
-            )
+        top = _catalog(top_root, label="top", allow_legacy_layout=True)
+        bottom = _catalog(
+            bottom_root, read_only=True, label="shared", allow_legacy_layout=True
+        )
         layered = LayeredCatalog([top, bottom])
 
         assert [(k, n) for k, n, _ in layered.legacy_specs] == [
@@ -1706,10 +1802,10 @@ class TestSpecLayout:
         ]
         assert layered.legacy_specs[0][2].samefile(top_legacy)
         assert layered.legacy_specs[1][2].samefile(bottom_legacy)
-        assert layered.domain_names == ["bottom-new", "bottom-old"]
-        for name in ("bottom-new", "bottom-old"):
-            with pytest.raises(FileExistsError, match="shared"):
-                layered.register_domain_from_dict(name, {"grid_name": name})
+        # a removed-layout file is not served, so its name is not taken
+        assert layered.domain_names == ["bottom-new"]
+        with pytest.raises(FileExistsError, match="shared"):
+            layered.register_domain_from_dict("bottom-new", {"grid_name": "x"})
         assert not (top_root / "specs" / "DomainSpec").exists()
 
 

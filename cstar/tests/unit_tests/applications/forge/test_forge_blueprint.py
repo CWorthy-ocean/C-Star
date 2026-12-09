@@ -59,6 +59,7 @@ from cstar.applications.forge.resolve import (
     _warn_user_files_need_pio_conversion,
     build_forge_blueprint,
     default_blueprint_description,
+    force_run_time_switches,
 )
 from cstar.applications.forge.settings import render_roms_settings
 from cstar.base.env import BUNDLED_CATALOG_ROOT, ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
@@ -671,6 +672,127 @@ def test_cpus_needed_is_grid_sized_forge_estimate():
     gk = cfg.domain.grid_kwargs
     assert cfg.cpus_needed == estimate_forge_cpus(gk["nx"], gk["ny"], gk["N"])
     assert cfg.compute_needs.tasks == cfg.cpus_needed
+
+
+def _gpu_data(**partitioning: t.Any) -> dict[str, t.Any]:
+    """A valid ``ucla_roms_gpu`` ForgeBlueprint as a dict, from the tiny CPU build."""
+    data = _build().model_dump(mode="json")
+    data["emitted_application"] = "ucla_roms_gpu"
+    settings = data["model_settings"]
+    settings.setdefault("cppdefs", {})["use_pio"] = False
+    data["domain"]["partitioning"].update(partitioning)
+    return data
+
+
+def test_emitted_application_names_the_registered_applications():
+    from cstar.applications.forge.blueprint import EmittedApplication
+    from cstar.applications.ucla_roms.models import APP_NAME as CPU_APP
+    from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP
+
+    assert set(t.get_args(EmittedApplication)) == {CPU_APP, GPU_APP}
+
+
+def test_gpu_forge_blueprint_round_trips_its_gpu_fields():
+    bp = ForgeBlueprint(
+        **_gpu_data(n_procs_x=2, n_procs_y=2, nodes=2, writers_per_node=2)
+    )
+
+    loaded = ForgeBlueprint.from_yaml_data(yaml.safe_load(bp.to_yaml_str()))
+
+    assert loaded.emitted_application == "ucla_roms_gpu"
+    assert loaded.domain.partitioning.nodes == 2
+    assert loaded.domain.partitioning.writers_per_node == 2
+    assert loaded.content_hash() == bp.content_hash()
+
+
+def test_cpu_forge_blueprint_yaml_and_hash_do_not_carry_the_gpu_fields():
+    bp = _build()
+
+    text = bp.to_yaml_str()
+
+    for key in ("emitted_application", "nodes:", "writers_per_node:"):
+        assert key not in text
+    assert (
+        bp.content_hash()
+        == ForgeBlueprint.from_yaml_data(yaml.safe_load(text)).content_hash()
+    )
+    hashed = bp._hashed_content()
+    assert "emitted_application" not in hashed
+    assert set(hashed["domain"]["partitioning"]) <= {"n_procs_x", "n_procs_y"}
+    # the generic serializer (``cstar blueprint ...`` writers) drops them as well
+    from cstar.orchestration.serialization import dump_yaml
+
+    generic = dump_yaml(bp)
+    for key in ("emitted_application", "nodes:", "writers_per_node:"):
+        assert key not in generic
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (
+            lambda d: d["domain"]["partitioning"].update(
+                n_procs_x=None, n_procs_y=None, auto_tiling=True, n_cores=4
+            ),
+            "needs n_procs_x and n_procs_y",
+        ),
+        (lambda d: d["model_settings"]["cppdefs"].update(use_pio=True), "ParallelIO"),
+        (
+            lambda d: d["domain"]["partitioning"].update(
+                n_procs_x=3, n_procs_y=1, nodes=2
+            ),
+            "cannot be spread evenly over 2 nodes",
+        ),
+    ],
+    ids=[
+        "auto-tiling",
+        "pio",
+        "tiles-not-over-nodes",
+    ],
+)
+def test_gpu_forge_blueprint_refuses(edit, match):
+    data = _gpu_data()
+    edit(data)
+
+    with pytest.raises(ValidationError, match=match):
+        ForgeBlueprint(**data)
+
+
+def test_gpu_forge_blueprint_refusals_are_collected():
+    data = _gpu_data()
+    data["model_settings"]["cppdefs"]["use_pio"] = True
+    data["domain"]["partitioning"].update(n_procs_x=3, n_procs_y=1, nodes=2)
+
+    with pytest.raises(ValidationError) as err:
+        ForgeBlueprint(**data)
+
+    assert "ParallelIO" in str(err.value) and "spread evenly" in str(err.value)
+
+
+def test_gpu_forge_blueprint_takes_part_in_nesting():
+    data = _gpu_data()
+    data["domain"]["grid_kwargs_parent"] = {"nx": 1}
+
+    assert ForgeBlueprint(**data).emitted_application == "ucla_roms_gpu"
+
+
+@pytest.mark.parametrize("field", ["nodes", "writers_per_node"])
+def test_cpu_forge_blueprint_refuses_gpu_tiling_fields(field):
+    data = _build().model_dump(mode="json")
+    data["domain"]["partitioning"][field] = 1
+
+    with pytest.raises(ValidationError, match=f"{field} is only for ucla_roms_gpu"):
+        ForgeBlueprint(**data)
+
+
+def test_tiling_is_none_for_cpu_and_defaults_for_gpu():
+    assert _build().tiling is None
+
+    tiling = ForgeBlueprint(**_gpu_data(n_procs_x=2, n_procs_y=2)).tiling
+
+    assert tiling is not None
+    assert tiling.nodes == 1
+    assert tiling.compute_needs.gpu_tasks == 4
 
 
 def test_forge_blueprint_import_stays_light():
@@ -1764,6 +1886,85 @@ def test_build_forge_blueprint_grid_file_partial_vert_kwargs_raises(tmp_path):
     with pytest.raises(ValueError, match="theta_s"):
         _build(
             grid_file=str(grid_path),
+            grid_kwargs={"theta_s": 5.0},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
+def test_build_forge_blueprint_grid_file_without_vertical_coordinate_raises(
+    monkeypatch, tmp_path
+):
+    """A grid file with no vertical coordinate, and none in grid_kwargs, loads
+    with ``N`` unset; the resolver refuses it instead of writing ``n: None``.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    fake_grid = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    monkeypatch.setattr("roms_tools.Grid", lambda **kw: fake_grid)
+
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(grid_file=str(grid_path), grid_kwargs={}, dt=7200, v_sponge=1.0)
+
+
+def test_build_forge_blueprint_preloaded_grid_without_vertical_coordinate_raises(
+    tmp_path,
+):
+    """The wizard passes the grid it already loaded; one with ``N`` unset is
+    refused like a grid the resolver loads itself. ``rt.Grid`` is not stubbed:
+    loading the stand-in netCDF would fail differently, so this also pins that
+    the preloaded grid is the one checked.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(
+        nx=5, ny=5, N=None, theta_s=None, theta_b=None, hc=None, size_x=100.0
+    )
+    with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
+            grid_kwargs={},
+            dt=7200,
+            v_sponge=1.0,
+        )
+
+
+def test_build_forge_blueprint_preloaded_grid_yields_to_vert_kwargs(
+    monkeypatch, tmp_path
+):
+    """A caller's already-loaded grid stands in only while grid_kwargs has no
+    vertical keys. With them the file is reloaded, so the namelist's ``n`` is the
+    ``N`` the executor builds, not whatever the preloaded grid had.
+    """
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    captured = {}
+
+    def _stub(**kwargs):
+        captured.update(kwargs)
+        return _FakeLoadedGrid(nx=5, ny=5, N=kwargs["N"], size_x=100.0, size_y=100.0)
+
+    monkeypatch.setattr("roms_tools.Grid", _stub)
+
+    cfg = _build(
+        grid_file=str(grid_path),
+        grid=preloaded,
+        grid_kwargs={"theta_s": 5.0, "theta_b": 2.0, "hc": 250.0, "N": 12},
+        dt=7200,
+        v_sponge=1.0,
+    )
+    assert captured["N"] == 12
+    assert cfg.model_settings["param"]["n"] == 12
+
+
+def test_build_forge_blueprint_preloaded_grid_partial_vert_kwargs_raises(tmp_path):
+    grid_path = _write_tiny_netcdf(tmp_path)
+    preloaded = _FakeLoadedGrid(nx=5, ny=5, N=100, size_x=100.0, size_y=100.0)
+    with pytest.raises(ValueError, match="all-or-none"):
+        _build(
+            grid_file=str(grid_path),
+            grid=preloaded,
             grid_kwargs={"theta_s": 5.0},
             dt=7200,
             v_sponge=1.0,
@@ -3077,24 +3278,47 @@ def test_requested_v_sponge_trc_on_a_pre_0_13_0_pin_is_reported_by_run_time_vali
     assert "v_sponge.v_sponge_trc=0.0 requires ucla-roms >= 0.13.0" in problems[0]
 
 
-def test_shared_pio_dev_spec_passes_a_pre_0_13_0_pin():
-    """``pio-dev`` carries ``v_sponge_trc: -1`` ("same as v_sponge"); an older
-    ref pinned over it drops the key without complaint.
+def test_shared_0_17_default_spec_passes_a_pre_0_13_0_pin():
+    """``roms-marbl-0.17-default`` carries ``v_sponge_trc: -1`` ("same as
+    v_sponge"); an older ref pinned over it drops the key without complaint.
     """
     cfg = _build(
-        model_path=_BUNDLED_CATALOG / "specs" / "ModelSpec" / "pio-dev.yaml",
+        model_path=_BUNDLED_CATALOG
+        / "specs"
+        / "ModelSpec"
+        / "roms-marbl-0.17-default.yaml",
         roms_ref="0.12.0",
     )
     assert cfg.model_settings["v_sponge"]["v_sponge_trc"] == -1.0
     assert validate_run_time_sections(cfg.model_settings, roms_ref="0.12.0") == []
 
 
-def test_shared_pio_dev_spec_passes_a_pre_0_16_0_pin():
-    """``pio-dev`` carries ``pio_direct_read: 'on'``, which an older release reads
-    through PIO anyway: the key is dropped without complaint.
+def test_output_spec_avg_ts_dropped_but_an_override_refused_before_0_14_0():
+    """The bundled OutputSpec's averages T/S switches are left out for a pin
+    before 0.14.0; asking for one as an override is still refused.
+    """
+    cfg = _build(model_path=_MODEL_PATH_ROMS0130)
+    assert cfg.model_settings["ts_output"]["wrt_temp"] is True
+    assert "wrt_avg_temp" not in cfg.model_settings["ts_output"]
+    assert validate_run_time_sections(cfg.model_settings, roms_ref="0.13.0") == []
+
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0130,
+        run_time_overrides={"ts_output": {"wrt_avg_temp": True}},
+    )
+    problems = validate_run_time_sections(cfg.model_settings, roms_ref="0.13.0")
+    assert any("requires ucla-roms >= 0.14.0" in p for p in problems)
+
+
+def test_shared_0_17_default_spec_passes_a_pre_0_16_0_pin():
+    """``roms-marbl-0.17-default`` carries ``pio_direct_read: 'on'``, which an older
+    release reads through PIO anyway: the key is dropped without complaint.
     """
     cfg = _build(
-        model_path=_BUNDLED_CATALOG / "specs" / "ModelSpec" / "pio-dev.yaml",
+        model_path=_BUNDLED_CATALOG
+        / "specs"
+        / "ModelSpec"
+        / "roms-marbl-0.17-default.yaml",
         roms_ref="0.15.0",
     )
     assert cfg.model_settings["pio_settings"]["pio_direct_read"] == "on"
@@ -4676,6 +4900,7 @@ def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
         "roms-marbl-0.14-default",
         "roms-marbl-0.15-default",
         "roms-marbl-0.16-default",
+        "roms-marbl-0.17-default",
     ],
 )
 def test_model_spec_streams_satisfy_roms_divides_rst_precheck(
@@ -6226,14 +6451,13 @@ def test_resolver_renames_legacy_run_time_overrides(caplog):
     assert "run_time_overrides" in caplog.text
 
 
-def test_resolver_names_a_model_by_its_catalog_entry_in_either_layout(tmp_path):
+def test_resolver_names_a_model_by_its_catalog_entry(tmp_path):
     """The model's name in the composition and the default blueprint name is
     its catalog entry name: the file's stem, or the directory of a ModelSpec
-    still in the legacy ``ModelSpec/<name>/model.yaml`` layout.
+    file in the removed ``ModelSpec/<name>/model.yaml`` layout.
     """
     import shutil
 
-    from cstar.base.deprecation import CstarDeprecationWarning
     from cstar.catalog.domain_catalog import DomainCatalog
 
     legacy = tmp_path / "ModelSpec" / "legacy-model" / "model.yaml"
@@ -6242,11 +6466,15 @@ def test_resolver_names_a_model_by_its_catalog_entry_in_either_layout(tmp_path):
     flat = tmp_path / "specs" / "ModelSpec" / "flat-model.yaml"
     flat.parent.mkdir(parents=True)
     shutil.copy2(_MODEL_PATH, flat)
-    with pytest.warns(CstarDeprecationWarning):
-        catalog = DomainCatalog(tmp_path, suppress_validation=True)
+    catalog = DomainCatalog(
+        tmp_path, suppress_validation=True, allow_legacy_layout=True
+    )
 
-    for name in ("flat-model", "legacy-model"):
-        cfg = _build(model_path=catalog.model_path(name), name=None)
+    for name, path in (
+        ("flat-model", catalog.model_path("flat-model")),
+        ("legacy-model", legacy),
+    ):
+        cfg = _build(model_path=path, name=None)
         assert cfg.composition.model.name == name
         assert cfg.name.startswith(f"{name}_test-tiny_")
 
@@ -6713,6 +6941,40 @@ def test_no_tidal_item_forces_runtime_tide_switches_off():
     assert cfg_ana.model_settings["tides"]["pot_tides"] is True
 
 
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"extract_data": {"do_extract": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": True}}, True),
+        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": False}}, False),
+        ({"sponge_tune": {"ub_tune": False}, "cppdefs": {"sponge_tune": True}}, False),
+    ],
+)
+def test_calc_pflx_forced_on_where_roms_needs_the_pressure_fluxes(settings, expected):
+    """ucla-roms >= 0.17.0 stops when a parent extracts its children's boundaries,
+    or sponge tuning runs, without calc_pflx, and pays for the fluxes every step
+    when it is on: roms-marbl-0.17-default leaves it off and Forge turns it on
+    only there, past an explicit override.
+    """
+    settings = {"calc_pflx": {"calc_pflx": False, "timescale": 86400}, **settings}
+    force_run_time_switches(settings, is_child=False, has_tidal_forcing=True)
+    assert settings["calc_pflx"]["calc_pflx"] is expected
+
+
+def test_the_0_17_default_spec_leaves_calc_pflx_off():
+    """roms-marbl-0.17-default leaves calc_pflx off; Forge turns it on where needed."""
+    spec = yaml.safe_load(
+        (
+            BUNDLED_CATALOG_ROOT
+            / "specs"
+            / "ModelSpec"
+            / "roms-marbl-0.17-default.yaml"
+        ).read_text()
+    )
+    assert spec["model_settings"]["calc_pflx"]["calc_pflx"] is False
+
+
 def test_cppdefs_sponge_tune_defaults_false_and_is_overridable():
     """SPONGE_TUNE has no per-run resolver kwarg -- it's a plain ModelSpec default
     (False) only reachable via compile_time_overrides (the wizard's advanced
@@ -6797,7 +7059,8 @@ def test_build_code_copies_file_hashes_verbatim_from_modelspec():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],
@@ -6821,7 +7084,8 @@ def test_build_code_defaults_file_hashes_empty_when_absent():
 
     model = {
         "code": {
-            "roms": {"location": "https://example.com/roms.git", "commit": "x"},
+            # a release that reads cppdefs.opt, so the template is carried
+            "roms": {"location": "https://example.com/roms.git", "commit": "0.16.0"},
             "templates_compile_time": {
                 "directory": "templates/compile-time",
                 "files": ["cppdefs.opt.j2"],
@@ -6974,7 +7238,7 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.14-default", True),
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
-        ("pio-dev", True),
+        ("roms-marbl-0.17-default", True),
     ],
 )
 def test_bundled_modelspec_fast_path_eligibility_by_stage(
@@ -7086,7 +7350,7 @@ def test_committed_example_validates():
     if not example.exists():
         pytest.skip("example file not present")
     cfg = ForgeBlueprint.from_yaml(example)
-    assert cfg.composition.model.name == "roms-marbl-0.16-default"
+    assert cfg.composition.model.name == "roms-marbl-0.17-default"
     assert cfg.composition.model.origin == "catalog"
 
 
@@ -8553,8 +8817,9 @@ class TestForgeBlueprintWizard:
             "marbl_config_file" in w.config.model_settings["marbl_bgc"]
         )  # partial merge
         # edit an output section in Advanced -> override recorded; selection unchanged
-        w.editor._widgets[("ts_output", "wrt_temp")][0].value = True
-        assert w.config.composition.overrides["ts_output"]["wrt_temp"] is True
+        # (the OutputSpec writes temp, so switching it off deviates)
+        w.editor._widgets[("ts_output", "wrt_temp")][0].value = False
+        assert w.config.composition.overrides["ts_output"]["wrt_temp"] is False
         # re-selecting the output spec clears output-section overrides (the handler
         # doesn't key off which value it changed to, only that a selection happened)
         w._on_output_spec(None)
@@ -9909,14 +10174,15 @@ class TestSaveModifiedSpecsToCatalog:
         assert wiz.config.composition.model.modified is False
 
     def test_save_model_spec_persists_use_pio_and_roms_ref(self, isolated_catalog):
-        # Name deliberately distinct from the bundled "pio-dev" ModelSpec
-        # (cstar/catalog/bundled/specs/ModelSpec/pio-dev) -- register_model_from_settings
-        # refuses to overwrite an existing entry, and isolated_catalog copies the
-        # bundled catalog verbatim, so reusing that name here would collide.
-        spec_name = "pio-dev-test"
+        # Name deliberately distinct from every bundled ModelSpec --
+        # register_model_from_settings refuses to overwrite an existing entry, and
+        # isolated_catalog copies the bundled catalog verbatim, so reusing a
+        # bundled name here would collide.
+        spec_name = "pio-main-test"
         wiz = self._wizard(isolated_catalog)
         # Pin a spec where use_pio=True / roms_ref="main" are genuine
-        # deviations (the default pio-dev spec already declares both).
+        # deviations (the default roms-marbl-0.17-default spec already declares
+        # use_pio=True).
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         wiz.run_card.use_pio_chk.value = True
@@ -9972,8 +10238,8 @@ class TestSaveModifiedSpecsToCatalog:
 
         wiz = self._wizard(isolated_catalog)
         # Pin a spec whose base pin is NOT "main", so a spec that drops the
-        # live roms_ref actually loses information (pio-dev's base pin is
-        # already "main", which would make the roundtrip spuriously succeed).
+        # live roms_ref actually loses information (a base pin of "main" would
+        # make the roundtrip spuriously succeed).
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         wiz.model_card.roms_ref.value = "main"
@@ -9997,7 +10263,7 @@ class TestSaveModifiedSpecsToCatalog:
         # selected catalog spec declares.
         wiz = self._wizard(isolated_catalog)
         # Pin a spec whose base pin is NOT "main", so roms_ref="main" below is
-        # a real deviation (pio-dev, the default, already pins "main").
+        # a real deviation.
         wiz.model_card.show_archived_models.value = True
         wiz.model_card.model_dd.value = "cson_roms-marbl_v0.1"
         assert wiz.config.composition.model.modified is False
@@ -10977,6 +11243,12 @@ def test_surface_blend_fallback_must_be_global():
         _build(forcing_inputs=fdata)
 
 
+def test_surface_blend_fallback_refuses_glorys():
+    fdata = _blend_inputs(fallback={"source": {"name": "GLORYS"}})
+    with pytest.raises(ValidationError, match="GLORYS serves only SSS restoring"):
+        _build(forcing_inputs=fdata)
+
+
 def test_conus404_primary_refusals_are_reported_together():
     fdata = _blend_inputs(
         correct_radiation=True,
@@ -11411,3 +11683,86 @@ def test_domain_spec_v1_child_migrates_to_children():
         },
         "nest_period": 600.0,
     }
+
+
+# ---------------------------------------------------------------------------
+# GLORYS sea-surface-salinity restoring (SourceSpec.time_resolution)
+# ---------------------------------------------------------------------------
+def _glorys_restoring_inputs(**item):
+    """Physics-only forcing plus one surface restoring item (a GLORYS source)."""
+    data = copy.deepcopy(_PHYSICS_ONLY_FORCING)
+    data["forcing"]["surface"].append(
+        {
+            "source": {"name": "GLORYS", "time_resolution": "monthly"},
+            "type": "restoring",
+            "restoring_forces": ["sss"],
+            **item,
+        }
+    )
+    return data
+
+
+def test_glorys_restoring_time_resolutions_match_roms_tools():
+    from typing import get_args
+
+    from roms_tools.datasets.lat_lon_datasets import GLORYS_RESTORING_TIME_RESOLUTIONS
+
+    from cstar.applications.forge.blueprint import GlorysRestoringTimeResolution
+
+    assert get_args(GlorysRestoringTimeResolution) == tuple(
+        GLORYS_RESTORING_TIME_RESOLUTIONS
+    )
+
+
+def test_unset_time_resolution_is_left_out_of_the_saved_blueprint():
+    text = _build().to_yaml_str()
+    assert "time_resolution" not in text
+    cfg = _build(forcing_inputs=_glorys_restoring_inputs())
+    assert "time_resolution: monthly" in cfg.to_yaml_str()
+
+
+def test_glorys_restoring_blueprint_round_trips():
+    cfg = _build(forcing_inputs=_glorys_restoring_inputs())
+    again = ForgeBlueprint.model_validate(yaml.safe_load(cfg.to_yaml_str()))
+    assert again.forcing.surface[-1].source.time_resolution == "monthly"
+    assert again.content_hash() == cfg.content_hash()
+    assert cfg.model_settings["cppdefs"]["sal_restore"] is True
+
+
+def test_time_resolution_is_refused_on_a_non_glorys_source():
+    from cstar.applications.forge.blueprint import SourceSpec
+
+    with pytest.raises(ValidationError, match="only valid when name is GLORYS"):
+        SourceSpec(name="WOA", time_resolution="monthly")
+    with pytest.raises(ValidationError, match="monthly|daily"):
+        SourceSpec(name="GLORYS", time_resolution="weekly")
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ({"source": {"name": "GLORYS", "climatology": True}}, "no climatology"),
+        ({"restoring_forces": ["sss", "sss"]}, r"restoring_forces: \[sss\]"),
+        ({"restoring_forces": None}, r"restoring_forces: \[sss\]"),
+        ({"type": "physics"}, "type: restoring"),
+    ],
+)
+def test_glorys_surface_item_must_be_sss_restoring(item, message):
+    data = _glorys_restoring_inputs()
+    data["forcing"]["surface"][-1].update(item)
+    with pytest.raises(ValueError, match=message):
+        _build(forcing_inputs=data)
+
+
+def test_time_resolution_is_refused_on_a_boundary_glorys_source():
+    data = _glorys_restoring_inputs()
+    data["forcing"]["boundary"]["source"]["time_resolution"] = "daily"
+    with pytest.raises(ValueError, match=r"boundary\.source\.time_resolution"):
+        _build(forcing_inputs=data)
+
+
+def test_time_resolution_is_refused_on_a_glorys_initial_condition_source():
+    data = _glorys_restoring_inputs()
+    data["initial_conditions"]["source"]["time_resolution"] = "daily"
+    with pytest.raises(ValueError, match="initial_conditions"):
+        _build(forcing_inputs=data)

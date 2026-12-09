@@ -9,14 +9,18 @@ generates the ROMS input files.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
+import importlib.metadata
+import json
 import logging
+import os
 import re
 import warnings
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import dask
 import numba
@@ -24,6 +28,7 @@ import roms_tools as rt
 import xarray as xr
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+from roms_tools.setup.utils import pop_grid_data
 from threadpoolctl import threadpool_limits
 
 import cstar.applications.ucla_roms.models as cstar_models
@@ -39,6 +44,8 @@ from cstar.applications.forge.blueprint import (
     UserProvidedFile,
 )
 from cstar.applications.forge.engine import CHILD_VERTICAL_KWARGS
+from cstar.applications.forge.file_system import INPUT_RECORD_NAME
+from cstar.applications.forge.input_record import InputRecord
 from cstar.applications.forge.namelist_model import (
     bgc_mode_from_cppdefs,
     cdr_tracer_counts,
@@ -52,8 +59,13 @@ from cstar.applications.forge.time_coverage import (
     check_initial_time,
     restamp_initial_time,
 )
-from cstar.applications.forge.user_files import stage_user_netcdf, verify_user_file
+from cstar.applications.forge.user_files import (
+    stage_user_netcdf,
+    user_file_paths,
+    verify_user_file,
+)
 from cstar.applications.forge.util import check_cdr_release_positions, mem_log
+from cstar.base.provenance import canonical_hash
 from cstar.base.utils import convert_to_cdf5, cpus_available
 from cstar.orchestration.models import Resource
 from cstar.roms.input_dataset import (
@@ -336,9 +348,10 @@ class InputGenerator:
         return self.input_data_dir / netcdf_basename(self.domain_name, input_name)
 
     def _ensure_empty_or_clobber(self, clobber: bool) -> bool:
-        """
-        Ensure the input_data_dir is either empty or, if clobber=True,
-        remove existing .nc files.
+        """Report the files already in the input directory.
+
+        With ``clobber`` there is nothing to report or remove: ``--clobber`` has
+        already emptied the step directory before generation starts.
         """
         existing = list(self.input_data_dir.glob("*.nc"))
 
@@ -350,30 +363,33 @@ class InputGenerator:
                 f"ℹ️  Input directory contains {len(existing)} .nc file(s): {self.input_data_dir}\n"
                 "   (Continuing without clobber; per-step reuse follows the planned output list.)"
             )
-            return True
-
-        if existing and clobber:
-            print(
-                f"⚠️  Clobber=True: removing {len(existing)} existing .nc files in "
-                f"{self.input_data_dir}..."
-            )
-            for f in existing:
-                f.unlink()
 
         return True
+
+
+RunDate = Literal["start_date", "end_date"]
+_BOTH_RUN_DATES: tuple[RunDate, ...] = ("start_date", "end_date")
 
 
 # Input generation registry
 class InputStep:
     """Metadata for a single ROMS input generation step."""
 
-    def __init__(self, name: str, order: int, label: str, handler: Callable):
+    def __init__(
+        self,
+        name: str,
+        order: int,
+        label: str,
+        handler: Callable,
+        run_dates: tuple[RunDate, ...] = _BOTH_RUN_DATES,
+    ):
         self.name = name  # canonical key used for filenames & paths
         self.order = order  # execution order
         self.label = label  # human-readable label
         self.handler = (
             handler  # function expecting `self` (RomsInputGenerator instance)
         )
+        self.run_dates = run_dates  # the run dates the handler reads
 
 
 INPUT_REGISTRY: dict[str, InputStep] = {}
@@ -427,7 +443,12 @@ def resolve_input_selection(names: Iterable[str]) -> set[str]:
     return resolved
 
 
-def register_input(name: str, order: int, label: str | None = None):
+def register_input(
+    name: str,
+    order: int,
+    label: str | None = None,
+    run_dates: tuple[RunDate, ...] = _BOTH_RUN_DATES,
+):
     """
     Decorator to register an input-generation step.
 
@@ -440,6 +461,11 @@ def register_input(name: str, order: int, label: str | None = None):
         Execution order in `generate_all()`. Lower numbers run first.
     label : str, optional
         Human-readable label for progress messages. If omitted, `name` is used.
+    run_dates : tuple of {"start_date", "end_date"}, optional
+        The run dates the handler reads, both by default. Name fewer only when the
+        handler never reads the others: the input's settings fingerprint leaves
+        them out, so a file made under another value of them is reused. The grid
+        step reads none whatever this says.
     """
 
     def decorator(func: Callable):
@@ -449,6 +475,7 @@ def register_input(name: str, order: int, label: str | None = None):
             order=order,
             label=step_label,
             handler=func,
+            run_dates=run_dates,
         )
         return func
 
@@ -650,6 +677,10 @@ class RomsInputGenerator(InputGenerator):
     """All planned NetCDF outputs for this run (resolved paths), computed once in
     ``generate_all``. Used to exclude a *different* planned output's file (e.g. a
     child grid) from counting as evidence that *this* planned output exists."""
+    _input_fingerprints: dict[int, str] = field(default_factory=dict, init=False)
+    """Fingerprint per scheduled step, keyed by its position in the sorted step list."""
+    _input_record: InputRecord = field(default_factory=InputRecord, init=False)
+    """The completion record of ``input_data/``, loaded and updated by ``generate_all``."""
 
     def __post_init__(self):
         """Initialize paths, storage, and input list."""
@@ -969,9 +1000,30 @@ class RomsInputGenerator(InputGenerator):
         # Likewise the CDR release positions, though the CDR step comes last.
         self._preflight_cdr_releases(step_kwargs_list, only)
 
-        # Compute planned outputs once at the start of execution, and record which already exist.
+        # Compute planned outputs once at the start of execution. Existing files are
+        # vetted against the completion record first, so a file an earlier attempt
+        # left truncated, or made with other settings, is deleted before any step
+        # runs and counts as absent below.
         planned = self._planned_netcdf_outputs(step_kwargs_list)
         self._planned_output_paths = {path.resolve() for path in planned}
+        shared = self._fingerprint_shared_parts()
+        self._input_fingerprints = {
+            pos: self._input_fingerprint(step, kwargs, shared)
+            for pos, (step, kwargs) in enumerate(step_kwargs_list)
+        }
+        running = set(self._steps_to_run(step_kwargs_list, only, test))
+        self._input_record = self._vet_existing_inputs(
+            step_kwargs_list,
+            self._input_fingerprints,
+            running,
+            user_file_paths(
+                [
+                    [kwargs for _, kwargs in step_kwargs_list],
+                    self.cdr_forcing_file,
+                    self.carbonate_sensitivity,
+                ]
+            ),
+        )
         self._existing_planned_outputs = {
             path.resolve()
             for path in planned
@@ -1028,19 +1080,18 @@ class RomsInputGenerator(InputGenerator):
         with dask_cm, threadpool_cm, numba_cm:
             # Execute
             for idx, (step, kwargs) in enumerate(step_kwargs_list, start=1):
-                if step.name == "forcing.boundary" and not any(
-                    self.boundaries.model_dump().values()
-                ):
-                    print(
-                        f"\n⏭️  [{idx}/{total}] Skipping boundary forcing (all open boundaries are False)."
-                    )
-                    continue
-                if test and step.name != "forcing.boundary":
-                    continue
-                if only is not None and step.name != "grid" and step.name not in only:
-                    print(
-                        f"\n⏭️  [{idx}/{total}] Skipping {step.label} (not in --only-inputs)."
-                    )
+                if idx - 1 not in running:
+                    # The decision is ``_steps_to_run``'s; this only picks the message.
+                    if step.name == "forcing.boundary" and not any(
+                        self.boundaries.model_dump().values()
+                    ):
+                        print(
+                            f"\n⏭️  [{idx}/{total}] Skipping boundary forcing (all open boundaries are False)."
+                        )
+                    elif not test:
+                        print(
+                            f"\n⏭️  [{idx}/{total}] Skipping {step.label} (not in --only-inputs)."
+                        )
                     continue
                 print(f"\n▶️  [{idx}/{total}] {step.label}...")
                 log.debug("generate_all: step %d/%d %r starting", idx, total, step.name)
@@ -1050,6 +1101,9 @@ class RomsInputGenerator(InputGenerator):
                 # inside each step (constructor/save, above) remain the accurate signal.
                 with mem_log(f"step:{step.name}", enabled=self.verbose):
                     step.handler(self, key=step.name, **kwargs)
+                self._record_step_outputs(
+                    step, kwargs, self._input_fingerprints[idx - 1]
+                )
                 # Truncate after 2 iterations if test mode is enabled
                 if test and idx >= 2:
                     print(f"\n⚠️  Test mode: truncated after {idx} iterations\n")
@@ -1060,11 +1114,209 @@ class RomsInputGenerator(InputGenerator):
                     f"\n▶️  [{total}/{total}] Partitioning input files across tiles..."
                 )
                 self._partition_files()
+                # The tiles are new files under their step's planned names, so they
+                # need entries too or the next attempt would delete them as unrecorded.
+                for pos in sorted(running):
+                    step, kwargs = step_kwargs_list[pos]
+                    self._record_step_outputs(
+                        step, kwargs, self._input_fingerprints[pos]
+                    )
                 print("\n✅ All input files generated and partitioned.\n")
             else:
                 print("\n✅ All input files generated.\n")
 
         return self.ucla_roms_blueprint_elements
+
+    def _steps_to_run(
+        self,
+        step_kwargs_list: list[tuple[InputStep, dict[str, Any]]],
+        only: set[str] | None,
+        test: bool,
+    ) -> list[int]:
+        """Positions in ``step_kwargs_list`` the ``generate_all`` loop will run."""
+        boundaries_open = any(self.boundaries.model_dump().values())
+        return [
+            pos
+            for pos, (step, _) in enumerate(step_kwargs_list)
+            if not (step.name == "forcing.boundary" and not boundaries_open)
+            and not (test and step.name != "forcing.boundary")
+            and not (only is not None and step.name != "grid" and step.name not in only)
+        ]
+
+    @staticmethod
+    def _grid_parameters(grid: rt.Grid) -> dict[str, Any]:
+        """Return a grid's parameters without touching ``grid.ds``.
+
+        ``Grid.grid_to_dict`` runs ``dataclasses.asdict``, which deep-copies the
+        whole grid Dataset (GBs on a large domain) before dropping it. This
+        mirrors its result, dropping keys through roms-tools' own
+        ``pop_grid_data`` as ``grid_to_dict`` does: a grid rebuilt from a file
+        keeps only its file name.
+        """
+        data = pop_grid_data(
+            {f.name: getattr(grid, f.name) for f in dataclasses.fields(grid) if f.init}
+        )
+        if any(
+            data[k] is None for k in ("size_x", "size_y", "topography_source", "hmin")
+        ):
+            return {"filename": os.path.abspath(data["filename"])}
+        del data["filename"]
+        return data
+
+    def _fingerprint_shared_parts(self) -> dict[str, Any]:
+        """The fingerprint inputs common to every step, gathered once per run."""
+        return {
+            "roms_tools": importlib.metadata.version("roms-tools"),
+            "grid": self._grid_parameters(self.grid),
+            "grid_parent": (
+                self._grid_parameters(self.grid_parent) if self.grid_parent else None
+            ),
+            "use_pio": self.use_pio,
+        }
+
+    def _nesting_fingerprint(self) -> dict[str, Any] | None:
+        """The inputs of the child grid and ``nesting.nc``, which the grid step writes.
+
+        ``None`` when this grid has no child. Every argument of
+        ``rt.make_nesting_info`` but the parent grid, which is in every step's
+        fingerprint, belongs here.
+        """
+        if self.grid_child is None:
+            return None
+        return {
+            "grid_child": self._grid_parameters(self.grid_child),
+            "period": self.nesting_period,
+            "include_bgc": self.has_bgc,
+            "include_pressure_fluxes": self.nesting_include_pressure_fluxes,
+        }
+
+    def _input_fingerprint(
+        self, step: InputStep, kwargs: dict[str, Any], shared: dict[str, Any]
+    ) -> str:
+        """Fingerprint the settings that decide what ``step`` writes.
+
+        Computed once per step before any handler runs: handlers mutate the
+        compile- and run-time settings in place, so those dicts are never hashed
+        whole. Dask, chunking and partitioning settings are left out because they
+        do not change the files, and so are the run dates the step does not read
+        (``InputStep.run_dates``). No dataset or NetCDF content is read.
+        """
+
+        def convert(obj: Any) -> Any:
+            if isinstance(obj, (datetime, date)):
+                return obj.isoformat()
+            if isinstance(obj, Path):
+                return str(obj)
+            if isinstance(obj, BaseModel):
+                return obj.model_dump(mode="json")
+            if isinstance(obj, (set, frozenset)):
+                return sorted(obj, key=str)
+            return str(obj)
+
+        content: dict[str, Any] = {"step": step.name, **shared}
+        if step.name == "grid":
+            if (nesting := self._nesting_fingerprint()) is not None:
+                content["nesting"] = nesting
+        else:
+            content.update(
+                kwargs=kwargs,
+                model_reference_date=self.model_reference_date,
+                boundaries=self.boundaries.model_dump(),
+                has_bgc=self.has_bgc,
+                cdr_mode=self.cdr_mode,
+                bgc_mode=bgc_mode_from_cppdefs(
+                    (self.settings_compile_time or {}).get("cppdefs") or {}
+                ),
+                nesting_period=self.nesting_period,
+                nesting_include_pressure_fluxes=self.nesting_include_pressure_fluxes,
+            )
+            content.update({name: getattr(self, name) for name in step.run_dates})
+        return canonical_hash(json.loads(json.dumps(content, default=convert)))
+
+    def _inputs_on_disk(self, planned: Path) -> list[Path]:
+        """List the files on disk that stand for ``planned``.
+
+        The file itself and any grouped, climatology or partition-tile files
+        sharing its stem.
+        """
+        found = {Path(p) for p in self._glob_matching_outputs(planned)}
+        found.update(
+            candidate
+            for candidate in planned.parent.glob(f"{planned.stem}*.nc")
+            if self._matches_planned_output(planned, candidate)
+        )
+        return sorted(found)
+
+    @property
+    def _input_record_path(self) -> Path:
+        return self.input_data_dir / INPUT_RECORD_NAME
+
+    def _vet_existing_inputs(
+        self,
+        step_kwargs_list: list[tuple[InputStep, dict[str, Any]]],
+        fingerprints: dict[int, str],
+        running: set[int],
+        protected: set[Path],
+    ) -> InputRecord:
+        """Delete the planned files an earlier attempt cannot vouch for.
+
+        Runs before any handler, so nothing is regenerated by surprise halfway
+        through. With ``clobber`` nothing is pruned. A directory with files and no
+        record predates the record: its files are adopted unverified, with one
+        warning. A user-provided file (``protected``, resolved paths) is never
+        deleted, even when it sits at its planned name in ``input_data/``: it may be
+        the only copy. Returns the record, saved, for the loop to update.
+        """
+        record = InputRecord.load(self._input_record_path)
+        legacy = record.legacy
+        record.legacy = False
+        if not self._clobber:
+            adopted: list[Path] = []
+            # A legacy directory is adopted for every scheduled step, not just those
+            # running now: an `--only-inputs` run must not leave the other legacy
+            # files unrecorded for the next full run to delete.
+            for pos in range(len(step_kwargs_list)) if legacy else sorted(running):
+                fingerprint = fingerprints[pos]
+                step, kwargs = step_kwargs_list[pos]
+                for planned in self._planned_netcdf_outputs([(step, kwargs)]):
+                    for path in self._inputs_on_disk(planned):
+                        if legacy or path.resolve() in protected:
+                            record.record([path], step.name, fingerprint)
+                            if legacy:
+                                adopted.append(path)
+                            continue
+                        reason = record.untrusted_reason(path, fingerprint)
+                        if reason is None:
+                            continue
+                        log.warning(
+                            "Deleting %s and regenerating it: %s.", path.name, reason
+                        )
+                        try:
+                            path.unlink()
+                        except FileNotFoundError:
+                            pass
+                        record.forget(path)
+            if adopted:
+                log.warning(
+                    "Reusing %d input file(s) that predate C-Star's record of "
+                    "complete inputs, unverified: %s. Run with --clobber to "
+                    "regenerate them if an earlier attempt may have stopped while "
+                    "writing one, or the blueprint changed since.",
+                    len(adopted),
+                    ", ".join(p.name for p in adopted),
+                )
+        record.save(self._input_record_path)
+        return record
+
+    def _record_step_outputs(
+        self, step: InputStep, kwargs: dict[str, Any], fingerprint: str
+    ) -> None:
+        """Record the files on disk for a finished step, reused or new, and save."""
+        for planned in self._planned_netcdf_outputs([(step, kwargs)]):
+            self._input_record.record(
+                self._inputs_on_disk(planned), step.name, fingerprint
+            )
+        self._input_record.save(self._input_record_path)
 
     def _preflight_cdr_releases(
         self,
@@ -1181,8 +1433,9 @@ class RomsInputGenerator(InputGenerator):
     ) -> str:
         """The part of a surface/boundary forcing item's output filename after
         ``"{category}-"``: the plain ``forcing_type`` for physics/restoring, or
-        ``"bgc-{source suffix}"`` for bgc items -- the single mechanism used by
-        both ``_generate_surface_forcing``/``_generate_boundary_forcing`` and
+        ``"bgc-{source suffix}"`` for bgc items and ``"restoring-glorys"`` for
+        GLORYS restoring (WOA/UNIFIED restoring keep the plain type) -- the single
+        mechanism used by both ``_generate_surface_forcing``/``_generate_boundary_forcing`` and
         ``_planned_netcdf_outputs`` so planned and actual output names always
         agree. Replaces the old ad hoc ``surface-bgc-co2`` special case (which
         left every other bgc source, and boundary bgc entirely, undisambiguated).
@@ -1200,6 +1453,8 @@ class RomsInputGenerator(InputGenerator):
                 source_name, use_vars, shorten=shorten
             )
             return f"bgc-{suffix}"
+        if forcing_type == "restoring" and (source_name or "").upper() == "GLORYS":
+            return f"restoring-{RomsInputGenerator._bgc_output_suffix(source_name)}"
         return forcing_type
 
     @staticmethod
@@ -1984,7 +2239,11 @@ class RomsInputGenerator(InputGenerator):
         )
 
     @register_input(
-        name="initial_conditions", order=20, label="Generating initial conditions"
+        name="initial_conditions",
+        order=20,
+        label="Generating initial conditions",
+        # ini_time, and a source window of start_date to start_date + 1 day
+        run_dates=("start_date",),
     )
     def _generate_initial_conditions(self, key: str = "initial_conditions", **kwargs):
         """Generate initial conditions input file.
@@ -2634,7 +2893,13 @@ class RomsInputGenerator(InputGenerator):
         for finalized in bgc_finalized:
             self._record_boundary_forcing_result("bgc", finalized)
 
-    @register_input(name="forcing.tidal", order=50, label="Generating tidal forcing")
+    @register_input(
+        name="forcing.tidal",
+        order=50,
+        label="Generating tidal forcing",
+        # tidal constituents have no time axis; only the reference date applies
+        run_dates=(),
+    )
     def _generate_tidal_forcing(self, key: str = "forcing.tidal", **kwargs):
         """Generate tidal forcing input files."""
         subkey = key.split(".", 1)[1] if "." in key else key

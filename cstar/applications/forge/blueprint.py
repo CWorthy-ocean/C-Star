@@ -62,14 +62,25 @@ from __future__ import annotations
 import logging
 import math
 import re
+import warnings
 from collections import Counter
 from datetime import UTC, datetime, time
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Self, get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from cstar.applications.forge.source_registry import (
     DERIVED_BGC_SOURCES,
@@ -99,6 +110,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
+    from cstar.applications.ucla_roms_gpu.models import TilingParameterSet
     from cstar.orchestration.models import CatalogSpecKind
 
 
@@ -169,7 +181,7 @@ class SurfaceType(StrEnum):
 
     PHYSICS = "physics"  # wind, heat, freshwater fluxes (ERA5)
     BGC = "bgc"  # pCO₂ / iron deposition (UNIFIED, CESM_REGRIDDED, MBL_co2)
-    RESTORING = "restoring"  # SSS restoring (WOA, UNIFIED)
+    RESTORING = "restoring"  # SSS restoring (WOA, UNIFIED, GLORYS)
 
 
 class CoarseGridMode(StrEnum):
@@ -190,7 +202,7 @@ class BlendProfile(StrEnum):
 class RestoringForce(StrEnum):
     """Variables accepted in ``SurfaceForcing.restoring_forces``."""
 
-    SSS = "sss"  # sea-surface salinity restoring (WOA or UNIFIED)
+    SSS = "sss"  # sea-surface salinity restoring (WOA, UNIFIED or GLORYS)
 
 
 class ClimatologyMode(StrEnum):
@@ -287,6 +299,7 @@ class RestoringSurfaceSource(StrEnum):
 
     WOA = "WOA"
     UNIFIED = "UNIFIED"
+    GLORYS = "GLORYS"
 
 
 class PhysicsBoundarySource(StrEnum):
@@ -445,10 +458,32 @@ _HASH_EXCLUDE = frozenset({"forge_blueprint_version", "composition"})
 # an explicit exception to the "additive fields don't bump" rule above: a v10 build
 # rejects null, so the bump makes it say "upgrade cstar-ocean" instead of failing
 # validation.
-# v12 (2026-11): ``domain.grid_kwargs_child``/``metadata_child``/
+# v12 (2026-12): ``code.templates_compile_time`` is optional: the resolver leaves it
+# out of a blueprint whose ucla-roms pin reads no ``cppdefs.opt`` (0.17.0 and later,
+# or a branch), and one pinned to a release that reads ``cppdefs.opt`` still needs
+# it (:func:`roms_pin_reads_cppdefs_opt`). In the same version, ``emitted_application``
+# and ``domain.partitioning.nodes``/``writers_per_node`` are new and optional (the
+# experimental ``ucla_roms_gpu`` target); a file writes them only for a GPU
+# blueprint. Nothing to migrate. The same exception as v11: a v11 build requires the
+# template field and rejects the new keys, so the bump makes it say "upgrade
+# cstar-ocean".
+# v13 (2026-12): ``domain.grid_kwargs_child``/``metadata_child``/
 # ``nesting_include_pressure_fluxes`` become ``domain.children`` (named, ordered) and
 # ``domain.nest_period``; the migration names the one old child.
-FORGE_BLUEPRINT_VERSION = 12
+FORGE_BLUEPRINT_VERSION = 13
+
+EmittedApplication = Literal["ucla_roms", "ucla_roms_gpu"]
+"""The C-Star application whose blueprint a Forge run emits. ``ucla_roms_gpu``
+(roms-marbl-gpu) is experimental."""
+
+DEFAULT_EMITTED_APPLICATION: Final[EmittedApplication] = "ucla_roms"
+"""The application a ModelSpec or ForgeBlueprint that names none runs with; a saved
+file leaves the key out while it has this value."""
+
+GPU_TILING_KEYS: Final = ("nodes", "writers_per_node")
+"""The ``Partitioning`` fields only a ``ucla_roms_gpu`` blueprint has: its emitted
+``tiling``'s ``nodes`` and ``writers_per_node``. C-Star's CPU partitioning and a
+DomainSpec have neither."""
 
 # Identifies the C-Star application that CONSUMES this blueprint — i.e. the "forge"
 # application (this processing engine), whose blueprint IS the ForgeBlueprint. Do not confuse
@@ -631,8 +666,11 @@ def vert_kwargs_from_grid_kwargs(grid_kwargs: dict[str, Any]) -> dict[str, Any]:
     roms-tools requires these four passed all-or-none alongside ``filename`` --
     raises a clear ``ValueError`` here (before ever calling roms-tools) if 1-3 of
     them (not 0 or 4) are present. Returns ``{}`` when none are present, so
-    roms-tools derives them from the file's own attrs (or its own defaults, with
-    a warning, as a last resort).
+    roms-tools reads them from the file's own attrs. For a file without them,
+    roms-tools 5.4 and earlier fill in default vertical parameters, with a
+    warning; a roms-tools with CWorthy-ocean/roms-tools#753 loads it with no
+    vertical coordinate, which :func:`require_grid_file_vertical_coordinate`
+    refuses.
     """
     present = {k: grid_kwargs[k] for k in _GRID_FILE_VERT_KEYS if k in grid_kwargs}
     if present and len(present) != len(_GRID_FILE_VERT_KEYS):
@@ -643,6 +681,30 @@ def vert_kwargs_from_grid_kwargs(grid_kwargs: dict[str, Any]) -> dict[str, Any]:
             f"{sorted(present)}."
         )
     return present
+
+
+def require_grid_file_vertical_coordinate(grid: Any, location: str | Path) -> None:
+    """Refuse a grid loaded from ``Domain.grid_file`` that has no vertical
+    coordinate.
+
+    A roms-tools with CWorthy-ocean/roms-tools#753 loads a grid file without
+    ``theta_s``/``theta_b``/``hc`` attrs, and without those keys passed
+    alongside ``filename``, with ``N`` unset. roms-tools 5.4 and earlier fill
+    in default vertical parameters instead, so with them this never fires.
+    Forge needs ``N`` for the namelist and the vertical coordinate for every
+    3-D input.
+
+    Raises
+    ------
+    ValueError
+        If ``grid.N`` is ``None``.
+    """
+    if grid.N is None:
+        *rest, last = _GRID_FILE_VERT_KEYS
+        raise ValueError(
+            f"The grid file {location} has no vertical coordinate. Add "
+            f"{', '.join(rest)} and {last} (all four) to the domain's grid_kwargs."
+        )
 
 
 # ===========================================================================
@@ -711,6 +773,25 @@ class Partitioning(_Section):
     """Total number of cores to use when ``auto_tiling`` selects the tiling layout.
     Forge policy (stricter than C-Star's): always required alongside
     ``auto_tiling`` -- n_procs_x/n_procs_y are never combined with auto_tiling."""
+    nodes: PositiveInt | None = Field(default=None)
+    """GPU only (``ucla_roms_gpu``): the ``tiling.nodes`` of the emitted blueprint.
+    ``None`` takes ``TilingParameterSet``'s own default."""
+    writers_per_node: NonNegativeInt | None = Field(default=None)
+    """GPU only (``ucla_roms_gpu``): the ``tiling.writers_per_node`` of the emitted
+    blueprint. ``None`` takes ``TilingParameterSet``'s own default."""
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_gpu_tiling(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        """Leave ``nodes``/``writers_per_node`` out of every dump while unset, so the
+        files, hashes and CPU consumers of a run that does not use them are unchanged.
+        """
+        data: dict[str, Any] = handler(self)
+        for name in GPU_TILING_KEYS:
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
 
     @model_validator(mode="after")
     def _validate_partitioning(self) -> Partitioning:
@@ -863,6 +944,11 @@ class Domain(_Section):
 # ===========================================================================
 # B. Forcing & source data
 # ===========================================================================
+# The values mirror roms-tools' ``GLORYS_RESTORING_TIME_RESOLUTIONS``
+# (roms_tools.datasets.lat_lon_datasets); a test keeps the two equal.
+GlorysRestoringTimeResolution = Literal["monthly", "daily"]
+
+
 class SourceSpec(_Section):
     """A forcing source item as the user authors it.
 
@@ -888,6 +974,15 @@ class SourceSpec(_Section):
     Left out of saved blueprints while unset, like the other source-specific fields
     (``constants``, ``esper_method``, ``esper_equation``), so a source shows only
     what applies to it."""
+    time_resolution: GlorysRestoringTimeResolution | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    """For a GLORYS surface-restoring source only: ``"monthly"`` means of the daily
+    files (roms-tools' default when unset) or ``"daily"``, the daily records
+    themselves. Monthly keeps incomplete months at the ends of the window as daily
+    records.
+
+    Left out of saved blueprints while unset, like ``glorys_layout``."""
     path: str | None = None
     """Explicit dataset path override. ``None`` (the default) means the path is
     derived from :class:`SourceDatasets` at processing time (the standard staged/streamed
@@ -951,6 +1046,12 @@ class SourceSpec(_Section):
     def _glorys_layout_only_for_glorys(self) -> SourceSpec:
         if self.glorys_layout is not None and self.name.upper() != "GLORYS":
             raise ValueError("glorys_layout is only valid when name is GLORYS")
+        return self
+
+    @model_validator(mode="after")
+    def _time_resolution_only_for_glorys(self) -> SourceSpec:
+        if self.time_resolution is not None and self.name.upper() != "GLORYS":
+            raise ValueError("time_resolution is only valid when name is GLORYS")
         return self
 
     @model_validator(mode="after")
@@ -1028,6 +1129,11 @@ class SurfaceBlendFallback(_Section):
                 "fallback fills every point the primary misses, so it must be a "
                 "global source such as ERA5"
             )
+        if self.source.name.upper() == "GLORYS":
+            raise ValueError(
+                "blend fallback source 'GLORYS' is not a physics surface source; "
+                "GLORYS serves only SSS restoring. Use a global source such as ERA5"
+            )
         return self
 
 
@@ -1086,6 +1192,23 @@ class SurfaceForcingItem(_Section):
             raise ValueError(
                 f"blend is only valid for type physics (got type {self.type.value})"
             )
+        if self.source.name.upper() == "GLORYS":
+            problems = []
+            if self.type != SurfaceType.RESTORING:
+                problems.append(
+                    "a GLORYS surface source is only supported for SSS restoring; "
+                    "set type: restoring"
+                )
+            if self.restoring_forces != [RestoringForce.SSS]:
+                problems.append(
+                    "GLORYS restoring is salinity only; set restoring_forces: [sss]"
+                )
+            if self.source.climatology:
+                problems.append(
+                    "GLORYS has no climatology; set source.climatology: false"
+                )
+            if problems:
+                raise ValueError("; ".join(problems))
         if self.source.name.upper() not in REGIONAL_PHYSICS_SURFACE_SOURCES:
             return self
         name = self.source.name
@@ -1544,6 +1667,21 @@ class Forcing(_Section):
             f"coarse_grid_mode, never or always (now: {listed})"
         )
 
+    @model_validator(mode="after")
+    def _time_resolution_only_on_restoring_items(self) -> Forcing:
+        restoring = {
+            f"surface[{i}]"
+            for i, item in enumerate(self.surface)
+            if item.type == SurfaceType.RESTORING
+        }
+        for label, src in self.labelled_sources():
+            if src.time_resolution is not None and label not in restoring:
+                raise ValueError(
+                    f"{label}.source.time_resolution applies only to a surface "
+                    "restoring source; remove it"
+                )
+        return self
+
     def labelled_sources(self) -> Iterator[tuple[str, SourceSpec]]:
         """Every ``SourceSpec`` in the sections, with where it sits (e.g.
         ``"boundary.bgc_sources[1]"``), in the order the resolver notes them.
@@ -1743,11 +1881,89 @@ class TemplateRepo(CodeRepo):
     file_hashes: dict[str, str] = Field(default_factory=dict)
 
 
+def roms_pin_reads_cppdefs_opt(roms_ref: str | None, application: str) -> bool | None:
+    """Whether the model code pinned at ``roms_ref`` reads ``cppdefs.opt``.
+
+    ``roms_ref`` is a ref of the codebase ``application`` builds: ucla-roms for
+    ``ucla_roms``, roms-marbl-gpu for ``ucla_roms_gpu``. ucla-roms before 0.17.0
+    and roms-marbl-gpu before 0.2.0 read it, and Forge renders it from
+    ``code.templates_compile_time``; later releases take Forge's ``cppdefs``
+    settings as namelist keys instead. A release tag selects its own namelist
+    tier and a branch the newest, as in ``ForgeExecutor.configure_build``.
+
+    Parameters
+    ----------
+    roms_ref : str or None
+        The ref ``code.roms`` is pinned to (``commit or branch``).
+    application : str
+        The application the blueprint runs with (``ucla_roms`` or
+        ``ucla_roms_gpu``), which says whose releases ``roms_ref`` names.
+
+    Returns
+    -------
+    bool or None
+        ``None`` when the ref alone cannot tell: no ref, or a commit hash, whose
+        release is known once it is resolved
+        (:func:`~cstar.applications.forge.engine.blueprint_problems`).
+    """
+    # Deferred: the namelist schemas are not needed to define these models.
+    from cstar.roms.namelist import (
+        gpu_namelist_schema_for_ref,
+        is_commit_hash,
+        namelist_schema_for_ref,
+    )
+
+    if not roms_ref or is_commit_hash(roms_ref):
+        return None
+    schema_for_ref = (
+        gpu_namelist_schema_for_ref
+        if application == "ucla_roms_gpu"
+        else namelist_schema_for_ref
+    )
+    with warnings.catch_warnings():
+        # A branch, or a release newer than C-Star knows, warns here; the step
+        # that uses the pin reports it.
+        warnings.simplefilter("ignore", UserWarning)
+        return schema_for_ref(roms_ref).reads_cppdefs_opt
+
+
+def compile_time_templates_problem(
+    templates: object | None, roms_ref: str | None, application: str
+) -> str | None:
+    """The refusal for leaving out the compile-time templates under ``roms_ref``.
+
+    Parameters
+    ----------
+    templates : object or None
+        The ``templates_compile_time`` entry of a ForgeBlueprint or ModelSpec.
+    roms_ref : str or None
+        The ref ``code.roms`` is pinned to (``commit or branch``).
+    application : str
+        The application the blueprint runs with, as in
+        :func:`roms_pin_reads_cppdefs_opt`.
+
+    Returns
+    -------
+    str or None
+        The message when the templates are missing and the pinned code reads
+        ``cppdefs.opt`` (:func:`roms_pin_reads_cppdefs_opt`), else ``None``.
+    """
+    if templates is not None or not roms_pin_reads_cppdefs_opt(roms_ref, application):
+        return None
+    return (
+        f"code.roms pins {roms_ref}, which reads a compile-time cppdefs.opt, so "
+        "code.templates_compile_time is required"
+    )
+
+
 class Code(_Section):
     roms: CodeRepo
     marbl: CodeRepo | None = None
     pio: CodeRepo | None = None
-    templates_compile_time: TemplateRepo
+    templates_compile_time: TemplateRepo | None = None
+    """Left out when the pinned code reads no ``cppdefs.opt`` (ucla-roms 0.17.0 and
+    later, roms-marbl-gpu 0.2.0 and later); the blueprint checks it against the
+    pin (:func:`roms_pin_reads_cppdefs_opt`)."""
     templates_run_time: TemplateRepo
 
     @field_validator("roms", "marbl", "pio")
@@ -1870,6 +2086,10 @@ class ForgeBlueprint(Blueprint):
     application: str = (
         DEFAULT_APPLICATION  # which C-Star application consumes this blueprint
     )
+    emitted_application: EmittedApplication = Field(default=DEFAULT_EMITTED_APPLICATION)
+    """The C-Star application whose blueprint the run emits. ``ucla_roms_gpu`` is
+    experimental and takes its tiling from ``domain.partitioning``. Absent from a
+    saved file and from the content hash while it is the default."""
     # The blueprint's canonical name + human description (``Blueprint`` base fields).
     # ``name`` is the single source of truth for every derived name (``casename``,
     # namelist ``title``, ``output_root_name``, ``run_output_dir``, the default
@@ -1972,6 +2192,84 @@ class ForgeBlueprint(Blueprint):
                 "in the wizard, fills it in)."
             )
         return self
+
+    @model_validator(mode="after")
+    def _application_fits_partitioning(self) -> ForgeBlueprint:
+        """The emitted application and the partitioning agree.
+
+        ``ucla_roms_gpu`` needs a fixed tile layout the GPU model accepts and
+        does not use ParallelIO; the CPU application has no
+        ``nodes``/``writers_per_node``. One check here, so no later stage
+        re-derives it.
+        """
+        part = self.domain.partitioning
+        violations: list[str] = []
+        if self.emitted_application != "ucla_roms_gpu":
+            for name in GPU_TILING_KEYS:
+                if getattr(part, name) is not None:
+                    violations.append(
+                        f"domain.partitioning.{name} is only for ucla_roms_gpu "
+                        f"(emitted_application is {self.emitted_application!r})"
+                    )
+        else:
+            gpu = "the experimental ucla_roms_gpu target"
+            if part.n_procs_x is None or part.n_procs_y is None:
+                violations.append(
+                    f"{gpu} needs n_procs_x and n_procs_y; auto_tiling and "
+                    "n_cores are not supported"
+                )
+            if self.use_pio:
+                violations.append(f"{gpu} does not use ParallelIO (use_pio)")
+            if part.n_procs_x is not None and part.n_procs_y is not None:
+                try:
+                    _ = self.tiling
+                except ValueError as err:
+                    violations.append(f"{gpu} refuses this tiling: {err}")
+        if violations:
+            raise ValueError("; ".join(violations))
+        return self
+
+    @model_validator(mode="after")
+    def _require_compile_time_templates(self) -> ForgeBlueprint:
+        """``code.templates_compile_time`` is present where the pinned code reads
+        ``cppdefs.opt``. Checked here, not on ``Code``, because the pin names a
+        release of the codebase ``emitted_application`` builds; a commit hash is
+        decided once resolved (:func:`~cstar.applications.forge.engine.blueprint_problems`).
+        """
+        roms = self.code.roms
+        if problem := compile_time_templates_problem(
+            self.code.templates_compile_time,
+            roms.commit or roms.branch,
+            self.emitted_application,
+        ):
+            raise ValueError(problem)
+        return self
+
+    @property
+    def tiling(self) -> TilingParameterSet | None:
+        """The ``ucla_roms_gpu`` tiling this blueprint emits, or ``None`` for any other
+        application. Built from ``domain.partitioning``; ``nodes`` and
+        ``writers_per_node`` take ``TilingParameterSet``'s defaults while unset.
+        """
+        part = self.domain.partitioning
+        if (
+            self.emitted_application != "ucla_roms_gpu"
+            or part.n_procs_x is None
+            or part.n_procs_y is None
+        ):
+            return None
+        # Deferred: ``cstar.applications.ucla_roms_gpu`` must stay out of this
+        # module's import (see ``test_forge_blueprint_import_stays_light``).
+        from cstar.applications.ucla_roms_gpu.models import TilingParameterSet
+
+        extras = {
+            name: value
+            for name in GPU_TILING_KEYS
+            if (value := getattr(part, name)) is not None
+        }
+        return TilingParameterSet(
+            n_procs_x=part.n_procs_x, n_procs_y=part.n_procs_y, **extras
+        )
 
     @field_validator("name")
     @classmethod
@@ -2082,7 +2380,8 @@ class ForgeBlueprint(Blueprint):
         # repo before hashing. `file_hashes` (templates_* repos only) is likewise
         # scrubbed: it's a locally-computed cache of the pinned commit/directory/
         # files' own hashes (derived, not independent content) -- adding or dropping
-        # it must not perturb `content_hash`.
+        # it must not perturb `content_hash`. An absent `templates_compile_time`
+        # (ucla-roms >= 0.17.0) is at its default, so the dump already leaves it out.
         code = data.get("code")
         if code:
             for repo_key in (
@@ -2230,12 +2529,15 @@ class ForgeBlueprint(Blueprint):
         # default is dropped by name: a saved file simply has no such line (and an
         # earlier build, which forbids unknown keys, still reads a file that does
         # not use the field). The same goes for ``bottom_fill_blend_m`` inside the
-        # initial-conditions and boundary sections.
+        # initial-conditions and boundary sections and for
+        # ``code.templates_compile_time``.
         exclude: dict[str, Any] = {
             name: True
             for name in ("working_dir", "carbonate_sensitivity")
             if getattr(stamped, name) is None
         }
+        if stamped.code.templates_compile_time is None:
+            exclude["code"] = {"templates_compile_time"}
         unset_blend = {
             section: {"bottom_fill_blend_m"}
             for section in ("initial_conditions", "boundary")
@@ -2244,6 +2546,10 @@ class ForgeBlueprint(Blueprint):
         }
         if unset_blend:
             exclude["forcing"] = unset_blend
+        # ``emitted_application`` likewise (``Partitioning`` drops its own unset GPU
+        # fields when dumped).
+        if stamped.emitted_application == DEFAULT_EMITTED_APPLICATION:
+            exclude["emitted_application"] = True
         data = stamped.model_dump(mode="json", exclude_none=False, exclude=exclude)
         # Pydantic keeps the narrowed ``provenance`` field at its ``Blueprint``
         # base position; saved files have it last. Forge files never populate

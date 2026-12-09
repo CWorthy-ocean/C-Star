@@ -80,7 +80,6 @@ jobs:
           }
           expected_specs = {
               "cson_roms-marbl_v0.1",
-              "pio-dev",
               "roms-marbl-0.3-default",
               "roms-marbl-0.4-default",
               "roms-marbl-0.5-default",
@@ -95,6 +94,7 @@ jobs:
               "roms-marbl-0.14-default",
               "roms-marbl-0.15-default",
               "roms-marbl-0.16-default",
+              "roms-marbl-0.17-default",
           }
           missing_specs = expected_specs - found_specs
           assert not missing_specs, f"missing bundled ModelSpecs: {sorted(missing_specs)}"

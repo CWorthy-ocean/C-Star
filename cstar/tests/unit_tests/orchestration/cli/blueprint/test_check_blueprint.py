@@ -153,7 +153,6 @@ def test_blueprint_check_runs_forge_settings_checks(
         ("partitioning:", "namelist_overrides:"),
         ("runtime_params:", "<EOF>"),
         ("run_time:", "compile_time:"),
-        ("compile_time:", "grid:"),
         ("location:", None),
         ("branch", None),
         ("roms:", "marbl:"),
@@ -219,6 +218,8 @@ def test_blueprint_incomplete_input(
         ("state:", None),
         ("filter:", "compile_time"),
         ("files:", "directory:"),
+        # the blueprint pins ucla-roms `main`, which reads no cppdefs.opt
+        ("compile_time:", "grid:"),
     ],
 )
 def test_blueprint_optional_input(
@@ -271,6 +272,33 @@ def test_blueprint_optional_input(
 
     err_msg = f"{bp_path} should not pass validation"
     assert "is valid" in result.stdout, err_msg
+
+
+@pytest.mark.parametrize(
+    ("branch", "valid"),
+    [("0.16.0", False), ("0.17.0", True), ("main", True)],
+)
+def test_blueprint_compile_time_code_is_required_by_releases_that_read_cppdefs(
+    branch: str, valid: bool, tests_path: Path, tmp_path: Path
+) -> None:
+    """A blueprint without `code.compile_time` is invalid when it pins a ucla-roms
+    release that reads `cppdefs.opt`, valid for one that does not (or a branch,
+    which `build` checks once the pin is resolved).
+    """
+    blueprint_path = tests_path / "integration_tests/blueprints/blueprint_complete.yaml"
+    content = yaml.safe_load(blueprint_path.read_text())
+    content["code"]["roms"]["branch"] = branch
+    del content["code"]["compile_time"]
+    bp_path = tmp_path / "bp.yaml"
+    bp_path.write_text(yaml.safe_dump(content))
+
+    result = CliRunner().invoke(app, [str(bp_path)], color=False)
+
+    if valid:
+        assert "is valid" in result.stdout
+    else:
+        assert "is invalid" in result.stderr
+        assert "code.compile_time is required" in result.stderr
 
 
 def test_blueprint_check_remote_blueprint_dne() -> None:
@@ -448,4 +476,24 @@ def test_blueprint_check_refuses_local_codebase(
 
     assert result.exit_code != 0
     assert "is not a remote repository URL" in result.stderr
+    assert "is valid" not in result.stdout
+
+
+@pytest.mark.usefixtures("no_pnetcdf")
+def test_blueprint_check_reports_missing_pnetcdf(
+    tmp_path: Path, complete_blueprint_path: Path
+) -> None:
+    """On a machine that sets no PNETCDFHOME, a ucla_roms blueprint with ParallelIO
+    on fails the check with the build's message.
+    """
+    data = yaml.safe_load(complete_blueprint_path.read_text())
+    data["partitioning"]["use_pio"] = True
+    blueprint_path = tmp_path / "pio.yaml"
+    blueprint_path.write_text(yaml.safe_dump(data))
+
+    result = CliRunner().invoke(app, [str(blueprint_path)], color=False)
+
+    assert result.exit_code == 1, result.output
+    assert "Cannot build ParallelIO: PNETCDFHOME not set" in result.stderr
+    assert "partitioning.use_pio: false" in result.stderr
     assert "is valid" not in result.stdout

@@ -11,7 +11,8 @@ Rule A -- :func:`check_output_streams_divide_rst` mirrors ucla-roms'
 frequency (``nrpf * output_period``) is not positive, or does not evenly
 divide ``output_period_rst`` -- writing a restart mid-file would otherwise
 leave a partial output file. The whole check is gated on
-``basic_output_settings.wrt_file_rst``; six of the per-stream groups are
+``basic_output_settings.wrt_file_rst`` (and, from ucla-roms 0.17.0, skipped with
+``monthly_restarts``); six of the per-stream groups are
 further gated on a ucla-roms compile-time cppdef (``DIAGNOSTICS``, and the
 five MARBL/BGC-diagnostics groups: ``cdr``, the 0.7/0.8-only ``cdrtrc``,
 ``cdrgas``, ``upscale``, and ``bgc``). ucla-roms >= 0.9.0 compiles its
@@ -54,26 +55,34 @@ limit to 10000. :func:`max_forcing_files` picks the limit from the namelist
 schema; a commit-hash pin that cannot be resolved falls back to the newest
 schema, so gets the larger limit, as for Rules A and C.
 
-Rule F -- :func:`check_gpu_features` mirrors the GPU model's start-up feature guard
-(roms-marbl-gpu ``src/host/feature_guard.F90``, v0.1.3-beta): the GPU model reads
-only the namelist groups it knows, so a CPU namelist that switches on a UCLA ROMS
-feature it does not have (``river_analytical``, ``pipe_source``, ``do_zslice``,
-monthly restarts, ...) would otherwise run without that feature and without a
-word, which is why the model stops instead. Five further switches act on the CPU
-only with a cpp key the GPU cannot see (or only add nesting fields to the
-restart); the model prints a warning for them, and so does the rule. It applies to
-the ``ucla_roms_gpu`` application only, and runs on the blueprint's namelist
-overrides at validation and on the composed namelist before launch, so the run
-fails at the desk rather than at start-up on the machine. Ungated by schema
-version: the GPU model has one guard whatever namelist vocabulary it reads, and a
-group C-Star's schema does not have (``tides_settings``) just never matches.
+Rule F -- :func:`check_gpu_features` mirrors the GPU model's start-up checks of
+the namelist, which differ by era; the schema the GPU release reads selects the
+guard (``reads_cppdefs_opt``). v0.1.3-beta (the 0.11.0 vocabulary) has a feature
+guard (roms-marbl-gpu ``src/host/feature_guard.F90``): the model reads only the
+namelist groups it knows, so a CPU namelist that switches on a UCLA ROMS feature it
+does not have (``river_analytical``, ``pipe_source``, ``do_zslice``, monthly
+restarts, ...) would otherwise run without that feature and without a word, which
+is why the model stops instead. Five further switches act on the CPU only with a
+cpp key the GPU cannot see (or only add nesting fields to the restart); the model
+prints a warning for them, and so does the rule. 0.2.0 (the 0.17.0 vocabulary) has
+no feature guard and no warning: ``src/host/cpu_only_groups.F90`` reads the groups
+of the CPU-only features and stops on an "on" switch, and the namelist readers
+(``case_io.F90``, ``bry_io.F90``, ``frc_io.F90``, ``marbl_step.F90``, ...) stop on
+a value the model does not implement (``eos = 'linear'``, ``vmix_scheme``, an
+open-boundary scheme other than its own, ...); the rule restates the stops the
+namelist alone decides, and skips one that needs a value it cannot see in a
+partial mapping, since the composed namelist is checked again before launch. It
+applies to the ``ucla_roms_gpu`` application only, and runs on the blueprint's
+namelist overrides at validation and on the composed namelist before launch, so the
+run fails at the desk rather than at start-up on the machine. A group C-Star's
+schema does not have (``tides_settings``) just never matches.
 
 Rule G -- :func:`check_gpu_array_sizes`: roms-marbl-gpu declares some namelist
-arrays smaller than UCLA ROMS does (v0.1.3-beta: ``frcfiles(max_frc)`` with
-``max_frc = 64`` in ``src/host/frc_io.F90``, where ucla-roms 0.11.0 reads 360, see
-Rule E). A namelist that gives more values stops the GPU model while it reads the
-group. Same scope and call points as Rule F; for a GPU run it is the tighter of
-the two forcing-file limits.
+arrays smaller than UCLA ROMS does (``frcfiles(max_frc)`` with ``max_frc = 64`` in
+``src/host/frc_io.F90``, at v0.1.3-beta and at 0.2.0, where ucla-roms 0.11.0 reads
+360 and 0.17.0 reads 10000, see Rule E). A namelist that gives more values stops
+the GPU model while it reads the group. Same scope and call points as Rule F; for
+a GPU run it is the tighter of the two forcing-file limits.
 
 Rule H -- :func:`check_output_periods_divisible_by_dt` mirrors ucla-roms' start-up
 checks that the history and average periods (``init_avg_arrays`` in
@@ -119,22 +128,27 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from cstar.roms.namelist import (
+    UCLA_ROMS_0_5_0,
     UCLA_ROMS_0_13_0,
-    RomsNamelist,
+    UCLA_ROMS_0_17_0,
     RomsNamelistBase,
-    RomsNamelistV0_13_0,
     is_commit_hash,
+    namelist_schema_release,
     roms_version_from_ref,
 )
 
 AVERAGES_END_ON_MARBL_STEP_MIN_ROMS: tuple[int, int, int] = UCLA_ROMS_0_13_0
 """ucla-roms release from which ROMS checks Rule C at startup (PR #400)."""
+
+ALWAYS_BUILT_CPPDEFS: tuple[str, ...] = ("cdr_forcing", "upscaling", "diagnostics")
+"""The cppdefs keys a release without ``cppdefs.opt`` always compiles in: the
+namelist gates those streams."""
 
 MAX_MARBL_TIMESTEP: float = 10800.0
 """Longest MARBL step ucla-roms accepts, in seconds (Rule I). Mirrors the limit in
@@ -213,18 +227,12 @@ def applies_to(schema: type[RomsNamelistBase]) -> bool:
     namelist schema ``schema``.
 
     ucla-roms' ``check_output_divides_rst`` (``src/precheck.F90``) was added
-    in 0.5.0: ``schema`` is checked against the legacy, unversioned
-    ``RomsNamelist`` (< 0.4.0), which ``RomsNamelistV0_4_0`` (< 0.5.0)
-    subclasses -- every >= 0.5.0 schema (``RomsNamelistV0_5_0``,
-    ``RomsNamelistV0_6_0``, ``RomsNamelistV0_7_0``, ``RomsNamelistV0_9_0``,
-    ``RomsNamelistV0_11_0``, ``RomsNamelistV0_12_0``, ``RomsNamelistV0_13_0``,
-    ``RomsNamelistV0_14_0``, ``RomsNamelistV0_15_0``, ``RomsNamelistV0_16_0``)
-    subclasses ``RomsNamelistBase`` directly (or a later version), never
-    ``RomsNamelist``, so ``issubclass`` here is exactly the >= 0.5.0 gate.
-    Rule B is ungated -- it is not version-specific (see the module
-    docstring) -- so it has no ``applies_to`` counterpart.
+    in 0.5.0, so this is true for the schema of every release from 0.5.0 on, by
+    :func:`~cstar.roms.namelist.namelist_schema_release`. Rule B is ungated -- it is
+    not version-specific (see the module docstring) -- so it has no ``applies_to``
+    counterpart.
     """
-    return not issubclass(schema, RomsNamelist)
+    return namelist_schema_release(schema) >= UCLA_ROMS_0_5_0
 
 
 def averages_end_on_marbl_step_applies_to(roms_ref: str | None) -> bool:
@@ -256,17 +264,16 @@ def averages_end_on_marbl_step_applies_to_schema(
     namelist it has resolved a commit-hash pin to a schema through the clone or
     the build record, so a hash from before 0.13.0 is not refused for a rule its
     release does not have. (Without either, a hash falls back to the newest schema
-    with a warning, as it does for Rule A.) Every schema from
-    ``RomsNamelistV0_13_0`` on subclasses it.
+    with a warning, as it does for Rule A.)
     """
-    return issubclass(schema, RomsNamelistV0_13_0)
+    return namelist_schema_release(schema) >= AVERAGES_END_ON_MARBL_STEP_MIN_ROMS
 
 
 def max_forcing_files(schema: type[RomsNamelistBase]) -> int:
     """The most ``frcfiles`` entries the ucla-roms release that reads namelist
     schema ``schema`` accepts (Rule E).
     """
-    if issubclass(schema, RomsNamelistV0_13_0):
+    if namelist_schema_release(schema) >= UCLA_ROMS_0_13_0:
         return MAX_FORCING_FILES
     return MAX_FORCING_FILES_BEFORE_0_13_0
 
@@ -318,9 +325,9 @@ class _StreamCheck:
         mapping) for ucla-roms to even compile this stream's write calls.
         ``()`` for the groups with no cppdef guard.
     since, before
-        For a row whose gate changed between releases: the namelist schema
-        must subclass ``since`` and must not subclass ``before``. ``None``
-        leaves that side open.
+        For a row whose gate or names changed between releases: the ucla-roms
+        release of the namelist schema (:func:`namelist_schema_release`) must be at
+        least ``since`` and below ``before``. ``None`` leaves that side open.
     monthly_field
         Real Fortran namelist key (on ``section``) that switches the stream to
         calendar-month averages, which ignore ``period_field`` (Rules H and K).
@@ -347,8 +354,8 @@ class _StreamCheck:
     period_field: str
     nrpf_field: str
     cppdef_guard: tuple[str, ...] = ()
-    since: type[RomsNamelistBase] | None = None
-    before: type[RomsNamelistBase] | None = None
+    since: tuple[int, int, int] | None = None
+    before: tuple[int, int, int] | None = None
     monthly_field: str | None = None
     writes_outside_period: bool = False
     period_divides_dt: bool = False
@@ -366,9 +373,10 @@ class _StreamCheck:
         """True if this row is in ``schema``'s call list; ``None`` is the newest."""
         if schema is None:
             return self.before is None
-        if self.since is not None and not issubclass(schema, self.since):
+        release = namelist_schema_release(schema)
+        if self.since is not None and release < self.since:
             return False
-        return self.before is None or not issubclass(schema, self.before)
+        return self.before is None or release < self.before
 
 
 # The `do_precheck` call list (ucla-roms `src/precheck.F90`), keyed on C-Star's
@@ -430,7 +438,7 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         ("wrt_smflx", "wrt_stflx"),
         "output_period_sflx",
         "nrpf_sflx",
-        before=RomsNamelistV0_13_0,
+        before=UCLA_ROMS_0_13_0,
     ),
     # ucla-roms >= 0.13.0 (PR #407): `do_sflx`, set by any of the four switches
     _StreamCheck(
@@ -439,7 +447,7 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         ("wrt_smflx", "wrt_stflx", "wrt_swflx", "wrt_rstflx"),
         "output_period_sflx",
         "nrpf_sflx",
-        since=RomsNamelistV0_13_0,
+        since=UCLA_ROMS_0_13_0,
     ),
     _StreamCheck(
         "particles",
@@ -509,6 +517,18 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_uscl",
         "nrpf_uscl",
         cppdef_guard=("marbl", "marbl_diags", "upscaling"),
+        before=UCLA_ROMS_0_17_0,
+        writes_outside_period=True,
+    ),
+    # ucla-roms >= 0.17.0 names the keys `*_upscale`
+    _StreamCheck(
+        "upscale",
+        "upscale_settings",
+        ("do_upscale",),
+        "output_period_upscale",
+        "nrpf_upscale",
+        cppdef_guard=("marbl", "marbl_diags", "upscaling"),
+        since=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
     ),
     _StreamCheck(
@@ -537,6 +557,20 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_bgc_his_dia",
         "nrpf_bgc_his_dia",
         cppdef_guard=("marbl_or_bec2",),
+        before=UCLA_ROMS_0_17_0,
+        writes_outside_period=True,
+        period_divides_dt=True,
+        divides_dt_cppdefs=("marbl_diags",),
+    ),
+    # ucla-roms >= 0.17.0 names the diagnostics keys `*_bgc_dia_his`/`*_bgc_dia_avg`
+    _StreamCheck(
+        "bgc_his_dia",
+        "bgc_settings",
+        ("wrt_bgc_dia_his",),
+        "output_period_bgc_dia_his",
+        "nrpf_bgc_dia_his",
+        cppdef_guard=("marbl_or_bec2",),
+        since=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
         period_divides_dt=True,
         divides_dt_cppdefs=("marbl_diags",),
@@ -548,6 +582,18 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         "output_period_bgc_avg_dia",
         "nrpf_bgc_avg_dia",
         cppdef_guard=("marbl_or_bec2",),
+        before=UCLA_ROMS_0_17_0,
+        period_divides_dt=True,
+        divides_dt_cppdefs=("marbl_diags",),
+    ),
+    _StreamCheck(
+        "bgc_avg_dia",
+        "bgc_settings",
+        ("wrt_bgc_dia_avg",),
+        "output_period_bgc_dia_avg",
+        "nrpf_bgc_dia_avg",
+        cppdef_guard=("marbl_or_bec2",),
+        since=UCLA_ROMS_0_17_0,
         period_divides_dt=True,
         divides_dt_cppdefs=("marbl_diags",),
     ),
@@ -587,8 +633,7 @@ def _enabled_streams(
     compiled in: right for a rule that must not miss a write (Rule K), wrong for
     one that refuses (pass ``{}`` there).
     """
-    if schema is None and isinstance(settings, RomsNamelistBase):
-        schema = type(settings)
+    schema = _effective_schema(settings, schema)
     for check in _STREAM_CHECKS:
         if not check.applies_to(schema):
             continue
@@ -608,6 +653,30 @@ def _enabled_streams(
         # the single-gate and two-gate rows.
         if any(_section(section, f) for f in check.gate_fields):
             yield check, section
+
+
+def _effective_schema(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> type[RomsNamelistBase] | None:
+    """``schema``, or ``type(settings)`` for a live namelist when it is not given;
+    ``None`` (the newest schema) otherwise.
+    """
+    if schema is None and isinstance(settings, RomsNamelistBase):
+        return type(settings)
+    return schema
+
+
+def _skips_rst_check_with_monthly(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> bool:
+    """True if ROMS skips Rule A when ``monthly_restarts`` is on: from ucla-roms
+    0.17.0 (PR #557), where the restarts follow the calendar and not
+    ``output_period_rst``; earlier releases check it whatever the setting.
+    """
+    schema = _effective_schema(settings, schema)
+    return schema is None or namelist_schema_release(schema) >= UCLA_ROMS_0_17_0
 
 
 def check_output_streams_divide_rst(
@@ -669,6 +738,9 @@ def check_output_streams_divide_rst(
       validation upstream, not this check).
     - ``output_period_rst == 0`` (the monthly-restart convention) passes
       trivially for every stream, since ``mod(0, x) == 0``.
+    - With ``basic_output_settings.monthly_restarts`` on, ucla-roms >= 0.17.0
+      (PR #557) does not check anything, and nor does this function; earlier
+      releases check ``output_period_rst`` whatever ``monthly_restarts`` says.
     - Raises on the *first* violating stream found (in ``do_precheck``'s call
       order) -- it does not aggregate every violation.
     - This includes the ``extract`` stream (nesting extraction) like every
@@ -682,6 +754,10 @@ def check_output_streams_divide_rst(
         return
     output_period_rst = _section(basic_output, "output_period_rst")
     if output_period_rst is None:
+        return
+    if _section(basic_output, "monthly_restarts") and _skips_rst_check_with_monthly(
+        settings, schema
+    ):
         return
 
     for check, section in _enabled_streams(settings, cppdefs or {}, schema):
@@ -1097,6 +1173,16 @@ _AVERAGE_CHECKS: tuple[_AverageCheck, ...] = (
         "output_period_bgc_avg_dia",
         ("marbl", "marbl_diags"),
     ),
+    # ucla-roms >= 0.17.0 names the key `output_period_bgc_dia_avg`. As for the two
+    # `cdrtrc` rows of `_STREAM_CHECKS`, a namelist has only one of the two, so the row for the
+    # other release finds no period and is skipped.
+    _AverageCheck(
+        "bgc_settings",
+        ("wrt_bgc_dia_avg",),
+        (),
+        "output_period_bgc_dia_avg",
+        ("marbl", "marbl_diags"),
+    ),
 )
 
 
@@ -1251,7 +1337,8 @@ def check_forcing_file_count(
 
 @dataclass(frozen=True)
 class _GpuSwitch:
-    """One ``need_off`` or ``warn_on`` call in the GPU model's ``feature_guard.F90``.
+    """One ``need_off``/``nml_off`` or ``warn_on`` call of the GPU model: a switch
+    that stops the run, or only warns, when it is true.
 
     Parameters
     ----------
@@ -1263,15 +1350,15 @@ class _GpuSwitch:
     what
         The feature the switch turns on, in the GPU model's own wording.
     when
-        ``(group, key)`` of a gate switch that must itself be true for the GPU
-        model to look at this one (the ``if (is_true(...))`` around the call),
-        or ``None`` for an unconditional check.
+        ``(group, key)`` gate switches, at least one of which must itself be true
+        for the GPU model to look at this one (the ``.and.`` or ``if (is_true(...))``
+        around the call), or ``()`` for an unconditional check.
     """
 
     group: str
     key: str
     what: str
-    when: tuple[str, str] | None = None
+    when: tuple[tuple[str, str], ...] = ()
 
     def is_on(self, settings: RomsNamelistBase | Mapping[str, Any]) -> bool:
         """Whether the GPU model sees this switch on in ``settings``.
@@ -1279,7 +1366,7 @@ class _GpuSwitch:
         A switch is on only when its value is ``True``; a missing group or key
         is off, as it is for the model, which scans the namelist text.
         """
-        if self.when is not None and not _is_true(settings, *self.when):
+        if self.when and not any(_is_true(settings, *gate) for gate in self.when):
             return False
         return _is_true(settings, self.group, self.key)
 
@@ -1291,19 +1378,19 @@ def _is_true(
     return _section(_section(settings, group), key) is True
 
 
-_GPU_STOP_SWITCHES: tuple[_GpuSwitch, ...] = (
+_GPU_STOP_SWITCHES_V0_1_3: tuple[_GpuSwitch, ...] = (
     _GpuSwitch(
         "river_frc_settings",
         "river_analytical",
         "analytical river forcing",
-        when=("river_frc_settings", "river_source"),
+        when=(("river_frc_settings", "river_source"),),
     ),
     _GpuSwitch("pipe_frc_settings", "pipe_source", "pipe (point source) forcing"),
     _GpuSwitch(
         "cdr_output_settings",
         "cdr_monthly_averages",
         "monthly CDR averages",
-        when=("cdr_output_settings", "do_cdr_output"),
+        when=(("cdr_output_settings", "do_cdr_output"),),
     ),
     _GpuSwitch(
         "cdr_tracer_output_settings", "do_cdr_tracer_output", "CDR tracer output"
@@ -1312,13 +1399,13 @@ _GPU_STOP_SWITCHES: tuple[_GpuSwitch, ...] = (
         "cdr_gas_exch_output_settings",
         "cdr_gas_monthly_averages",
         "monthly CDR gas-exchange averages",
-        when=("cdr_gas_exch_output_settings", "do_cdr_gas_exch_output"),
+        when=(("cdr_gas_exch_output_settings", "do_cdr_gas_exch_output"),),
     ),
     _GpuSwitch(
         "cdr_lite_output_settings",
         "cdr_lite_monthly_averages",
         "monthly CDR_LITE averages",
-        when=("cdr_lite_output_settings", "do_cdr_lite_output"),
+        when=(("cdr_lite_output_settings", "do_cdr_lite_output"),),
     ),
     _GpuSwitch("zslice_settings", "do_zslice", "z-slice output"),
     _GpuSwitch("particles_settings", "floats", "particles (floats)"),
@@ -1339,7 +1426,7 @@ is listed, including those on groups C-Star's namelist schemas do not have
 (``cdr_tracer_output_settings`` after ucla-roms 0.9.0, ``tides_settings``), which
 never match."""
 
-_GPU_WARN_SWITCHES: tuple[_GpuSwitch, ...] = (
+_GPU_WARN_SWITCHES_V0_1_3: tuple[_GpuSwitch, ...] = (
     _GpuSwitch(
         "diagnostics_settings",
         "diag_uv",
@@ -1372,12 +1459,449 @@ _GPU_WARN_SWITCHES: tuple[_GpuSwitch, ...] = (
 v0.1.3-beta, in its order: switches the GPU model only warns about. ``what`` is
 the model's full warning sentence."""
 
+_GPU_STOP_SWITCHES_V0_2_0: tuple[_GpuSwitch, ...] = (
+    # src/host/cpu_only_groups.F90 (read_cpu_only_groups), lines 59-93
+    _GpuSwitch("diagnostics_settings", "diag_uv", "momentum budget diagnostics"),
+    _GpuSwitch("diagnostics_settings", "diag_trc", "tracer budget diagnostics"),
+    _GpuSwitch("particles_settings", "floats", "particles (floats)"),
+    _GpuSwitch("zslice_settings", "do_zslice", "z-slice output"),
+    _GpuSwitch("pipe_frc_settings", "pipe_source", "pipe (point source) forcing"),
+    _GpuSwitch("nhmg_settings", "nhmg", "the non-hydrostatic solver (NHMG)"),
+    _GpuSwitch("frc_output_settings", "wrt_frc", "forcing output"),
+    _GpuSwitch("surf_flx_output_settings", "wrt_smflx", "surface momentum flux output"),
+    _GpuSwitch("surf_flx_output_settings", "wrt_stflx", "surface tracer flux output"),
+    _GpuSwitch(
+        "surf_flx_output_settings", "wrt_rstflx", "surface restoring flux output"
+    ),
+    _GpuSwitch(
+        "surf_flx_output_settings", "wrt_swflx", "surface water flux (P-E) output"
+    ),
+    # the readers of the features that stop only in some settings
+    _GpuSwitch(
+        "river_frc_settings",
+        "river_analytical",
+        "analytical river forcing",
+        when=(("river_frc_settings", "river_source"),),
+    ),  # river_io.F90:66
+    _GpuSwitch(
+        "tidal_frc_settings",
+        "ana_tides",
+        "analytical tides",
+        when=(("tidal_frc_settings", "pot_tides"), ("tidal_frc_settings", "bry_tides")),
+    ),  # tide_io.F90:62
+    _GpuSwitch(
+        "basic_output_settings", "monthly_restarts", "monthly restarts"
+    ),  # his_io.F90:137
+    _GpuSwitch(
+        "cdr_output_settings",
+        "cdr_monthly_averages",
+        "monthly CDR averages",
+        when=(("cdr_output_settings", "do_cdr_output"),),
+    ),  # cdr_out.F90:74
+    _GpuSwitch(
+        "cdr_gas_exch_output_settings",
+        "cdr_gas_monthly_averages",
+        "monthly CDR gas-exchange averages",
+        when=(("cdr_gas_exch_output_settings", "do_cdr_gas_exch_output"),),
+    ),  # cdr_gas_out.F90:68
+    _GpuSwitch(
+        "cdr_lite_output_settings",
+        "cdr_lite_monthly_averages",
+        "monthly CDR_LITE averages",
+        when=(("cdr_lite_output_settings", "do_cdr_lite_output"),),
+    ),  # cdr_lite_out.F90:76
+)
+"""The ``nml_off`` calls of roms-marbl-gpu 0.2.0 that stop the run on a switch, in
+the model's wording: first ``read_cpu_only_groups``'s, in its order, then those of
+the readers of features that the GPU has but not in every setting (the line cites
+are in ``src/host/``). The model has no warning for a namelist setting. It reads
+the groups of the CPU-only features with the CPU's key lists, so a group C-Star's
+schema has stays a group the model reads."""
 
-def check_gpu_features(settings: RomsNamelistBase | Mapping[str, Any]) -> None:
+
+@dataclass(frozen=True)
+class _GpuValueStop:
+    """A stop in a roms-marbl-gpu namelist reader that the namelist alone decides.
+
+    A row fires only when every value it reads is present in ``settings``. A live
+    ``RomsNamelistBase`` has them all; a blueprint's partial ``namelist_overrides``
+    may lack some, and a missing value comes from the namelist file, whose composed
+    namelist is checked again, whole, before launch
+    (``ROMSSimulation._check_runtime_settings``). That second check is the only
+    reason a row may skip a value it cannot see.
+
+    Parameters
+    ----------
+    group
+        ``RomsNamelistBase`` group field name the error names.
+    keys
+        Keys of ``group`` the row reads and the error names, in the order
+        ``stops`` takes their values.
+    message
+        The GPU model's wording, starting with the settings it names.
+    stops
+        Called with the values of ``keys``, then of ``also_reads``; true when the
+        GPU model stops on them.
+    also_reads
+        ``(group, key)`` pairs of further values ``stops`` needs.
+    """
+
+    group: str
+    keys: tuple[str, ...]
+    message: str
+    stops: Callable[..., bool]
+    also_reads: tuple[tuple[str, str], ...] = ()
+
+    def is_hit(self, settings: RomsNamelistBase | Mapping[str, Any]) -> bool:
+        """Whether the GPU model stops on ``settings``; false if a value is missing."""
+        values = [
+            _section(_section(settings, group), key)
+            for group, key in (
+                *((self.group, key) for key in self.keys),
+                *self.also_reads,
+            )
+        ]
+        return all(v is not None for v in values) and bool(self.stops(*values))
+
+
+_GPU_MARBL_DIAGNOSTICS: tuple[str, ...] = (
+    "PH",
+    "pCO2SURF",
+    "DpCO2",
+    "FG_CO2",
+    "FG_ALT_CO2",
+    "PH_ALT_CO2",
+    "pCO2SURF_ALT_CO2",
+    "zsatcalc",
+    "zsatarag",
+    "CO3",
+    "CO3_ALT_CO2",
+    "co3_sat_calc",
+    "co3_sat_arag",
+)
+"""The MARBL diagnostics roms-marbl-gpu 0.2.0 computes: ``dia2_name`` then
+``dia3_name`` (``src/host/marbl_step.F90:64-68``). ``select_diagnostics``
+(``src/host/bgc_out.F90:203-231``) matches a ``marbl_diagnostics_to_write`` name
+against them exactly, case included, and stops on a name MARBL knows that is not
+in the set; a name MARBL does not know is skipped with a message, which C-Star
+cannot tell from the first (it has no list of MARBL's diagnostics), so both are
+refused."""
+
+
+def _names_uncomputed_diagnostic(
+    diagnostics: str | list[str] | tuple[str, ...],
+    use_marbl: bool,
+    wrt_dia_his: bool,
+    wrt_dia_avg: bool,
+) -> bool:
+    """Whether a BGC diagnostics stream is on and the list names a name outside
+    :data:`_GPU_MARBL_DIAGNOSTICS`. An empty list writes the whole set.
+    """
+    if not (use_marbl and (wrt_dia_his or wrt_dia_avg)):
+        return False
+    names = [diagnostics] if isinstance(diagnostics, str) else diagnostics
+    return any(n.strip() not in _GPU_MARBL_DIAGNOSTICS for n in names if n.strip())
+
+
+def _any_side_open(
+    west: bool,
+    east: bool,
+    south: bool,
+    north: bool,
+    ew_periodic: bool,
+    ns_periodic: bool,
+) -> bool:
+    """Whether a side stays open: asked for, and not in a periodic direction."""
+    return (not ew_periodic and (west or east)) or (
+        not ns_periodic and (south or north)
+    )
+
+
+_OBC_SIDE_READS: tuple[tuple[str, str], ...] = tuple(
+    ("boundary_settings", key)
+    for key in (
+        "obc_west",
+        "obc_east",
+        "obc_south",
+        "obc_north",
+        "ew_periodic",
+        "ns_periodic",
+    )
+)
+"""What :func:`_any_side_open` reads besides a scheme key."""
+
+
+def _obc_scheme_stop(key: str, stops: Callable[[Any], bool]) -> _GpuValueStop:
+    """The row for a ``&boundary_settings`` scheme key: it stops only with an open
+    side (``check_schemes``, ``src/host/bry_io.F90:122-143``, called at 158).
+    """
+    return _GpuValueStop(
+        "boundary_settings",
+        (key,),
+        f"{key} is not at its default: with an open side the GPU model has only "
+        "obc_m2 = 'flather', obc_m3 = 'orlanski', obc_t = 'orlanski', "
+        "obc_rad = 'oblique' and boundary data for all",
+        lambda value, *sides: stops(value) and _any_side_open(*sides),
+        also_reads=_OBC_SIDE_READS,
+    )
+
+
+def _restoring_needs_bulk(switch: str) -> _GpuValueStop:
+    """The row for a ``&surface_restoring_settings`` switch: it needs
+    ``surf_frc_type = 'bulk'`` (``check_restoring``, ``src/host/frc_io.F90:233-248``).
+    """
+    return _GpuValueStop(
+        "surface_restoring_settings",
+        (switch,),
+        f"{switch} = .true. needs surf_frc_settings surf_frc_type = 'bulk' (no "
+        "surf_frc_settings group means 'none')",
+        lambda on, frc_type: on and str(frc_type).strip() != "bulk",
+        also_reads=(("surf_frc_settings", "surf_frc_type"),),
+    )
+
+
+_EXTRACT_CHILD_KEYS: tuple[str, ...] = (
+    "extract_file",
+    "extract_root_name",
+    "n_chd",
+    "theta_s_chd",
+    "theta_b_chd",
+    "hc_chd",
+)
+"""The per-child arrays of ``&extract_data_settings``."""
+
+
+def _names_second_child(*values: Any) -> bool:
+    """Whether any per-child array of ``&extract_data_settings`` has an entry for a
+    second child.
+    """
+    return any(isinstance(v, list | tuple) and len(v) > 1 for v in values)
+
+
+_GPU_VALUE_STOPS_V0_2_0: tuple[_GpuValueStop, ...] = (
+    # src/host/case_io.F90 (read_namelist and the readers it calls)
+    _GpuValueStop(
+        "param_settings",
+        ("salinity",),
+        "salinity = .false.: temperature-only runs are UCLA ROMS only; the GPU "
+        "always carries salinity",
+        lambda salinity: not salinity,
+    ),  # :177
+    _GpuValueStop(
+        "grid_settings",
+        ("ana_grid",),
+        "ana_grid = .true.: analytical grids (ana_grid.h) are UCLA ROMS only; "
+        "the GPU reads the grid from grdname",
+        bool,
+    ),  # :206
+    _GpuValueStop(
+        "grid_settings",
+        ("spherical", "curvgrid"),
+        "spherical, curvgrid: the GPU has spherical, curvilinear grids (both "
+        ".true., the default); .false. is UCLA ROMS only",
+        lambda spherical, curvgrid: not (spherical and curvgrid),
+    ),  # :211
+    _GpuValueStop(
+        "initial_conditions",
+        ("ana_initial",),
+        "ana_initial = .true.: analytical initial states (ana_init.h) are UCLA "
+        "ROMS only; the GPU reads the initial state from inifile",
+        bool,
+    ),  # :219
+    _GpuValueStop(
+        "numerics_settings",
+        ("adv_isoneutral",),
+        "adv_isoneutral = .true.: isoneutral advection and diffusion are UCLA "
+        "ROMS only",
+        bool,
+    ),  # :343
+    _GpuValueStop(
+        "numerics_settings",
+        ("parabolic_splines",),
+        "parabolic_splines = .true.: spline vertical tracer advection is UCLA "
+        "ROMS only; the GPU has thickness-aware C4 / U3",
+        bool,
+    ),  # :348
+    _GpuValueStop(
+        "numerics_settings",
+        ("uv_adv", "uv_cor"),
+        "uv_adv, uv_cor: the GPU always has momentum advection and Coriolis (both "
+        ".true., the default); .false. is UCLA ROMS only",
+        lambda uv_adv, uv_cor: not (uv_adv and uv_cor),
+    ),  # :353
+    _GpuValueStop(
+        "eos_settings",
+        ("eos",),
+        "eos is not 'nonlinear': the linear equation of state is UCLA ROMS only; "
+        "the GPU has the nonlinear one (the default)",
+        lambda eos: str(eos).strip() != "nonlinear",
+    ),  # :729-733
+    _GpuValueStop(
+        "vertical_mixing_settings",
+        ("vmix_scheme",),
+        "vmix_scheme is not 'lmd': 'background' and 'analytical' are UCLA ROMS "
+        "only; the GPU has vmix_scheme = 'lmd' (the default)",
+        lambda scheme: str(scheme).strip() != "lmd",
+    ),  # :784-788
+    _GpuValueStop(
+        "vertical_mixing_settings",
+        ("lmd_kpp", "lmd_bkpp", "lmd_nonlocal", "lmd_rimix"),
+        "lmd_kpp, lmd_bkpp, lmd_nonlocal, lmd_rimix: the GPU has LMD mixing with "
+        "all four (the default); turning one off is UCLA ROMS only",
+        lambda *flags: not all(flags),
+    ),  # :794
+    _GpuValueStop(
+        "vertical_mixing_settings",
+        ("lmd_convec",),
+        "lmd_convec = .true.: convective mixing is not available on the GPU model",
+        bool,
+    ),  # :800
+    _GpuValueStop(
+        "horizontal_mixing_settings",
+        ("gamma2",),
+        "only gamma2 = 1 (free slip) is supported, unless the grid is doubly periodic",
+        lambda gamma2, ew_periodic, ns_periodic: (
+            gamma2 != 1 and not (ew_periodic and ns_periodic)
+        ),
+        also_reads=(
+            ("boundary_settings", "ew_periodic"),
+            ("boundary_settings", "ns_periodic"),
+        ),
+    ),  # :805
+    # src/host/bry_io.F90 (check_schemes, with an open side)
+    _obc_scheme_stop("obc_m2", lambda v: str(v).strip() != "flather"),
+    _obc_scheme_stop("obc_m3", lambda v: str(v).strip() != "orlanski"),
+    _obc_scheme_stop("obc_t", lambda v: str(v).strip() != "orlanski"),
+    _obc_scheme_stop("obc_rad", lambda v: str(v).strip() != "oblique"),
+    _obc_scheme_stop("use_m3_boundary_data", lambda v: not v),
+    _obc_scheme_stop("use_t_boundary_data", lambda v: not v),
+    # src/host/frc_io.F90
+    _restoring_needs_bulk("restore_sss"),
+    _restoring_needs_bulk("restore_sst"),
+    _restoring_needs_bulk("restore_dic_alk"),
+    _GpuValueStop(
+        "surface_restoring_settings",
+        ("restore_dic_alk",),
+        "restore_dic_alk = .true. needs MARBL (use_marbl = .true. in "
+        "marbl_biogeochemistry_settings)",
+        lambda restore, use_marbl: restore and not use_marbl,
+        also_reads=(("marbl_biogeochemistry_settings", "use_marbl"),),
+    ),  # :1184-1189
+    # src/host/river_io.F90
+    _GpuValueStop(
+        "river_frc_settings",
+        ("river_source",),
+        "river_source = .true. on a periodic grid: rivers are not supported on a "
+        "grid periodic in either direction (boundary_settings ew_periodic, "
+        "ns_periodic)",
+        lambda river_source, ew_periodic, ns_periodic: (
+            river_source and (ew_periodic or ns_periodic)
+        ),
+        also_reads=(
+            ("boundary_settings", "ew_periodic"),
+            ("boundary_settings", "ns_periodic"),
+        ),
+    ),  # :87-89
+    # src/host/marbl_step.F90
+    _GpuValueStop(
+        "param_settings",
+        ("nt_bgc",),
+        "nt_bgc > 0 but marbl_biogeochemistry_settings use_marbl = .false.: set "
+        "use_marbl = .true. to run MARBL, or nt_bgc = 0",
+        lambda nt_bgc, use_marbl: nt_bgc > 0 and not use_marbl,
+        also_reads=(("marbl_biogeochemistry_settings", "use_marbl"),),
+    ),  # :122-126
+    _GpuValueStop(
+        "param_settings",
+        ("nt_bgc",),
+        "nt_bgc does not match the number of MARBL tracers (32 with MARBL's "
+        "default settings): with use_marbl = .true. set nt_bgc to that number",
+        lambda nt_bgc, use_marbl: nt_bgc == 0 and use_marbl,
+        also_reads=(("marbl_biogeochemistry_settings", "use_marbl"),),
+    ),  # :160-165
+    # src/host/bgc_out.F90 (select_diagnostics, called at :178-179)
+    _GpuValueStop(
+        "marbl_biogeochemistry_settings",
+        ("marbl_diagnostics_to_write",),
+        "marbl_diagnostics_to_write names a diagnostic the GPU model does not "
+        "compute; with use_marbl and wrt_bgc_dia_his or wrt_bgc_dia_avg on it "
+        "writes only " + ", ".join(_GPU_MARBL_DIAGNOSTICS),
+        _names_uncomputed_diagnostic,
+        also_reads=(
+            ("marbl_biogeochemistry_settings", "use_marbl"),
+            ("bgc_settings", "wrt_bgc_dia_his"),
+            ("bgc_settings", "wrt_bgc_dia_avg"),
+        ),
+    ),  # :224-231
+    # src/host/extract_out.F90 (read_extract_group)
+    _GpuValueStop(
+        "extract_data_settings",
+        _EXTRACT_CHILD_KEYS,
+        "extract_file, extract_root_name, n_chd, theta_s_chd, theta_b_chd, hc_chd: "
+        "several child domains are not available on the GPU model; set the "
+        "entries of child 1 only",
+        _names_second_child,
+    ),  # :162-166
+)
+"""Stops in the namelist readers of roms-marbl-gpu 0.2.0 that the namelist alone
+decides, with the model's wording and the cite of each (line numbers in
+``src/host/`` of the 0.2.0 tag). Not listed: a setting the namelist schema already
+refuses (``v_sponge < 0``, ``sponge_profile``, ``pio_stride``, ``pio_direct_read``,
+the ``obc_*`` and ``cdr_forcing_type`` choices, ``pflx_timescale``,
+``apply_sponge_tune`` without ``calc_pflx``, the restoring rates, ``fs_nsub`` and
+the other ``&implicit_fs`` ranges), a check that C-Star's CPU rules make for every
+model (Rules A, H and I), a stop that depends on an input file or on MARBL itself,
+and ``fs_selftest``, which the schema does not model. The ``nt_bgc`` stop at
+``marbl_step.F90:160`` compares with MARBL's own tracer count, which C-Star cannot
+see: it catches only ``nt_bgc = 0``."""
+
+
+@dataclass(frozen=True)
+class _GpuGuard:
+    """The start-up checks of one era of roms-marbl-gpu (see :func:`_gpu_guard`)."""
+
+    source: str
+    """Where the model makes the checks, for the error."""
+    stop_switches: tuple[_GpuSwitch, ...]
+    warn_switches: tuple[_GpuSwitch, ...]
+    value_stops: tuple[_GpuValueStop, ...]
+    remedy: str
+    """The last line of the error."""
+
+
+_GPU_GUARD_V0_1_3 = _GpuGuard(
+    "feature_guard",
+    _GPU_STOP_SWITCHES_V0_1_3,
+    _GPU_WARN_SWITCHES_V0_1_3,
+    (),
+    "Set them to .false. to run on the GPU.",
+)
+_GPU_GUARD_V0_2_0 = _GpuGuard(
+    "cpu_only_groups and the namelist readers",
+    _GPU_STOP_SWITCHES_V0_2_0,
+    (),
+    _GPU_VALUE_STOPS_V0_2_0,
+    "Set the switches to .false., and the other settings to values the GPU model "
+    "supports, to run on the GPU.",
+)
+
+
+def _gpu_guard(schema: type[RomsNamelistBase]) -> _GpuGuard:
+    """The GPU model's guard for the era of its namelist ``schema``: a schema of
+    the ``cppdefs.opt`` era (``reads_cppdefs_opt``, the 0.11.0 vocabulary that
+    roms-marbl-gpu reads up to v0.1.3-beta) gets v0.1.3-beta's guard; the 0.17.0
+    namelist (from 0.2.0) gets 0.2.0's.
+    """
+    return _GPU_GUARD_V0_1_3 if schema.reads_cppdefs_opt else _GPU_GUARD_V0_2_0
+
+
+def check_gpu_features(
+    settings: RomsNamelistBase | Mapping[str, Any], schema: type[RomsNamelistBase]
+) -> None:
     """Raise ``NamelistConsistencyError`` if the namelist switches on a feature the
-    GPU model does not have -- mirrors roms-marbl-gpu's start-up feature guard
-    (``src/host/feature_guard.F90``, v0.1.3-beta; see Rule F in the module
-    docstring), which stops the run otherwise.
+    GPU model does not have, or sets a value it stops on -- mirrors
+    roms-marbl-gpu's start-up checks (see Rule F in the module docstring), which
+    stop the run otherwise.
 
     Parameters
     ----------
@@ -1385,22 +1909,28 @@ def check_gpu_features(settings: RomsNamelistBase | Mapping[str, Any]) -> None:
         A canonical namelist dump, as for :func:`check_output_streams_divide_rst`
         (a live ``RomsNamelistBase``, or a mapping of group name to group
         mapping, such as a blueprint's namelist overrides). A missing group or key
-        counts as off, and a switch is on only when its value is ``True``.
+        counts as off for a switch, and a switch is on only when its value is
+        ``True``. A value stop needs every value it reads: with one missing, it
+        does not fire.
+    schema
+        The namelist schema the GPU release reads, which selects the guard
+        (``schema.reads_cppdefs_opt``: v0.1.3-beta's or 0.2.0's).
 
     Raises
     ------
     NamelistConsistencyError
-        If any switch in ``_GPU_STOP_SWITCHES`` is on. One error lists them all, in
-        the model's wording; its ``section`` and ``keys`` name the first.
+        If any stop switch is on or any value stop is hit. One error lists them
+        all, in the model's wording; its ``section`` and ``keys`` name the first.
 
     Warns
     -----
     UserWarning
-        If any switch in ``_GPU_WARN_SWITCHES`` is on: one warning lists them all.
-        Emitted before the error, when both apply, as the model prints its warnings
-        and errors together.
+        If any warn switch (v0.1.3-beta's guard only) is on: one warning lists
+        them all. Emitted before the error, when both apply, as the model prints
+        its warnings and errors together.
     """
-    warned = [s for s in _GPU_WARN_SWITCHES if s.is_on(settings)]
+    guard = _gpu_guard(schema)
+    warned = [s for s in guard.warn_switches if s.is_on(settings)]
     if warned:
         warnings.warn(
             "The GPU model does not honour these namelist settings (it warns about them "
@@ -1410,20 +1940,30 @@ def check_gpu_features(settings: RomsNamelistBase | Mapping[str, Any]) -> None:
             stacklevel=2,
         )
 
-    unsupported = [s for s in _GPU_STOP_SWITCHES if s.is_on(settings)]
-    if unsupported:
+    unsupported = [s for s in guard.stop_switches if s.is_on(settings)]
+    hit = [s for s in guard.value_stops if s.is_hit(settings)]
+    if unsupported or hit:
+        first_group, first_keys = (
+            (unsupported[0].group, (unsupported[0].key,))
+            if unsupported
+            else (hit[0].group, hit[0].keys)
+        )
         raise NamelistConsistencyError(
             "The GPU model stops at start-up on these namelist settings "
-            "(feature_guard):\n  "
+            f"({guard.source}):\n  "
             + "\n  ".join(
-                f"&{s.group} {s.key} = .true.: {s.what} is not available on the "
-                "GPU model."
-                for s in unsupported
+                [
+                    f"&{s.group} {s.key} = .true.: {s.what} is not available on the "
+                    "GPU model."
+                    for s in unsupported
+                ]
+                + [f"&{s.group} {s.message}" for s in hit]
             )
-            + "\nSet them to .false. to run on the GPU.",
+            + "\n"
+            + guard.remedy,
             rule="gpu_features",
-            section=unsupported[0].group,
-            keys=(unsupported[0].key,),
+            section=first_group,
+            keys=first_keys,
         )
 
 
@@ -1436,11 +1976,12 @@ _GPU_ARRAY_SIZES: tuple[tuple[str, str, int, str], ...] = (
         "nrpf_extract in the parent run).",
     ),
 )
-"""``(group, key, size, remedy)`` of the namelist arrays roms-marbl-gpu (v0.1.3-beta)
-declares smaller than UCLA ROMS does: ``frcfiles(max_frc)``, ``max_frc = 64``, in
-``src/host/frc_io.F90``, against ucla-roms 0.11.0's 360 (Rule E). ``remedy`` ends
-the error. (v0.1.3-beta reads ``akt_bak`` and ``tnu2`` with up to 512 values, one
-per tracer as ucla-roms writes them, so they are not listed.)"""
+"""``(group, key, size, remedy)`` of the namelist arrays roms-marbl-gpu declares
+smaller than UCLA ROMS does: ``frcfiles(max_frc)``, ``max_frc = 64``, in
+``src/host/frc_io.F90`` (line 31 at 0.2.0, 29 at v0.1.3-beta), against ucla-roms
+0.11.0's 360 and 0.17.0's 10000 (Rule E). ``remedy`` ends the error. (The GPU reads
+``akt_bak`` and ``tnu2`` with up to 512 values, one per tracer as ucla-roms writes
+them, so they are not listed.)"""
 
 
 def check_gpu_array_sizes(settings: RomsNamelistBase | Mapping[str, Any]) -> None:

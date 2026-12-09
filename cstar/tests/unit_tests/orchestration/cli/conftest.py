@@ -17,10 +17,11 @@ from cstar.base.env import (
     ENV_CSTAR_PROJECT_HOME,
     REMOVED_SETTINGS,
 )
-from cstar.execution.file_system import StateDirectoryManager
+from cstar.execution.file_system import DirectoryManager, StateDirectoryManager
 from cstar.tests.unit_tests.orchestration.manifest_runs import (
     BuiltRun,
     build_manifest_run,
+    track_old_root_run,
 )
 
 _ANSI_CODES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -235,3 +236,28 @@ def project_run(
         return build_run(project_runs / run_id, run_id, **kwargs)
 
     return build
+
+
+class OldRun(t.NamedTuple):
+    """A run tracked as an old release recorded it, by its output root."""
+
+    root: Path
+    """The output root the record names, which the run shared with others."""
+    run_id: str
+
+
+@pytest.fixture(params=["data home", "another parent"])
+def old_run(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    project_runs: Path,
+) -> OldRun:
+    """A run recorded by the output root its runs shared: the data home or a parent."""
+    root = (
+        DirectoryManager.data_home()
+        if request.param == "data home"
+        else tmp_path / "cstar"
+    )
+    track_old_root_run(root, "old", hello_world_bp_path)
+    return OldRun(root, "old")

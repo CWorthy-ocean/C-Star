@@ -496,6 +496,10 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     """Whether the runner honours `RunnerRequest.pre_run`, performing every
     stage before its model launch and then stopping so a later attempt can
     attach to the prepared working directory."""
+    clobber_after_failure: bool = True
+    """Whether a step whose prior attempt failed is emptied (clobbered) when it
+    runs again, unless it is resumed. An application whose runner reuses only
+    work it can vouch for sets it `False`, so a retry keeps that work."""
     toolchain: "ToolchainName" = "cpu"
     """The system toolchain profile (compiler, MPI, modules) the runner builds
     and runs with: `cpu`, or `gpu` for an application whose model runs on GPUs
@@ -506,6 +510,23 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         """The schema version this build of C-Star writes for the application's blueprints."""
         model = t.cast("type[ConfiguredBaseModel]", self.blueprint)
         return str(model.model_fields["schema_version"].default)
+
+    def clobbered_dirs(self, root: Path) -> Sequence[Path]:
+        """Name the directories whose files a clobbered run of a step deletes.
+
+        The launcher warns at submit when they hold files from an earlier attempt.
+
+        Parameters
+        ----------
+        root : Path
+            The step's working directory.
+
+        Returns
+        -------
+        Sequence[Path]
+            The directories under `root`; empty when there is nothing to warn about.
+        """
+        return ()
 
     def emitted_blueprint(self, blueprint: TBlueprint) -> "EmittedBlueprint | None":
         """Describe the blueprint this application's run will publish for a deferred
@@ -526,9 +547,13 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
     def blueprint_problems(self, blueprint: TBlueprint) -> Sequence[str]:
         """Name the problems that would refuse `blueprint` before its run starts.
 
-        `cstar blueprint check` reports them after the schema passes. Only
-        what the blueprint itself decides is checked: no data is staged or
-        generated.
+        `cstar blueprint check` reports them after the schema passes, and
+        scheduling a workplan (`cstar workplan submit`, `cstar blueprint submit`,
+        `cstar workplan check`) refuses a step whose merged blueprint has any,
+        before a job is queued. A deferred step's blueprint does not exist until
+        its producer runs, so it is not checked at schedule time. Check what the
+        blueprint decides and what this machine must provide for it (a library
+        location the build reads, for example); no data is staged or generated.
 
         Parameters
         ----------

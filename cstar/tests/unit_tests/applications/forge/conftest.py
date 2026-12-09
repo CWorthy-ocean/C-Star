@@ -1,7 +1,5 @@
 """Pytest configuration and shared fixtures for cstar-forge tests."""
 
-import os
-import tempfile
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -14,21 +12,13 @@ _NEW_TEMPLATES_ROOT = (
 
 
 def pytest_configure(config):
-    """Register custom markers and isolate the writable catalog layer.
-
-    The catalog override has to happen before collection: the default catalog is
-    a lazy singleton (see ``cstar.catalog.domain_catalog``'s module ``__getattr__``),
-    and several test modules import ``default_catalog`` at module level, which
-    constructs it with whatever ``CSTAR_CATALOG`` is set at that moment.
-    Point it at a throwaway directory unconditionally, overriding the developer's
-    real shell value, so the suite never reads from or writes into
-    ``~/cstar/catalog``.
+    """Register custom markers.
 
     ``network`` and ``slow`` are already registered globally in the repo's
     ``pyproject.toml``; only ``real_template_staging``, ``real_time_coverage`` and
-    ``integration`` are forge-specific.
+    ``integration`` are forge-specific. The unit-test conftest one level up points
+    ``CSTAR_CATALOG`` at an empty catalog before collection.
     """
-    os.environ["CSTAR_CATALOG"] = tempfile.mkdtemp(prefix="cstar-forge-test-catalog-")
     config.addinivalue_line(
         "markers",
         "real_template_staging: keep ForgeExecutor._template_repo_args unpatched (test the "

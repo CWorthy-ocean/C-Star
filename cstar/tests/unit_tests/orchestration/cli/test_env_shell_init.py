@@ -37,7 +37,7 @@ INVOCATION: t.Final[dict[str, tuple[str, ...]]] = {
 
 STUB = """\
 #!/bin/sh
-if { [ "$1" = run ] || [ "$1" = workplan ]; } && [ "$2" = path ]; then
+if [ "$1" = run ] && [ "$2" = path ]; then
     printf '%s' "${CSTAR_LOG_LEVEL-unset}" >> "$STUB_RECORD"
     for arg in "$@"; do printf '|%s' "$arg" >> "$STUB_RECORD"; done
     printf '\\n' >> "$STUB_RECORD"
@@ -50,7 +50,7 @@ if { [ "$1" = run ] || [ "$1" = workplan ]; } && [ "$2" = path ]; then
 fi
 echo "passthrough: $*"
 """
-"""A stand-in `cstar` executable that records `run path` and `workplan path` lookups."""
+"""A stand-in `cstar` executable that records `run path` lookups."""
 
 
 class Sandbox(t.NamedTuple):
@@ -233,43 +233,27 @@ def test_shell_init_rejects_an_unsupported_shell() -> None:
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize(
-    "command", ["cstar run cd x", "cstar workplan cd x", "cstar wp cd x"]
-)
 def test_function_changes_directory(
-    run_session: t.Callable[..., Session], command: str
+    run_session: t.Callable[..., Session],
 ) -> None:
     """Verify the intercepted command ends in the directory the lookup printed,
     pinning the log level so no log record can reach the captured path.
     """
-    session = run_session(command, env={ENV_CSTAR_LOG_LEVEL: "DEBUG"})
+    session = run_session("cstar run cd x", env={ENV_CSTAR_LOG_LEVEL: "DEBUG"})
 
     assert session.proc.returncode == 0, session.proc.stderr
     assert session.proc.stdout.splitlines() == ["rc=0", f"pwd={real(session.target)}"]
     assert session.lookups == ["WARNING|run|path|x"]
 
 
-@pytest.mark.parametrize(
-    "command", ["cstar run cd x", "cstar workplan cd x", "cstar wp cd x"]
-)
-def test_function_accepts_every_cd_spelling(
-    run_session: t.Callable[..., Session], command: str
+def test_function_prints_nothing_on_stderr(
+    run_session: t.Callable[..., Session],
 ) -> None:
-    """Verify each spelling changes directory the same way; the deprecated
-    `workplan` spellings print one line on stderr naming `cstar run cd` and the
-    removal release, and `cstar run cd` prints nothing there.
-    """
-    session = run_session(command)
+    """Verify `cstar run cd` changes directory without a notice."""
+    session = run_session("cstar run cd x")
 
     assert session.proc.stdout.splitlines() == ["rc=0", f"pwd={real(session.target)}"]
-    group = command.split()[1]
-    if group == "run":
-        assert session.proc.stderr == ""
-    else:
-        assert session.proc.stderr == (
-            f"`cstar {group} cd` is deprecated and stops working in cstar-ocean "
-            "0.20.0; use `cstar run cd` instead.\n"
-        )
+    assert session.proc.stderr == ""
 
 
 def test_function_does_not_leak_the_pinned_log_level(
@@ -312,11 +296,9 @@ def test_function_stays_put_when_the_lookup_fails(
         "run cd x y z",
         "run ls",
         "run status cd x",
-        "wp cd --help",
-        "wp cd",
-        "wp cd x --verbose",
-        "wp cd -x",
-        "wp cd x y z",
+        "workplan cd x",
+        "wp cd x",
+        "workplan cd x step",
         "workplan ls",
         "wp ls cd x",
         "env show",
@@ -325,9 +307,10 @@ def test_function_stays_put_when_the_lookup_fails(
 def test_function_passes_everything_else_through(
     run_session: t.Callable[..., Session], arguments: str
 ) -> None:
-    """Verify only `run cd <run-id> [step]` and its `workplan`/`wp` spellings are intercepted: any other
-    command, including an incomplete or option-bearing one, reaches the
-    executable unchanged and leaves the directory alone.
+    """Verify only `run cd <run-id> [step]` is intercepted: any other
+    command, including the removed `workplan cd` and `wp cd` and an incomplete
+    or option-bearing one, reaches the executable unchanged and leaves the
+    directory alone.
     """
     session = run_session(f"cstar {arguments}")
 
@@ -342,20 +325,17 @@ def test_function_passes_everything_else_through(
 def test_function_leaves_the_path_command_alone(
     run_session: t.Callable[..., Session],
 ) -> None:
-    """Verify `run path` and `workplan path` reach the executable with the user's
-    own environment, and print their result instead of changing directory.
+    """Verify `run path` reaches the executable with the user's own environment,
+    and prints its result instead of changing directory.
     """
-    session = run_session("cstar run path x", "cstar workplan path x")
+    session = run_session("cstar run path x")
 
     assert session.proc.stdout.splitlines() == [
         str(session.target),
         "rc=0",
         f"pwd={real(session.start)}",
-        str(session.target),
-        "rc=0",
-        f"pwd={real(session.start)}",
     ]
-    assert session.lookups == ["unset|run|path|x", "unset|workplan|path|x"]
+    assert session.lookups == ["unset|run|path|x"]
 
 
 def test_function_passes_a_bare_invocation_through(
@@ -904,12 +884,12 @@ def test_unwritable_config_directory_is_reported(
 def test_installed_rc_file_defines_the_function(
     tmp_path: Path, shell: str, sandbox: Sandbox
 ) -> None:
-    """Verify a fresh shell that reads the installed rc file can `cstar wp cd`."""
+    """Verify a fresh shell that reads the installed rc file can `cstar run cd`."""
     stub_env, start, target, _ = stub_environment(tmp_path)
     assert setup(ARG_INSTALL, shell=shell).exit_code == 0
     script = (
         f'. "{sandbox.rc_file(shell)}"\ncd "{start}"\n'
-        'cstar wp cd x; echo "rc=$?"; pwd -P\n'
+        'cstar run cd x; echo "rc=$?"; pwd -P\n'
     )
 
     proc = subprocess.run(

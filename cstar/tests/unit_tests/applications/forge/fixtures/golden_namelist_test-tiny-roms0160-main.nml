@@ -1,0 +1,394 @@
+&basic_output_settings
+    monthly_restarts = .false.
+    nrpf_avg = 1
+    nrpf_his = 7
+    output_period_avg = 604800.0
+    output_period_his = 86400.0
+    output_period_rst = 86400.0
+    wrt_aks = .false.
+    wrt_akt = .false.
+    wrt_akv = .false.
+    wrt_avg_aks = .true.
+    wrt_avg_akt = .true.
+    wrt_avg_akv = .true.
+    wrt_avg_hbbl = .true.
+    wrt_avg_hbls = .true.
+    wrt_avg_o = .true.
+    wrt_avg_r = .true.
+    wrt_avg_u = .true.
+    wrt_avg_ub = .true.
+    wrt_avg_v = .true.
+    wrt_avg_vb = .true.
+    wrt_avg_w = .true.
+    wrt_avg_z = .true.
+    wrt_file_avg = .false.
+    wrt_file_his = .false.
+    wrt_file_rst = .true.
+    wrt_hbbl = .false.
+    wrt_hbls = .false.
+    wrt_o = .false.
+    wrt_r = .false.
+    wrt_u = .true.
+    wrt_ub = .true.
+    wrt_v = .true.
+    wrt_vb = .true.
+    wrt_w = .true.
+    wrt_z = .true.
+/
+
+&bgc_settings
+    nrpf_bgc_avg = 7
+    nrpf_bgc_dia_avg = 1
+    nrpf_bgc_dia_his = 7
+    nrpf_bgc_his = 7
+    output_period_bgc_avg = 86400.0
+    output_period_bgc_dia_avg = 86400.0
+    output_period_bgc_dia_his = 86400.0
+    output_period_bgc_his = 86400.0
+    wrt_bgc_avg = .false.
+    wrt_bgc_dia_avg = .false.
+    wrt_bgc_dia_his = .false.
+    wrt_bgc_his = .false.
+/
+
+&bottom_drag_settings
+    linear_drag = .false.
+    rdrg = 0.0
+    rdrg2 = 0.001
+    zob = 0.01
+/
+
+&boundary_settings
+    ew_periodic = .false.
+    ns_periodic = .false.
+    obc_east = .true.
+    obc_m2 = 'flather'
+    obc_m3 = 'orlanski'
+    obc_north = .true.
+    obc_rad = 'oblique'
+    obc_south = .false.
+    obc_t = 'orlanski'
+    obc_west = .false.
+    ubind = 0.1
+    use_m3_boundary_data = .true.
+    use_t_boundary_data = .true.
+/
+
+&calc_pflx_settings
+    calc_pflx = .true.
+    pflx_timescale = 86400.0
+/
+
+&cdr_frc_settings
+    cdr_file = 'cdr.nc'
+    cdr_forcing_type = 'parameterized'
+    cdr_ncdr_parm = 2
+    cdr_nz_chd = 50
+    cdr_relocate_to_wet_pts = .true.
+    cdr_source = .true.
+    cdr_time_interpolation = .false.
+    cdr_volume = .true.
+/
+
+&cdr_gas_exch_output_settings
+    cdr_gas_monthly_averages = .false.
+    do_cdr_gas_exch_output = .false.
+    nrpf_cdr_gas = 24
+    output_period_cdr_gas = 3600.0
+    wrt_cdr_gas_avg = .true.
+/
+
+&cdr_lite_output_settings
+    cdr_lite_monthly_averages = .false.
+    do_cdr_lite_output = .false.
+    nrpf_cdr_lite = 24
+    output_period_cdr_lite = 3600.0
+    wrt_alk = .true.
+    wrt_cdr_lite_avg = .true.
+    wrt_dic = .true.
+    wrt_gas_exchange = .false.
+    wrt_sources = .true.
+    wrt_thickness_weighted = .true.
+    wrt_tracers = .true.
+    wrt_vertical_integrals = .true.
+/
+
+&cdr_lite_settings
+    cdr_carbonate_sensitivity_time_interpolation = .true.
+    cdr_online_carbonate_sensitivity = .false.
+/
+
+&cdr_output_settings
+    cdr_monthly_averages = .false.
+    do_cdr_output = .true.
+    nrpf_cdr = 12
+    output_period_cdr = 7200.0
+    wrt_cdr_avg = .true.
+/
+
+&diagnostics_settings
+    diag_avg = .false.
+    diag_trc = .false.
+    diag_uv = .false.
+    nrpf_diag = 7
+    output_period_diag = 86400
+/
+
+&eos_settings
+    eos = 'nonlinear'
+    rho0 = 1000.0
+    s0 = 1.0
+    scoef = 0.822
+    t0 = 1.0
+    tcoef = 0.2
+/
+
+&extract_data_settings
+    do_extract = .false.
+    extract_file = 'sample_edata.nc'
+    extract_root_name = 'child'
+    hc_chd = 250.0
+    n_chd = 90
+    nrpf_extract = 24
+    output_period_extract = 3600.0
+    theta_b_chd = 2.0
+    theta_s_chd = 5.0
+/
+
+&forcing_files
+    frcfiles = '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_surface-restoring.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_surface-bgc-mbl_co2.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_surface-bgc-unified.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_boundary-physics.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_boundary-bgc-unified.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_tidal.nc',
+               '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_river.nc'
+/
+
+&frc_output_settings
+    nrpf_frc = 4
+    output_period_frc = 3600.0
+    wrt_frc = .false.
+    wrt_frc_avg = .false.
+/
+
+&grid_settings
+    ana_grid = .false.
+    curvgrid = .true.
+    grdname = '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_grid.nc'
+    spherical = .true.
+/
+
+&horizontal_mixing_settings
+    gamma2 = 1.0
+    tnu2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    visc2 = 0.0
+/
+
+&implicit_fs
+    fs_mode = 'split'
+    fs_nsub = 2
+    fs_rho_inf = 0.5
+    fs_tol = 1e-08
+    fs_verbose = 0
+/
+
+&initial_conditions
+    ana_initial = .false.
+    inifile = '<WORKDIR>/input_data/roms-marbl-0_16-default_test-tiny_1procs_initial_conditions.nc'
+/
+
+&marbl_biogeochemistry_settings
+    constant_fe_value = 0.003
+    interp_bgc_frc = .false.
+    marbl_config_file = 'marbl_in'
+    marbl_diagnostics_to_write = 'PH', 'PH_ALT_CO2', 'pCO2SURF_ALT_CO2',
+                                 'pCO2SURF', 'FG_CO2', 'FG_ALT_CO2', 'zsatarag',
+                                 'zsatcalc', 'CO3', 'CO3_ALT_CO2', 'co3_sat_arag',
+                                 'co3_sat_calc'
+    marbl_timestep = 3600.0
+    marbl_tracers_to_write = 'PO4', 'NO3', 'SiO3', 'NH4', 'Fe', 'O2', 'DIC',
+                             'ALK', 'spChl', 'diatChl'
+    use_constant_fe = .false.
+    use_marbl = .true.
+    use_nhy_forcing = .true.
+    use_nox_forcing = .true.
+    use_xco2air_forcing = .true.
+    xco2air_default = 284.7
+/
+
+&nhmg_settings
+    nhmg = .false.
+/
+
+&numerics_settings
+    adv_isoneutral = .false.
+    parabolic_splines = .false.
+    upstream_ts_land_curv = .false.
+    uv_adv = .true.
+    uv_cor = .true.
+/
+
+&param_settings
+    llm = 6
+    mmm = 2
+    mpi_masking = .false.
+    np_eta = 1
+    np_xi = 1
+    nt_bgc = 32
+    nt_cdr_dor = 0
+    nt_cdr_oae = 0
+    nt_passive = 0
+    nz = 3
+    salinity = .true.
+/
+
+&particles_settings
+    exchange_facc = 0.01
+    exchange_facx = 0.1
+    exchange_facy = 0.1
+    extra_space_fac = 1.5
+    floats = .false.
+    full_seed = .false.
+    np = 50
+    nrpf_particles = 216
+    output_period_particles = 400.0
+    pmin = 200
+    ppm3 = 1e-06
+/
+
+&pio_settings
+    pio_direct_read = 'on'
+    pio_stride = ,
+/
+
+&pipe_frc_settings
+    npip = 1
+    p_analytical = .false.
+    pipe_source = .false.
+/
+
+&random_output_settings
+    do_random = .false.
+    nrpf_random = 10
+    output_period_random = 3600.0
+/
+
+&river_frc_settings
+    nriv = 3
+    river_analytical = .false.
+    river_source = .true.
+/
+
+&s_coord
+    hc = 250.0
+    theta_b = 2.0
+    theta_s = 5.0
+/
+
+&simulation_name_settings
+    output_root_name = '<WORKDIR>/output/roms-marbl-0.16-default_test-tiny_1procs_20120101-20120102'
+    title = 'roms-marbl-0.16-default_test-tiny_1procs_20120101-20120102'
+/
+
+&sponge_tune_settings
+    apply_sponge_tune = .false.
+    nrpf_sponge = 1
+    output_period_sponge = 86400.0
+    sponge_avg = .true.
+    sponge_timescale = 86400.0
+    wrt_sponge = .false.
+/
+
+&surf_flx_output_settings
+    nrpf_sflx = 10
+    output_period_sflx = 31536000.0
+    sflx_avg = .false.
+    wrt_rstflx = .false.
+    wrt_smflx = .false.
+    wrt_stflx = .false.
+    wrt_swflx = .false.
+/
+
+&surf_frc_settings
+    check_bulk_frc_units = .false.
+    interp_bulk_frc = .false.
+    interp_flux_frc = .true.
+    surf_frc_type = 'bulk'
+/
+
+&surface_restoring_settings
+    dcdt = 7.777
+    dsssdt = 7.777
+    dsstdt = 7.777
+    restore_dic_alk = .false.
+    restore_sss = .true.
+    restore_sst = .false.
+/
+
+&tidal_frc_settings
+    ana_tides = .false.
+    bry_tides = .true.
+    ntides = 15
+    pot_tides = .true.
+/
+
+&time_stepping
+    code_check_mode = .false.
+    dt = 7200.0
+    ndtfast = 60
+    ninfo = 1
+    ntimes = 12
+    reference_date = 2000, 1, 1
+/
+
+&ts_output_settings
+    wrt_avg_salt = .true.
+    wrt_avg_temp = .true.
+    wrt_passive = .true.
+    wrt_salt = .true.
+    wrt_salt_dia = .false.
+    wrt_temp = .true.
+    wrt_temp_dia = .false.
+/
+
+&upscale_settings
+    do_upscale = .false.
+    nrpf_upscale = 48
+    output_period_upscale = 3600.0
+/
+
+&v_sponge_settings
+    sponge_profile = 'linear'
+    v_sponge = 8333.333333333332
+    v_sponge_trc = -1.0
+/
+
+&vertical_mixing_settings
+    akt_bak = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    akv_bak = 0.0
+    lmd_bkpp = .true.
+    lmd_convec = .false.
+    lmd_kpp = .true.
+    lmd_nonlocal = .true.
+    lmd_rimix = .true.
+    vmix_scheme = 'lmd'
+/
+
+&zslice_settings
+    do_zslice = .false.
+    ndep = 2
+    nrpf_zslice = 72
+    nt_zslice = 2
+    output_period_zslice = 1200.0
+    trc2zsc = 1, 2
+    vecdep = -2.0, -15.0
+    wrt_t_zslice = .false.
+    wrt_u_zslice = .false.
+    wrt_v_zslice = .false.
+    zslice_avg = .false.
+/

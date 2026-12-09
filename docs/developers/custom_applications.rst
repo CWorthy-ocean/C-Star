@@ -159,11 +159,25 @@ state, launches nothing and skips post-run. Only then does ``--pre-run`` on
 the CLI rejects the flag for a blueprint run, and a workplan pre-run skips the
 application's steps and reports why.
 
+A step whose prior attempt failed is clobbered, emptied, when it runs again, unless it
+is resumed. An application whose runner reuses only work it can vouch for sets
+``clobber_after_failure = False``, so a retry keeps that work; an explicit
+``--clobber`` still empties the step. When a clobber deletes files, the launcher warns
+at submit about the directories the application's ``clobbered_dirs(root)`` returns;
+the default returns none, so no warning.
+
 An application whose runner refuses some schema-valid blueprints before it starts
-work overrides ``blueprint_problems`` to return one message per problem, so that
-``cstar blueprint check`` reports them too; the default returns none. Check only what
-the blueprint itself decides, without staging or generating data. Forge returns the
-settings problems its runner refuses before staging source data.
+work overrides ``blueprint_problems`` to return one message per problem; the default
+returns none. ``cstar blueprint check`` reports them, and scheduling a workplan
+(``cstar workplan submit``, ``cstar blueprint submit``, ``cstar workplan check``)
+refuses a step whose merged blueprint has any, before a job is queued. A deferred
+step, whose blueprint an upstream step writes, is checked only when it runs. Check
+what the blueprint decides and what the machine must provide for it, without staging
+or generating data: the job inherits the environment of the process that submits it,
+so a check of the system's env and ``os.environ`` at submission sees what the job
+will see. Forge returns the settings problems its runner refuses before staging
+source data; ``ucla_roms`` returns a missing ``NETCDFHOME`` or ``PNETCDFHOME`` when
+``partitioning.use_pio`` is true.
 
 Declaring Products
 ------------------
@@ -280,12 +294,15 @@ checked against the build's current version:
        migration changes their definition hash.
      - Refused with a request to upgrade ``cstar-ocean``.
    * - minor
-     - Additive, with defaults. An older file loads *and runs identically*.
+     - Additive, with defaults, or a relaxed constraint (a required field made
+       optional, as ``code.compile_time`` in ``ucla_roms`` 3.4.0). An older file
+       loads *and runs identically*.
      - Loads unchanged: no adapter, no migration copy, and the definition
        hash of a finished step that ran it does not move.
-     - Loads when it sets none of the fields the newer version added. One that
-       sets a field this build does not know is refused with a request to
-       upgrade ``cstar-ocean`` that names the field.
+     - Loads when it uses nothing the newer version added or relaxed. One that
+       sets a field this build does not know, or leaves out a field this build
+       requires, is refused with a request to upgrade ``cstar-ocean`` that names
+       the field.
    * - patch
      - The published schema document is republished without changing the set of
        valid blueprints or their meaning (descriptions, examples). Rare.
@@ -294,6 +311,10 @@ checked against the build's current version:
 
 Whether an older major can be migrated automatically is a property of the
 adapter registry, not of the version number.
+
+A relaxation needs the minor bump even though it adds no field. Without a bump,
+an older build reads a file that uses the relaxation as its own version and fails
+with a plain validation error instead of asking for an upgrade.
 
 The same rule applies to every versioned file C-Star keeps: blueprints,
 workplans, run manifests, step records and run records. That is what lets two
@@ -310,8 +331,10 @@ those fields with a warning that names them, and never write the file back.
 When C-Star writes a file back, it stamps the newer of the file's version and
 its own: a file never moves to an older version, and an older file it rewrites
 takes the build's version. Forge blueprints keep their own integer
-``forge_blueprint_version``: a newer one is refused, since every bump so far
-changed the file's shape.
+``forge_blueprint_version``, and a newer one is refused with a request to
+upgrade. Forge bumps it for a change of shape, and also when a file it writes
+could fail an older build's validation (a new key or a relaxed field, as in v10
+to v12), so that build asks for an upgrade instead.
 
 The migration planner (``cstar.system.migration.BlueprintMigration.plan``) treats
 a file with the same major as the build as compatible and returns an empty plan.
@@ -430,11 +453,15 @@ currently on the model, so bump ``schema_version`` first. Add the new file to
 What Users See
 ~~~~~~~~~~~~~~
 
-``cstar blueprint check`` reports a file that is too new (a newer major, or a
-newer minor that sets a field this build does not know), or an older major that
-needs migration (with the ``cstar blueprint migrate`` command to run), or an older
-major that cannot be migrated (with your ``guidance()``), and exits non-zero in
-each case; a compatible file is validated normally. ``cstar blueprint migrate``
+``cstar blueprint check`` exits non-zero, saying why, for a file that is:
+
+- too new: a newer major, or a newer minor that sets a field this build does not
+  know or otherwise fails this build's validation;
+- an older major that needs migration, with the ``cstar blueprint migrate``
+  command to run;
+- an older major that cannot be migrated, with your ``guidance()``.
+
+A compatible file is validated normally. ``cstar blueprint migrate``
 reports that a compatible file needs nothing and writes nothing. ``cstar blueprint
 run`` and ``cstar workplan submit`` migrate automatically, and only when adapters
 are needed; a workplan reports every step it cannot migrate at once and refuses
@@ -443,11 +470,13 @@ automatic migration, and has no effect on a compatible older file. For example:
 
 .. code-block:: text
 
-   ucla_roms schema 9.9.9 is newer than this build of cstar-ocean reads (3.3.1). Upgrade cstar-ocean to read this file.
+   ucla_roms schema 9.9.9 is newer than this build of cstar-ocean reads (3.4.0). Upgrade cstar-ocean to read this file.
 
-   ucla_roms schema 3.4.0 is newer than this build of cstar-ocean reads (3.3.1) and sets runtime_params.new_option, which this build does not know. Upgrade cstar-ocean to read this file.
+   ucla_roms schema 3.5.0 is newer than this build of cstar-ocean reads (3.4.0) and sets runtime_params.new_option, which this build does not know. Upgrade cstar-ocean to read this file.
 
-   ucla_roms schema 0.5.0 has no automatic migration to 3.3.1 from 0.x. Update the blueprint by hand to the 3.3.1 schema (published under docs/schemas), then validate it with: cstar blueprint check <path>
+   ucla_roms schema 3.5.0 is newer than this build of cstar-ocean reads (3.4.0) and does not validate at valid_start_date. Upgrade cstar-ocean to read this file.
+
+   ucla_roms schema 0.5.0 has no automatic migration to 3.4.0 from 0.x. Update the blueprint by hand to the 3.4.0 schema (published under docs/schemas), then validate it with: cstar blueprint check <path>
 
 Tying it Together
 -----------------

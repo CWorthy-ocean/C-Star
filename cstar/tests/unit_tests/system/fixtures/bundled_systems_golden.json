@@ -362,18 +362,22 @@
         "env": {
           "CSTAR_SLURM_DISABLE_MT": "1",
           "GIT_DISCOVERY_ACROSS_FILESYSTEM": "1",
+          "LD_RUN_PATH": "/mod/mpi_dir/lib:/mod/ebrootnetcdfminfortran/lib:/mod/ebrootnetcdf/lib:/mod/ebrootpnetcdf/lib",
           "LIBRARY_PATH": "/usr/lib:/mod/ebrootnetcdf/lib",
           "MKL_NUM_THREADS": "1",
           "MPIHOME": "/mod/mpi_dir",
+          "NETCDFFHOME": "/mod/ebrootnetcdfminfortran",
           "NETCDFHOME": "/mod/ebrootnetcdf",
           "OMP_NUM_THREADS": "1",
-          "PATH": "/usr/bin:/bin:/mod/ebrootnetcdf/bin"
+          "PATH": "/usr/bin:/bin:/mod/ebrootnetcdf/bin",
+          "PNETCDFHOME": "/mod/ebrootpnetcdf"
         },
         "lmod_calls": [
           "reset",
           "load GCC/12.3.0",
           "load netCDF-Fortran/4.6.1",
           "load openmpi4/4.1.6",
+          "load PnetCDF/.1.14.0-ohpc-openmpi4-4.1.6",
           "load HDF5/.1.14.0",
           "load netCDF/.4.9.2",
           "load CMake/3.26.3"
@@ -388,7 +392,7 @@
       "directives": {},
       "documentation": "https://wiki.irei.is",
       "gpu": null,
-      "max_cpus_per_node": 128,
+      "max_cpus_per_node": 48,
       "primary_queue": "any_cpu",
       "queues": [
         {
@@ -404,14 +408,20 @@
           "walltime": "query_max_walltime_via_sinfo"
         },
         {
-          "name": "128cpu_256mem",
-          "query_name": "128cpu_256mem",
+          "name": "any_cpu",
+          "query_name": "any_cpu",
           "type": "SlurmPartition",
           "walltime": "query_max_walltime_via_sinfo"
         },
         {
-          "name": "any_cpu",
-          "query_name": "any_cpu",
+          "name": "short",
+          "query_name": "short",
+          "type": "SlurmPartition",
+          "walltime": "query_max_walltime_via_sinfo"
+        },
+        {
+          "name": "long",
+          "query_name": "long",
           "type": "SlurmPartition",
           "walltime": "query_max_walltime_via_sinfo"
         }

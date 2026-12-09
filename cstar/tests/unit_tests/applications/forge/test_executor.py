@@ -94,6 +94,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_14_0,
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
+    RomsNamelistV0_17_0,
 )
 from cstar.system.scheduler import SCHEDULER_PBS, SCHEDULER_SLURM
 
@@ -292,7 +293,15 @@ def mock_grid():
     """Autouse: the executor still builds the grid in model_post_init via rt.Grid,
     so keep it mocked. Tests that need the mock can request it by name.
     """
-    with patch("cstar.applications.forge.executor.rt.Grid") as mg:
+    # The input record fingerprints a real rt.Grid's dataclass fields, which a
+    # MagicMock does not have; the record has its own tests.
+    with (
+        patch("cstar.applications.forge.executor.rt.Grid") as mg,
+        patch(
+            "cstar.applications.forge.input_generator.RomsInputGenerator._grid_parameters",
+            return_value={},
+        ),
+    ):
         mg.return_value = _create_grid_mock()
         yield mg
 
@@ -968,6 +977,27 @@ class TestForgeExecutorModelPostInitGridFile:
         tmp = Path(tempfile.mkdtemp(prefix="forge-test-gridfile-missing-"))
         host = HostPaths(working_dir=tmp, source_data_cache=tmp, system="test")
         with pytest.raises(FileNotFoundError, match="grid"):
+            ForgeExecutor.from_forge_blueprint(cfg, host=host)
+
+    def test_grid_file_without_vertical_coordinate_raises(
+        self, minimal_cstar_spec_builder_args, mock_grid, tmp_path
+    ):
+        from cstar.applications.forge.blueprint import UserProvidedFile
+        from cstar.applications.forge.user_files import hash_netcdf_contents
+
+        grid_path = self._write_tiny_netcdf(tmp_path)
+        gf = UserProvidedFile(
+            location=str(grid_path), content_hash=hash_netcdf_contents(grid_path)
+        )
+        cfg = self._cfg_with_grid_file(minimal_cstar_spec_builder_args, tmp_path, gf)
+        mock_grid.return_value.N = None
+
+        host = HostPaths(
+            working_dir=tmp_path / "work",
+            source_data_cache=tmp_path / "cache",
+            system="test",
+        )
+        with pytest.raises(ValueError, match=r"no vertical coordinate.*theta_s"):
             ForgeExecutor.from_forge_blueprint(cfg, host=host)
 
     def test_grid_file_hash_mismatch_warns(
@@ -1707,6 +1737,29 @@ class TestForgeExecutorGenerateInputs:
 
 class TestForgeExecutorBuildAndRun:
     """Tests for configure_build."""
+
+    def test_configure_build_refuses_missing_compile_time_templates(
+        self, minimal_cstar_spec_builder_args
+    ):
+        """A pre-0.17 tier with no compile-time templates stops before rendering.
+
+        ``model_copy`` skips the validation that refuses this at load time, which is
+        how the backstop in ``configure_build`` is reached.
+        """
+        builder = _make_builder(minimal_cstar_spec_builder_args)
+        builder.code_spec = builder.code_spec.model_copy(
+            update={"templates_compile_time": None}
+        )
+
+        with (
+            patch(
+                "cstar.applications.forge.executor.render_roms_settings"
+            ) as mock_render,
+            patch("cstar.applications.forge.executor.write_roms_namelist"),
+            pytest.raises(ValueError, match="templates_compile_time is required"),
+        ):
+            builder.configure_build()
+        mock_render.assert_not_called()
 
     def test_build_updates_compile_time_location(self, minimal_cstar_spec_builder_args):
         """Test that configure_build() updates compile_time.location in blueprint."""
@@ -4395,6 +4448,7 @@ class TestGoldenNamelist:
         run_time_overrides: dict[str, Any] | None = None,
         children: dict[str, Any] | None = None,
         grid_kwargs_parent: dict[str, Any] | None = None,
+        roms_ref: str | None = None,
     ) -> str:
         """Shared body for the golden namelist tests: drives the real
         ``generate_inputs()`` -> ``configure_build()`` chain against ``model_path``
@@ -4423,8 +4477,9 @@ class TestGoldenNamelist:
         receives the run's objects -- ``cfg`` (the resolved ForgeBlueprint),
         ``builder`` (the ForgeExecutor) and ``emitted`` (the ucla_roms blueprint
         ``generate_inputs`` returned) -- for assertions beyond the namelist.
-        ``run_time_overrides``, ``children`` and ``grid_kwargs_parent`` are handed
-        to ``build_forge_blueprint`` as is; each grid built from their kwargs is a
+        ``run_time_overrides``, ``children``, ``grid_kwargs_parent`` and
+        ``roms_ref`` (a per-run override of the spec's ucla-roms pin) are handed
+        to ``build_forge_blueprint`` as is; each grid built from the kwargs is a
         mock of those dimensions.
         """
         mode_kwargs: dict[str, Any] = (
@@ -4451,6 +4506,7 @@ class TestGoldenNamelist:
             run_time_overrides=run_time_overrides,
             children=children,
             grid_kwargs_parent=grid_kwargs_parent,
+            roms_ref=roms_ref,
             **mode_kwargs,
             # Explicit False (matches cson_roms-marbl_v0.1's own default) so both
             # golden cases stay decoupled from PIO: roms-marbl-0.5-default bakes in
@@ -5618,7 +5674,7 @@ class TestGoldenNamelist:
 
         The one schema-visible difference from the roms0130 golden is
         ``wrt_avg_temp``/``wrt_avg_salt`` in ``&ts_output_settings``, always
-        written (here both false) -- the OutputSpec declares them.
+        written (here both true) -- the OutputSpec declares them.
 
         Test name note: contains ``roms0140`` so the legacy golden's ``-k``
         selector (``... and not roms0140``) excludes it, like the other tiers.
@@ -5631,15 +5687,15 @@ class TestGoldenNamelist:
         )
 
         ts_output = normalized.split("&ts_output_settings")[1].split("/", 1)[0]
-        assert "wrt_avg_temp = .false." in ts_output
-        assert "wrt_avg_salt = .false." in ts_output
+        assert "wrt_avg_temp = .true." in ts_output
+        assert "wrt_avg_salt = .true." in ts_output
 
         # Read back through the 0.14 schema: every group validates (extra="forbid").
         namelist_path = tmp_path / "golden_roms0140.nml"
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_14_0.read(namelist_path)
-        assert nml.ts_output_settings.wrt_avg_temp is False
-        assert nml.ts_output_settings.wrt_avg_salt is False
+        assert nml.ts_output_settings.wrt_avg_temp is True
+        assert nml.ts_output_settings.wrt_avg_salt is True
         assert nml.v_sponge_settings.v_sponge_trc == -1.0
 
     def test_golden_namelist_test_tiny_roms0150(self, mock_grid, tmp_path):
@@ -5683,12 +5739,16 @@ class TestGoldenNamelist:
         Test name note: contains ``roms0160`` so the legacy golden's ``-k``
         selector (``... and not roms0160``) excludes it, like the other tiers.
         """
+        capture: dict[str, Any] = {}
         normalized = self._run_golden_namelist_case(
             mock_grid,
             tmp_path,
             _MODEL_PATH_ROMS0160,
             "golden_namelist_test-tiny-roms0160.nml",
+            capture=capture,
         )
+        # A release that reads cppdefs.opt still renders compile-time code.
+        assert capture["builder"].ucla_roms_blueprint.code.compile_time is not None
 
         pio_settings = normalized.split("&pio_settings")[1].split("/", 1)[0]
         assert "pio_direct_read = 'on'" in pio_settings
@@ -5698,6 +5758,63 @@ class TestGoldenNamelist:
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_16_0.read(namelist_path)
         assert nml.pio_settings.pio_direct_read == "on"
+
+    def test_golden_namelist_test_tiny_roms0160_main(self, mock_grid, tmp_path):
+        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.17.0, no
+        ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
+        compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
+
+        Differs from the roms0160 golden by the 0.17.0 namelist: the groups and
+        keys the schema renamed or moved (``RETIRED_IN_0_17_0``) are written at
+        their new names, the keys it adds at their defaults except the ones the
+        case's ``cppdefs`` set, and ``parallel_io`` is gone (the build decides).
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0160,
+            "golden_namelist_test-tiny-roms0160-main.nml",
+            roms_ref="main",
+            capture=capture,
+        )
+        builder = capture["builder"]
+        assert "ub_tune" not in normalized
+        assert not builder.compile_time_code_dir.exists()
+        assert not list((tmp_path / "run").rglob("cppdefs.opt"))
+        # The emitted blueprint is a valid ucla_roms blueprint without it.
+        validated = builder._validated_ucla_roms_blueprint()
+        assert validated.code.compile_time is None
+        assert builder.ucla_roms_blueprint.code.compile_time is None
+
+        namelist_path = tmp_path / "golden_roms0160_main.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_17_0.read(namelist_path)
+        assert not hasattr(nml.pio_settings, "parallel_io")
+        assert nml.sponge_tune_settings.apply_sponge_tune is False
+        assert nml.cdr_frc_settings.cdr_forcing_type == "parameterized"
+        assert nml.eos_settings.rho0 == 1000.0
+        assert (nml.boundary_settings.obc_east, nml.boundary_settings.obc_west) == (
+            True,
+            False,
+        )
+        assert nml.surface_restoring_settings.restore_sss is True
+        for retired in (
+            "rho0_settings",
+            "ubind_settings",
+            "sss_correction",
+            "reference_date_settings",
+            "stdout_diag_settings",
+            "lateral_visc_settings",
+            "tracer_diff2",
+            "gamma2_settings",
+        ):
+            assert retired not in normalized
+        assert nml.reference_date == [2000, 1, 1]
+        assert nml.time_stepping.code_check_mode is False
+        assert nml.horizontal_mixing_settings.gamma2 == 1.0
+        assert nml.horizontal_mixing_settings.visc2 == 0.0
+        assert len(nml.horizontal_mixing_settings.tnu2) == 34
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

@@ -61,6 +61,7 @@ MODULE_ENVIRONMENT = {
             "EBROOTNETCDF",
             "EBROOTNETCDFMINFORTRAN",
             "EBROOTOPENMPI",
+            "EBROOTPNETCDF",
             "MPI_DIR",
             "MVAPICH2HOME",
             "NETCDF",

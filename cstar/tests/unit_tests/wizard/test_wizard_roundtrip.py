@@ -19,6 +19,12 @@ import xarray as xr
 import yaml
 
 from cstar.applications.forge.blueprint import ForgeBlueprint
+from cstar.tests.unit_tests.wizard.helpers import (
+    GPU_APP,
+    GPU_MODEL,
+    _display,
+    _gpu_wizard,
+)
 from cstar.wizard.domain_card import _merge_loaded_kwargs
 from cstar.wizard.fields import _dd_values
 from cstar.wizard.forcing_editor import _parse_constants, _parse_options
@@ -210,6 +216,27 @@ class TestLoadSaveKeepsTheData:
 
         assert "forcing &#x27;no-such-forcing&#x27;" in wiz.load_status.value
 
+    def test_a_removed_model_spec_keeps_the_file_s_code_and_settings(self, tmp_path):
+        """A blueprint made with ``pio-dev`` (ucla-roms ``main``), a ModelSpec no
+        longer bundled, loads and saves with its own code pin and settings; only
+        the recorded spec name changes.
+        """
+
+        def edit(d):
+            d["composition"]["model"]["name"] = "pio-dev"
+            d["code"]["roms"]["commit"] = "main"
+            # pio-dev's own value; the spec the wizard falls back to carries 1.
+            d["model_settings"]["sponge_tune"]["nrpf"] = 7
+
+        path = _variant(tmp_path, _WIO_TOY_EXAMPLE, edit)
+        wiz = _load(path)
+        assert "model &#x27;pio-dev&#x27;" in wiz.load_status.value
+        saved = _save(wiz, tmp_path / "saved.yaml")
+
+        assert _data_diff(_as_written(path), saved) == []
+        assert saved["code"]["roms"]["commit"] == "main"
+        assert saved["model_settings"]["sponge_tune"]["nrpf"] == 7
+
     def test_a_file_that_names_no_spec_is_not_reported(self, tmp_path):
         def edit(d):
             for ref in d["composition"].values():
@@ -225,6 +252,24 @@ class TestLoadSaveKeepsTheData:
 
         assert data["start_time"] == "2012-01-02T06:00:00"
         assert data["end_time"] == "2012-01-03T06:00:00"
+
+
+class TestGlorysRestoringSurvivesLoadSave:
+    def test_time_resolution_is_kept(self, tmp_path):
+        def add(data):
+            data["forcing"]["surface"].append(
+                {
+                    "source": {"name": "GLORYS", "time_resolution": "daily"},
+                    "type": "restoring",
+                    "restoring_forces": ["sss"],
+                }
+            )
+
+        path = _variant(tmp_path, _WIO_TOY_EXAMPLE, add)
+        saved = _save(_load(path), tmp_path / "saved.yaml")
+
+        assert saved["forcing"]["surface"][-1]["source"]["time_resolution"] == "daily"
+        assert _data_diff(_as_written(path), saved) == []
 
 
 def _two_releases(d):
@@ -489,3 +534,78 @@ class TestMergeLoadedKwargs:
         changed = _merge_loaded_kwargs({"hmin": 9.0}, {}, {"hmin"}, left_out)
         assert kept == {"hmin": 5.0}
         assert changed == {}
+
+
+class TestGpuSaveAndLoad:
+    """A GPU wizard's blueprint carries its application and nodes, and loads back
+    into the same wizard state; a CPU wizard's blueprint carries none of the GPU keys.
+    """
+
+    def test_a_gpu_wizard_saves_the_application_and_nodes(self, tmp_path):
+        wiz = _gpu_wizard()
+        wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value = 2, 3
+        saved = _save(wiz, tmp_path / "gpu.yaml")
+        assert saved["emitted_application"] == GPU_APP
+        assert saved["domain"]["partitioning"]["nodes"] == 2
+        assert saved["domain"]["partitioning"]["writers_per_node"] == 3
+        assert ForgeBlueprint.from_yaml(str(tmp_path / "gpu.yaml")).tiling is not None
+
+    def test_load_back_restores_the_dropdown_the_spec_and_the_tiling(self, tmp_path):
+        wiz = _gpu_wizard()
+        wiz.run_card.npx.value, wiz.run_card.npy.value = 2, 2
+        wiz.run_card.nodes.value, wiz.run_card.writers_per_node.value = 2, 2
+        _save(wiz, tmp_path / "gpu.yaml")
+
+        wiz2 = _load(tmp_path / "gpu.yaml")
+        assert wiz2.model_card.application == GPU_APP
+        assert wiz2.model_card.name == GPU_MODEL
+        run = wiz2.run_card
+        assert (run.npx.value, run.npy.value) == (2, 2)
+        assert (run.nodes.value, run.writers_per_node.value) == (2, 2)
+        assert _display(run.nodes) == ""
+        assert _display(run.use_pio_chk) == "none"
+        assert _display(wiz2.model_card.marbl_ref) == "none"
+
+    def test_gpu_to_cpu_saves_a_blueprint_without_the_gpu_keys(self, tmp_path):
+        wiz = _gpu_wizard()
+        wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
+            1
+        ]
+        assert _display(wiz.run_card.nodes) == "none"
+        saved = _save(wiz, tmp_path / "cpu.yaml")
+        assert "emitted_application" not in saved
+        partitioning = saved["domain"]["partitioning"]
+        assert "nodes" not in partitioning
+        assert "writers_per_node" not in partitioning
+
+    def test_load_back_of_a_cpu_blueprint_switches_the_application_back(self, tmp_path):
+        cpu_wiz = ForgeBlueprintWizard()
+        cpu_wiz.run_card.start.value = date(2012, 1, 1)
+        cpu_wiz.run_card.end.value = date(2012, 1, 2)
+        _save(cpu_wiz, tmp_path / "cpu.yaml")
+
+        wiz = _gpu_wizard()
+        wiz.load_path.value = str(tmp_path / "cpu.yaml")
+        wiz._on_load_path(None)
+        assert wiz.model_card.application != GPU_APP
+        assert wiz.model_card.name == cpu_wiz.model_card.name
+        assert _display(wiz.run_card.nodes) == "none"
+        assert _display(wiz.run_card.use_pio_chk) == ""
+
+    def test_a_gpu_blueprint_whose_spec_is_not_in_the_catalog_uses_the_file(self):
+        wiz = _gpu_wizard()
+        assert wiz.config is not None, wiz.review_card.derived.value
+        model = wiz.config.composition.model.model_copy(
+            update={"name": "not-in-this-catalog"}
+        )
+        cfg = wiz.config.model_copy(
+            update={
+                "composition": wiz.config.composition.model_copy(
+                    update={"model": model}
+                )
+            }
+        )
+        wiz2 = ForgeBlueprintWizard()
+        wiz2._populate_from(cfg)
+        assert wiz2.model_card.application == GPU_APP
+        assert wiz2._load_unknown_specs == ["model 'not-in-this-catalog'"]
