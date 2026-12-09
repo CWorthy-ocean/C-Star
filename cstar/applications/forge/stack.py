@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from packaging.version import InvalidVersion, Version
 
 from cstar.base.provenance import ROMS_TOOLS, package_version
+
+if TYPE_CHECKING:
+    from cstar.applications.forge.blueprint import ForgeBlueprint
 
 PIN_COMMAND: Final[str] = "cstar blueprint pin"
 """The command that records the installed roms-tools version in a blueprint."""
@@ -260,3 +263,20 @@ def roms_tools_pin_check(pinned: str | None) -> RomsToolsPinCheck:
         The outcome, with both versions.
     """
     return check_roms_tools_pin(pinned, installed_roms_tools())
+
+
+def blueprint_pin_check(blueprint: ForgeBlueprint) -> RomsToolsPinCheck:
+    """Compare this environment's roms-tools with ``blueprint``'s ``code.roms_tools``.
+
+    Parameters
+    ----------
+    blueprint : ForgeBlueprint
+        The blueprint whose pin is checked.
+
+    Returns
+    -------
+    RomsToolsPinCheck
+        The outcome, with both versions.
+    """
+    pin = blueprint.code.roms_tools
+    return roms_tools_pin_check(pin.version if pin else None)

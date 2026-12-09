@@ -15,6 +15,7 @@ from cstar.applications.core import (
 from cstar.base.env import ENV_CSTAR_LOG_LEVEL, get_env_item
 from cstar.base.exceptions import CstarError
 from cstar.base.log import get_logger
+from cstar.base.provenance import ROMS_TOOLS
 from cstar.base.utils import utc_now
 from cstar.cli.common import (
     DEFAULT_LOG_LEVEL_CHOICE,
@@ -65,14 +66,11 @@ def _log_startup_versions() -> None:
     """Best-effort startup log line recording installed CWorthy library versions,
     so a run's own log records what generated it.
     """
-    # TODO: warn when installed versions are known-incompatible with each other
-    # (e.g. roms-tools vs cstar-ocean) -- deferred as a follow-up; this only
-    # records what's installed.
     versions = [f"cstar-ocean=={cstar.__version__}"]
     # roms-tools is optional in a given environment -- log it only if
     # installed. Forge is in-tree now, so its version is cstar-ocean's.
     try:
-        versions.append(f"roms-tools=={_pkg_version('roms-tools')}")
+        versions.append(f"{ROMS_TOOLS}=={_pkg_version(ROMS_TOOLS)}")
     except PackageNotFoundError:
         pass
     log.info("Versions: %s", ", ".join(versions))

@@ -58,6 +58,7 @@ from cstar.applications.forge.namelist_model import (
     namelist_ref_for_application,
     validate_run_time_sections,
 )
+from cstar.applications.forge.stack import blueprint_pin_check
 from cstar.applications.forge.user_files import user_file_paths
 from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.env import ENV_CSTAR_RUNID
@@ -521,11 +522,20 @@ def verify_content_hash(cfg: ForgeBlueprint) -> str | None:
     return cfg.integrity_problem()
 
 
+def _roms_tools_pin_problems(cfg: ForgeBlueprint) -> list[str]:
+    """Return the problem with ``cfg``'s roms-tools pin as a list: empty or one message."""
+    problem = blueprint_pin_check(cfg).problem(cfg.name)
+    return [problem] if problem else []
+
+
 def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     """The settings problems that refuse ``cfg`` before any source data is staged.
 
-    Validates ``model_settings`` against the run-time schema of the pinned ucla-roms
-    release and requires ``code.templates_compile_time`` where that release reads
+    The first problem is a ``code.roms_tools`` pin the installed roms-tools does not
+    satisfy (:func:`~cstar.applications.forge.stack.blueprint_pin_check`); it is
+    listed even when a later check cannot run. Then validates ``model_settings``
+    against the run-time schema of the pinned ucla-roms release and requires
+    ``code.templates_compile_time`` where that release reads
     ``cppdefs.opt`` (:func:`~cstar.applications.forge.blueprint.compile_time_templates_problem`),
     then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
     :func:`check_cdr_releases` and :func:`check_derived_overrides`. Each reads only
@@ -542,14 +552,15 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     list[str]
         One message per problem; empty when the blueprint can be processed.
     """
+    problems = _roms_tools_pin_problems(cfg)
     pin = cfg.code.roms.commit or cfg.code.roms.branch
     if pin:
         pin = release_ref_for_remote(cfg.code.roms.location, pin)
     try:
         roms_ref = namelist_ref_for_application(cfg.emitted_application, pin)
     except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
-        return [str(exc)]
-    problems = validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
+        return [*problems, str(exc)]
+    problems += validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
     # Loading already refused a release tag; a commit hash is decided here, once
     # it is resolved to its release.
     if templates_problem := compile_time_templates_problem(
@@ -645,7 +656,8 @@ def process_forge_blueprint(
     validate :
         If True (default), fail fast: raise :class:`InvalidForgeBlueprintError`
         naming every :func:`blueprint_problems` problem *before* any
-        downloads/generation.
+        downloads/generation. If False, only a ``code.roms_tools`` pin the installed
+        roms-tools does not satisfy still refuses.
     executor_factory :
         Maps the ``ForgeBlueprint`` to an executor; defaults to the forge
         ``ForgeExecutor``. Injectable for tests and for the eventual C-Star app
@@ -697,7 +709,10 @@ def process_forge_blueprint(
     if integrity:
         logger.warning(integrity)
 
-    if validate and (problems := blueprint_problems(cfg)):
+    for warning in blueprint_pin_check(cfg).warnings(cfg.name):
+        logger.warning(warning)
+    problems = blueprint_problems(cfg) if validate else _roms_tools_pin_problems(cfg)
+    if problems:
         raise InvalidForgeBlueprintError(problems)
 
     if clobber and (only_inputs is not None or not generate or not configure):

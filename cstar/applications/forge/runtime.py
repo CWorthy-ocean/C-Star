@@ -35,6 +35,7 @@ from cstar.applications.forge.engine import (
     process_forge_blueprint,
 )
 from cstar.base.log import make_formatter
+from cstar.base.provenance import ROMS_TOOLS
 from cstar.execution.file_system import JobFileSystemManager
 from cstar.system.manager import get_sysmgr
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES
@@ -189,16 +190,17 @@ def _version_banner_lines(cfg=None) -> list[str]:
     installed-package metadata (see ``_installed_version``). ``ucla-roms`` and
     MARBL have no pip package, so their pinned git ref is read off ``cfg.code``
     instead, if a blueprint was supplied. Entries with no available value are
-    skipped. Never raises -- this is logging, not a dependency check.
+    skipped. The ``roms-tools`` line also shows the version ``cfg.code.roms_tools``
+    pins, or that it pins none. Never raises -- this is logging, not a dependency check.
     """
-    # TODO(punchlist follow-up): warn when installed/pinned versions are known
-    # incompatible with each other -- deferred, this only records what's present.
     lines = [f"  cstar-ocean=={cstar.__version__}"]
-    roms_tools_version = _installed_version("roms-tools")
-    if roms_tools_version:
-        lines.append(f"  {roms_tools_version}")
-
     code = getattr(cfg, "code", None)
+    roms_tools_version = _installed_version(ROMS_TOOLS)
+    if roms_tools_version:
+        pin = getattr(code, "roms_tools", None)
+        pinned = f"pinned {pin.version}" if pin else "not pinned"
+        lines.append(f"  {roms_tools_version} ({pinned})")
+
     for label, repo in (
         ("ucla-roms", getattr(code, "roms", None)),
         ("marbl", getattr(code, "marbl", None)),
