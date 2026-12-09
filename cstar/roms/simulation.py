@@ -78,6 +78,7 @@ from cstar.roms.build_key import (
     build_provenance,
     dependency_prefixes,
     read_build_record,
+    resume_refusal,
     reuse_refusal,
     shell_make_variables,
 )
@@ -2674,9 +2675,10 @@ class ROMSSimulation(Simulation):
         """Describe what the executable this simulation builds depends on.
 
         `build()` reuses an executable only when the key recorded with it equals
-        this key, and `attach()` refuses one recorded with another key. A make
-        variable set in the environment rather than by C-Star is part of the key,
-        and is warned about once (see `RomsBuildKey.shell_make_variables`).
+        this key, and `attach()` refuses one built from other code or settings
+        (`resume_refusal`). A make variable set in the environment rather than by
+        C-Star is part of the key, and is warned about once (see
+        `RomsBuildKey.shell_make_variables`).
 
         Returns
         -------
@@ -2955,11 +2957,15 @@ class ROMSSimulation(Simulation):
         Called by `attach()` before it adopts the executable in `build_dir`. The
         build switches are checked as before a build (`_validate_build_switches`),
         so a resumed run fails as loudly as a fresh build would on a mismatched
-        configuration. Then the reuse rule (`reuse_refusal`) is applied to the
-        executable and its build record: a record whose build key is not this
-        simulation's (`build_key`), or an executable changed after it was built,
-        is refused. A record without a build key, written by an earlier C-Star,
-        or no readable record at all, is accepted as before; the schema check of
+        configuration. Then the resume rule (`resume_refusal`) is applied to the
+        executable and its build record: a record whose build key differs from
+        this simulation's (`build_key`) in what was built, or an executable
+        changed after it was built, is refused. A key that differs only in the
+        machine's environment (modules, library prefixes, the MPI wrapper and
+        the like, after a site or C-Star update) is accepted with a warning that
+        names each difference: the run finishes with the executable it started
+        with. A record without a build key, written by an earlier C-Star, or no
+        readable record at all, is accepted as before; the schema check of
         `attach()` has already warned about a record it could not read.
 
         An override point: a subclass that records another key checks its own.
@@ -2974,8 +2980,9 @@ class ROMSSimulation(Simulation):
         ------
         ValueError
             If a build switch disagrees (see `_validate_build_switches`), the
-            record's key differs from this simulation's (naming each field that
-            differs), or the executable changed after it was built.
+            record's key differs from this simulation's in what was built (naming
+            each field that differs), or the executable changed after it was
+            built.
         """
         self._validate_build_switches(build_dir)
 
@@ -2988,7 +2995,7 @@ class ROMSSimulation(Simulation):
             )
             return
         try:
-            refusal = reuse_refusal(
+            refusal, environment = resume_refusal(
                 build_dir / self._executable_name, record, self.build_key()
             )
         except OSError as e:
@@ -3000,6 +3007,13 @@ class ROMSSimulation(Simulation):
         if refusal is not None:
             raise ValueError(
                 f"{refusal}. Re-run the step with {ARG_CLOBBER} to rebuild it"
+            )
+        if environment:
+            self.log.warning(
+                f"The executable in {build_dir} was built in another environment: "
+                + "; ".join(environment)
+                + f". Resuming {self.name!r} keeps it rather than rebuilding, "
+                "provided it still loads its libraries."
             )
 
     def _validate_build_switches(self, build_dir: Path) -> None:
