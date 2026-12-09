@@ -1175,19 +1175,27 @@ class RomsInputGenerator(InputGenerator):
         }
 
     def _nesting_fingerprint(self) -> dict[str, Any] | None:
-        """The inputs of the child grid and ``nesting.nc``, which the grid step writes.
+        """The inputs of the child grids and their nesting files, which the grid step
+        writes.
 
         ``None`` when this grid has no child. Every argument of
         ``rt.make_nesting_info`` but the parent grid, which is in every step's
         fingerprint, belongs here.
         """
-        if self.grid_child is None:
+        if not self.grid_children:
             return None
         return {
-            "grid_child": self._grid_parameters(self.grid_child),
-            "period": self.nesting_period,
+            "children": {
+                name: {
+                    "grid_child": self._grid_parameters(grid),
+                    "include_pressure_fluxes": self.children[
+                        name
+                    ].include_pressure_fluxes,
+                }
+                for name, grid in self.grid_children.items()
+            },
+            "period": self.nest_period,
             "include_bgc": self.has_bgc,
-            "include_pressure_fluxes": self.nesting_include_pressure_fluxes,
         }
 
     def _input_fingerprint(
@@ -1227,8 +1235,12 @@ class RomsInputGenerator(InputGenerator):
                 bgc_mode=bgc_mode_from_cppdefs(
                     (self.settings_compile_time or {}).get("cppdefs") or {}
                 ),
-                nesting_period=self.nesting_period,
-                nesting_include_pressure_fluxes=self.nesting_include_pressure_fluxes,
+                # As 0.20.0 recorded them, so its inputs are reused; only the grid
+                # step reads the nesting settings.
+                nesting_period=self.nest_period,
+                nesting_include_pressure_fluxes=any(
+                    c.include_pressure_fluxes for c in self.children.values()
+                ),
             )
             content.update({name: getattr(self, name) for name in step.run_dates})
         return canonical_hash(json.loads(json.dumps(content, default=convert)))

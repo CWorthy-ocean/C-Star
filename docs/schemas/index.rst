@@ -69,6 +69,10 @@ executes a UCLA-ROMS simulation.
 - :download:`UCLA-ROMS Blueprint Schema v3.3.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.3.3.0.json>`
 - :download:`UCLA-ROMS Blueprint Schema v3.3.1 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.3.3.1.json>`:
   declares the optional ``$schema`` key that names the schema a blueprint follows.
+- :download:`UCLA-ROMS Blueprint Schema v3.4.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.3.4.0.json>`:
+  ``code.compile_time`` is optional for ucla-roms 0.17.0 and later.
+- :download:`UCLA-ROMS Blueprint Schema v4.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.4.0.0.json>`:
+  ``nesting_info`` maps each child grid's name to its nesting dataset.
 
 UCLA-ROMS GPU Blueprint
 ~~~~~~~~~~~~~~~~~~~~~~~

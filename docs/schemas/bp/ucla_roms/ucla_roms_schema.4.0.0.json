@@ -495,8 +495,16 @@
                     "description": "Codebase used to modify the runtime behavior of ROMS."
                 },
                 "compile_time": {
-                    "$ref": "#/$defs/CodeRepository",
-                    "description": "Codebase used to modify base ROMS compilation."
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/CodeRepository"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "description": "Codebase used to modify base ROMS compilation (``cppdefs.opt`` and source\noverrides). Required by ucla-roms releases that read ``cppdefs.opt`` (before\n0.17.0); optional from 0.17.0, where a case needs no compile-time files."
                 },
                 "marbl": {
                     "anyOf": [
@@ -525,8 +533,7 @@
             },
             "required": [
                 "roms",
-                "run_time",
-                "compile_time"
+                "run_time"
             ],
             "title": "ROMSCompositeCodeRepository",
             "type": "object"

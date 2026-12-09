@@ -16,6 +16,7 @@ import roms_tools as rt
 import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import models as forge_models
 from cstar.applications.forge import source_datasets
+from cstar.applications.forge.blueprint import NestedChild
 from cstar.applications.forge.file_system import INPUT_RECORD_NAME
 from cstar.applications.forge.input_generator import (
     INPUT_REGISTRY,
@@ -75,6 +76,16 @@ def writer(monkeypatch: pytest.MonkeyPatch) -> Writer:
             InputStep(name, order, name, w.handler(name), run_dates=real.run_dates),
         )
     return w
+
+
+def with_child(
+    grid_kwargs: dict[str, Any] = CHILD_GRID_KWARGS, **child: Any
+) -> dict[str, Any]:
+    """The `make_generator` fields of one child grid, named ``child``."""
+    return {
+        "grid_children": {"child": rt.Grid(**grid_kwargs)},
+        "children": {"child": NestedChild(grid_kwargs=grid_kwargs, **child)},
+    }
 
 
 def make_generator(
@@ -331,8 +342,8 @@ class TestFingerprint:
         "change",
         [
             {"has_bgc": True},
-            {"nesting_period": 7200.0},
-            {"nesting_include_pressure_fluxes": True},
+            {"nest_period": 7200.0},
+            {"include_pressure_fluxes": True},
             {"grid_child": CHILD_GRID_KWARGS | {"N": 4}},
         ],
         ids=lambda change: next(iter(change)),
@@ -345,8 +356,11 @@ class TestFingerprint:
         """
 
         def parent(**fields: Any) -> RomsInputGenerator:
-            child = rt.Grid(**fields.pop("grid_child", CHILD_GRID_KWARGS))
-            return make_generator(tmp_path, grid_child=child, **fields)
+            child = with_child(
+                fields.pop("grid_child", CHILD_GRID_KWARGS),
+                include_pressure_fluxes=fields.pop("include_pressure_fluxes", False),
+            )
+            return make_generator(tmp_path, **child, **fields)
 
         assert self._fp(parent(), "grid") != self._fp(parent(**change), "grid")
 
@@ -360,8 +374,8 @@ class TestFingerprint:
     def test_child_grid_stays_out_of_other_steps(
         self, tmp_path: Path, writer: Writer
     ) -> None:
-        a = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS))
-        b = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS | {"N": 4}))
+        a = make_generator(tmp_path, **with_child())
+        b = make_generator(tmp_path, **with_child(CHILD_GRID_KWARGS | {"N": 4}))
         assert self._fp(a) == self._fp(b)
 
     def test_ignores_dask_settings(self, tmp_path: Path, writer: Writer) -> None:
@@ -377,7 +391,7 @@ class TestFingerprint:
         writer: Writer,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        gen = make_generator(tmp_path, grid_child=rt.Grid(**CHILD_GRID_KWARGS))
+        gen = make_generator(tmp_path, **with_child())
         expected = self._fp(gen, key)
 
         def boom(*args: Any, **kwargs: Any) -> None:

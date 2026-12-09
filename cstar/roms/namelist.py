@@ -108,7 +108,7 @@ from cstar.base.log import get_logger
 from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, child_name_problems
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
     from pathlib import Path
 
 log = get_logger(__name__)

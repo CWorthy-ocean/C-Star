@@ -130,7 +130,7 @@ class TestResolves:
 
     def test_nesting_parent_resolves(self) -> None:
         bp = _resolve(
-            grid_kwargs_child=_CHILD_KWARGS, metadata_child={"period": 1800.0}
+            children={"monterey": {"grid_kwargs": _CHILD_KWARGS}}, nest_period=1800.0
         )
         assert bp.model_settings["extract_data"]["do_extract"] is True
 

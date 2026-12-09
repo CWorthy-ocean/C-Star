@@ -3316,7 +3316,7 @@ def test_an_older_files_extract_root_name_override_loads_and_saves(tmp_path):
     wiz2.config.to_yaml(saved)
     data = yaml.safe_load(saved.read_text())
     assert "extract_data" not in data["composition"]["overrides"]
-    assert data["model_settings"]["extract_data"]["extract_root_name"] == "child"
+    assert data["model_settings"]["extract_data"]["extract_root_name"] == "inner"
 
 
 def test_the_specs_the_wizard_saves_have_only_known_keys():

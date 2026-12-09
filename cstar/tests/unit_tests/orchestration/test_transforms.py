@@ -2395,7 +2395,7 @@ def test_nesting_directive_removed_key_beside_unknown_key_gets_both_lines(
         "The 'nest-from' key 'bry_path' was removed in cstar-ocean 0.20.0; use 'path' instead."
         in text
     )
-    assert "supported configuration: path, step" in text
+    assert "supported configuration: child_name, path, step" in text
 
 
 def test_nesting_directive_no_boundary_source_raises() -> None:

@@ -193,7 +193,9 @@ def test_blueprint_round_trip_omits_absent_templates() -> None:
 
 
 def test_v11_blueprint_with_templates_loads_and_keeps_field() -> None:
-    """A v11 file that still carries the field loads at v12 and keeps it."""
+    """A v11 file that still carries the field loads at the current version and
+    keeps it.
+    """
     without = ForgeBlueprint.from_yaml_data(_wio_data())
 
     data = _wio_data()
@@ -201,7 +203,6 @@ def test_v11_blueprint_with_templates_loads_and_keeps_field() -> None:
     data["code"]["templates_compile_time"] = copy.deepcopy(_V11_COMPILE_TIME)
     bp = ForgeBlueprint.from_yaml_data(data)
 
-    assert FORGE_BLUEPRINT_VERSION == 12
     assert bp.forge_blueprint_version == FORGE_BLUEPRINT_VERSION
     assert bp.code.templates_compile_time is not None
     assert bp.code.templates_compile_time.files == ["cppdefs.opt.j2"]
