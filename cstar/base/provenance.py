@@ -10,7 +10,10 @@ from importlib.metadata import version as _pkg_version
 if t.TYPE_CHECKING:
     from collections.abc import Sequence
 
-DEFAULT_PACKAGES: t.Final[tuple[str, ...]] = ("cstar-ocean", "roms-tools")
+ROMS_TOOLS: t.Final[str] = "roms-tools"
+"""The distribution name of roms-tools, which a Forge blueprint may pin."""
+
+DEFAULT_PACKAGES: t.Final[tuple[str, ...]] = ("cstar-ocean", ROMS_TOOLS)
 """The packages whose versions shape what C-Star produces."""
 
 
