@@ -383,22 +383,47 @@ def test_download_links_hand_out_the_file_just_saved(tmp_path):
         assert downloaded == written
 
 
-def test_download_html_default_caption_is_the_full_filename():
-    """With no ``caption``, `_download_html` keeps the Review card's copy:
-    "Download <code>fname</code>", no ``title=``.
+def test_review_download_is_a_plain_button_beside_save():
+    """The Review card's download link reads "⬇ Download", styled as the Save to
+    disk button it sits beside, with the filename as its ``title=``.
     """
     wiz = ForgeBlueprintWizard()
     cfg = wiz.config
     assert cfg is not None, wiz.review_card.derived.value
     fname = f"{cfg.name}.forge_blueprint.yaml"
-    html = ReviewCard._download_html(cfg)
-    assert f"Download <code>{fname}</code>" in html
-    assert "title=" not in html
+    html = ReviewCard._download_button_html(cfg)
+    assert ">⬇ Download</a>" in html
+    assert 'class="jupyter-button forge-dl-plain"' in html
+    assert f'title="{fname}"' in html
+    assert f'download="{fname}"' in html
+    rows = wiz.review_card.rows()
+    save_row = next(row for row in rows if _holds(row, wiz.review_card.save_btn))
+    assert _holds(save_row, wiz.review_card.download_link_review)
+
+
+def test_review_download_waits_for_derived_boundaries():
+    """While the open boundaries are provisional, the button is shown off, with
+    no link, and the note below the Save row says why.
+    """
+    wiz = ForgeBlueprintWizard()
+    card = wiz.review_card
+    assert wiz.config is not None, card.derived.value
+    assert card._boundaries_pending()
+    assert "forge-dl-off" in card.download_link_review.value
+    assert "href=" not in card.download_link_review.value
+    assert "Derive from grid" in card.download_note.value
+
+
+def _holds(widget: object, target: object) -> bool:
+    """Whether ``target`` is ``widget`` or sits anywhere among its children."""
+    if widget is target:
+        return True
+    return any(_holds(child, target) for child in getattr(widget, "children", ()))
 
 
 def test_download_html_custom_caption_moves_filename_to_title():
-    """A ``caption`` becomes the link text verbatim; the filename moves to
-    ``title=`` instead (the sticky bar's compact "Download blueprint" copy).
+    """The sticky bar's ``caption`` becomes the link text verbatim; the filename
+    moves to ``title=`` (its compact "Download blueprint" copy).
     """
     wiz = ForgeBlueprintWizard()
     cfg = wiz.config

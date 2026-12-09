@@ -248,10 +248,12 @@ class ReviewCard:
 
         self._run_log_style, self.run_output = components.run_log(W)
 
-        # A second, plain HTML mirror of `download_link` for the Review card --
-        # `download_link` itself lives once, in the wizard's sticky bar (see its
-        # `widget`).
+        # A second, plain HTML mirror of `download_link` for the Review card, a
+        # button beside Save to disk -- `download_link` itself lives once, in the
+        # wizard's sticky bar (see its `widget`). `download_note` says why the
+        # button is off while the open boundaries wait to be derived.
         self.download_link_review = W.HTML("")
+        self.download_note = W.HTML("")
 
     @property
     def config(self) -> ForgeBlueprint | None:
@@ -296,10 +298,13 @@ class ReviewCard:
             components.field_row(W, "name", self.name),
             components.field_row(W, "description", self.description),
             W.HBox([self.pin_readout, self.pin_btn]),
-            self.download_link_review,
             components.field_row(
-                W, "save_path", self.save_path, extra=(self.save_btn,)
+                W,
+                "save_path",
+                self.save_path,
+                extra=(self.save_btn, self.download_link_review),
             ),
+            self.download_note,
             self.save_status,
         ]
 
@@ -410,6 +415,7 @@ class ReviewCard:
         """
         self.download_link.value = ""
         self.download_link_review.value = ""
+        self.download_note.value = ""
         self.validation.value = ""
         if error is not None:
             with self.preview:
@@ -609,38 +615,49 @@ class ReviewCard:
                 f'title="{html.escape(_DOWNLOAD_WAITS_FOR_BOUNDARIES)}">'
                 "⬇ Derive boundaries to download</span>"
             )
-            self.download_link_review.value = components.status_span(
-                "warn",
-                f"⚠ {html.escape(_DOWNLOAD_WAITS_FOR_BOUNDARIES)}",
+            waits = html.escape(_DOWNLOAD_WAITS_FOR_BOUNDARIES)
+            self.download_link_review.value = (
+                f'<span class="jupyter-button forge-dl-plain forge-dl-off" '
+                f'title="{waits}">⬇ Download</span>'
             )
+            self.download_note.value = components.status_span("warn", f"⚠ {waits}")
             return
         download_cfg = cfg.stamp_provenance(WIZARD_TOOL)
         self.download_link.value = self._download_html(
             download_cfg, caption="Download blueprint"
         )
-        self.download_link_review.value = self._download_html(download_cfg)
+        self.download_link_review.value = self._download_button_html(download_cfg)
+        self.download_note.value = ""
 
     @staticmethod
-    def _download_html(cfg: ForgeBlueprint, caption: str | None = None) -> str:
-        """A data-URI download link for the resolved YAML — works in the browser
-        (Voilà / JupyterLab) with no server-side file access.
-
-        ``caption`` overrides the link text with a fixed, short caption (the
-        filename moves into ``title=`` instead) -- used by the sticky bar,
-        which has no room for a full filename. The default keeps the Review
-        card's "Download <code>fname</code>" copy.
+    def _download_target(cfg: ForgeBlueprint) -> tuple[str, str]:
+        """The download filename and data-URI for ``cfg``'s YAML -- a download
+        works in the browser (Voilà / JupyterLab) with no server-side file access.
         """
         payload = cfg.to_yaml_str().encode("utf-8")
         b64 = base64.b64encode(payload).decode("ascii")
-        fname = f"{cfg.name}.forge_blueprint.yaml"
-        if caption is None:
-            text, title_attr = f"Download <code>{fname}</code>", ""
-        else:
-            text, title_attr = caption, f' title="{fname}"'
+        return f"{cfg.name}.forge_blueprint.yaml", f"data:text/yaml;base64,{b64}"
+
+    @staticmethod
+    def _download_html(cfg: ForgeBlueprint, caption: str) -> str:
+        """The sticky bar's download link: a brand-blue button with a short
+        ``caption`` (the filename is its ``title=``).
+        """
+        fname, href = ReviewCard._download_target(cfg)
         return (
-            f'⬇ <a class="forge-dl-btn" download="{fname}"{title_attr} '
-            f'href="data:text/yaml;base64,{b64}">'
-            f"{text}</a>"
+            f'⬇ <a class="forge-dl-btn" download="{fname}" title="{fname}" '
+            f'href="{href}">{caption}</a>'
+        )
+
+    @staticmethod
+    def _download_button_html(cfg: ForgeBlueprint) -> str:
+        """The Review card's download link, a "⬇ Download" button styled as the
+        Save to disk button beside it (the filename is its ``title=``).
+        """
+        fname, href = ReviewCard._download_target(cfg)
+        return (
+            f'<a class="jupyter-button forge-dl-plain" download="{fname}" '
+            f'title="{fname}" href="{href}">⬇ Download</a>'
         )
 
     def _on_save(self, _):
