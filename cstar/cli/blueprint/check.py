@@ -25,7 +25,9 @@ def check(
     its content is validated. A newer minor is validated, and reported as too
     new if it holds anything this build does not know. A blueprint that passes
     is then checked as its application checks it before a run
-    (`ApplicationDefinition.blueprint_problems`).
+    (`ApplicationDefinition.blueprint_problems`); what it does not refuse but
+    the user should know is printed to stderr as warnings
+    (`ApplicationDefinition.blueprint_warnings`).
 
     Raises
     ------
@@ -65,9 +67,13 @@ def check(
     if problems := app_def.blueprint_problems(result.item):
         typer.echo(
             f"The blueprint `{result.item.name}` has invalid values:\n  "
-            + "\n  ".join(problems),
+            # a problem's own line breaks stay inside its indented block
+            + "\n  ".join(p.replace("\n", "\n  ") for p in problems),
             err=True,
         )
         raise typer.Exit(1)
+
+    for warning in app_def.blueprint_warnings(result.item):
+        typer.echo(f"Warning: {warning}", err=True)
 
     print(f"The blueprint `{result.item.name}` is valid")

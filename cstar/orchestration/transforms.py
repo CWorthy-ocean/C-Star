@@ -1302,7 +1302,9 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     behavior for bad overrides. The merged blueprint is then checked as its
     application checks it before a run
     (`ApplicationDefinition.blueprint_problems`), so a run this machine would
-    refuse stops before any job is queued. A deferred step's blueprint is not
+    refuse stops before any job is queued. Its warnings
+    (`ApplicationDefinition.blueprint_warnings`) are logged, prefixed with the
+    step name. A deferred step's blueprint is not
     available at schedule time, so it is returned unchanged; its overrides are
     validated only when the runtime `apply-overrides` directive resolves and
     applies them.
@@ -1338,11 +1340,17 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     merged = OverrideTransform(sys_overrides=get_system_overrides(step)).apply(
         step.blueprint, dict(step.blueprint_overrides)
     )
-    if problems := get_application(step.application).blueprint_problems(merged):
+    app_def = get_application(step.application)
+    if problems := app_def.blueprint_problems(merged):
         msg = "\n".join(
-            [f"Step {step.name!r} cannot run:", *(f"- {p}" for p in problems)]
+            [
+                f"Step {step.name!r} cannot run:",
+                *(f"- {p}".replace("\n", "\n  ") for p in problems),
+            ]
         )
         raise ValueError(msg)
+    for warning in app_def.blueprint_warnings(merged):
+        log.warning("Step %r: %s", step.name, warning)
 
     return _inject_compute(step, merged.compute_needs)
 

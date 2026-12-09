@@ -54,6 +54,9 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     ("export", "description"): "One line describing this blueprint. Derived from "
     "the grid, run window, model, BGC mode, forcing and CDR release until you type "
     "your own.",
+    ("export", "pin_roms_tools"): "Record the installed roms-tools version in this "
+    "blueprint. Forge then refuses to generate its inputs under a different "
+    "roms-tools, and only warns for a different patch release.",
     # ---- grid ------------------------------------------------------------------
     ("grid", "nx"): "Number of horizontal grid points in the x-direction (longitude).",
     ("grid", "ny"): "Number of horizontal grid points in the y-direction (latitude).",

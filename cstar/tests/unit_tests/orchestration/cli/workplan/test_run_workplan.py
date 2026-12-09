@@ -1361,6 +1361,61 @@ def test_workplan_run_resume_with_path_reloads_by_derived_run_id(
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_run_resume_does_not_preflight_the_steps(
+    tmp_path: Path,
+    wp_templates_dir: Path,
+) -> None:
+    """Verify `--resume` loads the transformed workplan and never runs the
+    transformer, so the schedule-time checks (a Forge blueprint's roms-tools pin
+    among them) do not fire again for a run that already passed them.
+    """
+    run_id = "sample-workplan"
+    wp_path = wp_templates_dir / "workplan.yaml"
+    wp = deserialize(wp_path, Workplan)
+    live_steps = [LiveStep.from_step(step) for step in wp.steps]
+    lwp = LiveWorkplan(**wp.model_dump(exclude={"steps"}), steps=live_steps)
+    trx_path = tmp_path / f"{wp_path.stem}_transformed.yaml"
+    assert serialize(trx_path, lwp), "serializing live workplan failed in test"
+    assert serialize(original_workplan_backup(wp_path, tmp_path), wp), (
+        "serializing the original workplan backup failed in test"
+    )
+    fake_run_result = _recorded_run(run_id, wp_path, tmp_path)
+
+    with (
+        mock.patch(
+            "cstar.cli.workplan.run.handle_run_reloading",
+            mock.AsyncMock(return_value=fake_run_result),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.run_dag",
+            mock.AsyncMock(return_value=fake_run_result),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.load_run_state",
+            mock.AsyncMock(return_value=DagStatus({})),
+        ),
+        mock.patch("cstar.cli.workplan.run.refresh_run_manifest"),
+        mock.patch(
+            "cstar.cli.workplan.run.apply_resume_overrides",
+            mock.AsyncMock(return_value=[]),
+        ),
+        mock.patch(
+            "cstar.orchestration.transforms.preflight_overrides"
+        ) as mock_preflight,
+        mock.patch(
+            "cstar.orchestration.transforms.WorkplanTransformer.apply"
+        ) as mock_apply,
+        mock.patch.object(HelloWorldApplication, "blueprint_problems") as mock_problems,
+    ):
+        result = CliRunner().invoke(app, [wp_path.as_posix(), ARG_RESUME], color=False)
+
+    assert result.exit_code == 0, result.output
+    mock_preflight.assert_not_called()
+    mock_apply.assert_not_called()
+    mock_problems.assert_not_called()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
 def test_workplan_run_resume_with_explicit_run_id_and_path(
     tmp_path: Path,
     wp_templates_dir: Path,

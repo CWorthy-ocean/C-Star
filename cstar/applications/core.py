@@ -633,6 +633,26 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         """
         return ()
 
+    def blueprint_warnings(self, blueprint: TBlueprint) -> Sequence[str]:
+        """Name what a user should see before a run of `blueprint` that does not refuse it.
+
+        `cstar blueprint check` prints them after the problems pass, scheduling a
+        workplan logs them for each step, and the application may log them when it
+        runs. A warning never stops a run; what would stop it belongs in
+        `blueprint_problems`.
+
+        Parameters
+        ----------
+        blueprint : TBlueprint
+            A blueprint that passed schema validation.
+
+        Returns
+        -------
+        Sequence[str]
+            One message per warning; empty when the application has none.
+        """
+        return ()
+
     def artifacts(self, blueprint: TBlueprint) -> Sequence[ArtifactSpec]:
         """Declare the products a run of the blueprint leaves in its working directory.
 

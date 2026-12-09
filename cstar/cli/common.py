@@ -31,6 +31,7 @@ from cstar.base.exceptions import (
 )
 from cstar.base.feature import is_flag_enabled
 from cstar.base.log import LogLevelChoices, get_logger, reset_log_level
+from cstar.base.provenance import ROMS_TOOLS
 from cstar.base.utils import slugify
 from cstar.entrypoint.utils import (
     ARG_LOGLEVEL_HELP,
@@ -205,7 +206,7 @@ def version_callback(value: bool) -> bool:
         typer.echo(f"cstar executable location: {Path(sys.argv[0]).resolve()}")
         typer.echo(f"C-Star version: {cstar.__version__}")
         # roms-tools is optional in a given environment -- show it only if installed.
-        for pkg in ("roms-tools",):
+        for pkg in (ROMS_TOOLS,):
             try:
                 typer.echo(f"{pkg} version: {_pkg_version(pkg)}")
             except PackageNotFoundError:

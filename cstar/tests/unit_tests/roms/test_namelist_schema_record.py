@@ -9,6 +9,7 @@ import logging
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -388,8 +389,10 @@ def _write_keyed_record(sim: ROMSSimulation, **overrides: object) -> None:
     _write_record(sim, json.dumps(record))
 
 
-def test_resume_accepts_a_record_with_the_same_build_key(keyed_sim: ROMSSimulation):
-    """A record whose key and executable hash match is accepted."""
+def test_resume_accepts_a_record_with_the_same_build_key(
+    keyed_sim: ROMSSimulation, caplog: pytest.LogCaptureFixture
+):
+    """A record whose key and executable hash match is accepted, with no warning."""
     sim = keyed_sim
     _write_keyed_record(sim)
 
@@ -397,6 +400,7 @@ def test_resume_accepts_a_record_with_the_same_build_key(keyed_sim: ROMSSimulati
 
     assert sim.exe_path == sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
     assert sim._namelist_schema is RomsNamelistV0_17_0
+    assert "built in another environment" not in caplog.text
 
 
 def test_resume_refuses_a_record_with_another_build_key(keyed_sim: ROMSSimulation):
@@ -416,6 +420,85 @@ def test_resume_refuses_a_record_with_another_build_key(keyed_sim: ROMSSimulatio
     assert "ucla_roms_commit: 'other' then, 'abc123' now" in message
     assert "--clobber" in message
     assert sim.exe_path is None
+
+
+def _edit_recorded_key(
+    sim: ROMSSimulation, edit: Callable[[dict[str, Any]], None]
+) -> None:
+    """Apply `edit` to the build key in `sim`'s build record."""
+    path = sim.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME
+    record = json.loads(path.read_text())
+    edit(record[BUILD_KEY_ENTRY])
+    path.write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize(
+    ("field", "edit"),
+    [
+        ("modules", lambda k: k.update(modules=["old-module"])),
+        ("prefixes.NETCDFHOME", lambda k: k["prefixes"].update(NETCDFHOME="/old")),
+        ("system", lambda k: k.update(system="old-system")),
+        (
+            "make_variables.MPI_WRAPPER",
+            lambda k: k["make_variables"].update(MPI_WRAPPER="/old/bin/mpifort"),
+        ),
+        ("make_variables.COMPILER", lambda k: k["make_variables"].update(COMPILER="x")),
+        (
+            "shell_make_variables.TARGET_FLAGS",
+            lambda k: k["shell_make_variables"].update(TARGET_FLAGS=""),
+        ),
+        ("key_version", lambda k: k.update(key_version=0)),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_resume_keeps_the_executable_when_only_the_environment_changed(
+    keyed_sim: ROMSSimulation,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    edit: Callable[[dict[str, Any]], None],
+):
+    """A key that differs only in the machine resumes with the executable and warns,
+    naming the field.
+    """
+    sim = keyed_sim
+    _write_keyed_record(sim)
+    _edit_recorded_key(sim, edit)
+    caplog.set_level(logging.WARNING, logger=sim.log.name)
+
+    sim.attach()
+
+    assert sim.exe_path == sim.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
+    (warning,) = [
+        r.message for r in caplog.records if "built in another environment" in r.message
+    ]
+    assert f"{field}: " in warning
+    assert "keeps it rather than rebuilding" in warning
+
+
+def test_resume_refuses_a_changed_build_switch_naming_only_it(
+    keyed_sim: ROMSSimulation, caplog: pytest.LogCaptureFixture
+):
+    """A blueprint-set make switch that differs refuses, even with a machine change
+    beside it, and the refusal names only the switch.
+    """
+    sim = keyed_sim
+    _write_keyed_record(sim)
+
+    def edit(key: dict[str, Any]) -> None:
+        key["modules"] = ["old-module"]
+        key["make_variables"]["MARBL"] = "no"
+
+    _edit_recorded_key(sim, edit)
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        sim.attach()
+
+    message = str(exc_info.value)
+    assert "make_variables.MARBL: 'no' then, 'yes' now" in message
+    assert "modules" not in message
+    assert "--clobber" in message
+    assert sim.exe_path is None
+    assert "built in another environment" not in caplog.text
 
 
 def test_resume_refuses_an_executable_changed_after_the_build(

@@ -12,11 +12,17 @@ from cstar.roms.build_key import (
     BUILD_KEY_ENTRY,
     BUILT_AT_ENTRY,
     BUILT_ON_ENTRY,
+    ENVIRONMENT_FIELDS,
+    ENVIRONMENT_MAKE_VARIABLES,
     EXE_SHA256_ENTRY,
+    MAKE_VARIABLE_MARBL,
+    MAKE_VARIABLE_PIO,
+    MAKEDEFS_USER_OPTIONS,
     ROMS_BUILD_KEY_VERSION,
     RomsBuildKey,
     build_provenance,
     read_build_record,
+    resume_refusal,
     reuse_refusal,
     shell_make_variables,
 )
@@ -330,3 +336,189 @@ def test_read_build_record_returns_none_when_unusable(
         path.write_text(content)
 
     assert read_build_record(path) is None
+
+
+def test_environment_sets_name_real_key_fields_and_make_variables():
+    """The environment sets name fields the key has and Makedefs options C-Star knows,
+    and leave the blueprint's MARBL and PIO switches to the build.
+    """
+    fields = {field.name for field in dataclasses.fields(RomsBuildKey)}
+
+    assert fields >= ENVIRONMENT_FIELDS
+    assert "make_variables" in fields
+    assert set(MAKEDEFS_USER_OPTIONS) >= ENVIRONMENT_MAKE_VARIABLES
+    assert not {MAKE_VARIABLE_MARBL, MAKE_VARIABLE_PIO} & ENVIRONMENT_MAKE_VARIABLES
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"system": "other"},
+        {"toolchain_profile": "gpu"},
+        {"modules": ("gcc", "openmpi/5")},
+        {"prefixes": {"NETCDFHOME": "/opt/netcdf-2", "PNETCDFHOME": None}},
+        {"shell_make_variables": {"TARGET_FLAGS": ""}},
+        {"make_variables": {"MARBL": "yes", "COMPILER": "intel"}},
+        {
+            "make_variables": {
+                "MARBL": "yes",
+                "COMPILER": "gnu",
+                "MPI_WRAPPER": "/opt/mpi/bin/mpifort",
+                "USER_LDFLAGS": "-Wl,-rpath,/opt/netcdf/lib",
+                "BUILD_MODE": "debug",
+            }
+        },
+        {"key_version": ROMS_BUILD_KEY_VERSION + 1},
+    ],
+    ids=[
+        "system",
+        "toolchain_profile",
+        "modules",
+        "prefix",
+        "shell_variable",
+        "compiler",
+        "machine_make_variables",
+        "key_version",
+    ],
+)
+def test_split_differences_sorts_the_machine_into_environment(
+    overrides: dict[str, Any],
+):
+    """A difference in where the build ran is environment, not build."""
+    recorded = _key(**overrides).record()
+
+    build, environment = _key().split_differences(recorded)
+
+    assert build == []
+    assert environment
+    assert environment == _key().differences(recorded)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field"),
+    [
+        ({"ucla_roms_commit": "old"}, "ucla_roms_commit"),
+        ({"marbl_commit": None}, "marbl_commit"),
+        ({"pio_commit": "pio1"}, "pio_commit"),
+        (
+            {"make_variables": {"MARBL": "no", "COMPILER": "gnu"}},
+            "make_variables.MARBL",
+        ),
+        (
+            {"make_variables": {"MARBL": "yes", "PIO": "yes", "COMPILER": "gnu"}},
+            "make_variables.PIO",
+        ),
+        ({"compile_time_files": {"cppdefs.opt": "0" * 64}}, "compile_time_files"),
+    ],
+    ids=[
+        "ucla_roms_commit",
+        "marbl_commit",
+        "pio_commit",
+        "MARBL",
+        "PIO",
+        "compile_time_files",
+    ],
+)
+def test_split_differences_keeps_what_was_built_in_build(
+    overrides: dict[str, Any], field: str
+):
+    """A difference in code, compile-time files or the blueprint's make switches is build."""
+    build, environment = _key().split_differences(_key(**overrides).record())
+
+    assert environment == []
+    (found,) = build
+    assert found.startswith(field)
+
+
+def test_split_differences_sorts_each_difference():
+    """Differences in both kinds are each sorted into their own list."""
+    recorded = _key(ucla_roms_commit="old", modules=("gcc",)).record()
+
+    build, environment = _key().split_differences(recorded)
+
+    assert [entry.split(":")[0] for entry in build] == ["ucla_roms_commit"]
+    assert [entry.split(":")[0] for entry in environment] == ["modules"]
+
+
+def test_split_differences_counts_an_unknown_recorded_field_as_build():
+    """A field the key does not know is build, so a field added later refuses."""
+    recorded = {**_key().record(), "gpu_arch": "sm_90"}
+
+    build, environment = _key().split_differences(recorded)
+
+    assert build == ["gpu_arch: 'sm_90' then, unset now"]
+    assert environment == []
+
+
+def _keyed_exe(tmp_path: Path, key: RomsBuildKey) -> tuple[Path, dict[str, Any]]:
+    """Write an executable and the record a build of it for `key` would hold."""
+    exe = tmp_path / "roms"
+    exe.write_text("binary")
+    return exe, build_provenance(key, _sha256(exe))
+
+
+def test_resume_refusal_accepts_an_equal_key(tmp_path: Path):
+    """The same key and an unchanged executable are kept, with nothing to report."""
+    exe, record = _keyed_exe(tmp_path, _key())
+
+    assert resume_refusal(exe, record, _key()) == (None, [])
+
+
+def test_resume_refusal_keeps_the_executable_after_an_environment_change(
+    tmp_path: Path,
+):
+    """A key that differs only in the machine is kept, and the differences returned."""
+    exe, record = _keyed_exe(tmp_path, _key(modules=("gcc",)))
+
+    refusal, environment = resume_refusal(exe, record, _key())
+
+    assert refusal is None
+    assert environment == ["modules: ['gcc'] then, ['gcc', 'openmpi'] now"]
+
+
+def test_resume_refusal_refuses_a_build_change_naming_only_it(tmp_path: Path):
+    """A build difference refuses, naming the build field and not the machine's."""
+    exe, record = _keyed_exe(tmp_path, _key(ucla_roms_commit="old", modules=("gcc",)))
+
+    refusal, environment = resume_refusal(exe, record, _key())
+
+    assert refusal is not None
+    assert refusal.startswith("it was built with different settings")
+    assert "ucla_roms_commit: 'old' then, 'abc123' now" in refusal
+    assert "modules" not in refusal
+    assert environment == []
+
+
+def test_resume_refusal_refuses_an_executable_changed_after_the_build(
+    tmp_path: Path,
+):
+    """An executable whose SHA-256 is not the recorded one is refused."""
+    exe, record = _keyed_exe(tmp_path, _key(modules=("gcc",)))
+    exe.write_text("rebuilt by hand")
+
+    refusal, environment = resume_refusal(exe, record, _key())
+
+    assert refusal is not None
+    assert "changed after it was built" in refusal
+    assert environment == []
+
+
+@pytest.mark.parametrize("entry", ["not a key", None, ["a", "list"]])
+def test_resume_refusal_refuses_an_unreadable_build_key(tmp_path: Path, entry: Any):
+    """A build key entry that is not a mapping cannot be compared, so it is refused."""
+    exe, record = _keyed_exe(tmp_path, _key())
+    record[BUILD_KEY_ENTRY] = entry
+
+    refusal, environment = resume_refusal(exe, record, _key())
+
+    assert refusal == "its build record holds no readable build key"
+    assert environment == []
+
+
+def test_resume_refusal_without_an_executable(tmp_path: Path):
+    """No executable is refused, naming its path."""
+    _, record = _keyed_exe(tmp_path, _key())
+
+    refusal, _ = resume_refusal(tmp_path / "missing", record, _key())
+
+    assert refusal == f"there is no executable at {tmp_path / 'missing'}"
