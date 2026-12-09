@@ -13,6 +13,10 @@ from dataclasses import dataclass, field
 ToolchainName = t.Literal["cpu", "gpu"]
 """The names of the toolchain profiles an application can ask a system for."""
 
+COMPUTE_NODE_BUILDS: t.Final = "compute_node_builds"
+"""The toolchain setting, as a system file spells it, that says whether jobs on
+its compute nodes can compile (`Toolchain.compute_node_builds`)."""
+
 
 @dataclass(frozen=True)
 class Toolchain:
@@ -37,6 +41,9 @@ class Toolchain:
     env: Mapping[str, str] = field(default_factory=dict)
     """The environment variables to set after the modules load, in order;
     ``${VAR}`` references are expanded when they are set."""
+    compute_node_builds: bool = True
+    """Whether jobs on the toolchain's compute nodes can compile; ``False`` where
+    they cannot, so the model is built on the submit host before any job is queued."""
 
 
 @dataclass(frozen=True)

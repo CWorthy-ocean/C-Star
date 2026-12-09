@@ -49,6 +49,8 @@ environment variables, scheduler and queues, and how C-Star recognises it. The
 files C-Star ships are in ``cstar/catalog/bundled/systems/``.
 
 - :download:`System Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/system/system_schema.1.0.0.json>`
+- :download:`System Schema v1.1.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/system/system_schema.1.1.0.json>`:
+  adds whether jobs on a toolchain's compute nodes can compile (``compute_node_builds``).
 
 Blueprints
 ----------

@@ -1,4 +1,4 @@
-schema_version: 1.0.0
+schema_version: 1.1.0
 name: elja
 docs: https://wiki.irei.is
 
@@ -12,6 +12,7 @@ toolchains:
   cpu:
     compiler: gnu
     mpi_prefix: mpirun
+    compute_node_builds: false  # the compute nodes' image has no cpp or glibc-devel: C-Star builds on the login node at submit
     modules:
       - GCC/12.3.0  # gompi-2023a toolchain compiler (netCDF-Fortran swaps out older GCC versions)
       - netCDF-Fortran/4.6.1  # keystone: pulls gnu12, openmpi4, HDF5, and netCDF implicitly

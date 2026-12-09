@@ -370,7 +370,7 @@ class TestRefusals:
     def test_schema_too_new(self, user_root: Path, make_file: MakeFile) -> None:
         """A file from a newer major schema is refused."""
         text = BUNDLED_TEMPLATE.read_text().replace(
-            "schema_version: 1.0.0", "schema_version: 2.0.0", 1
+            "schema_version: 1.1.0", "schema_version: 2.0.0", 1
         )
         make_file(user_root, "linux_x86_64", text=text)
 
@@ -382,7 +382,7 @@ class TestRefusals:
     ) -> None:
         """A newer minor version carrying a key this release lacks is refused."""
         text = BUNDLED_TEMPLATE.read_text().replace(
-            "schema_version: 1.0.0",
+            "schema_version: 1.1.0",
             "schema_version: 1.99.0\nfuture_key: 1",
             1,
         )

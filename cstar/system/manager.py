@@ -864,6 +864,7 @@ class CStarSystemManager:
                     modules=tc.modules,
                     env=tc.env,
                     source=system_file.path if system_file is not None else None,
+                    compute_node_builds=tc.compute_node_builds,
                 )
         except Exception:
             # a profile that fails to load must not leave the process with none

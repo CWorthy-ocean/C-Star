@@ -59,6 +59,7 @@ def test_cpu_toolchain_is_derived_from_class_vars(name: str) -> None:
         mpi_prefix=ctx.mpi_prefix,
         modules=tuple(cpu.modules),
         env=dict(cpu.env),
+        compute_node_builds=cpu.compute_node_builds,
     )
 
 

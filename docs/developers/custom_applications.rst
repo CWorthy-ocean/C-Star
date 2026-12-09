@@ -166,6 +166,15 @@ is resumed. An application whose runner reuses only work it can vouch for sets
 at submit about the directories the application's ``clobbered_dirs(root)`` returns;
 the default returns none, so no warning.
 
+An application whose model is compiled says how with ``build_support``. The default,
+``BuildSupport.NONE``, means there is nothing to compile. ``BuildSupport.IN_JOB``
+means the step's job compiles it. ``BuildSupport.AHEAD`` means the application also
+implements ``build_ahead``, which builds a step's model on the submit host into the
+shared build cache, and its runner copies the build from `RunnerRequest.prebuilt`.
+On a system whose toolchain sets ``compute_node_builds: false``, submit builds each
+``AHEAD`` step that way before queueing anything, and refuses an ``IN_JOB`` step, so
+an application that compiles must not keep the default.
+
 An application whose runner refuses some schema-valid blueprints before it starts
 work overrides ``blueprint_problems`` to return one message per problem; the default
 returns none. ``cstar blueprint check`` reports them, and scheduling a workplan

@@ -38,7 +38,7 @@ from cstar.system.spec import (
     SystemFile,
     SystemFileError,
 )
-from cstar.system.toolchain import ToolchainName
+from cstar.system.toolchain import COMPUTE_NODE_BUILDS, ToolchainName
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -346,6 +346,7 @@ def check_toolchain(
             modules=toolchain.modules,
             env=toolchain.env,
             source=source,
+            compute_node_builds=toolchain.compute_node_builds,
         )
     except Exception as ex:
         return [CheckResult(step, STATUS_FAIL, f"{type(ex).__name__}: {ex}")]
@@ -379,6 +380,34 @@ def check_toolchain(
         return results
     finally:
         env.unload()
+
+
+def check_builds(label: str, toolchain: "ToolchainSpec") -> list[CheckResult]:
+    """Say when a toolchain's jobs do not compile, so submit builds on this host.
+
+    Parameters
+    ----------
+    label : str
+        The toolchain's name, e.g. ``cpu``.
+    toolchain : ToolchainSpec
+        The toolchain's entry in the system file.
+
+    Returns
+    -------
+    list[CheckResult]
+        Nothing when jobs may compile; one NOT CHECKED line when they may not.
+    """
+    if toolchain.compute_node_builds:
+        return []
+    return [
+        CheckResult(
+            f"compute-node builds ({label})",
+            STATUS_NOT_CHECKED,
+            f"{COMPUTE_NODE_BUILDS}: false: jobs do not compile; `cstar workplan "
+            "submit` and `cstar blueprint submit` build the model on this host "
+            "before queueing them",
+        )
+    ]
 
 
 def check_scheduler(
@@ -502,6 +531,7 @@ def check_system(argument: str | None) -> list[CheckResult]:
     for label in TOOLCHAIN_ORDER:
         if label in spec.toolchains:
             results += check_toolchain(label, spec.toolchains[label], spec, file.path)
+            results += check_builds(label, spec.toolchains[label])
     results += _guarded("scheduler", lambda: check_scheduler(spec))
     results += _guarded("detection", lambda: [check_detection(spec)])
     results += _guarded("scratch", lambda: check_scratch(spec))
