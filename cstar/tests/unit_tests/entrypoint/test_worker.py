@@ -36,6 +36,7 @@ from cstar.entrypoint.utils import (
     ARG_URI_SHORT,
 )
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
+from cstar.io.build_cache import BuildReuse
 from cstar.orchestration.manifest import STEP_RECORD_NAME
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import deserialize
@@ -813,7 +814,9 @@ async def test_runner_on_start_passes_clobber_to_setup(
     ):
         await sim_runner.execute()
 
-    mock_simulation.setup.assert_called_once_with(clobber=clobber, prebuilt=None)
+    mock_simulation.setup.assert_called_once_with(
+        clobber=clobber, prebuilt=None, build_reuse=BuildReuse()
+    )
 
 
 @pytest.mark.asyncio
@@ -1695,5 +1698,5 @@ async def test_runner_on_start_passes_prebuilt_to_setup(
         await sim_runner.execute()
 
     mock_simulation.setup.assert_called_once_with(
-        clobber=False, prebuilt=tmp_path / "entry"
+        clobber=False, prebuilt=tmp_path / "entry", build_reuse=None
     )

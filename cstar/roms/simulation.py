@@ -63,7 +63,12 @@ from cstar.execution.file_system import (
 )
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.local_process import LocalProcess
-from cstar.io.build_cache import entry_locked, new_staging_dir, publish_build
+from cstar.io.build_cache import (
+    builds_root,
+    entry_locked,
+    new_staging_dir,
+    publish_build,
+)
 from cstar.io.constants import SourceClassification
 from cstar.io.source_data import SourceData
 from cstar.io.stager import CACHE_LOCK_TIMEOUT
@@ -183,11 +188,12 @@ from cstar.system.manager import (
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES, ranks_per_node
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
+    from cstar.io.build_cache import BuildReuse
     from cstar.roms.namelist import RomsNamelistV0_17_0
 
 
@@ -691,6 +697,8 @@ class ROMSSimulation(Simulation):
         # the namelist schema `exe_path` was built for, once `build()` or
         # `attach()` knows it
         self._namelist_schema: type[RomsNamelistBase] | None = None
+        # how `setup()` was asked to use the shared build cache; `None` is not at all
+        self._build_reuse: BuildReuse | None = None
 
         self._execution_handler: ExecutionHandler | None = None
 
@@ -2298,7 +2306,12 @@ class ROMSSimulation(Simulation):
                 return False
         return True
 
-    def setup(self, clobber: bool = False, prebuilt: Path | None = None) -> None:
+    def setup(
+        self,
+        clobber: bool = False,
+        prebuilt: Path | None = None,
+        build_reuse: "BuildReuse | None" = None,
+    ) -> None:
         """Prepare this ROMSSimulation locally by fetching necessary files and compiling
         any external codebases.
 
@@ -2324,6 +2337,13 @@ class ROMSSimulation(Simulation):
             executable from instead of compiling them, when its build key is this
             simulation's; otherwise a warning names what differs and the codebases
             are staged and compiled as usual.
+        build_reuse : BuildReuse, optional
+            Use the shared build cache: look for an entry with this simulation's
+            build key and adopt it as `prebuilt` does, and publish the build that
+            `build()` compiles when there is none (only for a ucla-roms release
+            without `cppdefs.opt`). Ignored for the lookup when `prebuilt` is given.
+            `None` (the default) neither looks up nor publishes. The lookup is best
+            effort: when it fails the codebases are staged and compiled as usual.
 
         Raises
         ------
@@ -2377,28 +2397,36 @@ class ROMSSimulation(Simulation):
 
         self.log.info(f"🛠️ Configuring {self.__class__.__name__}")
 
-        self._setup_code(prebuilt)
+        self._build_reuse = build_reuse
+        self._setup_code(prebuilt, build_reuse)
         self._setup_inputs(staging_names)
 
-    def _setup_code(self, prebuilt: Path | None = None) -> None:
+    def _setup_code(
+        self,
+        prebuilt: Path | None = None,
+        build_reuse: "BuildReuse | None" = None,
+    ) -> None:
         """Stage and configure the codebases, then stage the compile-time code.
 
         The first part of `setup()`: what the build depends on. Each codebase is
         cloned into its subdirectory of the working directory and configured
         (Tools-Roms, MARBL and ParallelIO compiled), and its root variable set.
 
-        With `prebuilt`, the compile-time code is staged first (the build key
-        hashes it), then the codebases are cloned without configuring them, and
-        `_adopt_entry` takes the executable and the runtime tools from the entry
-        when its key is this simulation's. The step then holds no codebase: the
-        checkouts are removed and the environment put back. When the entry is
-        refused (a warning names why) the staged codebases are configured and
-        compiled as usual.
+        With `prebuilt` or `build_reuse`, the compile-time code is staged first
+        (the build key hashes it), then the codebases are cloned without
+        configuring them, and `_adopt_entry` takes the executable and the runtime
+        tools from the entry when its key is this simulation's: `prebuilt` names
+        the entry, a lookup finds the one the key names (`_cached_entry`). The step
+        then holds no codebase: the checkouts are removed and the environment put
+        back. When there is no entry, or it is refused (a warning names why), the
+        staged codebases are configured and compiled as usual.
 
         Parameters
         ----------
         prebuilt : Path, optional
             A build cache entry to adopt the executable from (see `setup`).
+        build_reuse : BuildReuse, optional
+            Look the entry up in the shared build cache instead.
 
         Raises
         ------
@@ -2406,7 +2434,7 @@ class ROMSSimulation(Simulation):
             If the staged ucla-roms release needs compile-time code and there is
             none (see `_refuse_missing_compile_time_code`).
         """
-        if prebuilt is None:
+        if prebuilt is None and build_reuse is None:
             self._setup_codebases()
 
             # The staged codebase names the release: refuse a build without the
@@ -2416,6 +2444,9 @@ class ROMSSimulation(Simulation):
             self._stage_compile_time_code()
             return
 
+        entry_for: Callable[[RomsBuildKey], Path | None] = (
+            self._cached_entry if prebuilt is None else (lambda key: prebuilt)
+        )
         # the build key hashes the staged compile-time code: stage it first
         self._stage_compile_time_code()
         before = _codebase_environment(self.codebases)
@@ -2423,14 +2454,19 @@ class ROMSSimulation(Simulation):
         self._refuse_missing_compile_time_code()
         try:
             key = self.build_key()
-        except (ValueError, OSError) as e:
-            refusal: str | None = f"its build key cannot be composed ({e})"
+            entry = entry_for(key)
+        except (ValueError, OSError, RuntimeError, CstarError) as e:
             self.log.warning(
-                f"Not using the ROMS build at {prebuilt}: {refusal}. "
-                "Building it in this job instead."
+                f"Not using a cached ROMS build: its build key cannot be composed "
+                f"({e}). Building it in this job instead."
             )
+            refusal: str | None = str(e)
         else:
-            refusal = self._adopt_entry(prebuilt, key, BuildOrigin.CACHE)
+            if entry is None:
+                self.log.info("The build cache holds no ROMS build for this key")
+                refusal = "no entry"
+            else:
+                refusal = self._adopt_entry(entry, key, BuildOrigin.CACHE)
 
         if refusal is not None:
             for codebase in (x for x in self.codebases if x is not None):
@@ -2441,6 +2477,22 @@ class ROMSSimulation(Simulation):
         _restore_environment(before)
         # the restore undid the tools directory `_adopt_entry` put on the path
         put_tools_on_path(self._adopted_tools_dir())
+
+    def _cached_entry(self, key: RomsBuildKey) -> Path | None:
+        """Find the build cache entry the build key names.
+
+        Parameters
+        ----------
+        key : RomsBuildKey
+            The key of this simulation's build.
+
+        Returns
+        -------
+        Path or None
+            ``<cache home>/builds/ucla_roms/<digest>`` when it exists, else `None`.
+        """
+        entry = builds_root(APP_NAME) / key.digest()
+        return entry if entry.is_dir() else None
 
     def _remove_staged_codebases(self) -> None:
         """Forget and delete the codebase checkouts staged in this step.
@@ -3357,6 +3409,125 @@ class ROMSSimulation(Simulation):
         self._exe_hash = _get_sha256_hash(exe_path)
         self._namelist_schema = self._select_namelist_schema()
         self._write_build_record(build_dir, self._namelist_schema, key)
+
+        # An older release's key holds the domain's `cppdefs.opt`: an entry per
+        # domain is not worth sharing.
+        if (
+            self._build_reuse is not None
+            and key is not None
+            and not self._reads_cppdefs_opt()
+        ):
+            self._share_build(key)
+
+    def _share_build(self, key: RomsBuildKey) -> None:
+        """Publish the build this step just compiled as a build cache entry.
+
+        Best effort: the job never fails because its build could not be shared, and
+        a failure leaves nothing half-copied. When another job published an entry
+        with this key first, that entry is kept and this step runs its executable
+        (`_swap_to_entry`), so the steps of a run that share a key run the same
+        bytes.
+
+        Parameters
+        ----------
+        key : RomsBuildKey
+            The key the build was recorded with.
+        """
+        staging: Path | None = None
+        copied = False
+
+        def copy() -> None:
+            nonlocal copied
+            copied = True
+            assert staging is not None
+            self._copy_build_to(staging)
+
+        try:
+            staging = new_staging_dir(APP_NAME)
+            entry = publish_build(
+                staging,
+                key.digest(),
+                build=copy,
+                refusal=lambda path: self._cache_entry_refusal(path, key),
+                rebuild=False,
+                keep_unshared=False,
+            )
+            if not copied:
+                self._swap_to_entry(entry, key)
+        except (LockTimeoutError, OSError, CstarError, ValueError, RuntimeError) as e:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            self.log.warning(
+                f"Could not share the ROMS build in the build cache: {e}; "
+                "this step keeps its own build"
+            )
+
+    def _copy_build_to(self, staging: Path) -> None:
+        """Copy this step's codebases, executable and build record into `staging`.
+
+        The layout of a build cache entry: a working directory holding only code.
+
+        Parameters
+        ----------
+        staging : Path
+            The staging directory of the entry (`new_staging_dir`).
+
+        Raises
+        ------
+        ValueError
+            If the build directory is not staged.
+        OSError
+            If a file cannot be copied.
+        """
+        staged_fs = RomsFileSystemManager(staging)
+        for codebase in (x for x in self.codebases if x is not None):
+            shutil.copytree(
+                self.fs_manager.codebase_subdir(codebase.key),
+                staged_fs.codebase_subdir(codebase.key),
+                symlinks=True,
+            )
+        build_dir = self._build_dir
+        if build_dir is None:
+            raise ValueError("the compile-time code is not staged")
+        entry_build_dir = self._entry_build_dir(staging)
+        entry_build_dir.mkdir(parents=True, exist_ok=True)
+        for name in (self._executable_name, BUILD_RECORD_NAME):
+            shutil.copy2(build_dir / name, entry_build_dir / name)
+
+    def _swap_to_entry(self, entry: Path, key: RomsBuildKey) -> None:
+        """Run the executable of a build cache entry in place of this step's own.
+
+        Adopts the entry as `_adopt_entry` does, which replaces the executable and
+        its record and leaves the step's checkouts where they are. When the entry is
+        refused after all, the step's own executable and record are put back.
+
+        Parameters
+        ----------
+        entry : Path
+            The entry another job published for `key`.
+        key : RomsBuildKey
+            The key of this step's build.
+        """
+        build_dir = self._build_dir
+        assert build_dir is not None, "the step has just been built"
+        own = {
+            build_dir / name: build_dir / f"{name}.own"
+            for name in (self._executable_name, BUILD_RECORD_NAME)
+        }
+        saved = (self.exe_path, self._exe_hash, self._namelist_schema)
+        refusal: str | None = "interrupted"
+        try:
+            for path, backup in own.items():
+                os.replace(path, backup)
+            refusal = self._adopt_entry(entry, key, BuildOrigin.CACHE)
+        finally:
+            for path, backup in own.items():
+                if refusal is None:
+                    backup.unlink(missing_ok=True)
+                elif backup.exists():
+                    os.replace(backup, path)
+            if refusal is not None:
+                self.exe_path, self._exe_hash, self._namelist_schema = saved
 
     def _prepare_to_compile(self) -> bool:
         """Make sure the codebases the compile reads are staged and configured.

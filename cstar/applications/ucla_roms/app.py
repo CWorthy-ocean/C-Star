@@ -34,6 +34,7 @@ from cstar.base.utils import slugify
 from cstar.entrypoint.config import get_service_config
 from cstar.entrypoint.runner import BlueprintRunner, create_parser
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
+from cstar.io.build_cache import BuildReuse
 from cstar.orchestration.manifest import Product
 from cstar.orchestration.models import (
     Application,
@@ -307,7 +308,9 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
         else:
             self.log.trace("Setting up simulation")
             self.simulation.setup(
-                clobber=self.request.clobber, prebuilt=self.request.prebuilt
+                clobber=self.request.clobber,
+                prebuilt=self.request.prebuilt,
+                build_reuse=None if self.request.prebuilt else BuildReuse(),
             )
             self.log.trace("Building simulation")
             self.simulation.build()

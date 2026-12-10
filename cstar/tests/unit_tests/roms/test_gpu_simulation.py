@@ -25,6 +25,7 @@ import yaml
 import cstar
 from cstar.base.additional_code import AdditionalCode
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
+from cstar.io.build_cache import BuildReuse
 from cstar.roms.discretization import ROMSDiscretization
 from cstar.roms.file_system import BUILD_RECORD_NAME
 from cstar.roms.gpu_external_codebase import ROMSGpuExternalCodeBase
@@ -622,6 +623,16 @@ class TestGpuEnvironment:
         with mock.patch.object(ROMSSimulation, "setup") as mock_base_setup:
             with pytest.raises(ValueError, match="compiles in its job"):
                 sim.setup(prebuilt=Path("x"))
+
+        gpu_system.environment_for.assert_not_called()
+        mock_base_setup.assert_not_called()
+
+    def test_setup_refuses_a_build_cache_request(
+        self, sim: ROMSGpuSimulation, gpu_system: mock.Mock
+    ) -> None:
+        with mock.patch.object(ROMSSimulation, "setup") as mock_base_setup:
+            with pytest.raises(ValueError, match="shared build cache"):
+                sim.setup(build_reuse=BuildReuse())
 
         gpu_system.environment_for.assert_not_called()
         mock_base_setup.assert_not_called()

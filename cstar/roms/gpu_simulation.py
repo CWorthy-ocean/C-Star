@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from cstar.base.additional_code import AdditionalCode
+    from cstar.io.build_cache import BuildReuse
     from cstar.roms.input_dataset import (
         ROMSBoundaryForcing,
         ROMSCarbonateSensitivity,
@@ -576,7 +577,12 @@ class ROMSGpuSimulation(ROMSSimulation):
         """
         return get_sysmgr().environment_for(TOOLCHAIN)
 
-    def setup(self, clobber: bool = False, prebuilt: Path | None = None) -> None:
+    def setup(
+        self,
+        clobber: bool = False,
+        prebuilt: Path | None = None,
+        build_reuse: BuildReuse | None = None,
+    ) -> None:
         """Prepare this simulation locally, in the system's GPU toolchain.
 
         Switches to the GPU toolchain profile first, so a system without one
@@ -591,11 +597,14 @@ class ROMSGpuSimulation(ROMSSimulation):
         prebuilt : Path, optional
             Must be `None`: the GPU model compiles in its job and adopts no build
             from the build cache.
+        build_reuse : BuildReuse, optional
+            Must be `None`, for the same reason: the GPU model neither looks up
+            nor publishes a build.
 
         Raises
         ------
         ValueError
-            If `prebuilt` is given.
+            If `prebuilt` or `build_reuse` is given.
         CstarError
             If the system has no GPU toolchain.
         ValueError
@@ -608,6 +617,12 @@ class ROMSGpuSimulation(ROMSSimulation):
             msg = (
                 f"{self.__class__.__name__} compiles in its job; it cannot adopt the "
                 f"prebuilt build at {prebuilt}"
+            )
+            raise ValueError(msg)
+        if build_reuse is not None:
+            msg = (
+                f"{self.__class__.__name__} compiles in its job; it does not use "
+                "the shared build cache"
             )
             raise ValueError(msg)
         self._gpu_environment()

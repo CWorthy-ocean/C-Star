@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import shutil
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,13 @@ from cstar.applications.ucla_roms.models import APP_NAME
 from cstar.base.exceptions import CstarError
 from cstar.base.utils import _get_sha256_hash
 from cstar.execution.file_system import LockTimeoutError
-from cstar.io.build_cache import BUILDS_DIR_NAME, STAGING_PREFIX
+from cstar.io.build_cache import (
+    BUILDS_DIR_NAME,
+    STAGING_PREFIX,
+    BuildReuse,
+    new_staging_dir,
+    publish_build,
+)
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.roms.build_key import (
     BUILD_IDENTITY_ENTRY,
@@ -533,6 +540,324 @@ class TestBuildAhead:
             ROMSSimulation.build_ahead(mock.MagicMock())
 
         assert os.environ["PATH"] == "/usr/bin"
+
+
+@pytest.fixture
+def compiling(step: ROMSSimulation, cache_home: Path) -> Iterator[mock.MagicMock]:
+    """`build()` with `make` replaced by a function that writes the executable and
+    the runtime tools, a compile that needs no staging switches and no cppdefs.
+
+    Yields the mock standing in for `_run_cmd`, so a test counts the `make` calls.
+    """
+
+    def fake_run(cmd: str, cwd: Path | None = None, **kwargs: Any) -> None:
+        if not cmd.startswith("make "):
+            return
+        assert cwd is not None
+        exe = cwd / ROMS_EXECUTABLE_NAME
+        exe.write_text("compiled")
+        exe.chmod(0o755)
+        tools = step.fs_manager.codebase_subdir(step.codebase.key) / TOOLS_ROMS_DIR_NAME
+        tools.mkdir(parents=True, exist_ok=True)
+        for tool in RUNTIME_TOOLS:
+            (tools / tool).write_text(f"program {tool}")
+
+    with (
+        mock.patch("cstar.roms.simulation._run_cmd", side_effect=fake_run) as run,
+        mock.patch.object(step, "_validate_build_switches"),
+        mock.patch("cstar.roms.simulation.assert_single_toolchain_stack"),
+        mock.patch.object(step, "_ensure_makefile"),
+        mock.patch.object(step, "_prepare_to_compile", return_value=False),
+        mock.patch.object(step, "_reads_cppdefs_opt", return_value=False),
+    ):
+        yield run
+
+
+def makes(run: mock.MagicMock) -> list[Any]:
+    return [c for c in run.call_args_list if c.args[0].startswith("make ")]
+
+
+def entry_of(cache_home: Path) -> Path:
+    return cache_home / BUILDS_DIR_NAME / APP_NAME / KEY.digest()
+
+
+def leftovers(cache_home: Path) -> list[Path]:
+    """The staging and unshared directories beside the entries."""
+    root = cache_home / BUILDS_DIR_NAME / APP_NAME
+    return [p for p in root.iterdir() if p.name.startswith((STAGING_PREFIX, "."))] + [
+        p for p in root.iterdir() if ".unshared-" in p.name
+    ]
+
+
+class TestPublishAfterCompiling:
+    """A job that compiles with a request shares the build; one without does not."""
+
+    def test_a_miss_compiles_and_publishes(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        """The entry holds the codebases, the executable and the record, and passes
+        the check a reader applies.
+        """
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+        step.build()
+
+        entry = entry_of(cache_home)
+        assert len(makes(compiling)) == 1
+        assert step._cache_entry_refusal(entry, KEY) is None
+        for codebase in step.codebases:
+            assert RomsFileSystemManager(entry).codebase_subdir(codebase.key).is_dir()
+        record = json.loads(
+            (step._entry_build_dir(entry) / BUILD_RECORD_NAME).read_text()
+        )
+        assert record[BUILD_KEY_ENTRY] == KEY.record()
+        assert leftovers(cache_home) == []
+
+    def test_a_hit_adopts_what_a_first_job_published(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        """The second job runs no `make`, holds no checkout and records `cache`."""
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+        step.build()
+        shutil.rmtree(step.fs_manager.codebases_dir)
+        shutil.rmtree(step.fs_manager.compile_time_code_dir)
+        step.exe_path = None
+
+        step._setup_code(build_reuse=BuildReuse())
+        step.build()
+
+        assert len(makes(compiling)) == 1
+        assert not step.fs_manager.codebases_dir.exists()
+        record = json.loads((build_dir_of(step) / BUILD_RECORD_NAME).read_text())
+        assert record[BUILD_ORIGIN_ENTRY] == BuildOrigin.CACHE
+        assert step.exe_path == build_dir_of(step) / ROMS_EXECUTABLE_NAME
+
+    def test_a_lookup_that_fails_configures_and_compiles(
+        self,
+        step: ROMSSimulation,
+        compiling: mock.MagicMock,
+        cache_home: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A key that cannot be composed is a warning, not an error."""
+        with mock.patch.object(step, "build_key", side_effect=ValueError("no key")):
+            step._setup_code(build_reuse=BuildReuse())
+
+        assert "no key" in caplog.text
+        assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
+
+    def test_a_release_that_reads_cppdefs_is_not_published(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+
+        with mock.patch.object(step, "_reads_cppdefs_opt", return_value=True):
+            step.build()
+
+        assert len(makes(compiling)) == 1
+        assert not entry_of(cache_home).exists()
+
+    def test_without_a_request_nothing_is_looked_up_or_published(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        write_entry(entry_of(cache_home), KEY.record())
+
+        step._setup_code()
+        step.build()
+
+        assert len(makes(compiling)) == 1
+        assert step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
+        assert not (cache_home / BUILDS_DIR_NAME / APP_NAME / ".staging").exists()
+        assert leftovers(cache_home) == []
+        record = json.loads((build_dir_of(step) / BUILD_RECORD_NAME).read_text())
+        assert record.get(BUILD_ORIGIN_ENTRY) != BuildOrigin.CACHE
+
+    def test_a_lock_timeout_keeps_the_own_build(
+        self,
+        step: ROMSSimulation,
+        compiling: mock.MagicMock,
+        cache_home: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+
+        with mock.patch(
+            "cstar.io.build_cache.locked", side_effect=LockTimeoutError("held")
+        ):
+            step.build()
+
+        assert "Could not share the ROMS build in the build cache" in caplog.text
+        assert "this step keeps its own build" in caplog.text
+        assert step.exe_path == build_dir_of(step) / ROMS_EXECUTABLE_NAME
+        assert step.exe_path.read_text() == "compiled"
+        assert not entry_of(cache_home).exists()
+        assert leftovers(cache_home) == []
+
+    def test_a_copy_error_keeps_the_own_build(
+        self,
+        step: ROMSSimulation,
+        compiling: mock.MagicMock,
+        cache_home: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+
+        with mock.patch(
+            "cstar.roms.simulation.shutil.copytree", side_effect=OSError("disk full")
+        ):
+            step.build()
+
+        assert "disk full" in caplog.text
+        assert step.exe_path is not None and step.exe_path.read_text() == "compiled"
+        assert not entry_of(cache_home).exists()
+        assert leftovers(cache_home) == []
+
+    def test_a_race_is_won_by_the_entry_published_first(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        """The step runs the entry's executable, keeps its own checkouts and
+        records the cache as the origin.
+        """
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+        write_entry(entry_of(cache_home), KEY.record(), exe_text="other job")
+
+        step.build()
+
+        exe = build_dir_of(step) / ROMS_EXECUTABLE_NAME
+        assert step.exe_path == exe
+        assert exe.read_text() == "other job"
+        assert step._exe_hash == _get_sha256_hash(exe)
+        record = json.loads((build_dir_of(step) / BUILD_RECORD_NAME).read_text())
+        assert record[BUILD_ORIGIN_ENTRY] == BuildOrigin.CACHE
+        for codebase in step.codebases:
+            assert step.fs_manager.codebase_subdir(codebase.key).is_dir()
+        assert not list(build_dir_of(step).glob("*.own"))
+        assert leftovers(cache_home) == []
+
+    def test_a_refused_swap_puts_the_own_build_back(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        step._setup_code(build_reuse=BuildReuse())
+        step._build_reuse = BuildReuse()
+
+        step.build()
+        exe = build_dir_of(step) / ROMS_EXECUTABLE_NAME
+        record = build_dir_of(step) / BUILD_RECORD_NAME
+        text = record.read_text()
+
+        with mock.patch.object(step, "_adopt_entry", return_value="gone"):
+            step._swap_to_entry(entry_of(cache_home), KEY)
+
+        assert exe.read_text() == "compiled"
+        assert record.read_text() == text
+        assert step.exe_path == exe
+        assert not list(build_dir_of(step).glob("*.own"))
+
+    def test_build_ahead_does_not_publish_from_inside_build(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    ) -> None:
+        """A simulation made without a request builds without calling the publisher
+        itself: `build_ahead` publishes once, through `publish_build`.
+        """
+        assert step._build_reuse is None
+        step._setup_code()
+
+        with mock.patch.object(step, "_share_build") as share:
+            step.build()
+
+        share.assert_not_called()
+
+
+class TestPublishBuildKeepUnshared:
+    """`publish_build(keep_unshared=False)` gives up on a held lock."""
+
+    def test_the_default_builds_an_unshared_copy(self, cache_home: Path) -> None:
+        staging = new_staging_dir(APP_NAME)
+        build = mock.Mock()
+
+        with mock.patch(
+            "cstar.io.build_cache.locked", side_effect=LockTimeoutError("held")
+        ):
+            kept = publish_build(
+                staging, "d", build=build, refusal=lambda p: None, rebuild=False
+            )
+
+        build.assert_called_once()
+        assert kept.exists() and ".unshared-" in kept.name
+
+    def test_false_removes_the_staging_and_raises(self, cache_home: Path) -> None:
+        staging = new_staging_dir(APP_NAME)
+        build = mock.Mock()
+
+        with (
+            mock.patch(
+                "cstar.io.build_cache.locked", side_effect=LockTimeoutError("held")
+            ),
+            pytest.raises(LockTimeoutError),
+        ):
+            publish_build(
+                staging,
+                "d",
+                build=build,
+                refusal=lambda p: None,
+                rebuild=False,
+                keep_unshared=False,
+            )
+
+        build.assert_not_called()
+        assert not staging.exists()
+
+
+class TestAdoptedStepKeepsItsSchema:
+    """After WP2, a step that adopted its build has no checkout to name a release."""
+
+    def test_build_keeps_the_recorded_schema_without_a_warning(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        step._setup_code(entry_for(tmp_path))
+        schema = step._namelist_schema
+        assert schema is not None and schema.__name__ == SCHEMA_NAME
+        assert step.codebase.working_copy is None
+
+        with (
+            warnings.catch_warnings(record=True) as caught,
+            mock.patch("cstar.roms.simulation._run_cmd"),
+            mock.patch.object(step, "_validate_build_switches"),
+            mock.patch.object(
+                step, "_select_namelist_schema", side_effect=AssertionError("pin")
+            ),
+        ):
+            warnings.simplefilter("always")
+            step.build()
+
+        assert step._namelist_schema is schema
+        assert not [w for w in caught if "is not a release tag" in str(w.message)]
+
+    def test_staging_the_codebases_recomputes_the_key_and_variables(
+        self, step: ROMSSimulation, compiling: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """A refused executable stages the codebases, and the make variables and key
+        are then read from the checkout.
+        """
+        step._setup_code(entry_for(tmp_path))
+        exe = build_dir_of(step) / ROMS_EXECUTABLE_NAME
+        exe.write_text("changed")  # its hash no longer matches the record
+
+        with (
+            mock.patch.object(step, "_prepare_to_compile", return_value=True),
+            mock.patch.object(step, "_make_variables", return_value={}) as variables,
+            mock.patch.object(step, "_build_key_for_record", return_value=KEY) as key,
+        ):
+            step.build()
+
+        assert variables.call_count == 2
+        assert key.call_count == 2
+        assert len(makes(compiling)) == 1
 
 
 def test_restored_codebase_environment(

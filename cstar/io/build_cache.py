@@ -17,6 +17,7 @@ import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 from uuid import uuid4
@@ -42,6 +43,23 @@ It is far above `CACHE_LOCK_TIMEOUT` because a staging directory of one digest
 can wait for a lock and build for a long time while another digest's lock holder
 sweeps.
 """
+
+
+@dataclass(frozen=True, kw_only=True)
+class BuildReuse:
+    """How a job uses the shared build cache.
+
+    `ROMSSimulation.setup` receives one: the job looks for a cache entry with its
+    build key, adopts it when there is one, and otherwise compiles and publishes
+    what it compiled. `None` there means the cache is not used at all (the Python
+    API default, the GPU model, and a run with `CSTAR_DISABLE_BUILD_CACHE` set).
+    """
+
+    pins_dir: Path | None = None
+    """The run's pin directory, which holds the entries its steps share."""
+
+    rebuild_request: str = ""
+    """A submit's request for one fresh build, empty when there is none."""
 
 
 def builds_root(application: str) -> Path:
@@ -192,6 +210,7 @@ def publish_build(
     build: Callable[[], None],
     refusal: Callable[[Path], str | None],
     rebuild: bool,
+    keep_unshared: bool = True,
 ) -> Path:
     """Make a build in `staging` and publish it as the cache entry for `digest`.
 
@@ -211,6 +230,10 @@ def publish_build(
         Returns why an existing entry cannot be reused, or `None` if it can.
     rebuild : bool
         Replace an existing entry without asking `refusal`.
+    keep_unshared : bool
+        When the entry stays locked for `CACHE_LOCK_TIMEOUT` seconds, build an
+        unshared copy beside it (the default); with `False`, remove `staging` and
+        raise `LockTimeoutError` instead, for a caller that has a build of its own.
 
     Returns
     -------
@@ -220,6 +243,8 @@ def publish_build(
 
     Raises
     ------
+    LockTimeoutError
+        If the entry stayed locked and `keep_unshared` is `False`.
     OSError
         If the build cannot be moved into place and no usable entry appeared.
     """
@@ -227,6 +252,9 @@ def publish_build(
     try:
         stack = _acquire(entry)
     except LockTimeoutError:
+        if not keep_unshared:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         build()
         unshared = staging.parent / f"{digest}{UNSHARED_INFIX}{uuid4().hex}"
         staging.rename(unshared)
