@@ -54,9 +54,9 @@ HELP_CANCEL_SHORT = "Cancel the queued and running steps of a run."
 HELP_CANCEL_LONG = f"""\
 {HELP_CANCEL_SHORT}
 
-Steps that are waiting in the queue and steps that are running are stopped.
-Running steps are stopped, so the command asks first unless {ARG_YES} is given.
-A stopped step starts over when the workplan is submitted again with the same
+Steps that are waiting in the queue are cancelled and steps that are running
+are stopped; the command asks before stopping a running step unless {ARG_YES}
+is given. A stopped step starts over when the workplan is submitted again with the same
 run-id, or continues from its last restart when {ARG_RESUME} is added.
 
 {ARG_DRY_RUN} lists what would be cancelled and cancels nothing. It also reports
@@ -149,8 +149,9 @@ def _print_hint(
         return
     typer.echo(
         f"Stopped while running: {', '.join(map(repr, stopped))}. Add {ARG_RESUME} "
-        "to continue them from their last restart; without it they start over, "
-        "and a UCLA-ROMS step's output is deleted when it starts again."
+        f"to continue {'it' if len(stopped) == 1 else 'them'} from the last "
+        "restart; without it a stopped step starts over, and a UCLA-ROMS step's "
+        "output is deleted when it starts again."
     )
     if status is not None and (unstarted := _never_started(workplan, outcomes, status)):
         typer.echo(
