@@ -3619,7 +3619,9 @@ class ROMSSimulation(Simulation):
                 and bool(self._build_reuse.rebuild_request),
                 keep_unshared=False,
             )
-            if not copied:
+            if copied:
+                self.log.info(f"Shared the ROMS build in the build cache at {entry}")
+            else:
                 self._swap_to_entry(entry, key)
             return entry
         except (LockTimeoutError, OSError, CstarError, ValueError, RuntimeError) as e:

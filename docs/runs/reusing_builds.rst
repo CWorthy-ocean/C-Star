@@ -22,8 +22,13 @@ or, when the cache has no match, that the step compiles:
    The build cache holds no ROMS build for this key
 
 A step that compiles shares its build afterwards, so the next step or run with
-the same code and settings finds it. Only ucla-roms 0.17 and later share
-builds. A step that reuses a build holds the executable and the programs
+the same code and settings finds it:
+
+.. code-block:: text
+
+   Shared the ROMS build in the build cache at <cache home>/builds/ucla_roms/<build>
+
+Only ucla-roms 0.17 and later share builds. A step that reuses a build holds the executable and the programs
 C-Star runs to join output, not the model source checkouts.
 
 One build per run
