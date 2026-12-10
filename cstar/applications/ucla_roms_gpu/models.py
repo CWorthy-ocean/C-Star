@@ -25,12 +25,16 @@ from cstar.roms.namelist import (
     check_supported_gpu_release,
     gpu_namelist_schema_for_ref,
 )
+from cstar.roms.outputs import ChildName
 from cstar.roms.precheck import check_gpu_array_sizes, check_gpu_features
 
 if t.TYPE_CHECKING:
     from cstar.system.toolchain import ToolchainName
 
 APP_NAME: t.Literal["ucla_roms_gpu"] = "ucla_roms_gpu"
+
+GPU_EXTRACT_CHILDREN_MAX: t.Final = 1
+"""The most child grids roms-marbl-gpu extracts boundary data for."""
 
 TOOLCHAIN: t.Final["ToolchainName"] = "gpu"
 """The system toolchain profile the application builds and runs with: the
@@ -113,7 +117,7 @@ class TilingParameterSet(ParameterSet):
 class UclaRomsGpuBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation on GPUs with roms-marbl-gpu."""
 
-    schema_version: str = Field(default="1.0.2")
+    schema_version: str = Field(default="2.0.0")
     """The blueprint schema version."""
 
     application: str = Field(default=APP_NAME)
@@ -146,8 +150,11 @@ class UclaRomsGpuBlueprint(Blueprint):
     cdr_forcing: Dataset | None = Field(default=None)
     """Location of CDR input file for this run. Optional."""
 
-    nesting_info: Dataset | None = Field(default=None)
-    """Location of nesting info input file for this run. Optional."""
+    nesting_info: dict[ChildName, Dataset] = Field(
+        default_factory=dict, max_length=GPU_EXTRACT_CHILDREN_MAX
+    )
+    """Nesting info file for the child grid, keyed by child name. The GPU model
+    reads one child."""
 
     namelist_overrides: dict[str, dict[str, t.Any]] = Field(default_factory=dict)
     """Mapping of ROMS namelist group to key/value overrides.
@@ -201,7 +208,7 @@ class UclaRomsGpuBlueprint(Blueprint):
             "grid": self.grid,
             "initial_conditions": self.initial_conditions,
             "cdr_forcing": self.cdr_forcing,
-            "nesting_info": self.nesting_info,
+            **{f"nesting_info.{name}": ds for name, ds in self.nesting_info.items()},
             **{
                 f"forcing.{name}": getattr(self.forcing, name)
                 for name in ForcingConfiguration.model_fields

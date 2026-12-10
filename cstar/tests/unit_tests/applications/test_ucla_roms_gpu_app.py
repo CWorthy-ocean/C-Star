@@ -32,6 +32,7 @@ from cstar.applications.ucla_roms_gpu.app import (
     UclaRomsGpuApplication,
     UclaRomsGpuRunner,
 )
+from cstar.applications.ucla_roms_gpu.migration import UclaRomsGpuSchemaAdapterV1V2
 from cstar.applications.ucla_roms_gpu.models import (
     APP_NAME,
     TOOLCHAIN,
@@ -48,9 +49,10 @@ from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.gpu_external_codebase import ROMSGpuExternalCodeBase
 from cstar.roms.gpu_simulation import GPU_BUILD_DIR_NAME, GPU_EXECUTABLE_NAME
 from cstar.roms.outputs import OUTPUT_STREAMS
+from cstar.system.migration import BlueprintMigration
 
-TEMPLATE_NAME = "blueprint.1.0.0.yaml"
-"""The file name of the template for schema 1.0.0 of the blueprint."""
+TEMPLATE_NAME = "blueprint.2.0.0.yaml"
+"""The file name of the template for schema 2.0.0 of the blueprint."""
 
 STAMP = "20200601000000"
 """The timestamp of the restart a resumed run continues from."""
@@ -78,10 +80,51 @@ class TestRegistration:
     def test_application_declares_its_schema_and_capabilities(self) -> None:
         app = get_application(APP_NAME)
 
-        assert app.schema_version == "1.0.2"
+        assert app.schema_version == "2.0.0"
         assert app.resumable
         assert app.pre_runnable
-        assert app.migrations is None
+        assert app.migrations == (UclaRomsGpuSchemaAdapterV1V2,)
+
+    @pytest.mark.parametrize("version", ["1.0.0", "1.0.1", "1.0.2"])
+    def test_every_1_0_x_document_migrates_to_2_0_0(self, version: str) -> None:
+        nesting = {"data": [{"location": "https://example.com/nest.nc"}]}
+        document = {
+            "application": APP_NAME,
+            "schema_version": version,
+            "nesting_info": nesting,
+        }
+        migrations = get_application(APP_NAME).migrations
+        assert migrations is not None
+        migration = BlueprintMigration(migrations, {APP_NAME: "2.0.0"})
+
+        plan = migration.plan(document)
+        result = migration.migrate(document, plan)
+
+        assert list(plan.adapters) == [UclaRomsGpuSchemaAdapterV1V2]
+        assert result.migrated["schema_version"] == "2.0.0"
+        assert result.migrated["nesting_info"] == {"child": nesting}
+
+    def test_the_adapter_keys_the_one_dataset_by_the_default_child(self) -> None:
+        nesting = {"data": [{"location": "https://example.com/nest.nc"}]}
+        model: dict[str, t.Any] = {
+            "application": APP_NAME,
+            "schema_version": "1.0.0",
+            "nesting_info": nesting,
+        }
+
+        adapted = UclaRomsGpuSchemaAdapterV1V2(model).adapt()
+
+        assert adapted["nesting_info"] == {"child": nesting}
+        assert adapted["schema_version"] == "2.0.0"
+
+    def test_the_adapter_drops_an_absent_nesting_info(self) -> None:
+        model: dict[str, t.Any] = {
+            "application": APP_NAME,
+            "schema_version": "1.0.2",
+            "nesting_info": None,
+        }
+
+        assert "nesting_info" not in UclaRomsGpuSchemaAdapterV1V2(model).adapt()
 
     def test_directives_are_the_roms_directives(self) -> None:
         app = get_application(APP_NAME)

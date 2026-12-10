@@ -32,7 +32,8 @@ from __future__ import annotations
 import copy
 import logging
 import os
-from collections.abc import Callable, Iterable
+import warnings
+from collections.abc import Callable, Iterable, Mapping
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -45,6 +46,7 @@ from cstar.applications.forge.blueprint import (
     CoarseGridMode,
     Code,
     ForgeBlueprint,
+    NestedChild,
     SurfaceType,
     compile_time_templates_problem,
     emitted_provenance,
@@ -52,18 +54,28 @@ from cstar.applications.forge.blueprint import (
 from cstar.applications.forge.file_system import ForgeFileSystemManager
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
+    RunTimeSettingsV0_12_0,
     check_cdr_releases,
     check_forcing_coverage,
     check_marbl_bgc_inputs,
     namelist_ref_for_application,
+    run_time_settings_for_ref,
     validate_run_time_sections,
 )
 from cstar.applications.forge.stack import blueprint_pin_check
 from cstar.applications.forge.user_files import user_file_paths
 from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
+from cstar.applications.ucla_roms_gpu.models import (
+    GPU_EXTRACT_CHILDREN_MAX,
+)
 from cstar.base.env import ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarExpectationFailed, InvalidForgeBlueprintError
-from cstar.roms.namelist import per_child_value, release_ref_for_remote
+from cstar.roms.namelist import (
+    long_child_name_problems,
+    per_child_value,
+    release_ref_for_remote,
+)
+from cstar.roms.outputs import DEFAULT_CHILD_NAME
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -532,6 +544,75 @@ def _roms_tools_pin_problems(cfg: ForgeBlueprint) -> list[str]:
     return [problem] if problem else []
 
 
+def nested_children_problems(
+    children: Mapping[str, NestedChild],
+    *,
+    application: str,
+    roms_ref: str | None,
+    use_pio: bool,
+) -> list[str]:
+    """The problems with a parent's named child grids, before any input is built.
+
+    The one owner of every child rule, called by the resolver and by
+    :func:`blueprint_problems`. ucla-roms before 0.12.0 reads one child, named
+    ``DEFAULT_CHILD_NAME``; without PIO every child shares ``N``; without PIO,
+    ucla-roms before 0.17.1 cuts names over 12 characters short; and the
+    experimental GPU model (roms-marbl-gpu) reads at most
+    ``GPU_EXTRACT_CHILDREN_MAX`` child.
+
+    Parameters
+    ----------
+    children : Mapping[str, NestedChild]
+        The children by name.
+    application : str
+        The emitted application (``ucla_roms`` or ``ucla_roms_gpu``).
+    roms_ref : str or None
+        The ucla-roms ref whose namelist tier the build reads.
+    use_pio : bool
+        Whether the build uses ParallelIO.
+
+    Returns
+    -------
+    list[str]
+        One message per problem; empty when the children are acceptable.
+    """
+    with warnings.catch_warnings():
+        # A non-semver pin warns on every schema selection; this probe is internal.
+        warnings.simplefilter("ignore", UserWarning)
+        settings_cls = run_time_settings_for_ref(roms_ref)
+    problems: list[str] = []
+    if not issubclass(settings_cls, RunTimeSettingsV0_12_0) and list(children) not in (
+        [],
+        [DEFAULT_CHILD_NAME],
+    ):
+        problems.append(
+            f"children {', '.join(children)}: ucla-roms before 0.12.0 reads one "
+            f"child, named {DEFAULT_CHILD_NAME!r}"
+        )
+    # A saved blueprint's child may leave N to roms-tools' default, which is not
+    # known before the child grid is built; compare the ones the blueprint states.
+    sizes = {
+        name: child.grid_kwargs["N"]
+        for name, child in children.items()
+        if "N" in child.grid_kwargs
+    }
+    if not use_pio and len(set(sizes.values())) > 1:
+        problems.append(
+            f"children have different N ({sizes}): without PIO ucla-roms needs the "
+            "same N for all of them"
+        )
+    is_gpu = application == GPU_APP_NAME
+    if is_gpu and len(children) > GPU_EXTRACT_CHILDREN_MAX:
+        problems.append(
+            f"children {', '.join(children)}: the experimental GPU model "
+            f"(roms-marbl-gpu) reads {GPU_EXTRACT_CHILDREN_MAX} child"
+        )
+    # roms-marbl-gpu writes fixed dimension names, so only ucla-roms cuts them.
+    if not use_pio and not is_gpu:
+        problems += long_child_name_problems(children, roms_ref)
+    return problems
+
+
 def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     """The settings problems that refuse ``cfg`` before any source data is staged.
 
@@ -542,7 +623,8 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     ``code.templates_compile_time`` where that release reads
     ``cppdefs.opt`` (:func:`~cstar.applications.forge.blueprint.compile_time_templates_problem`),
     then runs :func:`check_forcing_coverage`, :func:`check_marbl_bgc_inputs`,
-    :func:`check_cdr_releases` and :func:`check_derived_overrides`. Each reads only
+    :func:`check_cdr_releases` and :func:`check_derived_overrides`, and the child
+    rules of :func:`nested_children_problems`. Each reads only
     the blueprint; the checks that need source data or the grid run later, during
     generation. A commit-hash ``code.roms`` pin is first resolved to its release tag
     (:func:`~cstar.roms.namelist.release_ref_for_remote`, a treeless clone of
@@ -603,6 +685,12 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
         check_derived_overrides(cfg.composition.overrides, known_derived_values(cfg))
     except ValueError as exc:
         problems.append(str(exc))
+    problems += nested_children_problems(
+        cfg.domain.children,
+        application=cfg.emitted_application,
+        roms_ref=roms_ref,
+        use_pio=cfg.use_pio,
+    )
     return problems
 
 

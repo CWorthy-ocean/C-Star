@@ -259,9 +259,8 @@ def emitted_blueprint_data(
     dict
         `data` unchanged for ``ucla_roms``. For ``ucla_roms_gpu``, a copy with
         ``code`` cut to the repositories the GPU build uses (``roms``, ``run_time``),
-        ``tiling`` in place of ``partitioning``, the one child's dataset in place of
-        the ``nesting_info`` mapping, and the application name, schema version and
-        ``$schema`` reference of ``UclaRomsGpuBlueprint``.
+        ``tiling`` in place of ``partitioning``, and the application name, schema
+        version and ``$schema`` reference of ``UclaRomsGpuBlueprint``.
     """
     if application != GPU_APP_NAME:
         return data
@@ -271,9 +270,6 @@ def emitted_blueprint_data(
     gpu = {k: v for k, v in data.items() if k not in ("partitioning", "code")}
     gpu["code"] = {k: data["code"][k] for k in ("roms", "run_time")}
     gpu["tiling"] = tiling.model_dump(mode="json", exclude_none=True)
-    # The GPU model reads one child (the resolver refuses more).
-    if nesting := gpu.pop("nesting_info", None):
-        (gpu["nesting_info"],) = nesting.values()
     gpu["application"] = GPU_APP_NAME
     gpu["schema_version"] = schema_version
     if "$schema" in gpu:

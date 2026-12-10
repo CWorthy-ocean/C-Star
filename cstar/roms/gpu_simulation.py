@@ -39,17 +39,21 @@ from cstar.applications.ucla_roms.adapter import (
     ForcingCorrectionAdapter,
     GridAdapter,
     InitialConditionAdapter,
+    NestingInfoAdapter,
     RiverForcingAdapter,
     SurfaceForcingAdapter,
     TidalForcingAdapter,
 )
-from cstar.applications.ucla_roms_gpu.models import TOOLCHAIN, UclaRomsGpuBlueprint
+from cstar.applications.ucla_roms_gpu.models import (
+    GPU_EXTRACT_CHILDREN_MAX,
+    TOOLCHAIN,
+    UclaRomsGpuBlueprint,
+)
 from cstar.base.exceptions import CstarError
 from cstar.base.utils import _get_sha256_hash, _run_cmd
 from cstar.entrypoint.utils import ARG_CLOBBER
 from cstar.execution.file_system import is_remote_resource
 from cstar.io.source_data import SourceData
-from cstar.orchestration.models import VersionedResource
 from cstar.orchestration.serialization import load_blueprint
 from cstar.roms.build_verification import (
     _get_dependency_root,
@@ -70,7 +74,6 @@ from cstar.roms.gpu_layout import (
 )
 from cstar.roms.input_dataset import ROMSNestingInfo, netcdf_variable_names
 from cstar.roms.namelist import gpu_namelist_schema_for_ref
-from cstar.roms.outputs import DEFAULT_CHILD_NAME
 from cstar.roms.precheck import check_gpu_array_sizes, check_gpu_features
 from cstar.roms.simulation import IOLayout, ROMSSimulation
 from cstar.system.manager import get_sysmgr
@@ -436,13 +439,21 @@ class ROMSGpuSimulation(ROMSSimulation):
         Raises
         ------
         ValueError
-            If `discretization` does not set `n_procs_x` and `n_procs_y`, or the
-            tiles and nodes do not make a valid layout (see `GpuRankLayout`).
+            If `discretization` does not set `n_procs_x` and `n_procs_y`, the
+            tiles and nodes do not make a valid layout (see `GpuRankLayout`),
+            or `nesting_info` names more than `GPU_EXTRACT_CHILDREN_MAX` children.
 
         See Also
         --------
         ROMSSimulation.__init__ : The remaining parameters.
         """
+        if len(nesting_info or {}) > GPU_EXTRACT_CHILDREN_MAX:
+            msg = (
+                f"the GPU model reads {GPU_EXTRACT_CHILDREN_MAX} child grid at most; "
+                f"nesting_info names {', '.join(nesting_info or {})}"
+            )
+            raise ValueError(msg)
+
         super().__init__(
             name=name,
             directory=directory,
@@ -1246,22 +1257,7 @@ class ROMSGpuSimulation(ROMSSimulation):
             boundary_forcing=BoundaryForcingAdapter(bp).adapt(),
             surface_forcing=SurfaceForcingAdapter(bp).adapt(),
             cdr_forcing=CdrForcingAdapter(bp).adapt(),
-            nesting_info=(
-                {
-                    DEFAULT_CHILD_NAME: ROMSNestingInfo(
-                        location=str(bp.nesting_info.data[0].location),
-                        file_hash=(
-                            bp.nesting_info.data[0].hash
-                            if isinstance(bp.nesting_info.data[0], VersionedResource)
-                            else None
-                        ),
-                        start_date=None,
-                        end_date=None,
-                    )
-                }
-                if bp.nesting_info
-                else {}
-            ),
+            nesting_info=NestingInfoAdapter(bp).adapt(),
             nodes=bp.tiling.nodes,
             writers_per_node=bp.tiling.writers_per_node,
         )

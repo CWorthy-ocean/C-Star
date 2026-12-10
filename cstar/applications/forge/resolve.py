@@ -54,7 +54,6 @@ from cstar.applications.forge.blueprint import (
     ForgeBlueprint,
     ForgeProvenance,
     InitialConditions,
-    NestedChild,
     NestedChildren,
     OpenBoundaries,
     PackagePin,
@@ -79,6 +78,7 @@ from cstar.applications.forge.engine import (
     CHILD_VERTICAL_KWARGS,
     check_derived_overrides,
     known_derived_values,
+    nested_children_problems,
 )
 
 # Canonical CDR-output diagnostics helper lives in namelist_model (forge side) so
@@ -87,7 +87,6 @@ from cstar.applications.forge.namelist_model import (
     GPU_PRECHECK_SECTIONS,
     BgcMode,
     NamelistConsistencyError,
-    RunTimeSettingsV0_12_0,
     bgc_mode_from_cppdefs,
     canonical_output_sections_for_precheck,
     cdr_nz_chd_from_file,
@@ -136,10 +135,8 @@ from cstar.base.utils import netcdf_format
 from cstar.roms.namelist import (
     gpu_namelist_schema_for_ref,
     is_commit_hash,
-    long_child_name_problems,
     roms_version_from_ref,
 )
-from cstar.roms.outputs import DEFAULT_CHILD_NAME
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
     check_gpu_features,
@@ -353,27 +350,6 @@ def _check_carbonate_sensitivity_applies(
         raise ValueError(
             "carbonate_sensitivity was supplied, but:\n- " + "\n- ".join(problems)
         )
-
-
-def _nested_children_problems(
-    nested: dict[str, NestedChild], settings_cls: type[Any], use_pio: bool
-) -> list[str]:
-    problems = []
-    if not issubclass(settings_cls, RunTimeSettingsV0_12_0) and list(nested) not in (
-        [],
-        [DEFAULT_CHILD_NAME],
-    ):
-        problems.append(
-            f"children {', '.join(nested)}: ucla-roms before 0.12.0 reads one child, "
-            f"named {DEFAULT_CHILD_NAME!r}"
-        )
-    sizes = {name: child.grid_kwargs["N"] for name, child in nested.items()}
-    if not use_pio and len(set(sizes.values())) > 1:
-        problems.append(
-            f"children have different N ({sizes}): without PIO ucla-roms needs the "
-            "same N for all of them"
-        )
-    return problems
 
 
 def _warn_user_files_need_pio_conversion(bp: ForgeBlueprint, use_pio: bool) -> None:
@@ -1553,10 +1529,12 @@ def build_forge_blueprint(
             marbl.get("marbl_diagnostics_to_write")
         )
 
-    problems = _nested_children_problems(nested, settings_cls, use_pio)
-    # roms-marbl-gpu writes fixed dimension names, so only ucla-roms cuts them.
-    if not use_pio and application != GPU_APP_NAME:
-        problems += long_child_name_problems(nested, effective_roms_ref)
+    problems = nested_children_problems(
+        nested,
+        application=application,
+        roms_ref=effective_roms_ref,
+        use_pio=use_pio,
+    )
     if problems:
         raise ValueError("; ".join(problems))
     # ----- version-gated section pruning ------------------------------------

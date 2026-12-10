@@ -4229,15 +4229,17 @@ class ROMSSimulation(Simulation):
         """Ensure the variables of each staged nesting file are named
         `<name>_...`, where `<name>` is its `nesting_info` key.
 
-        Without ParallelIO, `extract_data_join` names each child's boundary file
-        after that prefix, and `post_run` looks for `<name>_bry` files.
+        Only a partitioned run's `extract_data_join` names each child's boundary
+        file after that prefix, and `post_run` looks for `<name>_bry` files;
+        ParallelIO and roms-marbl-gpu name them from `extract_root_name`, so
+        they skip the check.
 
         Raises
         ------
         ValueError
             If a nesting file's variables have another prefix.
         """
-        if self.use_pio:
+        if self.io_layout is not IOLayout.PARTITIONED:
             return
         for name, dataset in self.nesting_info.items():
             if not dataset.exists_locally or not (
@@ -4249,7 +4251,7 @@ class ROMSSimulation(Simulation):
                 raise ValueError(
                     f"The nesting file {files[0].name} is keyed {name!r} in "
                     "nesting_info, but its variables are named "
-                    f"{', '.join(sorted(prefixes))}_...: without ParallelIO, ROMS "
+                    f"{', '.join(sorted(prefixes))}_...: in a partitioned run, ROMS "
                     "names the child's boundary files after that prefix. Key the "
                     "file by its prefix, or remake it with roms-tools' "
                     f"make_nesting_info(prefix={name!r})."

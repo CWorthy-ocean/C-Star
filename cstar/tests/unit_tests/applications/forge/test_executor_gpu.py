@@ -182,15 +182,22 @@ class TestEmittedBlueprintData:
         assert set(gpu["code"]) == {"roms", "run_time"}
         assert gpu["$schema"].endswith(f"{GPU_APP}_schema.{gpu['schema_version']}.json")
 
-    def test_gpu_takes_the_one_childs_nesting_dataset(self, builder):
+    def test_gpu_keeps_the_nesting_info_mapping(self, builder, bp_templates_dir):
         tiling = TilingParameterSet(n_procs_x=2, n_procs_y=2, nodes=1)
         data = _cpu_dump(builder)
         gpu = emitted_blueprint_data(data, application=GPU_APP, tiling=tiling)
-        assert "nesting_info" not in gpu
+        assert not gpu.get("nesting_info")
         dataset = {"data": [{"location": "nesting.nc"}]}
         data["nesting_info"] = {"monterey": dataset}
         gpu = emitted_blueprint_data(data, application=GPU_APP, tiling=tiling)
-        assert gpu["nesting_info"] == dataset
+        assert gpu["nesting_info"] == {"monterey": dataset}
+        template = yaml.safe_load(
+            (bp_templates_dir / GPU_APP / "blueprint.2.0.0.yaml").read_text()
+        )
+        bp = UclaRomsGpuBlueprint.model_validate(
+            {**template, "nesting_info": gpu["nesting_info"]}
+        )
+        assert list(bp.nesting_info) == ["monterey"]
 
     def test_gpu_needs_a_tiling(self, builder):
         with pytest.raises(ValueError, match="needs a tiling"):
