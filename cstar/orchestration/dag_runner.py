@@ -544,7 +544,7 @@ async def cancel_run_steps(
         outcome = functools.partial(
             CancelOutcome,
             step=handle.name,
-            launcher=launcher.name,
+            launcher=handle.launcher_name or launcher.name,
             job_id=handle.pid,
             before=handle.status,
         )
