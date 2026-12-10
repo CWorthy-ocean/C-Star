@@ -16,9 +16,10 @@ jobs:
   test:
     name: unit-${{ matrix.os }}-${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    # the suite runs in ~5 minutes locally (CI runners are slower); don't let a
-    # teardown hang hold a runner for the default 6 hours. macOS jobs take 13-26
-    # minutes and one passed 30 while still running tests (#1009), so they get 45.
+    # the suite runs in ~16 minutes serially on a laptop and ~4 with 4 xdist
+    # workers (CI runners are slower); don't let a teardown hang hold a runner
+    # for the default 6 hours. Serial macOS jobs took 13-26 minutes and one
+    # passed 30 while still running tests (#1009), so they get 45.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 30 }}
     strategy:
       fail-fast: false
@@ -85,13 +86,16 @@ jobs:
       # a fraction of the overhead, which roughly doubled the suite's runtime.
       # Output stays captured (no -s): wizard tests print whole blueprints, which
       # ran to ~1M log lines per job.
+      # A runner is a dedicated machine, so use every logical core. pytest-cov,
+      # not `coverage run`, measures the xdist workers: `coverage run` traces
+      # only the main process, which runs no tests.
       - name: Running Tests
         shell: micromamba-shell {0}
         env:
           COVERAGE_CORE: sysmon
         run: |
            python -V
-           coverage run --rcfile=coverage.toml -m pytest --verbose --durations=25 cstar/tests/unit_tests/*
+           python -m pytest -n logical --dist loadfile --cov --cov-config=coverage.toml --cov-report= --verbose --durations=25 cstar/tests/unit_tests
            
       - name: Get coverage report
         shell: micromamba-shell {0}                

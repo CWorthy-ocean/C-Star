@@ -37,7 +37,8 @@ Bare `pytest` at the repository root collects the integration suite, which
 clones and compiles ucla-roms and downloads data. Select tests by path:
 
 ```bash
-python -m pytest cstar/tests/unit_tests   # default for every change, offline
+# default for every change, offline; about 4 min (16 serially)
+python -m pytest cstar/tests/unit_tests -n 4 --dist loadfile
 # Tier 1: forge with real roms-tools, no ROMS build, about 1 minute
 python -m pytest cstar/tests/integration_tests/test_fixtures.py \
     cstar/tests/integration_tests/forge
@@ -49,8 +50,13 @@ python -m pytest cstar/tests/integration_tests/e2e \
 - Never run `cstar/tests/integration_tests` as a whole: its `extended/`
   directory is a heavier suite that only CI runs. Tell the user before
   starting Tier 2. Select tests by path, not by marker (the registered
-  markers, `network` and `slow`, are unused), and pytest-xdist is not a
-  dependency (no `-n`).
+  markers, `network` and `slow`, are unused).
+- Unit tests run under pytest-xdist with a fixed `-n 4`, never `-n auto`:
+  other sessions may be testing on the same machine. Drop `-n` for a single
+  file or `--pdb`. Integration tiers run serially (no `-n`). A unit test must
+  not depend on another's leftovers, since which files share a worker varies
+  between runs; reset process-wide caches in the unit conftest, as it does for
+  `get_sysmgr`.
 - Integration tiers need `nccopy`, `mpirun`, and the compilers on `PATH`.
   Without the environment's `bin/` on `PATH`, the Forge tests in Tier 1 skip
   ("nccopy is required") and pytest still exits 0. Read the skip count.

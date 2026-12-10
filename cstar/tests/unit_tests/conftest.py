@@ -62,7 +62,7 @@ from cstar.orchestration.tracking import TrackingRepository, WorkplanRun
 from cstar.pio.external_codebase import PIOExternalCodeBase
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.namelist import _LOGGED_NEWER_THAN_KNOWN, release_ref_for_remote
-from cstar.system.manager import _WARNED_SYSTEM
+from cstar.system.manager import _WARNED_SYSTEM, get_sysmgr
 from cstar.system.scheduler import SCHEDULER_SLURM
 from cstar.tests.unit_tests.fake_abc_subclasses import (
     FakeExternalCodeBase,
@@ -241,6 +241,22 @@ def _clear_default_run_index() -> Generator[None]:
     default_index.cache_clear()
     yield
     default_index.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_system_manager() -> Generator[None]:
+    """Forget the process's system manager and restore `os.environ` around each
+    unit test.
+
+    `get_sysmgr` builds its manager once per process, and building it loads the
+    active toolchain's env into `os.environ`, so the system one test detected, and
+    the env it loaded, would otherwise decide what the next one finds. Under
+    pytest-xdist that next test depends on which files share a worker.
+    """
+    get_sysmgr.cache_clear()
+    with mock.patch.dict(os.environ):
+        yield
+    get_sysmgr.cache_clear()
 
 
 @pytest.fixture(autouse=True)
