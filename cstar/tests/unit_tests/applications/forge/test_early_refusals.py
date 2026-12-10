@@ -13,7 +13,7 @@ import copy
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import ValidationError
@@ -382,3 +382,72 @@ class TestShippedFiles:
         """Every ``cppdefs.<key>`` the bundled template reads is a known key."""
         read = set(re.findall(r"cppdefs\.(\w+)", _TEMPLATE.read_text())) - {"opt"}
         assert read <= CPPDEFS_KEYS, sorted(read - CPPDEFS_KEYS)
+
+
+class TestNestedChildrenProblems:
+    """``blueprint_problems`` applies the child rules a saved blueprint skipped."""
+
+    _GRID: ClassVar[dict[str, Any]] = {
+        "nx": 30,
+        "ny": 30,
+        "size_x": 300,
+        "size_y": 300,
+        "center_lon": 0,
+        "center_lat": 55,
+        "rot": 10,
+        "N": 3,
+        "theta_s": 5.0,
+        "theta_b": 2.0,
+        "hc": 250.0,
+    }
+
+    @classmethod
+    def _saved(
+        cls,
+        model: str,
+        children: dict[str, int],
+        *,
+        use_pio: bool | None = None,
+        roms_ref: str | None = None,
+    ) -> ForgeBlueprint:
+        """Resolve a one-child blueprint, then save it with `children` (name -> N),
+        the way a hand-edited blueprint reaches ``blueprint_problems``.
+        """
+        over = {} if roms_ref is None else {"roms_ref": roms_ref}
+        bp = _resolve(
+            model,
+            children={"monterey": {"grid_kwargs": cls._GRID}},
+            nest_period=1800.0,
+            **over,
+        )
+        data = bp.model_dump(mode="json")
+        data["domain"]["children"] = {
+            name: {"grid_kwargs": {**cls._GRID, "N": n}} for name, n in children.items()
+        }
+        if use_pio is not None:
+            data["model_settings"]["cppdefs"]["use_pio"] = use_pio
+        return ForgeBlueprint.from_yaml_data(data)
+
+    def test_different_n_without_pio(self) -> None:
+        bp = self._saved("roms-marbl-0.17-default", {"a": 3, "b": 4}, use_pio=False)
+        problems = blueprint_problems(bp)
+        assert [p for p in problems if "children have different N" in p], problems
+
+    def test_long_child_name_on_an_old_pin_without_pio(self) -> None:
+        bp = self._saved(
+            "roms-marbl-0.17-default",
+            {"a" * 14: 3},
+            use_pio=False,
+            roms_ref="0.16.0",
+        )
+        problems = blueprint_problems(bp)
+        assert [p for p in problems if "longer than 12 characters" in p], problems
+
+    def test_two_gpu_children(self) -> None:
+        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3, "salish": 3})
+        problems = blueprint_problems(bp)
+        assert [p for p in problems if "roms-marbl-gpu" in p], problems
+
+    def test_one_gpu_child_with_any_name_is_clean(self) -> None:
+        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3})
+        assert blueprint_problems(bp) == []

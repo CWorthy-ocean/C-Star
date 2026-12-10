@@ -134,6 +134,10 @@ class TestResolves:
         )
         assert bp.model_settings["extract_data"]["do_extract"] is True
 
+    def test_a_child_name_other_than_the_default_resolves(self) -> None:
+        bp = _resolve(children={"salish": {"grid_kwargs": _CHILD_KWARGS}})
+        assert list(bp.domain.children) == ["salish"]
+
     def test_compile_time_overrides_resolve(self) -> None:
         bp = _resolve(
             compile_time_overrides={"cppdefs": {"upstream_ts_land_curv": True}}
@@ -142,6 +146,14 @@ class TestResolves:
 
 
 class TestRefusals:
+    def test_two_children_are_refused(self) -> None:
+        children = {
+            "monterey": {"grid_kwargs": _CHILD_KWARGS},
+            "salish": {"grid_kwargs": _CHILD_KWARGS},
+        }
+        with pytest.raises(ValueError, match=r"monterey, salish.*roms-marbl-gpu"):
+            _resolve(children=children, nest_period=1800.0)
+
     def test_marbl_ref(self) -> None:
         with pytest.raises(ValueError, match="marbl_ref"):
             _resolve(marbl_ref="abc1234")
