@@ -156,7 +156,8 @@ step is handled according to its recorded state:
 - A step that **failed** is run again from scratch. For a UCLA-ROMS step
   this deletes the failed attempt's output when the new job starts; the
   submit command warns first and names the job. To keep the output, cancel
-  that job before it starts and submit again with ``--resume``, which
+  that job before it starts (``cstar run pause <run-id>``, see
+  :ref:`workplan_pause`) and submit again with ``--resume``, which
   continues the step instead. A Forge step is the exception: it runs again
   keeping the inputs it finished with the same settings, and regenerates
   the rest.
@@ -205,6 +206,48 @@ Two things stop a re-entry
 Submitting again with a **different** run ID starts the workplan from
 scratch in a new directory, which is the right thing when you want to keep
 the first run as it is.
+
+.. _workplan_pause:
+
+Pausing or stopping a run
+-------------------------
+
+``cstar workplan submit`` queues every step of a workplan at once. To hold
+back the rest of a run, for example to move it to a new C-Star or ucla-roms
+release partway through, pause it:
+
+.. code-block:: console
+
+   cstar run pause <run-id>
+
+This cancels the steps still waiting in the queue and leaves a running step
+to finish:
+
+.. code-block:: text
+
+   Cancelled 'B' (local job 43954, was queued)
+   Cancelled 'C' (local job 43966, was queued)
+   Still running, and left to finish: A.
+   To continue the run, submit it again: `cstar workplan submit my_workplan.yaml --run-id <run-id>`. ...
+
+To continue, submit the workplan again with the command it prints. Steps
+that are done are kept, and the cancelled steps are submitted again from
+the start; you do not need to wait for the running step, as they queue
+behind it. The cancelled steps never ran, so you can edit them first, and
+submit from an environment with the newer release installed.
+
+To stop the running steps as well, cancel the run:
+
+.. code-block:: console
+
+   cstar run cancel <run-id>
+
+It lists the running steps and asks before stopping them; ``--yes`` skips
+the question. When you submit again, a step that was stopped while running
+starts over, which for a UCLA-ROMS step deletes its output. Add ``--resume``
+to continue it from its last restart instead (see :ref:`workplan_rerun`).
+
+Both commands take ``--dry-run`` to list what they would cancel.
 
 
 

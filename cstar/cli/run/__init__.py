@@ -2,6 +2,7 @@ import typer
 
 from cstar.base.feature import ENV_FF_DEVELOPER_MODE, is_feature_enabled
 from cstar.cli.run.attach import app as app_attach
+from cstar.cli.run.cancel import app as app_cancel
 from cstar.cli.run.check import app as app_check
 from cstar.cli.run.compress import app as app_compress
 from cstar.cli.run.promote import app as app_promote
@@ -24,6 +25,7 @@ app = typer.Typer(
 )
 
 app.add_typer(app_attach)
+app.add_typer(app_cancel)
 app.add_typer(app_check)
 app.add_typer(app_compress)
 app.add_typer(app_gather)

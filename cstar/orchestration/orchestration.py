@@ -238,6 +238,11 @@ class ProcessHandle(BaseModel):
         """Return a path-safe version of the name."""
         return slugify(self.name)
 
+    @property
+    def elsewhere(self) -> str:
+        """Where the attempt runs when it is not reachable from this host; empty when it is."""
+        return ""
+
     model_config: t.ClassVar[ConfigDict] = ConfigDict(extra="allow")
 
 

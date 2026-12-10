@@ -84,6 +84,26 @@ def foreign_location(handle: "ProcessHandle", launcher_name: str) -> str:
     return f"on {host} {where}" if host else where
 
 
+def untracked_location(handle: "ProcessHandle", launcher_name: str) -> str:
+    """Describe where an attempt runs when `launcher_name` can neither query nor cancel it.
+
+    Parameters
+    ----------
+    handle : ProcessHandle
+        The handle read from a persisted sentinel.
+    launcher_name : str
+        The name of the launcher asking.
+
+    Returns
+    -------
+    str
+        Where the attempt runs: under another launcher (see `foreign_location`),
+        or on another host (`ProcessHandle.elsewhere`); empty when the launcher
+        can track it.
+    """
+    return foreign_location(handle, launcher_name) or handle.elsewhere
+
+
 def prior_of_this_run(
     handle: "_THandle | None",
     run_uuid: str,
@@ -319,6 +339,70 @@ def resolve_prior_attempt(
     return reuse
 
 
+class _CancelRefused(CstarExpectationFailed):
+    """A cancel that was not accepted while the attempt is still in progress."""
+
+
+class _CancelTimedOut(CstarExpectationFailed):
+    """An accepted cancel whose attempt did not end within `CANCEL_TIMEOUT`."""
+
+
+async def end_attempt(
+    launcher: "type[Launcher[_THandle]]",
+    step: "LiveStep",
+    handle: _THandle,
+) -> Status:
+    """Cancel a step's attempt and wait for it to end.
+
+    An attempt that had already ended is not an error: its status is returned.
+    After an accepted cancel the handle's status is `Cancelled`, which keeps a
+    later status read of an attempt the cancel killed from reporting it Failed.
+
+    Parameters
+    ----------
+    launcher : type[Launcher]
+        The launcher that created the attempt.
+    step : LiveStep
+        The step the attempt belongs to.
+    handle : ProcessHandle
+        The handle of the attempt.
+
+    Returns
+    -------
+    Status
+        The final status `launcher` reports for the attempt: `Cancelled` after
+        an accepted cancel, or the status it ended with on its own.
+
+    Raises
+    ------
+    CstarExpectationFailed
+        If the cancel was refused and the attempt is still in progress, or the
+        attempt was still in progress `CANCEL_TIMEOUT` seconds after it was
+        cancelled.
+    """
+    cancelled = await launcher.cancel(Task(step=step, handle=handle))
+    deadline = time.monotonic() + CANCEL_TIMEOUT
+    while Status.is_in_progress(status := await launcher.query_status(handle)):
+        if cancelled.status is not Status.Cancelled:
+            msg = (
+                f"Could not cancel job {handle.pid} of step {step.name!r}, which "
+                f"is still {status.name}"
+            )
+            raise _CancelRefused(msg)
+        if time.monotonic() > deadline:
+            msg = (
+                f"Job {handle.pid} of step {step.name!r} was cancelled but is "
+                f"still {status.name} after {CANCEL_TIMEOUT:g}s"
+            )
+            raise _CancelTimedOut(msg)
+        await asyncio.sleep(CANCEL_POLL_DELAY)
+    if cancelled.status is Status.Cancelled and not Status.is_terminal(status):
+        # the scheduler stopped reporting a job it accepted to cancel (a state
+        # C-Star does not map, or one its accounting dropped): it was cancelled
+        return Status.Cancelled
+    return status
+
+
 async def cancel_prior_attempt(
     launcher: "type[Launcher[_THandle]]",
     step: "LiveStep",
@@ -367,25 +451,16 @@ async def cancel_prior_attempt(
         )
         return
 
-    cancelled = await launcher.cancel(Task(step=step, handle=handle))
-    deadline = time.monotonic() + CANCEL_TIMEOUT
-    while Status.is_in_progress(status := await launcher.query_status(handle)):
-        if cancelled.status is not Status.Cancelled:
-            msg = (
-                f"Could not cancel job {handle.pid} of step {step.name!r}, which "
-                f"is still {status.name}; cancel it yourself, then submit again"
-            )
-            raise CstarExpectationFailed(msg)
-        if time.monotonic() > deadline:
-            msg = (
-                f"Job {handle.pid} of step {step.name!r} was cancelled but is "
-                f"still {status.name} after {CANCEL_TIMEOUT:g}s; submit again "
-                "once it has ended"
-            )
-            raise CstarExpectationFailed(msg)
-        await asyncio.sleep(CANCEL_POLL_DELAY)
+    try:
+        status = await end_attempt(launcher, step, handle)
+    except _CancelRefused as exc:
+        msg = f"{exc}; cancel it yourself, then submit again"
+        raise CstarExpectationFailed(msg) from exc
+    except _CancelTimedOut as exc:
+        msg = f"{exc}; submit again once it has ended"
+        raise CstarExpectationFailed(msg) from exc
 
-    if cancelled.status is Status.Cancelled:
+    if status is Status.Cancelled:
         log.info(
             "Cancelled job %s of step %r to submit it again.", handle.pid, step.name
         )
