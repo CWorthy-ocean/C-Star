@@ -193,6 +193,58 @@ def test_pause_cancels_the_queued_steps_and_lets_the_running_one_finish(
     _resubmit_and_finish(run)
 
 
+def test_a_paused_run_continues_while_its_running_step_finishes(
+    gated_run: GatedRun,
+) -> None:
+    """Submitting a paused run again while ``A`` still runs is accepted with ``C``
+    edited, queues ``B`` and ``C`` behind ``A``, and runs them once ``A`` is done.
+
+    This is the upgrade path ``pause`` prints: the cancelled steps never ran, so
+    they may be edited before the run is submitted again.
+    """
+    run = gated_run
+    assert run.cstar("run", "pause", run.run_id).returncode == 0
+
+    def _edit(step: str, target: str) -> None:
+        blueprint = run.root / f"{slugify(step)}.yaml"
+        content = yaml.safe_load(blueprint.read_text())
+        content["target"] = target
+        blueprint.write_text(yaml.safe_dump(content, sort_keys=False))
+
+    def _submit() -> subprocess.CompletedProcess[str]:
+        return run.cstar(
+            "workplan", "submit", "--run-id", run.run_id, str(run.workplan)
+        )
+
+    # the edit guard is live here: the running step may not be edited
+    _edit("A", "A edited")
+    refused = _submit()
+    assert refused.returncode != 0, refused.stdout
+    assert "'A'" in flat_output(refused.stdout + refused.stderr)
+    _edit("A", "A")
+
+    _edit("C", "C edited")
+    proc = _submit()
+
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    _wait_until(
+        lambda: (
+            run.statuses()
+            == {
+                "A": int(Status.Running),
+                "B": int(Status.Submitted),
+                "C": int(Status.Submitted),
+            }
+        ),
+        "B and C were not queued behind the running A",
+        run,
+    )
+
+    run.gate.touch()
+    wait_for_terminal(run.state_home, run.run_id, list(SHAPE), timeout=RUN_TIMEOUT)
+    assert run.statuses() == dict.fromkeys(SHAPE, DONE), run.diagnostics()
+
+
 def test_cancel_stops_the_running_step_too(gated_run: GatedRun) -> None:
     """``cancel`` stops ``A`` as well, and a new submit runs every step again."""
     run = gated_run

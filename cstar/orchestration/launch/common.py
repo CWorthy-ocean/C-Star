@@ -370,6 +370,10 @@ async def end_attempt(
             )
             raise _CancelTimedOut(msg)
         await asyncio.sleep(CANCEL_POLL_DELAY)
+    if cancelled.status is Status.Cancelled and not Status.is_terminal(status):
+        # the scheduler stopped reporting a job it accepted to cancel (a state
+        # C-Star does not map, or one its accounting dropped): it was cancelled
+        return Status.Cancelled
     return status
 
 

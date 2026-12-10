@@ -721,6 +721,22 @@ async def test_end_attempt_returns_cancelled_after_an_accepted_cancel(
     assert handle.status is Status.Cancelled
 
 
+async def test_end_attempt_keeps_cancelled_when_the_scheduler_loses_the_job(
+    tmp_path: Path,
+) -> None:
+    """Verify an accepted cancel is `Cancelled` even when the job is then unreported.
+
+    A job the scheduler accounting no longer lists, or lists in a state C-Star
+    does not map, reads as `Unsubmitted`; writing that over a cancelled step would
+    have its re-entry treat it as never submitted.
+    """
+    step = _live_step(tmp_path)
+    handle = _handle(status=Status.Running)
+    launcher = _fake_launcher(cancel_works=True, statuses=[Status.Unsubmitted])
+
+    assert await end_attempt(launcher, step, handle) is Status.Cancelled
+
+
 @pytest.mark.parametrize("ended", [Status.Done, Status.Failed])
 async def test_end_attempt_returns_the_status_of_an_attempt_that_already_ended(
     tmp_path: Path, ended: Status
