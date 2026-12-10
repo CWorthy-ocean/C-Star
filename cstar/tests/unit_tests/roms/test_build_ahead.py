@@ -20,18 +20,25 @@ import pytest
 
 from cstar.applications.ucla_roms.models import APP_NAME
 from cstar.base.exceptions import CstarError
-from cstar.base.external_codebase import ExternalCodeBase
 from cstar.base.utils import _get_sha256_hash
 from cstar.execution.file_system import LockTimeoutError
 from cstar.io.build_cache import BUILDS_DIR_NAME, STAGING_PREFIX
-from cstar.io.staged_data import StagedRepository
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.roms.build_key import (
+    BUILD_IDENTITY_ENTRY,
     BUILD_KEY_ENTRY,
+    BUILD_ORIGIN_ENTRY,
+    CACHE_DIGEST_ENTRY,
     EXE_SHA256_ENTRY,
+    BuildOrigin,
     RomsBuildKey,
 )
-from cstar.roms.external_codebase import ROMSExternalCodeBase
+from cstar.roms.external_codebase import (
+    ADOPTED_TOOLS_DIR_NAME,
+    RUNTIME_TOOLS,
+    TOOLS_ROMS_DIR_NAME,
+    ROMSExternalCodeBase,
+)
 from cstar.roms.file_system import (
     BUILD_RECORD_NAME,
     ROMS_EXECUTABLE_NAME,
@@ -71,12 +78,20 @@ def write_entry(
     key_record: dict[str, Any],
     *,
     exe_text: str = "binary",
+    tools: tuple[str, ...] = RUNTIME_TOOLS,
 ) -> None:
-    """Write a build cache entry: codebase directories, an executable, a record."""
+    """Write a build cache entry: codebase directories (the ROMS one holds `tools` in
+    its Tools-Roms), an executable, a record.
+    """
     fs = RomsFileSystemManager(entry)
     for name in ("roms", "marbl"):
         (fs.codebase_subdir(name) / "src").mkdir(parents=True)
         (fs.codebase_subdir(name) / "src" / "file.txt").write_text(name)
+    tools_dir = fs.codebase_subdir("roms") / TOOLS_ROMS_DIR_NAME
+    tools_dir.mkdir()
+    for tool in tools:
+        (tools_dir / tool).write_text(f"program {tool}")
+        (tools_dir / tool).chmod(0o755)
     build_dir = fs.compile_time_code_dir
     build_dir.mkdir(parents=True, exist_ok=True)
     exe = build_dir / ROMS_EXECUTABLE_NAME
@@ -103,6 +118,7 @@ def step(
     sim = stub_romssimulation
     for codebase in sim.codebases:
         monkeypatch.delenv(codebase.root_env_var, raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin")
 
     def stage_compile_time() -> None:
         build_dir = sim.fs_manager.compile_time_code_dir
@@ -119,14 +135,19 @@ def step(
         mock.patch.object(sim, "_refuse_missing_compile_time_code"),
         mock.patch.object(sim, "_make_variables", return_value={}),
         mock.patch.object(sim, "_compose_build_key", return_value=KEY),
-        mock.patch.object(ROMSExternalCodeBase, "attach") as roms_attach,
-        mock.patch.object(MARBLExternalCodeBase, "attach") as marbl_attach,
+        mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+        mock.patch.object(ROMSExternalCodeBase, "get") as roms_get,
+        mock.patch.object(MARBLExternalCodeBase, "get") as marbl_get,
+        mock.patch.object(ROMSExternalCodeBase, "configure") as roms_configure,
+        mock.patch.object(MARBLExternalCodeBase, "configure") as marbl_configure,
         mock.patch.object(ROMSExternalCodeBase, "setup") as roms_setup,
         mock.patch.object(MARBLExternalCodeBase, "setup") as marbl_setup,
     ):
         sim.attach_mocks = {  # type: ignore[attr-defined]
-            "roms_attach": roms_attach,
-            "marbl_attach": marbl_attach,
+            "roms_get": roms_get,
+            "marbl_get": marbl_get,
+            "roms_configure": roms_configure,
+            "marbl_configure": marbl_configure,
             "roms_setup": roms_setup,
             "marbl_setup": marbl_setup,
         }
@@ -139,53 +160,93 @@ def entry_for(tmp_path: Path, key_record: dict[str, Any] | None = None) -> Path:
     return entry
 
 
+def build_dir_of(step: ROMSSimulation) -> Path:
+    return step.fs_manager.compile_time_code_dir
+
+
 class TestSetupPrebuilt:
     """`setup(prebuilt=entry)` adopts a matching entry and falls back with a warning."""
 
     def test_adopts_a_matching_entry(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The codebases and the executable are copied, nothing is compiled."""
+        """Only the executable, its record and the tools are copied: no codebase,
+        nothing compiled, and the environment is as it was apart from the tools.
+        """
         entry = entry_for(tmp_path)
         caplog.set_level(logging.INFO, logger=step.log.name)
 
-        step._setup_code(entry)
+        with mock.patch("cstar.roms.simulation._run_cmd") as run:
+            step._setup_code(entry)
 
         mocks = step.attach_mocks  # type: ignore[attr-defined]
-        mocks["roms_setup"].assert_not_called()
-        mocks["marbl_setup"].assert_not_called()
-        roms_dir = step.fs_manager.codebase_subdir("roms")
-        assert (roms_dir / "src" / "file.txt").read_text() == "roms"
-        assert mocks["roms_attach"].call_args.args == (roms_dir,)
-        assert os.environ["ROMS_ROOT"] == str(roms_dir)
-        build_dir = step.fs_manager.compile_time_code_dir
+        for name in ("roms_setup", "marbl_setup", "roms_configure", "marbl_configure"):
+            mocks[name].assert_not_called()
+        run.assert_not_called()
+        assert not step.fs_manager.codebases_dir.exists()
+        assert all(c.working_copy is None for c in step.codebases)
+        build_dir = build_dir_of(step)
         exe = build_dir / ROMS_EXECUTABLE_NAME
         assert exe.read_text() == "binary"
         assert os.access(exe, os.X_OK)
-        assert (build_dir / BUILD_RECORD_NAME).is_file()
+        record = json.loads((build_dir / BUILD_RECORD_NAME).read_text())
+        assert record[BUILD_ORIGIN_ENTRY] == BuildOrigin.CACHE
+        assert record[BUILD_IDENTITY_ENTRY] == step._build_identity().digest()
+        assert record[CACHE_DIGEST_ENTRY] == entry.name
+        assert record[BUILD_KEY_ENTRY] == KEY.record()
+        for tool in RUNTIME_TOOLS:
+            copy = build_dir / ADOPTED_TOOLS_DIR_NAME / tool
+            assert copy.read_text() == f"program {tool}"
+            assert os.access(copy, os.X_OK)
+        assert os.environ["PATH"].split(os.pathsep) == [
+            str(build_dir / ADOPTED_TOOLS_DIR_NAME),
+            "/usr/bin",
+        ]
+        assert "ROMS_ROOT" not in os.environ
+        assert step.exe_path == exe
+        assert step._exe_hash == _get_sha256_hash(exe)
+        assert step._namelist_schema is not None
         assert f"Adopted the ROMS build from {entry}" in caplog.text
+
+    def test_the_entry_is_left_alone(
+        self, step: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """The entry's own record keeps its entries: the origin goes in the step's."""
+        entry = entry_for(tmp_path)
+        before = RomsFileSystemManager(entry).compile_time_code_dir / BUILD_RECORD_NAME
+        text = before.read_text()
+
+        step._setup_code(entry)
+
+        assert before.read_text() == text
+        assert BUILD_ORIGIN_ENTRY not in json.loads(text)
 
     def test_build_then_runs_no_make(
         self, step: ROMSSimulation, tmp_path: Path
     ) -> None:
-        """After adopting, `build()` finds a reusable executable and skips `make`."""
+        """After adopting, `build()` finds a reusable executable and skips `make`,
+        with no checkout in the step.
+        """
         entry = entry_for(tmp_path)
         step._setup_code(entry)
 
         with (
             mock.patch("cstar.roms.simulation._run_cmd") as run,
             mock.patch.object(step, "_validate_build_switches"),
-            mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+            mock.patch.object(step, "_setup_codebases") as stage,
         ):
             step.build()
 
         assert [c for c in run.call_args_list if c.args[0].startswith("make ")] == []
-        assert step.exe_path == step.fs_manager.compile_time_code_dir / "roms"
+        stage.assert_not_called()
+        assert step.exe_path == build_dir_of(step) / "roms"
 
     def test_a_different_key_is_refused_and_cleaned_up(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A key differing in one field warns by name and takes the normal path."""
+        """A key differing in one field warns by name; the staged codebases are
+        configured and the step holds nothing of the entry.
+        """
         record = copy.deepcopy(KEY.record())
         record["make_variables"]["BUILD_MODE"] = "debug"
         entry = entry_for(tmp_path, record)
@@ -194,61 +255,72 @@ class TestSetupPrebuilt:
 
         assert "make_variables.BUILD_MODE" in caplog.text
         assert "Building it in this job instead" in caplog.text
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
-        assert not (
-            step.fs_manager.compile_time_code_dir / ROMS_EXECUTABLE_NAME
-        ).exists()
-        assert not (step.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME).exists()
-        # the codebase directories the failed adoption copied are gone again
-        assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
+        mocks = step.attach_mocks  # type: ignore[attr-defined]
+        assert mocks["roms_get"].call_count == mocks["marbl_get"].call_count == 1
+        assert mocks["roms_configure"].call_count == 1
+        assert mocks["marbl_configure"].call_count == 1
+        mocks["roms_setup"].assert_not_called()
+        assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
+        assert not (build_dir_of(step) / BUILD_RECORD_NAME).exists()
+        assert not (build_dir_of(step) / ADOPTED_TOOLS_DIR_NAME).exists()
+        assert step.fs_manager.codebases_dir.is_dir()
+
+    def test_an_entry_without_the_tools_is_refused(
+        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An entry that lacks a runtime tool is not used and the step compiles."""
+        entry = tmp_path / "entries" / "entry"
+        write_entry(entry, KEY.record(), tools=("ncjoin",))
+
+        step._setup_code(entry)
+
+        assert "extract_data_join" in caplog.text
+        assert "Building it in this job instead" in caplog.text
+        mocks = step.attach_mocks  # type: ignore[attr-defined]
+        assert mocks["roms_configure"].call_count == 1
+        assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
+        assert not (build_dir_of(step) / ADOPTED_TOOLS_DIR_NAME).exists()
 
     def test_a_copy_cut_short_is_removed(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A checkout copied only in part is removed before the normal path runs."""
+        """Whatever was copied before a failure is removed before the step compiles."""
         entry = entry_for(tmp_path)
+        real_copy2 = shutil.copy2
+        calls: list[Path] = []
 
-        def copy_part(src: Path, dst: Path, **kwargs: Any) -> None:
-            (dst / "src").mkdir(parents=True)
-            raise OSError(28, "No space left on device")
+        def copy_some(src: Path, dst: Path, **kwargs: Any) -> Any:
+            calls.append(Path(dst))
+            if len(calls) == 2:
+                Path(dst).write_text("part")
+                raise OSError(28, "No space left on device")
+            return real_copy2(src, dst, **kwargs)
 
-        with mock.patch("cstar.roms.simulation.shutil.copytree", copy_part):
+        with mock.patch("cstar.roms.simulation.shutil.copy2", copy_some):
             step._setup_code(entry)
 
         assert "No space left on device" in caplog.text
-        assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
+        assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
+        assert not (build_dir_of(step) / ADOPTED_TOOLS_DIR_NAME).exists()
+        assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
+        assert os.environ["PATH"] == "/usr/bin"
 
-    def test_a_refused_entry_leaves_no_codebase_attached(
-        self, step: ROMSSimulation, tmp_path: Path
+    def test_a_failure_to_write_the_record_is_a_refusal(
+        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """After a refusal the codebases hold no checkout, so the normal path's
-        `get()` stages afresh instead of skipping into a removed copy.
-        """
-        record = copy.deepcopy(KEY.record())
-        record["make_variables"]["BUILD_MODE"] = "debug"
-        entry = entry_for(tmp_path, record)
+        """The record is bookkeeping: failing to rewrite it undoes the adoption."""
+        entry = entry_for(tmp_path)
 
-        def attach(self: ExternalCodeBase, target_dir: Path) -> None:
-            # as the real attach does: the checkout is recorded before it is checked
-            self._working_copy = StagedRepository(self.source, target_dir)
-
-        with (
-            mock.patch.object(ROMSExternalCodeBase, "attach", attach),
-            mock.patch.object(MARBLExternalCodeBase, "attach", attach),
+        with mock.patch(
+            "cstar.roms.simulation.write_text_atomic", side_effect=OSError("read-only")
         ):
             step._setup_code(entry)
 
-        assert step.codebase.working_copy is None
-        assert step.marbl_codebase is not None
-        assert step.marbl_codebase.working_copy is None
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
+        assert "read-only" in caplog.text
+        assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
+        assert not (build_dir_of(step) / ADOPTED_TOOLS_DIR_NAME).exists()
+        assert step.exe_path is None
+        assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
 
     def test_a_missing_entry_warns(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -260,9 +332,7 @@ class TestSetupPrebuilt:
 
         assert "does not exist" in caplog.text
         assert str(entry) in caplog.text
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
+        assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
 
     def test_a_lock_timeout_warns(
         self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -276,19 +346,16 @@ class TestSetupPrebuilt:
             step._setup_code(entry)
 
         assert "lock stayed held" in caplog.text
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
-        assert not (step.fs_manager.codebase_subdir("roms") / "src").exists()
+        assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
+        assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
 
     def test_without_prebuilt_nothing_is_adopted(self, step: ROMSSimulation) -> None:
         """The normal path stages and configures as before."""
         step._setup_code()
 
-        assert (
-            step.attach_mocks["roms_setup"].call_count == 1  # type: ignore[attr-defined]
-        )
-        step.attach_mocks["roms_attach"].assert_not_called()  # type: ignore[attr-defined]
+        mocks = step.attach_mocks  # type: ignore[attr-defined]
+        assert mocks["roms_setup"].call_count == 1
+        mocks["roms_get"].assert_not_called()
 
 
 def test_from_blueprint_model_only_differs_by_directory(
@@ -521,3 +588,11 @@ class TestCacheEntryRefusal:
 
         with mock.patch("cstar.roms.simulation.verify_roms_linkage"):
             assert "MARBLExternalCodeBase" in str(step._cache_entry_refusal(entry, KEY))
+
+    def test_a_missing_runtime_tool(self, step: ROMSSimulation, tmp_path: Path) -> None:
+        """An entry whose Tools-Roms lacks a runtime program is refused."""
+        entry = tmp_path / "entries" / "entry"
+        write_entry(entry, KEY.record(), tools=("ncjoin",))
+        step._setup_code()
+
+        assert "extract_data_join" in str(step._cache_entry_refusal(entry, KEY))

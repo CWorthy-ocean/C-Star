@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import os
 import pickle
 import re
 import shutil
@@ -53,7 +54,11 @@ from cstar.roms.build_key import (
     build_provenance,
 )
 from cstar.roms.discretization import ROMSDiscretization
-from cstar.roms.external_codebase import ROMSExternalCodeBase
+from cstar.roms.external_codebase import (
+    ADOPTED_TOOLS_DIR_NAME,
+    RUNTIME_TOOLS,
+    ROMSExternalCodeBase,
+)
 from cstar.roms.file_system import BUILD_RECORD_NAME, CPPDEFS_FILE_NAME
 from cstar.roms.forcing_window import read_file_times
 from cstar.roms.input_dataset import (
@@ -5880,6 +5885,123 @@ class TestAttach:
         assert sim._exe_hash is not None
         assert sim.is_setup is True
 
+    @pytest.fixture
+    def adopted_step(
+        self, stub_romssimulation: ROMSSimulation, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[ROMSSimulation]:
+        """A staged step that adopted its build: no checkouts, an executable, a
+        record naming the cache as its origin, and the runtime tools.
+        """
+        sim = stub_romssimulation
+        assert sim.compile_time_code
+        self._stage_additional_code(
+            sim.compile_time_code, sim.fs_manager.compile_time_code_dir
+        )
+        self._stage_additional_code(sim.runtime_code, sim.fs_manager.runtime_code_dir)
+        assert sim.discretization.n_procs_x is not None
+        assert sim.discretization.n_procs_y is not None
+        for inp in sim.input_datasets:
+            self._stage_input_dataset(
+                sim.fs_manager.input_datasets_dir,
+                inp,
+                sim.discretization.n_procs_x,
+                sim.discretization.n_procs_y,
+            )
+        build_dir = sim.fs_manager.compile_time_code_dir
+        (build_dir / "roms").write_text("a compiled binary")
+        tools_dir = build_dir / ADOPTED_TOOLS_DIR_NAME
+        tools_dir.mkdir()
+        for tool in RUNTIME_TOOLS:
+            (tools_dir / tool).write_text(tool)
+        (build_dir / BUILD_RECORD_NAME).write_text(
+            json.dumps(
+                {
+                    BUILD_ORIGIN_ENTRY: "cache",
+                    BUILD_IDENTITY_ENTRY: "identity",
+                }
+            )
+        )
+        monkeypatch.setenv("PATH", "/usr/bin")
+        with (
+            mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+            mock.patch.object(ROMSExternalCodeBase, "attach") as roms_attach,
+            mock.patch.object(MARBLExternalCodeBase, "attach") as marbl_attach,
+            mock.patch.object(ROMSInputDataset, "get"),
+            mock.patch.object(ROMSInputDataset, "partition"),
+            mock.patch.object(
+                AdditionalCode,
+                "exists_locally",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                InputDataset,
+                "exists_locally",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+        ):
+            sim.codebase_attach_mocks = (roms_attach, marbl_attach)  # type: ignore[attr-defined]
+            yield sim
+
+    def test_attach_of_an_adopted_step_needs_no_checkouts(
+        self, adopted_step: ROMSSimulation
+    ):
+        """A step whose build came from the cache resumes without codebases and puts
+        its own tools on the path.
+        """
+        sim = adopted_step
+        build_dir = sim.fs_manager.compile_time_code_dir
+        digest = mock.Mock(**{"digest.return_value": "identity"})
+
+        with mock.patch.object(sim, "_build_identity", return_value=digest):
+            sim.attach()
+
+        for attach in sim.codebase_attach_mocks:  # type: ignore[attr-defined]
+            attach.assert_not_called()
+        assert sim.exe_path == build_dir / "roms"
+        assert os.environ["PATH"].split(os.pathsep)[0] == str(
+            build_dir / ADOPTED_TOOLS_DIR_NAME
+        )
+
+    def test_attach_of_an_adopted_step_refuses_another_identity(
+        self, adopted_step: ROMSSimulation
+    ):
+        """A build made for other code or settings than the blueprint names is a problem."""
+        digest = mock.Mock(**{"digest.return_value": "another"})
+
+        with (
+            mock.patch.object(adopted_step, "_build_identity", return_value=digest),
+            pytest.raises(CstarExpectationFailed, match="other code or build settings"),
+        ):
+            adopted_step.attach()
+
+    def test_attach_of_an_adopted_step_refuses_a_missing_tool(
+        self, adopted_step: ROMSSimulation
+    ):
+        """A tool missing from the step's tools directory is a problem."""
+        tool = adopted_step.fs_manager.compile_time_code_dir / "tools" / "ncjoin"
+        tool.unlink()
+        digest = mock.Mock(**{"digest.return_value": "identity"})
+
+        with (
+            mock.patch.object(adopted_step, "_build_identity", return_value=digest),
+            pytest.raises(CstarExpectationFailed, match="ncjoin"),
+        ):
+            adopted_step.attach()
+
+    def test_attach_of_a_compiled_step_attaches_its_codebases(
+        self, adopted_step: ROMSSimulation
+    ):
+        """A record that says the step compiled its own build keeps the codebase checks."""
+        record = adopted_step.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME
+        record.write_text(json.dumps({BUILD_ORIGIN_ENTRY: "compiled"}))
+
+        adopted_step.attach()
+
+        for attach in adopted_step.codebase_attach_mocks:  # type: ignore[attr-defined]
+            attach.assert_called_once()
+
     @mock.patch.object(ROMSExternalCodeBase, "attach")
     @mock.patch.object(MARBLExternalCodeBase, "attach")
     @mock.patch.object(ROMSInputDataset, "get")
@@ -8809,3 +8931,106 @@ class TestReleaseWithoutCppdefs:
 
         assert sim2.compile_time_code is None
         assert sim2.to_dict() == sim_dict
+
+
+class TestStepWithoutCheckouts:
+    """`build()` in a step that holds no codebase checkout (it adopted its build)."""
+
+    @staticmethod
+    def _adopted(build_rig: _BuildRig) -> tuple[ROMSSimulation, dict[str, bool]]:
+        """Build once, mark the record as adopted, and return a fresh simulation whose
+        codebases have no checkout until `staged["on"]` is set.
+        """
+        build_rig.sim.build()
+        build_rig.edit_record(lambda r: r.update({BUILD_ORIGIN_ENTRY: "cache"}))
+        build_rig.run.reset_mock()
+        return build_rig.fresh(), {"on": False}
+
+    def test_the_skip_path_needs_no_checkout(self, build_rig: _BuildRig):
+        """The commits come from the record: `make` is not run and nothing is staged."""
+        fresh, staged = self._adopted(build_rig)
+
+        with (
+            mock.patch.object(
+                ROMSExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ),
+            mock.patch.object(
+                MARBLExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ),
+            mock.patch.object(fresh, "_setup_codebases") as stage,
+        ):
+            fresh.build()
+
+        assert build_rig.make_commands == []
+        stage.assert_not_called()
+        assert fresh.exe_path == build_rig.build_dir / "roms"
+
+    def test_a_record_that_no_longer_matches_stages_and_compiles(
+        self, build_rig: _BuildRig
+    ):
+        """A refused executable sends the job through `_prepare_to_compile`, which
+        stages the codebases; the new record names the commits of the checkouts.
+        """
+        fresh, staged = self._adopted(build_rig)
+        build_rig.edit_record(
+            lambda r: r[BUILD_KEY_ENTRY]["make_variables"].update(BUILD_MODE="debug")
+        )
+        repo = build_rig.build_dir.parent / "ucla-roms-clone"
+        repo.mkdir(exist_ok=True)
+        (repo / "Work").mkdir(exist_ok=True)
+        (repo / "Work" / "Makefile").touch()
+
+        def roms_copy() -> Any:
+            return (
+                mock.MagicMock(path=repo, checkout_hash="new-commit")
+                if staged["on"]
+                else None
+            )
+
+        def marbl_copy() -> Any:
+            return mock.MagicMock(checkout_hash="marbl1") if staged["on"] else None
+
+        with (
+            mock.patch.object(
+                ROMSExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                side_effect=roms_copy,
+            ),
+            mock.patch.object(
+                MARBLExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                side_effect=marbl_copy,
+            ),
+            mock.patch.object(
+                fresh,
+                "_setup_codebases",
+                side_effect=lambda: staged.update(on=True),
+            ) as stage,
+            mock.patch.object(
+                fresh, "_prepare_to_compile", wraps=fresh._prepare_to_compile
+            ) as prepare,
+        ):
+            fresh.build()
+
+        prepare.assert_called_once_with()
+        stage.assert_called_once_with()
+        assert len(build_rig.make_commands) == 1
+        record = json.loads(build_rig.record_path.read_text())
+        assert record[BUILD_KEY_ENTRY]["ucla_roms_commit"] == "new-commit"
+        assert record[BUILD_ORIGIN_ENTRY] == "compiled"
+
+    def test_a_step_with_checkouts_stages_nothing(self, build_rig: _BuildRig):
+        """A step that holds its checkouts compiles as before."""
+        with mock.patch.object(build_rig.sim, "_setup_codebases") as stage:
+            build_rig.sim.build()
+
+        stage.assert_not_called()
+        assert len(build_rig.make_commands) == 1

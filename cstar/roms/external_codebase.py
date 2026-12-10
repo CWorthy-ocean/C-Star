@@ -16,6 +16,14 @@ RUNTIME_TOOLS: Final[tuple[str, ...]] = ("ncjoin", "extract_data_join")
 output (`_ncjoin_wildcard` and `_extract_data_join_wildcard` in
 `cstar.roms.simulation`)."""
 
+TOOLS_ROMS_DIR_NAME: Final[str] = "Tools-Roms"
+"""The directory of the ROMS checkout that holds `RUNTIME_TOOLS` once it is
+configured."""
+
+ADOPTED_TOOLS_DIR_NAME: Final[str] = "tools"
+"""The directory of a build directory that holds a copy of `RUNTIME_TOOLS`, for a
+step that adopted its executable instead of configuring a ROMS checkout."""
+
 
 def put_tools_on_path(tools_dir: Path) -> None:
     """Prepend the Tools-Roms directory to ``PATH``, unless it is already first.
@@ -61,7 +69,7 @@ class ROMSExternalCodeBase(ExternalCodeBase):
         assert self.working_copy is not None  # verified by ExternalCodeBase._export_env
         roms_root = self.working_copy.path
 
-        put_tools_on_path(roms_root / "Tools-Roms")
+        put_tools_on_path(roms_root / TOOLS_ROMS_DIR_NAME)
 
     def _configure(self) -> None:
         self._export_env()
@@ -81,7 +89,7 @@ class ROMSExternalCodeBase(ExternalCodeBase):
 
         _run_cmd(
             f"make {wrapper_clause}{rpath_clause}COMPILER={cstar_sysmgr.environment.compiler}",
-            cwd=roms_root / "Tools-Roms",
+            cwd=roms_root / TOOLS_ROMS_DIR_NAME,
             msg_pre="Compiling Tools-Roms package for UCLA ROMS...",
             msg_post="Compiled Tools-Roms",
             msg_err="Error when compiling Tools-Roms.",
