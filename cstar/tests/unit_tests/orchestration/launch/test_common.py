@@ -14,13 +14,16 @@ from cstar.entrypoint.utils import ARG_RESUME
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
+    end_attempt,
     foreign_location,
     is_foreign_handle,
     prior_of_this_run,
     resolve_prior_attempt,
+    untracked_location,
     waits_on_replaced_dependency,
     warn_of_clobbered_output,
 )
+from cstar.orchestration.launch.local import LocalHandle
 from cstar.orchestration.models import (
     KEY_CLOBBER,
     KEY_PRE_RUN,
@@ -704,6 +707,91 @@ async def test_cancel_prior_attempt_leaves_a_foreign_job_alone(
     assert "777" in warnings[0]
     assert "slurm" in warnings[0]
     assert "'test step'" in warnings[0]
+
+
+async def test_end_attempt_returns_cancelled_after_an_accepted_cancel(
+    tmp_path: Path,
+) -> None:
+    """Verify an accepted cancel is reported as `Cancelled`, and recorded on the handle."""
+    step = _live_step(tmp_path)
+    handle = _handle(status=Status.Running)
+    launcher = _fake_launcher(cancel_works=True, statuses=[Status.Cancelled])
+
+    assert await end_attempt(launcher, step, handle) is Status.Cancelled
+    assert handle.status is Status.Cancelled
+
+
+@pytest.mark.parametrize("ended", [Status.Done, Status.Failed])
+async def test_end_attempt_returns_the_status_of_an_attempt_that_already_ended(
+    tmp_path: Path, ended: Status
+) -> None:
+    """Verify an attempt that ended by itself is reported as it ended, not raised on."""
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(cancel_works=False, statuses=[ended])
+
+    assert await end_attempt(launcher, step, _handle()) is ended
+    assert len(launcher.cancelled) == 1
+
+
+async def test_end_attempt_raises_when_the_cancel_is_refused(tmp_path: Path) -> None:
+    """Verify a refused cancel of an attempt still in progress raises at once."""
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(cancel_works=False, statuses=[Status.Running])
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        await end_attempt(launcher, step, _handle(status=Status.Running))
+
+    assert str(exc_info.value) == (
+        "Could not cancel job 12345 of step 'test step', which is still Running"
+    )
+    assert len(launcher.queried) == 1
+
+
+@pytest.mark.usefixtures("instant_cancel")
+async def test_end_attempt_raises_when_the_attempt_outlives_the_timeout(
+    tmp_path: Path,
+) -> None:
+    """Verify an attempt still in progress when the time for it to end is up raises."""
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(cancel_works=True, statuses=[Status.Running])
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        await end_attempt(launcher, step, _handle(status=Status.Running))
+
+    assert str(exc_info.value) == (
+        "Job 12345 of step 'test step' was cancelled but is still Running after 0s"
+    )
+
+
+def test_untracked_location_is_empty_for_an_own_handle() -> None:
+    """Verify a handle of the asking launcher, or one with no recorded launcher, is tracked."""
+    assert untracked_location(_handle(launcher_name="local"), "local") == ""
+    assert untracked_location(_handle(), "local") == ""
+
+
+def test_untracked_location_names_another_launcher() -> None:
+    """Verify a handle of another launcher is described as foreign_location does."""
+    foreign = _handle(pid="777", launcher_name="slurm")
+
+    assert untracked_location(foreign, "local") == foreign_location(foreign, "local")
+    assert untracked_location(foreign, "local") == (
+        "under the slurm launcher (job 777)"
+    )
+
+
+def test_untracked_location_names_another_host() -> None:
+    """Verify a local process on another host is described by host and pid."""
+    away = LocalHandle(
+        pid="4242",
+        name="step",
+        run_id="run",
+        launcher_name="local",
+        status=Status.Running,
+        start_at=1.0,
+        host="elsewhere.example",
+    )
+
+    assert untracked_location(away, "local") == "on elsewhere.example (process 4242)"
 
 
 def _populated_output(step: LiveStep, files: int) -> Path:

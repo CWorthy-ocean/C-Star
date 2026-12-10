@@ -22,10 +22,10 @@ from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
-    foreign_location,
     is_foreign_handle,
     prior_of_this_run,
     resolve_prior_attempt,
+    untracked_location,
     waits_on_replaced_dependency,
     warn_of_clobbered_output,
 )
@@ -645,7 +645,7 @@ class SlurmLauncher(Launcher[SlurmHandle]):
         if prior_handle:
             # use persisted task as sentinel only; query SLURM for up-to-date status
             last_status = await SlurmLauncher.query_status(prior_handle)
-            untracked = foreign_location(prior_handle, cls.name)
+            untracked = untracked_location(prior_handle, cls.name)
             reuse_prior = resolve_prior_attempt(
                 step,
                 last_status,
@@ -791,8 +791,10 @@ class SlurmLauncher(Launcher[SlurmHandle]):
                 msg_err="Non-zero exit code when cancelling job.",
             )
             item.status = Status.Cancelled
-        except RuntimeError:
-            log.exception("Unable to cancel the task `%s`", handle.pid)
+        except RuntimeError as exc:
+            log.warning(
+                "Unable to cancel job %s: %s", handle.pid, " ".join(str(exc).split())
+            )
 
         return item
 

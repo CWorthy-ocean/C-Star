@@ -30,10 +30,10 @@ from cstar.orchestration.formatting import ModelFormatter
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
-    foreign_location,
     is_foreign_handle,
     prior_of_this_run,
     resolve_prior_attempt,
+    untracked_location,
     waits_on_replaced_dependency,
     warn_of_clobbered_output,
 )
@@ -151,6 +151,10 @@ class LocalHandle(ProcessHandle):
         if not self.is_expired or not self.host:
             return True
         return _short_host_name(self.host) == _short_host_name(socket.gethostname())
+
+    @property
+    def elsewhere(self) -> str:
+        return "" if self.on_this_host else f"on {self.host} (process {self.pid})"
 
     @property
     def elapsed(self) -> float:
@@ -842,11 +846,7 @@ class LocalLauncher(Launcher[LocalHandle]):
             last_status = await LocalLauncher.query_status(prior_handle)
             # an attempt under another launcher, or a process on another host,
             # can be neither checked nor stopped from here
-            untracked = foreign_location(prior_handle, cls.name) or (
-                ""
-                if prior_handle.on_this_host
-                else f"on {prior_handle.host} (process {prior_handle.pid})"
-            )
+            untracked = untracked_location(prior_handle, cls.name)
             reuse_prior = resolve_prior_attempt(
                 live_step,
                 last_status,
