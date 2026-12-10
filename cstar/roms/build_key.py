@@ -126,6 +126,13 @@ count as site drift for a pinned build (`PIN_DRIFT_FIELDS`). Narrower than `ENVI
 the resume rule: ``BUILD_MODE`` is not here, so a pinned build compiled in
 another mode is a different build."""
 
+COMMIT_FIELDS: Final[tuple[str, ...]] = (
+    "ucla_roms_commit",
+    "marbl_commit",
+    "pio_commit",
+)
+"""The `RomsBuildKey` fields that name the commit of each codebase."""
+
 BUILD_KEY_ENTRY: Final[str] = "build_key"
 """The entry of the build record that holds the `RomsBuildKey` of the build."""
 
@@ -397,6 +404,14 @@ class RomsBuildPin:
     def record(self) -> dict[str, Any]:
         """Return the pin in JSON types, as the pin file holds it."""
         return json.loads(json.dumps(dataclasses.asdict(self)))
+
+    def commits(self) -> dict[str, Any]:
+        """Return the pinned build's commits, by `RomsBuildKey` field name.
+
+        The one place a pin's commits are read, so a step and a submit put the
+        same ones into the key they compare with the pin.
+        """
+        return {name: self.build_key.get(name) for name in COMMIT_FIELDS}
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "RomsBuildPin | None":

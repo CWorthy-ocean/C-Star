@@ -13,6 +13,7 @@ import os
 import shutil
 import warnings
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -766,19 +767,48 @@ class TestPublishAfterCompiling:
         assert step.exe_path == exe
         assert not list(build_dir_of(step).glob("*.own"))
 
-    def test_build_ahead_does_not_publish_from_inside_build(
-        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_build_for_cache_does_not_share_from_inside_build(
+        self, step: ROMSSimulation, fails: bool, tmp_path: Path
     ) -> None:
-        """A simulation made without a request builds without calling the publisher
-        itself: `build_ahead` publishes once, through `publish_build`.
+        """`build_ahead` gives its simulation a request (it reads the pin) and
+        publishes the build itself, holding the pin and entry locks: the `build()`
+        it runs must see no request, or it would wait on those locks to share the
+        build again. The request is back afterwards, even when the build fails.
         """
-        assert step._build_reuse is None
-        step._setup_code()
+        request = BuildReuse(pins_dir=Path("pins"))
+        step._build_reuse = request
+        seen: list[BuildReuse | None] = []
 
-        with mock.patch.object(step, "_share_build") as share:
-            step.build()
+        def build() -> None:
+            seen.append(step._build_reuse)
+            if fails:
+                raise RuntimeError("Error when compiling ROMS.")
 
-        share.assert_not_called()
+        with ExitStack() as stack:
+            for codebase in step.codebases:
+                stack.enter_context(mock.patch.object(codebase, "configure"))
+            stack.enter_context(mock.patch.object(step, "build", side_effect=build))
+            stack.enter_context(
+                mock.patch.object(
+                    type(step),
+                    "_build_dir",
+                    new_callable=mock.PropertyMock,
+                    return_value=tmp_path,
+                )
+            )
+            stack.enter_context(
+                mock.patch("cstar.roms.simulation.reuse_refusal", return_value=None)
+            )
+            stack.enter_context(
+                mock.patch("cstar.roms.simulation.read_build_record", return_value={})
+            )
+            if fails:
+                stack.enter_context(pytest.raises(RuntimeError))
+            step._build_for_cache(mock.Mock())
+
+        assert seen == [None]
+        assert step._build_reuse is request
 
 
 class TestPublishBuildKeepUnshared:

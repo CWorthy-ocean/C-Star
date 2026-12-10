@@ -2450,6 +2450,7 @@ class ROMSSimulation(Simulation):
         # the build key and the identity hash the staged compile-time code
         self._stage_compile_time_code()
         if self._adopt_run_pin():
+            put_tools_on_path(self._adopted_tools_dir())
             return
 
         before = _codebase_environment(self.codebases)
@@ -2483,7 +2484,7 @@ class ROMSSimulation(Simulation):
 
         self._remove_staged_codebases()
         _restore_environment(before)
-        # the restore undid the tools directory `_adopt_entry` put on the path
+        # a step that keeps an adopted build finds the join programs here
         put_tools_on_path(self._adopted_tools_dir())
         assert entry is not None
         self._settle_pin(entry)
@@ -2682,7 +2683,6 @@ class ROMSSimulation(Simulation):
         self._attach_namelist_schema(build_dir)
         self.exe_path = exe
         self._exe_hash = record[EXE_SHA256_ENTRY]
-        put_tools_on_path(tools_dir)
         return None
 
     def _setup_codebases(self, *, configure: bool = True) -> None:
@@ -3275,7 +3275,13 @@ class ROMSSimulation(Simulation):
         """
         for codebase in (x for x in self.codebases if x is not None):
             codebase.configure()
-        self.build()
+        # `build_ahead` publishes this build and pins it itself, holding the
+        # locks; `build()` must not share it again from inside them
+        reuse, self._build_reuse = self._build_reuse, None
+        try:
+            self.build()
+        finally:
+            self._build_reuse = reuse
         build_dir = self._build_dir
         assert build_dir is not None, "build() refuses an unstaged build directory"
         refusal = reuse_refusal(
@@ -3766,10 +3772,7 @@ class ROMSSimulation(Simulation):
             self._namelist_schema = schema
             key = self._compose_build_key(
                 self._make_variables(),
-                commits={
-                    name: pin.build_key.get(name)
-                    for name in ("ucla_roms_commit", "marbl_commit", "pio_commit")
-                },
+                commits=pin.commits(),
             )
         except Exception as e:
             return f"its key cannot be compared ({type(e).__name__}: {e})"
@@ -3832,12 +3835,7 @@ class ROMSSimulation(Simulation):
         if (pin := self._usable_pin(pin_file)) is None:
             return None
         entry = builds_root(APP_NAME) / pin.cache_digest
-        pinned_key = dataclasses.replace(
-            key,
-            ucla_roms_commit=pin.build_key.get("ucla_roms_commit", ""),
-            marbl_commit=pin.build_key.get("marbl_commit"),
-            pio_commit=pin.build_key.get("pio_commit"),
-        )
+        pinned_key = dataclasses.replace(key, **pin.commits())
         refusal, _ = self._pin_refusal(pin, pinned_key)
         if refusal is None:
             try:
