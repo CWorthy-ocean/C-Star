@@ -405,13 +405,14 @@ class TestNestedChildrenProblems:
     def _saved(
         cls,
         model: str,
-        children: dict[str, int],
+        children: dict[str, int | None],
         *,
         use_pio: bool | None = None,
         roms_ref: str | None = None,
     ) -> ForgeBlueprint:
-        """Resolve a one-child blueprint, then save it with `children` (name -> N),
-        the way a hand-edited blueprint reaches ``blueprint_problems``.
+        """Resolve a one-child blueprint, then save it with `children` (name -> N,
+        or None to leave N out), the way a hand-edited blueprint reaches
+        ``blueprint_problems``.
         """
         over = {} if roms_ref is None else {"roms_ref": roms_ref}
         bp = _resolve(
@@ -422,7 +423,11 @@ class TestNestedChildrenProblems:
         )
         data = bp.model_dump(mode="json")
         data["domain"]["children"] = {
-            name: {"grid_kwargs": {**cls._GRID, "N": n}} for name, n in children.items()
+            name: {
+                "grid_kwargs": {k: v for k, v in cls._GRID.items() if k != "N"}
+                | ({} if n is None else {"N": n})
+            }
+            for name, n in children.items()
         }
         if use_pio is not None:
             data["model_settings"]["cppdefs"]["use_pio"] = use_pio
@@ -432,6 +437,12 @@ class TestNestedChildrenProblems:
         bp = self._saved("roms-marbl-0.17-default", {"a": 3, "b": 4}, use_pio=False)
         problems = blueprint_problems(bp)
         assert [p for p in problems if "children have different N" in p], problems
+
+    def test_a_child_that_states_no_n_is_not_compared(self) -> None:
+        """roms-tools picks that child's N when it builds the grid."""
+        bp = self._saved("roms-marbl-0.17-default", {"a": 3, "b": None}, use_pio=False)
+        problems = blueprint_problems(bp)
+        assert not [p for p in problems if "children have different N" in p], problems
 
     def test_long_child_name_on_an_old_pin_without_pio(self) -> None:
         bp = self._saved(

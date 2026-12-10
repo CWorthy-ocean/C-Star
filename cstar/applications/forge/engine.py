@@ -589,7 +589,13 @@ def nested_children_problems(
             f"children {', '.join(children)}: ucla-roms before 0.12.0 reads one "
             f"child, named {DEFAULT_CHILD_NAME!r}"
         )
-    sizes = {name: child.grid_kwargs["N"] for name, child in children.items()}
+    # A saved blueprint's child may leave N to roms-tools' default, which is not
+    # known before the child grid is built; compare the ones the blueprint states.
+    sizes = {
+        name: child.grid_kwargs["N"]
+        for name, child in children.items()
+        if "N" in child.grid_kwargs
+    }
     if not use_pio and len(set(sizes.values())) > 1:
         problems.append(
             f"children have different N ({sizes}): without PIO ucla-roms needs the "

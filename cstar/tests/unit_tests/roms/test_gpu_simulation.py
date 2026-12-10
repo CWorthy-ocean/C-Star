@@ -1954,6 +1954,18 @@ class TestNestingInfo:
 
         sim._validate_nesting_prefixes()
 
+    def test_the_boundary_files_are_named_for_the_child(
+        self, make_simulation: SimulationFactory, tmp_path: Path
+    ) -> None:
+        """The parent writes `monterey_bry`, which `nest-from` finds by `child_name`."""
+        sim = make_simulation(
+            nesting_info={"monterey": self._staged(tmp_path, "monterey")}
+        )
+
+        nml = sim.roms_runtime_settings
+
+        assert nml.extract_data_settings.extract_root_name == "../output/monterey"
+
 
 @pytest.mark.usefixtures("offline_remote_files")
 class TestFromBlueprint:
