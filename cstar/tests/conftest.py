@@ -1,8 +1,16 @@
+import os
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+
+# pytest-xdist workers start with COLUMNS=80 and LINES=24 set. The CLI modules
+# build their rich Console at import, and a Console built with COLUMNS set keeps
+# that width, ignoring the COLUMNS a test passes to CliRunner. Drop both before
+# any of those modules is imported, so a worker sizes output as a serial run does.
+for _name in ("COLUMNS", "LINES"):
+    os.environ.pop(_name, None)
 
 
 @pytest.fixture(scope="session")

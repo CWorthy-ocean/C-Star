@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -62,7 +63,7 @@ from cstar.orchestration.tracking import TrackingRepository, WorkplanRun
 from cstar.pio.external_codebase import PIOExternalCodeBase
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.namelist import _LOGGED_NEWER_THAN_KNOWN, release_ref_for_remote
-from cstar.system.manager import _WARNED_SYSTEM
+from cstar.system.manager import _WARNED_SYSTEM, get_sysmgr
 from cstar.system.scheduler import SCHEDULER_SLURM
 from cstar.tests.unit_tests.fake_abc_subclasses import (
     FakeExternalCodeBase,
@@ -97,6 +98,21 @@ def _called_from_pooch() -> bool:
     return False
 
 
+def _calling_modules(limit: int = 25) -> str:
+    """Name the modules nearest the lookup on the call stack, outermost first,
+    for the guard's error: a refused lookup is often caught and shown without a
+    traceback (a wizard status line, for one).
+    """
+    names: list[str] = []
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "?")
+        if not names or names[-1] != name:
+            names.append(name)
+        frame = frame.f_back  # type: ignore[assignment]
+    return " > ".join(reversed(names[:limit]))
+
+
 def _refuse_remote_host(host: object) -> None:
     if isinstance(host, bytes):
         host = host.decode()
@@ -104,7 +120,8 @@ def _refuse_remote_host(host: object) -> None:
         return
     msg = (
         f"Unit tests must not use the network (tried to reach {host!r}). "
-        "Mock the fetch or use a local fixture; live fetches made CI flaky."
+        "Mock the fetch or use a local fixture; live fetches made CI flaky. "
+        f"[thread {threading.current_thread().name}; via {_calling_modules()}]"
     )
     raise NetworkAccessInUnitTestError(msg)
 
@@ -241,6 +258,47 @@ def _clear_default_run_index() -> Generator[None]:
     default_index.cache_clear()
     yield
     default_index.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_system_manager() -> Generator[None]:
+    """Forget the process's system manager and restore `os.environ` around each
+    unit test.
+
+    `get_sysmgr` builds its manager once per process, and building it loads the
+    active toolchain's env into `os.environ`, so the system one test detected, and
+    the env it loaded, would otherwise decide what the next one finds. Under
+    pytest-xdist that next test depends on which files share a worker.
+    """
+    get_sysmgr.cache_clear()
+    with mock.patch.dict(os.environ):
+        yield
+    get_sysmgr.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _wide_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render rich output 1000 columns wide in each unit test.
+
+    Without a width, rich uses the terminal's, or 80 columns, so a long tmp path
+    in a table or error panel wraps, and whether it does depends on the machine
+    and, under pytest-xdist, on the worker's tmp directory. A test that wants
+    another width passes ``COLUMNS`` to `CliRunner.invoke`.
+    """
+    monkeypatch.setenv("COLUMNS", "1000")
+
+
+@pytest.fixture(autouse=True)
+def _close_figures() -> Generator[None]:
+    """Close every pyplot figure a unit test left open.
+
+    Code that saves ``plt.gcf()`` after a plotting call (the wizard's grid
+    previews) would otherwise draw a figure from an earlier test, such as a
+    cartopy map whose coastlines it then tries to download.
+    """
+    yield
+    if "matplotlib.pyplot" in sys.modules:
+        sys.modules["matplotlib.pyplot"].close("all")
 
 
 @pytest.fixture(autouse=True)

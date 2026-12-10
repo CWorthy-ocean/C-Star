@@ -7268,7 +7268,9 @@ def test_fill_runs_keeps_id_and_path() -> None:
     assert fill_runs({"spinup": pinned}, None)["spinup"] == pinned
 
 
-@pytest.mark.parametrize("text", ["spin", f"run://{uuid.uuid4()}"])
+# A fixed uuid: a random one gives each pytest-xdist worker a different test
+# id, and xdist refuses to run when its workers collect different tests.
+@pytest.mark.parametrize("text", ["spin", "run://4f9c1d2e-8b7a-4c3d-9e5f-a1b2c3d4e5f6"])
 def test_fill_runs_leaves_run_ids_and_uuids_as_authored(
     text: str, tmp_path: Path
 ) -> None:

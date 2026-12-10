@@ -341,7 +341,6 @@ def test_cli_admin_clean_all_dry_run_lists_the_four_roots() -> None:
         [ARG_ALL, ARG_DRY_RUN],
         color=False,
         catch_exceptions=False,
-        env={"COLUMNS": "1000"},  # keep rich from wrapping the long tmp paths
     )
 
     assert result.exit_code == 0, result.output

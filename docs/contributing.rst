@@ -35,7 +35,14 @@ suite::
 
    conda activate cstar-env
    cd C-Star
-   pytest cstar/tests/unit_tests
+   python -m pytest cstar/tests/unit_tests -n 4 --dist loadfile
+
+``-n 4`` runs the unit tests in four worker processes (pytest-xdist, in the
+``dev`` extra), in about a quarter of the serial time. Keep the count
+fixed rather than ``-n auto``: several test runs at once on one machine would
+otherwise each start a worker per core. ``--dist loadfile`` keeps each test
+file in one worker. Leave out ``-n`` to run a single file or to debug with
+``--pdb``. The integration tiers below run serially.
 
 Do not run a bare ``pytest`` at the repository root: it also collects the
 integration suite, which compiles ROMS and downloads data. Select tests
