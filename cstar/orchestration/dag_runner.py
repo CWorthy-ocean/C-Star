@@ -35,6 +35,7 @@ from cstar.orchestration.compute_environment import (
     ComputeEnvironment,
     resolve_compute_environment,
 )
+from cstar.orchestration.launch.common import end_attempt, untracked_location
 from cstar.orchestration.launch.local import LocalLauncher
 from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.manifest import (
@@ -390,6 +391,47 @@ def get_orchestrator(planner: Planner, *, root: Path, run_uuid: str) -> Orchestr
     return orchestrator
 
 
+async def _refresh_sentinels(
+    run_id: str,
+    launcher: Launcher[ProcessHandle],
+    *,
+    persist: bool,
+) -> list[ProcessHandle]:
+    """Load a run's sentinels and bring each status up to date.
+
+    Parameters
+    ----------
+    run_id : str
+        The run-id whose sentinels to load.
+    launcher : Launcher[t.Any]
+        The launcher used to execute the workplan.
+    persist : bool
+        Whether to write the statuses found to be stale back to the run's records.
+
+    Returns
+    -------
+    list[ProcessHandle]
+        The handles with their refreshed statuses.
+    """
+    configure_environment(run_id=run_id)
+    sentinels = await load_sentinels(launcher.handle_klass())
+
+    # ensure most recent status is retrieved in case of crash or system failure
+    updates = await asyncio.gather(*map(launcher.update_status, sentinels))
+    changes = [h for (is_updated, h) in updates if is_updated]
+
+    sem = asyncio.Semaphore(MAX_CONCURRENCY)
+
+    async def _bounded_status_changed(handle: ProcessHandle) -> None:
+        async with sem:
+            await on_status_changed(handle)
+
+    if persist:
+        await asyncio.gather(*map(_bounded_status_changed, changes))
+
+    return list(sentinels)
+
+
 async def load_run_state(
     run_id: str,
     launcher: Launcher[ProcessHandle],
@@ -412,26 +454,133 @@ async def load_run_state(
     -------
     DagStatus
     """
-    configure_environment(run_id=run_id)
-    sentinels = await load_sentinels(launcher.handle_klass())
-
-    # ensure most recent status is retrieved in case of crash or system failure
-    updates = await asyncio.gather(*map(launcher.update_status, sentinels))
-    changes = [h for (is_updated, h) in updates if is_updated]
-
-    sem = asyncio.Semaphore(MAX_CONCURRENCY)
-
-    async def _bounded_status_changed(handle: ProcessHandle) -> None:
-        async with sem:
-            await on_status_changed(handle)
-
-    if persist:
-        await asyncio.gather(*map(_bounded_status_changed, changes))
+    sentinels = await _refresh_sentinels(run_id, launcher, persist=persist)
 
     closed_set = {s.name: s.status for s in sentinels if Status.is_terminal(s.status)}
     open_set = {s.name: s.status for s in sentinels if s.name not in closed_set}
 
     return DagStatus({**open_set, **closed_set})
+
+
+@dataclass(frozen=True)
+class CancelOutcome:
+    """What `cancel_run_steps` did, or would do, for one step of a run."""
+
+    step: str
+    """The name of the step."""
+    launcher: str
+    """The name of the launcher that created the step's attempt."""
+    job_id: str
+    """The job id (SLURM) or process id (local) of the attempt."""
+    before: Status
+    """The status of the attempt before the cancel."""
+    after: Status | None = None
+    """The status the attempt ended with; `None` under a dry run, or when it failed."""
+    error: str = ""
+    """Why the attempt was not cancelled; empty when nothing went wrong."""
+
+    @property
+    def was_running(self) -> bool:
+        """Whether the attempt was running, rather than queued, before the cancel."""
+        return self.before in Status.running_states()
+
+    @property
+    def failed(self) -> bool:
+        """Whether the attempt could not be cancelled."""
+        return bool(self.error)
+
+
+async def cancel_run_steps(
+    run_id: str,
+    launcher: type[Launcher[ProcessHandle]],
+    workplan: LiveWorkplan,
+    *,
+    include_running: bool,
+    dry_run: bool,
+) -> list[CancelOutcome]:
+    """Cancel the queued steps of a run, then, if asked, its running ones.
+
+    Queued steps go first: a queued local step waits on its dependencies and
+    records Failed when one ends without finishing, so a running dependency
+    cancelled before them would have them record Failed first. A cancelled
+    step's sentinel is written as `Cancelled`, since a killed local step never
+    writes a final status itself. One step that cannot be cancelled does not
+    stop the others.
+
+    Parameters
+    ----------
+    run_id : str
+        The run whose steps to cancel.
+    launcher : type[Launcher]
+        The launcher that executed the run.
+    workplan : LiveWorkplan
+        The run's workplan, which supplies each step an attempt belongs to.
+    include_running : bool
+        Whether to cancel the steps that are running as well as the queued ones.
+    dry_run : bool
+        Whether to report what would be cancelled, cancelling and writing nothing.
+
+    Returns
+    -------
+    list[CancelOutcome]
+        One per queued step, then one per running step, each ordered by step name.
+    """
+    # `Launcher` annotates the class, as `load_run_state` takes it
+    handles = await _refresh_sentinels(
+        run_id, t.cast("Launcher[ProcessHandle]", launcher), persist=not dry_run
+    )
+    queued = sorted(
+        (h for h in handles if h.status is Status.Submitted), key=lambda h: h.name
+    )
+    running = sorted(
+        (h for h in handles if h.status in Status.running_states()),
+        key=lambda h: h.name,
+    )
+
+    sem = asyncio.Semaphore(MAX_CONCURRENCY)
+    steps = {s.name: s for s in workplan.steps}
+
+    async def _cancel(handle: ProcessHandle) -> CancelOutcome:
+        outcome = functools.partial(
+            CancelOutcome,
+            step=handle.name,
+            launcher=launcher.name,
+            job_id=handle.pid,
+            before=handle.status,
+        )
+        if not (step := steps.get(handle.name)):
+            return outcome(
+                error=f"Step {handle.name!r} is not in the workplan, so job "
+                f"{handle.pid} was not cancelled; cancel it yourself"
+            )
+        # a pid or job id means nothing to another launcher: scancel of a local
+        # pid could cancel an unrelated job
+        if where := untracked_location(handle, launcher.name):
+            return outcome(
+                error=f"Job {handle.pid} of step {handle.name!r} runs {where} and "
+                "cannot be cancelled from here; stop it there"
+            )
+        if dry_run:
+            return outcome()
+
+        async with sem:
+            try:
+                final = await end_attempt(launcher, step, handle)
+            except CstarExpectationFailed as ex:
+                return outcome(error=str(ex))
+            handle.status = final
+            try:
+                await on_status_changed(handle)
+            except Exception as ex:
+                log.warning(
+                    f"Could not record the status of step {handle.name!r}: {ex}"
+                )
+        return outcome(after=final)
+
+    outcomes: list[CancelOutcome] = []
+    for phase in (queued, running if include_running else []):
+        outcomes.extend(await asyncio.gather(*map(_cancel, phase)))
+    return outcomes
 
 
 def refresh_run_manifest(
