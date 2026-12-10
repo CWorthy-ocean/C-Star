@@ -565,7 +565,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         """
         return get_sysmgr().environment_for(TOOLCHAIN)
 
-    def setup(self, clobber: bool = False) -> None:
+    def setup(self, clobber: bool = False, prebuilt: Path | None = None) -> None:
         """Prepare this simulation locally, in the system's GPU toolchain.
 
         Switches to the GPU toolchain profile first, so a system without one
@@ -577,9 +577,14 @@ class ROMSGpuSimulation(ROMSSimulation):
         clobber : bool
             Empty the working directory first, so a prior attempt's files are not
             reused.
+        prebuilt : Path, optional
+            Must be `None`: the GPU model compiles in its job and adopts no build
+            from the build cache.
 
         Raises
         ------
+        ValueError
+            If `prebuilt` is given.
         CstarError
             If the system has no GPU toolchain.
         ValueError
@@ -588,6 +593,12 @@ class ROMSGpuSimulation(ROMSSimulation):
             `_check_restoring_data`, which also logs a warning for restoring data
             whose switch is off).
         """
+        if prebuilt is not None:
+            msg = (
+                f"{self.__class__.__name__} compiles in its job; it cannot adopt the "
+                f"prebuilt build at {prebuilt}"
+            )
+            raise ValueError(msg)
         self._gpu_environment()
         super().setup(clobber=clobber)
         self._check_restoring_data()

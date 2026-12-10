@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 import cstar
 from cstar.applications.core import (
+    BuildSupport,
     RunnerRequest,
     get_app_for_blueprint,
 )
@@ -33,6 +34,8 @@ from cstar.entrypoint.utils import (
     ARG_DIRECTIVES_URI_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
+    ARG_PREBUILT,
+    ARG_PREBUILT_HELP,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -234,6 +237,10 @@ def run(
         str,
         typer.Option(ARG_STEP, help=ARG_STEP_HELP),
     ] = "",
+    prebuilt: t.Annotated[
+        Path | None,
+        typer.Option(ARG_PREBUILT, help=ARG_PREBUILT_HELP, hidden=True),
+    ] = None,
 ) -> None:
     """Execute a blueprint here, in the foreground, and wait for it.
 
@@ -266,12 +273,24 @@ def run(
                 pre_run and not app_config.pre_runnable,
                 f"application {app_config.name!r} does not support {ARG_PRE_RUN}",
             ),
+            (
+                prebuilt is not None
+                and app_config.build_support is not BuildSupport.AHEAD,
+                f"application {app_config.name!r} does not support {ARG_PREBUILT}",
+            ),
         )
         if condition
     ]
     if problems:
         raise typer.BadParameter(
-            "; ".join(problems), param_hint=ARG_PRE_RUN if pre_run else ARG_RESUME
+            "; ".join(problems),
+            param_hint=(
+                ARG_PREBUILT
+                if prebuilt is not None
+                else ARG_PRE_RUN
+                if pre_run
+                else ARG_RESUME
+            ),
         )
 
     name = f"{app_config.name}_runner"
@@ -299,6 +318,7 @@ def run(
         pre_run=pre_run,
         clobber=clobber,
         step=step,
+        prebuilt=prebuilt,
     )
 
     try:

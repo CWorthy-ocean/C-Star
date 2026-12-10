@@ -342,6 +342,16 @@ first deprecated, then removed. Blueprint schema changes follow their own
 rule (a major ``schema_version`` with a migration, see
 :doc:`developers/custom_applications`) and are not covered here.
 
+**Hidden experimental options.** A CLI option registered with ``hidden=True``
+that warns, each time it is used, that it is experimental and may change
+without notice is outside this rule, and so is any hidden option it hands to the
+jobs it queues. Today that is ``--build-first`` on ``cstar workplan submit`` and
+``cstar blueprint submit``, and the ``--prebuilt`` it hands each job's
+``cstar blueprint run``. Such an option can be renamed, changed or removed in
+any release without a deprecation, and it gets no release note while it stays
+hidden. Unhiding it makes it an ordinary option that follows this rule from
+then on, with a release note.
+
 Renaming or restructuring a field of a catalog spec (ModelSpec, DomainSpec,
 ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a
 ``SchemaAdapter`` added to ``SPEC_MIGRATIONS`` in

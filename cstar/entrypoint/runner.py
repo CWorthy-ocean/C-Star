@@ -28,6 +28,7 @@ from cstar.entrypoint.utils import (
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
+    ARG_PREBUILT,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -385,6 +386,12 @@ def create_parser() -> argparse.ArgumentParser:
         ARG_PRE_RUN,
         action="store_true",
         help=ARG_PRE_RUN_HELP,
+    )
+    parser.add_argument(
+        ARG_PREBUILT,
+        type=Path,
+        default=None,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         ARG_CLOBBER,

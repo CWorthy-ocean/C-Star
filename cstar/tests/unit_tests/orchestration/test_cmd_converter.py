@@ -1,6 +1,7 @@
 import os
 import shlex
 import shutil
+import typing as t
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +14,7 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
+    ARG_PREBUILT,
     ARG_RESUME,
     ARG_STEP,
 )
@@ -23,6 +25,7 @@ from cstar.orchestration.adapter import (
 from cstar.orchestration.models import (
     KEY_CLOBBER,
     KEY_PRE_RUN,
+    KEY_PREBUILT,
     KEY_RESUME,
     Application,
 )
@@ -371,3 +374,40 @@ def test_convert_step_passes_its_name(tmp_path: Path, step_name: str) -> None:
     assert request.command[3:6] == [str(bp_path), ARG_STEP, step_name]
     rendered = RunRequestCommandFormatter().format(request)
     assert shlex.split(rendered) == request.command
+
+
+def _prebuilt_command(tmp_path: Path, overrides: dict[str, t.Any]) -> list[str]:
+    """Adapt a step carrying `overrides` and return its command."""
+    bp_path = tmp_path / "blueprint.yaml"
+    bp_path.touch()
+
+    step = LiveStep(
+        name="test step",
+        application=Application.UCLA_ROMS,
+        blueprint=bp_path,
+        working_dir=tmp_path / "unit-test-work-dir",
+        workflow_overrides=overrides,
+    )
+    return list(StepToRunRequestAdapter().adapt(step).command)
+
+
+def test_adapt_appends_prebuilt_entry(tmp_path: Path) -> None:
+    """Verify `--prebuilt <entry>` is appended for a step with a prebuilt override."""
+    command = _prebuilt_command(tmp_path, {KEY_PREBUILT: "/c/builds/ucla_roms/abc"})
+
+    assert command[command.index(ARG_PREBUILT) + 1] == "/c/builds/ucla_roms/abc"
+
+
+def test_adapt_omits_prebuilt_without_override(tmp_path: Path) -> None:
+    """Verify `--prebuilt` is not appended when the step has no prebuilt override."""
+    assert ARG_PREBUILT not in _prebuilt_command(tmp_path, {})
+
+
+def test_adapt_omits_prebuilt_for_resumed_step(tmp_path: Path) -> None:
+    """Verify a resumed step gets `--resume` and no `--prebuilt`."""
+    command = _prebuilt_command(
+        tmp_path, {KEY_PREBUILT: "/c/builds/ucla_roms/abc", KEY_RESUME: True}
+    )
+
+    assert ARG_RESUME in command
+    assert ARG_PREBUILT not in command

@@ -3,9 +3,11 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -33,7 +35,7 @@ from cstar.applications.ucla_roms.adapter import (
     SurfaceForcingAdapter,
     TidalForcingAdapter,
 )
-from cstar.applications.ucla_roms.models import UclaRomsBlueprint
+from cstar.applications.ucla_roms.models import APP_NAME, UclaRomsBlueprint
 from cstar.base.additional_code import AdditionalCode
 from cstar.base.env import (
     ENV_CSTAR_ALLOW_LOGIN_NODE_RUN,
@@ -52,6 +54,7 @@ from cstar.base.utils import (
 )
 from cstar.entrypoint.utils import ARG_CLOBBER
 from cstar.execution.file_system import (
+    LockTimeoutError,
     is_remote_resource,
     remove_files,
     rotate_file,
@@ -59,11 +62,30 @@ from cstar.execution.file_system import (
 )
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.local_process import LocalProcess
+from cstar.io.build_cache import entry_locked, new_staging_dir, publish_build
 from cstar.io.constants import SourceClassification
 from cstar.io.source_data import SourceData
+from cstar.io.stager import CACHE_LOCK_TIMEOUT
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.orchestration.serialization import load_blueprint
 from cstar.pio.external_codebase import PIOExternalCodeBase
+from cstar.roms.build_key import (
+    BUILD_KEY_ENTRY,
+    EXE_SHA256_ENTRY,
+    MAKE_VARIABLE_BUILD_MODE,
+    MAKE_VARIABLE_COMPILER,
+    MAKE_VARIABLE_MARBL,
+    MAKE_VARIABLE_MPI_WRAPPER,
+    MAKE_VARIABLE_PIO,
+    MAKE_VARIABLE_USER_LDFLAGS,
+    RomsBuildKey,
+    build_provenance,
+    dependency_prefixes,
+    read_build_record,
+    resume_refusal,
+    reuse_refusal,
+    shell_make_variables,
+)
 from cstar.roms.build_verification import (
     assert_single_toolchain_stack,
     explicit_mpi_wrapper,
@@ -144,19 +166,13 @@ from cstar.system.manager import (
 from cstar.system.scheduler import SUBMITTABLE_FAMILIES, ranks_per_node
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
     from cstar.roms.namelist import RomsNamelistV0_17_0
 
-
-MAKE_VARIABLE_MARBL: Final[str] = "MARBL"
-"""The `make` variable that builds ucla-roms with MARBL (releases without `cppdefs.opt`)."""
-
-MAKE_VARIABLE_PIO: Final[str] = "PIO"
-"""The `make` variable that builds ucla-roms with ParallelIO (releases without `cppdefs.opt`)."""
 
 MAKE_OPTION_YES: Final[str] = "yes"
 """The value of a `make` build option that is on."""
@@ -297,6 +313,41 @@ class LaunchPlan:
     """The file ROMS stdout is written to."""
     runtime_settings_file: Path
     """The generated ROMS namelist."""
+
+
+@contextmanager
+def _restored_codebase_environment(
+    codebases: "Collection[ExternalCodeBase | None]",
+) -> "Iterator[None]":
+    """Put back the variables that setting up codebases writes.
+
+    Codebase setup exports each codebase's root variable and prepends to `PATH`.
+    A submit process that builds ahead must not carry those into the jobs it
+    queues or the builds it makes next, since they name a staging directory that
+    is renamed away. Only these variables are restored, not the whole
+    environment, so a toolchain module load stays.
+
+    Parameters
+    ----------
+    codebases : Collection[ExternalCodeBase | None]
+        The codebases to be set up.
+
+    Yields
+    ------
+    None
+        While the codebases are set up; on exit each variable has its earlier
+        value, or is unset if it had none.
+    """
+    names = ["PATH", *(c.root_env_var for c in codebases if c is not None)]
+    before = {name: os.environ.get(name) for name in names}
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 class ROMSSimulation(Simulation):
@@ -1988,9 +2039,31 @@ class ROMSSimulation(Simulation):
         else:
             bp = load_blueprint(blueprint, UclaRomsBlueprint)
 
+        return cls._from_blueprint_model(bp)
+
+    @classmethod
+    def _from_blueprint_model(
+        cls, bp: UclaRomsBlueprint, *, directory: Path | None = None
+    ) -> "ROMSSimulation":
+        """Create a `ROMSSimulation` from a loaded blueprint.
+
+        Parameters
+        ----------
+        bp : UclaRomsBlueprint
+            The blueprint.
+        directory : Path, optional
+            The simulation's working directory; the blueprint's effective working
+            directory by default. `build_ahead` passes its staging directory,
+            where the step's own directory is not wanted.
+
+        Returns
+        -------
+        ROMSSimulation
+            An initialized instance of `cls`.
+        """
         return cls(
             name=bp.name,
-            directory=bp.effective_working_dir,
+            directory=bp.effective_working_dir if directory is None else directory,
             discretization=DiscretizationAdapter(bp).adapt(),
             runtime_code=AddtlCodeAdapter(bp, "run_time").adapt(),
             compile_time_code=(
@@ -2185,7 +2258,7 @@ class ROMSSimulation(Simulation):
                 return False
         return True
 
-    def setup(self, clobber: bool = False) -> None:
+    def setup(self, clobber: bool = False, prebuilt: Path | None = None) -> None:
         """Prepare this ROMSSimulation locally by fetching necessary files and compiling
         any external codebases.
 
@@ -2206,6 +2279,11 @@ class ROMSSimulation(Simulation):
         clobber : bool
             Empty the working directory first, so a prior attempt's files are not
             reused.
+        prebuilt : Path, optional
+            A build cache entry (`build_ahead`) to copy the codebases and the
+            executable from instead of compiling them, when its build key is this
+            simulation's; otherwise a warning names what differs and the codebases
+            are staged and compiled as usual.
 
         Raises
         ------
@@ -2259,26 +2337,237 @@ class ROMSSimulation(Simulation):
 
         self.log.info(f"🛠️ Configuring {self.__class__.__name__}")
 
+        self._setup_code(prebuilt)
+        self._setup_inputs(staging_names)
+
+    def _setup_code(self, prebuilt: Path | None = None) -> None:
+        """Stage and configure the codebases, then stage the compile-time code.
+
+        The first part of `setup()`: what the build depends on. Each codebase is
+        cloned into its subdirectory of the working directory and configured
+        (Tools-Roms, MARBL and ParallelIO compiled), and its root variable set.
+
+        With `prebuilt`, the compile-time code is staged first (the build key
+        hashes it) and `_adopt_prebuilt` copies the codebases and the executable
+        from the entry when its key is this simulation's; a warning names why
+        when it cannot, and the codebases are then staged and compiled as usual.
+
+        Parameters
+        ----------
+        prebuilt : Path, optional
+            A build cache entry to adopt the codebases and executable from (see
+            `setup`).
+
+        Raises
+        ------
+        ValueError
+            If the staged ucla-roms release needs compile-time code and there is
+            none (see `_refuse_missing_compile_time_code`).
+        """
+        if prebuilt is None:
+            self._setup_codebases()
+
+            # The staged codebase names the release: refuse a build without the
+            # compile-time code it needs before any input is staged.
+            self._refuse_missing_compile_time_code()
+
+            self._stage_compile_time_code()
+            return
+
+        # the build key hashes the staged compile-time code: stage it before comparing
+        self._stage_compile_time_code()
+        if not self._adopt_prebuilt(prebuilt):
+            self._setup_codebases()
+        self._refuse_missing_compile_time_code()
+
+    def _adopt_prebuilt(self, entry: Path) -> bool:
+        """Copy the codebases and the executable from a build cache entry.
+
+        Holds the entry's lock while it copies, so a rebuild of the entry does not
+        replace it underneath.
+
+        Parameters
+        ----------
+        entry : Path
+            The build cache entry (`build_ahead`).
+
+        Returns
+        -------
+        bool
+            `True` when the entry was adopted. Otherwise `False`, with a warning
+            naming the entry and the reason; nothing of the entry is left in the
+            step.
+        """
+        try:
+            with entry_locked(entry):
+                reason = self._copy_prebuilt(entry)
+        except LockTimeoutError:
+            reason = f"its lock stayed held for {CACHE_LOCK_TIMEOUT:.0f} s"
+        if reason is None:
+            self.log.info(f"Adopted the ROMS build from {entry}")
+            return True
+        self.log.warning(
+            f"Not using the prebuilt ROMS build at {entry}: {reason}. "
+            "Building it in this job instead."
+        )
+        return False
+
+    def _copy_prebuilt(self, entry: Path) -> str | None:
+        """Copy the codebases, the executable and its record from `entry`.
+
+        The entry is laid out like a working directory. Everything this creates in
+        the step is removed again when it returns a reason, so the normal path
+        starts clean.
+
+        Parameters
+        ----------
+        entry : Path
+            The build cache entry.
+
+        Returns
+        -------
+        str or None
+            Why the entry cannot be adopted; `None` when it was copied.
+        """
+        if not entry.is_dir():
+            return "it does not exist"
+
+        created_dirs: list[Path] = []
+        created_files: list[Path] = []
+        try:
+            reason = self._copy_prebuilt_into_step(entry, created_dirs, created_files)
+        except (OSError, ValueError) as e:
+            reason = str(e)
+        if reason is not None:
+            # a codebase attached to a copy removed here must stage afresh
+            for codebase in (x for x in self.codebases if x is not None):
+                if codebase.working_copy and codebase.working_copy.path in created_dirs:
+                    codebase.detach()
+            for directory in created_dirs:
+                shutil.rmtree(directory, ignore_errors=True)
+            for file in created_files:
+                file.unlink(missing_ok=True)
+        return reason
+
+    def _copy_prebuilt_into_step(
+        self, entry: Path, created_dirs: list[Path], created_files: list[Path]
+    ) -> str | None:
+        """Do the work of `_copy_prebuilt`, recording what it creates.
+
+        Parameters
+        ----------
+        entry : Path
+            The build cache entry.
+        created_dirs : list[Path]
+            Receives each directory created in the step.
+        created_files : list[Path]
+            Receives each file copied into the step.
+
+        Returns
+        -------
+        str or None
+            Why the entry cannot be adopted; `None` when it was copied.
+        """
+        entry_build_dir = self._entry_build_dir(entry)
+        step_build_dir = self._build_dir
+        assert step_build_dir is not None, "_entry_build_dir refuses an unstaged one"
+        entry_fs = RomsFileSystemManager(entry)
+
+        record = read_build_record(entry_build_dir / BUILD_RECORD_NAME)
+        recorded_key = None if record is None else record.get(BUILD_KEY_ENTRY)
+        if not isinstance(recorded_key, dict):
+            return "it has no readable build record holding a build key"
+
+        for codebase in (x for x in self.codebases if x is not None):
+            name = codebase.__class__.__name__
+            src = entry_fs.codebase_subdir(codebase.key)
+            if not src.is_dir():
+                return f"it holds no {name} checkout at {src}"
+            dst = self.fs_manager.codebase_subdir(codebase.key)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                try:
+                    dst.rmdir()
+                except OSError:
+                    return f"the step already holds {dst}"
+            # recorded first: a copy cut short is removed too
+            created_dirs.append(dst)
+            shutil.copytree(src, dst, symlinks=True)
+            try:
+                codebase.attach(dst)
+            except (FileNotFoundError, CstarExpectationFailed, RuntimeError) as e:
+                return str(e)
+            os.environ[codebase.root_env_var] = str(dst)
+
+        try:
+            key = self._compose_build_key(self._make_variables())
+        except (ValueError, OSError) as e:
+            return str(e)
+        if differences := key.differences(recorded_key):
+            return "it was built with different settings: " + "; ".join(differences)
+
+        # Only the executable and its record: the staged compile-time files are
+        # the step's own, and build() rebuilds if the executable is half copied
+        # (its SHA-256 check fails).
+        step_build_dir.mkdir(parents=True, exist_ok=True)
+        for name in (self._executable_name, BUILD_RECORD_NAME):
+            target = step_build_dir / name
+            shutil.copy2(entry_build_dir / name, target)
+            created_files.append(target)
+        return None
+
+    def _setup_codebases(self, *, configure: bool = True) -> None:
+        """Stage each codebase into its subdirectory and set its root variable.
+
+        Parameters
+        ----------
+        configure : bool
+            Configure (compile) each codebase once it is staged; with `False` it is
+            only cloned, and `ExternalCodeBase.configure` compiles it later.
+        """
         for codebase in (x for x in self.codebases if x is not None):
             self.log.info(f"🔧 Setting up {codebase.__class__.__name__}...")
             codebase_dir = self.fs_manager.codebase_subdir(codebase.key)
             codebase_dir.mkdir(parents=True, exist_ok=True)
-            codebase.setup(codebase_dir)
+            if configure:
+                codebase.setup(codebase_dir)
+            else:
+                codebase.get(codebase_dir)
             os.environ[codebase.root_env_var] = str(codebase_dir)
 
-        # The staged codebase names the release: refuse a build without the
-        # compile-time code it needs before any input is staged.
-        self._refuse_missing_compile_time_code()
-
-        # Compile-time code
+    def _stage_compile_time_code(self) -> None:
+        """Stage the compile-time code, when there is any, into its directory."""
         self.log.info("📦 Fetching compile-time code...")
         if self.compile_time_code is not None:
-            self.compile_time_code.get(compile_time_code_dir)
+            self.compile_time_code.get(self.fs_manager.compile_time_code_dir)
 
-        # Runtime code
+    def _stage_runtime_code(self) -> None:
+        """Stage the runtime code (the namelist and its companions) into its directory."""
         self.log.info("📦 Fetching runtime code... ")
         if self.runtime_code is not None:
-            self.runtime_code.get(runtime_code_dir)
+            self.runtime_code.get(self.fs_manager.runtime_code_dir)
+
+    def _setup_inputs(
+        self, staging_names: "Sequence[tuple[ROMSInputDataset, str]]"
+    ) -> None:
+        """Stage the runtime code and the input datasets, checking them as they come.
+
+        The second part of `setup()`, after `_setup_code`.
+
+        Parameters
+        ----------
+        staging_names : Sequence[tuple[ROMSInputDataset, str]]
+            The input datasets to stage, each with the name to stage it under
+            (`_input_staging_names`).
+
+        Raises
+        ------
+        ValueError
+            If the output settings break ucla-roms' start-up rules
+            (`_validate_output_settings`), or the staged inputs fail a check
+            (carbonate sensitivities, river count, forcing coverage).
+        """
+        self._stage_runtime_code()
 
         # The output rules read only the namelist, its overrides, the build
         # switches (`cppdefs.opt`, or the namelist) and the dates: refuse before
@@ -2290,7 +2579,7 @@ class ROMSSimulation(Simulation):
         for inp, name in staging_names:
             # Only datasets whose date range overlaps the Simulation's are staged
             self.log.debug(f"Fetching {inp.source.location}")
-            inp.get(local_dir=input_datasets_dir, name=name)
+            inp.get(local_dir=self.fs_manager.input_datasets_dir, name=name)
 
         # Everything the check reads is staged now: fail before `build()` compiles.
         self._validate_carbonate_sensitivity_inputs()
@@ -2420,8 +2709,8 @@ class ROMSSimulation(Simulation):
         CstarExpectationFailed
             Listing every previously staged component that is missing,
             unconfigured, or invalid -- e.g. a codebase without a checkout,
-            a missing input dataset or partition piece, or a missing or
-            broken executable.
+            a missing input dataset or partition piece, a missing or broken
+            executable, or one built with another build key (`build_key`).
 
         See Also
         --------
@@ -2598,14 +2887,209 @@ class ROMSSimulation(Simulation):
         """
         return ROMS_EXECUTABLE_NAME
 
+    @classmethod
+    def build_ahead(
+        cls,
+        blueprint: UclaRomsBlueprint,
+        *,
+        rebuild: bool = False,
+        fresh: "Collection[Path]" = (),
+    ) -> Path:
+        """Make sure the shared build cache holds the ROMS build of `blueprint`.
+
+        Entries live at ``<cache home>/builds/ucla_roms/<digest>/``, where the
+        digest names the build key (`RomsBuildKey.digest`). An entry is laid out
+        like a working directory holding only code: ``input/codebases/{roms,marbl,pio}``
+        and the build directory with the executable and ``cstar_build.json``. A job
+        copies from it (``setup(prebuilt=...)``) instead of compiling.
+
+        The codebases are cloned and the compile-time and runtime code staged on
+        every call, which is cheap and fails a bad blueprint before anything is
+        queued; only a missing or refused entry is compiled. The process
+        environment is left as it was found.
+
+        Parameters
+        ----------
+        blueprint : UclaRomsBlueprint
+            The step's merged blueprint.
+        rebuild : bool
+            Rebuild a matching entry that already exists, unless it is in `fresh`.
+        fresh : Collection[Path]
+            Entries this submit has already rebuilt.
+
+        Returns
+        -------
+        Path
+            The build cache entry holding the build.
+
+        Raises
+        ------
+        CstarError
+            If the build finished but cannot be shared (see `_build_for_cache`).
+        ValueError
+            If the blueprint's build is inconsistent (see `_validate_build_switches`).
+        OSError
+            If ParallelIO is enabled and its dependencies are not set.
+        """
+        staging = new_staging_dir(APP_NAME)
+        try:
+            # the toolchain's modules and env load on first use: before the
+            # snapshot, so restoring the codebase variables keeps them
+            _ = get_sysmgr().environment
+            simulation = cls._from_blueprint_model(blueprint, directory=staging)
+            with _restored_codebase_environment(simulation.codebases):
+                simulation._stage_build_code()
+                key = simulation.build_key()
+                entry = staging.parent / key.digest()
+                return publish_build(
+                    staging,
+                    key.digest(),
+                    build=lambda: simulation._build_for_cache(key),
+                    refusal=lambda path: simulation._cache_entry_refusal(path, key),
+                    rebuild=rebuild and entry not in fresh,
+                )
+        except BaseException:
+            # a failed build leaves nothing in the cache
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+
+    def _stage_build_code(self) -> None:
+        """Stage what the build key and the build read, without compiling.
+
+        The first half of `build_ahead`: ParallelIO's dependencies are checked, the
+        codebases are cloned (not configured: the commits are all the key needs, and
+        a cache hit must not compile MARBL, ParallelIO or Tools-Roms), the
+        compile-time and runtime code are staged, and the build switches are
+        validated. No input dataset is touched.
+
+        Raises
+        ------
+        ValueError
+            If the staged ucla-roms release needs compile-time code and there is
+            none, or the build flags disagree with the code or namelist.
+        OSError
+            If ParallelIO is enabled and NETCDFHOME or PNETCDFHOME is not set.
+        """
+        if self.pio_codebase is not None:
+            self.pio_codebase.check_dependencies()
+        self.fs_manager.compile_time_code_dir.mkdir(parents=True)
+        self.fs_manager.runtime_code_dir.mkdir(parents=True)
+        self._setup_codebases(configure=False)
+        self._refuse_missing_compile_time_code()
+        self._stage_compile_time_code()
+        self._stage_runtime_code()
+        if (build_dir := self._build_dir) is None:
+            raise ValueError("The compile-time code is not staged")
+        self._validate_build_switches(build_dir)
+
+    def _build_for_cache(self, key: RomsBuildKey) -> None:
+        """Compile the staged build so that it can be published as a cache entry.
+
+        Parameters
+        ----------
+        key : RomsBuildKey
+            The key the build is published under.
+
+        Raises
+        ------
+        CstarError
+            If the finished build cannot be reused for `key`, for instance because
+            its record could not be written: a build the user asked to share must
+            be shareable.
+        RuntimeError
+            If a codebase or ROMS does not compile.
+        """
+        for codebase in (x for x in self.codebases if x is not None):
+            codebase.configure()
+        self.build()
+        build_dir = self._build_dir
+        assert build_dir is not None, "build() refuses an unstaged build directory"
+        refusal = reuse_refusal(
+            build_dir / self._executable_name,
+            read_build_record(build_dir / BUILD_RECORD_NAME),
+            key,
+        )
+        if refusal is not None:
+            raise CstarError(
+                f"ROMS was built in {build_dir} but its build cannot be shared: "
+                f"{refusal}"
+            )
+        # one step's namelist does not belong in a shared build
+        shutil.rmtree(self.fs_manager.runtime_code_dir, ignore_errors=True)
+
+    def _entry_build_dir(self, entry: Path) -> Path:
+        """Locate this simulation's build directory inside a build cache entry.
+
+        Parameters
+        ----------
+        entry : Path
+            The entry, laid out like a working directory.
+
+        Returns
+        -------
+        Path
+            The entry's counterpart of `_build_dir`.
+
+        Raises
+        ------
+        ValueError
+            If the compile-time code is not staged, or the build directory is not
+            inside the working directory.
+        """
+        build_dir = self._build_dir
+        if build_dir is None:
+            raise ValueError("the compile-time code is not staged")
+        try:
+            relative = build_dir.resolve().relative_to(self.fs_manager.root_dir)
+        except ValueError:
+            raise ValueError(
+                f"the build directory {build_dir} is outside the working directory "
+                f"{self.fs_manager.root_dir}"
+            ) from None
+        return RomsFileSystemManager(entry).root_dir / relative
+
+    def _cache_entry_refusal(self, entry: Path, key: RomsBuildKey) -> str | None:
+        """Say why an existing build cache entry cannot be reused for `key`.
+
+        Parameters
+        ----------
+        entry : Path
+            The entry, laid out as `build_ahead` describes.
+        key : RomsBuildKey
+            The key of the build wanted.
+
+        Returns
+        -------
+        str or None
+            Why it cannot be reused (the reuse rule, a missing codebase directory,
+            or its linkage); `None` when it can.
+        """
+        try:
+            entry_fs = RomsFileSystemManager(entry)
+            build_dir = self._entry_build_dir(entry)
+            exe = build_dir / self._executable_name
+            record = read_build_record(build_dir / BUILD_RECORD_NAME)
+            if (refusal := reuse_refusal(exe, record, key)) is not None:
+                return refusal
+            for codebase in (x for x in self.codebases if x is not None):
+                if not (src := entry_fs.codebase_subdir(codebase.key)).is_dir():
+                    return (
+                        f"it holds no {codebase.__class__.__name__} checkout at {src}"
+                    )
+            verify_roms_linkage(exe)
+        except (ValueError, RuntimeError, OSError) as e:
+            return str(e)
+        return None
+
     def build(self, rebuild: bool = False) -> None:
         """Compile the ROMS executable from source code.
 
         This method compiles the ROMS simulation based on the retrieved
         compile-time code and source files. The compilation process occurs
-        in the working directory of `compile_time_code`. If the executable
-        already exists and has not changed, it is not rebuilt unless explicitly
-        requested with `rebuild=True`.
+        in the working directory of `compile_time_code`. An executable already
+        there is reused, unless `rebuild=True`, when its build record holds this
+        simulation's build key (`build_key`) and its SHA-256, and its linkage
+        checks out; otherwise the log says why it is rebuilt.
 
         Parameters
         ----------
@@ -2618,7 +3102,7 @@ class ROMSSimulation(Simulation):
         ValueError
             If `compile_time_code` is None and the pinned ucla-roms release reads
             `cppdefs.opt`, if it is not staged, or if the build flags disagree with
-            the compile-time code or namelist (see `_validate_build_flags`).
+            the compile-time code or namelist (see `_validate_build_switches`).
         RuntimeError
             If an error occurs during the compilation process.
 
@@ -2655,29 +3139,29 @@ class ROMSSimulation(Simulation):
                 + "\n Call ROMSSimulation.compile_time_code.get() and try again"
             )
         build_dir.mkdir(parents=True, exist_ok=True)
-        self._validate_build_flags(build_dir)
+        self._validate_build_switches(build_dir)
+
+        # The command, and the key recorded with the build, follow the schema the
+        # pin selects; a build reused below adopts the schema its record names.
+        self._namelist_schema = None
+        make_variables = self._make_variables()
+        key = self._build_key_for_record(make_variables)
 
         exe_path = build_dir / ROMS_EXECUTABLE_NAME
-        if (
-            (exe_path.exists())
-            and (
-                self.compile_time_code is None or self.compile_time_code.exists_locally
-            )
-            and (self._exe_hash is not None)
-            and (_get_sha256_hash(exe_path) == self._exe_hash)
-            and not rebuild
-        ):
-            self.log.info(
-                f"ROMS has already been built at {exe_path}, and "
-                "the source code appears not to have changed. "
-                "If you would like to recompile, call "
-                "ROMSSimulation.build(rebuild = True)"
-            )
-            return
+        if not rebuild and key is not None and exe_path.exists():
+            refusal = self._adopt_build(build_dir, key)
+            if refusal is None:
+                self.log.info(
+                    f"ROMS has already been built at {exe_path} with the same "
+                    "code and build settings (its build record matches). "
+                    "If you would like to recompile, call "
+                    "ROMSSimulation.build(rebuild = True)"
+                )
+                return
+            self.log.info(f"Rebuilding ROMS at {build_dir}: {refusal}")
 
         # an executable this build replaces takes its record with it, so a
         # record never outlives the build it describes
-        self._namelist_schema = None
         try:
             (build_dir / BUILD_RECORD_NAME).unlink(missing_ok=True)
         except OSError as e:
@@ -2693,24 +3177,13 @@ class ROMSSimulation(Simulation):
 
         self._ensure_makefile(build_dir)
 
-        mode_clause = ""
-        if is_flag_enabled(ENV_CSTAR_DEBUG_BUILD_MODE):
-            mode_clause = "BUILD_MODE=debug "
-
-        cstar_sysmgr = get_sysmgr()
-
-        mpi_wrapper = explicit_mpi_wrapper()
-        assert_single_toolchain_stack(mpi_wrapper)
-        wrapper_clause = (
-            f"MPI_WRAPPER={mpi_wrapper} " if mpi_wrapper is not None else ""
-        )
-        rpath_flags = rpath_link_flags()
-        rpath_clause = f"USER_LDFLAGS='{rpath_flags}' " if rpath_flags else ""
-
-        options_clause = self._make_options()
+        assert_single_toolchain_stack(make_variables.get(MAKE_VARIABLE_MPI_WRAPPER))
 
         _run_cmd(
-            f"make {mode_clause}{wrapper_clause}{rpath_clause}{options_clause}COMPILER={cstar_sysmgr.environment.compiler}",
+            "make "
+            + " ".join(
+                f"{name}={shlex.quote(value)}" for name, value in make_variables.items()
+            ),
             cwd=build_dir,
             msg_pre="Compiling UCLA-ROMS configuration...",
             msg_post=f"UCLA-ROMS compiled at {build_dir}",
@@ -2723,18 +3196,208 @@ class ROMSSimulation(Simulation):
         self.exe_path = exe_path
         self._exe_hash = _get_sha256_hash(exe_path)
         self._namelist_schema = self._select_namelist_schema()
-        self._write_build_record(build_dir, self._namelist_schema)
+        self._write_build_record(build_dir, self._namelist_schema, key)
+
+    def _make_variables(self) -> dict[str, str]:
+        """List the variables C-Star passes on the ROMS `make` command line.
+
+        The one source of both the command `build()` runs and the `make_variables`
+        of its build key.
+
+        Returns
+        -------
+        dict[str, str]
+            In command order: ``BUILD_MODE=debug`` when `CSTAR_DEBUG_BUILD_MODE` is
+            on; the explicit ``MPI_WRAPPER`` (`explicit_mpi_wrapper`); the rpath
+            ``USER_LDFLAGS`` (`rpath_link_flags`); ``MARBL`` and ``PIO`` for a
+            release without `cppdefs.opt` (`_make_options`); and ``COMPILER``.
+            Values are not shell-quoted.
+        """
+        variables: dict[str, str] = {}
+        if is_flag_enabled(ENV_CSTAR_DEBUG_BUILD_MODE):
+            variables[MAKE_VARIABLE_BUILD_MODE] = "debug"
+        if (mpi_wrapper := explicit_mpi_wrapper()) is not None:
+            variables[MAKE_VARIABLE_MPI_WRAPPER] = mpi_wrapper
+        if rpath_flags := rpath_link_flags():
+            variables[MAKE_VARIABLE_USER_LDFLAGS] = rpath_flags
+        variables.update(self._make_options())
+        variables[MAKE_VARIABLE_COMPILER] = get_sysmgr().environment.compiler
+        return variables
+
+    def build_key(self) -> RomsBuildKey:
+        """Describe what the executable this simulation builds depends on.
+
+        `build()` reuses an executable only when the key recorded with it equals
+        this key, and `attach()` refuses one built from other code or settings
+        (`resume_refusal`). A make variable set in the environment rather than by
+        C-Star is part of the key, and is warned about once (see
+        `RomsBuildKey.shell_make_variables`).
+
+        Returns
+        -------
+        RomsBuildKey
+
+        Raises
+        ------
+        ValueError
+            If a codebase or the compile-time code is not staged.
+        """
+        return self._compose_build_key(self._make_variables())
+
+    def _compose_build_key(self, make_variables: dict[str, str]) -> RomsBuildKey:
+        """Compose the build key for the given `make` command-line variables.
+
+        Parameters
+        ----------
+        make_variables : dict[str, str]
+            The variables C-Star passes to `make` (`_make_variables`).
+
+        Returns
+        -------
+        RomsBuildKey
+
+        Raises
+        ------
+        ValueError
+            If a codebase or the compile-time code is not staged.
+        """
+
+        def commit(codebase: "ExternalCodeBase") -> str:
+            if codebase.working_copy is None:
+                raise ValueError(
+                    f"Cannot describe the ROMS build: {codebase.__class__.__name__} "
+                    "is not staged. Call ROMSSimulation.setup() first."
+                )
+            return codebase.working_copy.checkout_hash
+
+        compile_time_files: dict[str, str] = {}
+        if self.compile_time_code is not None:
+            staged = self.compile_time_code.working_copy
+            if staged is None:
+                raise ValueError(
+                    "Cannot describe the ROMS build: the compile-time code is not "
+                    "staged. Call ROMSSimulation.setup() first."
+                )
+            compile_time_files = {
+                str(path.relative_to(staged.common_parent)): _get_sha256_hash(path)
+                for path in staged.paths
+            }
+
+        cstar_sysmgr = get_sysmgr()
+        environment = cstar_sysmgr.environment
+        from_environment = shell_make_variables(make_variables)
+        from_shell = {
+            name: value
+            for name, value in from_environment.items()
+            if name not in environment.environment_variables
+        }
+        if from_shell:
+            settings = ", ".join(
+                f"{name}={value!r}" for name, value in from_shell.items()
+            )
+            warn_once(
+                f"Your environment sets {settings}, which the ROMS build reads: "
+                "C-Star records it with each build and reuses a build only where it "
+                "is set the same way. Unset it unless you mean to change the build."
+            )
+
+        return RomsBuildKey(
+            ucla_roms_commit=commit(self.codebase),
+            marbl_commit=(
+                commit(self.marbl_codebase) if self.marbl_codebase is not None else None
+            ),
+            pio_commit=(
+                commit(self.pio_codebase) if self.pio_codebase is not None else None
+            ),
+            make_variables=dict(make_variables),
+            shell_make_variables=from_environment,
+            system=cstar_sysmgr.name,
+            toolchain_profile=environment.profile,
+            modules=tuple(environment.modules),
+            prefixes=dependency_prefixes(),
+            compile_time_files=compile_time_files,
+        )
+
+    def _build_key_for_record(
+        self, make_variables: dict[str, str]
+    ) -> RomsBuildKey | None:
+        """Compose the build key `build()` checks and records, or warn.
+
+        A key that cannot be composed never stops a build (record-keeping never
+        stops a run): the executable is then rebuilt and recorded without a key.
+
+        Parameters
+        ----------
+        make_variables : dict[str, str]
+            The variables C-Star passes to `make` (`_make_variables`).
+
+        Returns
+        -------
+        RomsBuildKey or None
+            `None`, with a warning, when the key cannot be composed.
+        """
+        try:
+            return self._compose_build_key(make_variables)
+        except Exception as e:
+            self.log.warning(
+                f"Could not describe the ROMS build ({e}); building without reusing "
+                "an earlier build or recording a build key"
+            )
+            return None
+
+    def _adopt_build(self, build_dir: Path, key: RomsBuildKey) -> str | None:
+        """Adopt the executable in `build_dir` when the reuse rule allows it.
+
+        On success `exe_path`, `_exe_hash` and the namelist schema the record names
+        are set, as `build()` would have set them.
+
+        Parameters
+        ----------
+        build_dir : Path
+            The directory holding the executable and its build record.
+        key : RomsBuildKey
+            The key of this simulation's build.
+
+        Returns
+        -------
+        str or None
+            Why the executable cannot be reused (`reuse_refusal`, the recorded
+            schema, or its linkage); `None` when it was adopted.
+        """
+        exe_path = build_dir / ROMS_EXECUTABLE_NAME
+        record = read_build_record(build_dir / BUILD_RECORD_NAME)
+        try:
+            # hashing the executable can fail to read it: that is a miss too
+            if (refusal := reuse_refusal(exe_path, record, key)) is not None:
+                return refusal
+            assert record is not None, "reuse_refusal refuses a missing record"
+            self._attach_namelist_schema(build_dir)
+            verify_roms_linkage(exe_path)
+        except (ValueError, RuntimeError, OSError) as e:
+            self._namelist_schema = None
+            return str(e)
+        self.exe_path = exe_path
+        self._exe_hash = record[EXE_SHA256_ENTRY]
+        return None
 
     def _write_build_record(
-        self, build_dir: Path, schema: type[RomsNamelistBase]
+        self,
+        build_dir: Path,
+        schema: type[RomsNamelistBase],
+        key: RomsBuildKey | None = None,
     ) -> None:
-        """Record beside the compiled executable the namelist schema it was built for.
+        """Record beside the compiled executable what it was built for.
 
-        `attach()` reads it back, so a resumed run writes the namelist the
-        executable reads even after a C-Star upgrade adds a schema that its
-        ucla-roms pin (a branch, or a commit hash that cannot be resolved to a
-        release) would now select. A failed write is logged, not raised; a resume
-        then selects the schema from the pin, as for a build by an earlier C-Star.
+        `attach()` reads back the namelist schema, so a resumed run writes the
+        namelist the executable reads even after a C-Star upgrade adds a schema
+        that its ucla-roms pin (a branch, or a commit hash that cannot be resolved
+        to a release) would now select. With a build key, the record also holds
+        the key and the executable's SHA-256, host and build time, which decide
+        whether `build()` reuses the executable and `attach()` resumes it.
+
+        A record that fails to be composed or written is logged, not raised: the
+        next build here then rebuilds, and a resume selects the schema from the
+        pin, as for a build by an earlier C-Star.
 
         Parameters
         ----------
@@ -2742,15 +3405,19 @@ class ROMSSimulation(Simulation):
             The directory holding the compiled executable.
         schema : type[RomsNamelistBase]
             The namelist schema selected for the build.
+        key : RomsBuildKey, optional
+            The key `ROMSSimulation.build` built for. The GPU model's build passes
+            none: it records its own key (`_build_record`).
         """
-        record = self._build_record(schema)
         path = build_dir / BUILD_RECORD_NAME
         try:
+            record = self._build_record(schema)
+            # without the executable's hash the record could not be reused
+            if key is not None and self._exe_hash is not None:
+                record.update(build_provenance(key, self._exe_hash))
             path.write_text(json.dumps(record, indent=2) + "\n")
-        except OSError as e:
-            self.log.warning(
-                f"Could not record the namelist schema of the ROMS build at {path}: {e}"
-            )
+        except Exception as e:
+            self.log.warning(f"Could not write the ROMS build record {path}: {e}")
 
     def _build_record(self, schema: type[RomsNamelistBase]) -> dict[str, Any]:
         """Describe the build for the record written beside the executable.
@@ -2838,6 +3505,71 @@ class ROMSSimulation(Simulation):
         self._namelist_schema = schema
 
     def _validate_build_flags(self, build_dir: Path) -> None:
+        """Ensure a previously compiled executable may be adopted by this simulation.
+
+        Called by `attach()` before it adopts the executable in `build_dir`. The
+        build switches are checked as before a build (`_validate_build_switches`),
+        so a resumed run fails as loudly as a fresh build would on a mismatched
+        configuration. Then the resume rule (`resume_refusal`) is applied to the
+        executable and its build record: a record whose build key differs from
+        this simulation's (`build_key`) in what was built, or an executable
+        changed after it was built, is refused. A key that differs only in the
+        machine's environment (modules, library prefixes, the MPI wrapper and
+        the like, after a site or C-Star update) is accepted with a warning that
+        names each difference: the run finishes with the executable it started
+        with. A record without a build key, written by an earlier C-Star, or no
+        readable record at all, is accepted as before; the schema check of
+        `attach()` has already warned about a record it could not read.
+
+        An override point: a subclass that records another key checks its own.
+
+        Parameters
+        ----------
+        build_dir : Path
+            The directory holding the compile-time code (and `cppdefs.opt`), the
+            executable and its build record.
+
+        Raises
+        ------
+        ValueError
+            If a build switch disagrees (see `_validate_build_switches`), the
+            record's key differs from this simulation's in what was built (naming
+            each field that differs), or the executable changed after it was
+            built.
+        """
+        self._validate_build_switches(build_dir)
+
+        path = build_dir / BUILD_RECORD_NAME
+        record = read_build_record(path)
+        if record is None or BUILD_KEY_ENTRY not in record:
+            self.log.debug(
+                f"The build record {path} holds no build key (an earlier C-Star "
+                "built the executable); resuming without comparing build keys"
+            )
+            return
+        try:
+            refusal, environment = resume_refusal(
+                build_dir / self._executable_name, record, self.build_key()
+            )
+        except OSError as e:
+            # e.g. an unreadable compile-time file: a problem attach() collects
+            raise ValueError(
+                f"its build key cannot be checked ({e}). Re-run the step with "
+                f"{ARG_CLOBBER} to rebuild it"
+            ) from e
+        if refusal is not None:
+            raise ValueError(
+                f"{refusal}. Re-run the step with {ARG_CLOBBER} to rebuild it"
+            )
+        if environment:
+            self.log.warning(
+                f"The executable in {build_dir} was built in another environment: "
+                + "; ".join(environment)
+                + f". Resuming {self.name!r} keeps it rather than rebuilding, "
+                "provided it still loads its libraries."
+            )
+
+    def _validate_build_switches(self, build_dir: Path) -> None:
         """Ensure what the build is told agrees with the simulation's build flags.
 
         For a release that reads `cppdefs.opt`, the staged file is checked
@@ -2846,9 +3578,8 @@ class ROMSSimulation(Simulation):
         namelist is checked against the same flags and `marbl_codebase`, and a
         staged `cppdefs.opt` is refused.
 
-        Shared by `build()` (before compiling) and `attach()` (before adopting
-        a previously compiled executable), so a resumed run fails as loudly
-        as a fresh build would on a mismatched configuration.
+        Called by `build()` before compiling, and by `attach()` through
+        `_validate_build_flags`.
 
         Parameters
         ----------
@@ -2868,7 +3599,7 @@ class ROMSSimulation(Simulation):
 
     def _validate_cppdefs_flags(self, build_dir: Path) -> None:
         """Check the staged `cppdefs.opt` against the build flags
-        (see `_validate_build_flags`).
+        (see `_validate_build_switches`).
         """
         cppdefs = build_dir / CPPDEFS_FILE_NAME
 
@@ -2915,7 +3646,7 @@ class ROMSSimulation(Simulation):
 
     def _validate_namelist_flags(self, build_dir: Path) -> None:
         """Check the namelist against the build flags, for a release without
-        `cppdefs.opt` (see `_validate_build_flags`).
+        `cppdefs.opt` (see `_validate_build_switches`).
 
         The namelist is read with `namelist_overrides` applied: what ROMS will
         read. A MARBL or ParallelIO build is made by `make MARBL=... PIO=...`
@@ -2960,26 +3691,26 @@ class ROMSSimulation(Simulation):
                 "marbl_biogeochemistry_settings.use_marbl to .false."
             )
 
-    def _make_options(self) -> str:
+    def _make_options(self) -> dict[str, str]:
         """The `make` build options a release without `cppdefs.opt` takes.
 
         Returns
         -------
-        str
-            `MARBL=yes|no PIO=yes|no ` (trailing space) from `marbl_codebase` and
-            `use_pio`; empty for a release that reads `cppdefs.opt`, whose
+        dict[str, str]
+            ``MARBL`` and ``PIO``, each ``yes`` or ``no``, from `marbl_codebase`
+            and `use_pio`; empty for a release that reads `cppdefs.opt`, whose
             Makedefs takes both from it (and could read a `MARBL` variable).
         """
         if self._reads_cppdefs_opt():
-            return ""
+            return {}
 
         def option(on: bool) -> str:
             return MAKE_OPTION_YES if on else MAKE_OPTION_NO
 
-        return (
-            f"{MAKE_VARIABLE_MARBL}={option(self.marbl_codebase is not None)} "
-            f"{MAKE_VARIABLE_PIO}={option(self.use_pio)} "
-        )
+        return {
+            MAKE_VARIABLE_MARBL: option(self.marbl_codebase is not None),
+            MAKE_VARIABLE_PIO: option(self.use_pio),
+        }
 
     def _composed_namelist(self) -> RomsNamelistBase:
         """Read the runtime namelist and layer `namelist_overrides` onto it.

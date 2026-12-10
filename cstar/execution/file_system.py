@@ -1105,8 +1105,10 @@ def _flock(lock_file: t.IO[str], path: Path, operation: int) -> None:
         raise
 
 
-def _acquire(lock_file: t.IO[str], path: Path, timeout: float | None) -> None:
-    """Take an exclusive `flock` on `lock_file`, waiting up to `timeout` seconds.
+def _acquire(
+    lock_file: t.IO[str], path: Path, timeout: float | None, *, shared: bool = False
+) -> None:
+    """Take a `flock` on `lock_file`, waiting up to `timeout` seconds.
 
     Parameters
     ----------
@@ -1117,6 +1119,9 @@ def _acquire(lock_file: t.IO[str], path: Path, timeout: float | None) -> None:
     timeout : float | None
         Seconds to wait for another holder to release the lock; `None` waits as
         long as it takes.
+    shared : bool
+        Take a shared lock, which other shared holders may hold at once, instead
+        of an exclusive one.
 
     Raises
     ------
@@ -1125,8 +1130,9 @@ def _acquire(lock_file: t.IO[str], path: Path, timeout: float | None) -> None:
     LockUnsupportedError
         If the file system does not support `flock`.
     """
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     if timeout is None:
-        _flock(lock_file, path, fcntl.LOCK_EX)
+        _flock(lock_file, path, mode)
         return
 
     start = time.monotonic()
@@ -1136,7 +1142,7 @@ def _acquire(lock_file: t.IO[str], path: Path, timeout: float | None) -> None:
     pause = min(LOCK_FIRST_RETRY, LOCK_POLL_INTERVAL)
     while True:
         try:
-            _flock(lock_file, path, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _flock(lock_file, path, mode | fcntl.LOCK_NB)
             return
         except BlockingIOError:
             pass
@@ -1161,12 +1167,16 @@ def _acquire(lock_file: t.IO[str], path: Path, timeout: float | None) -> None:
 
 
 @contextmanager
-def locked(path: Path, *, timeout: float | None = None) -> Iterator[None]:
-    """Hold an exclusive `flock` on the file at `path`.
+def locked(
+    path: Path, *, timeout: float | None = None, shared: bool = False
+) -> Iterator[None]:
+    """Hold an exclusive (or shared) `flock` on the file at `path`.
 
     The lock file and its parent directories are created as needed and left in
     place afterwards. The lock belongs to the open file, so it serializes threads
-    as well as processes, and the kernel releases it if the holder dies.
+    as well as processes, and the kernel releases it if the holder dies. A shared
+    lock admits other shared holders and keeps out an exclusive one: readers of a
+    file hold it while a writer waits.
 
     Without a `timeout` the call blocks until the lock is free. With one, it tries
     again after a pause of up to `LOCK_FIRST_RETRY` seconds, doubling the pause
@@ -1181,6 +1191,8 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[None]:
     timeout : float | None
         Seconds to wait for another holder to release the lock; `None` waits as
         long as it takes.
+    shared : bool
+        Take a shared lock instead of an exclusive one.
 
     Yields
     ------
@@ -1196,7 +1208,7 @@ def locked(path: Path, *, timeout: float | None = None) -> Iterator[None]:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as lock_file:
-        _acquire(lock_file, path, timeout)
+        _acquire(lock_file, path, timeout, shared=shared)
         try:
             yield
         finally:

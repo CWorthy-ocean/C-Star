@@ -40,6 +40,7 @@ from cstar.cli.workplan.run import (
     refuse_run_id_collision,
 )
 from cstar.entrypoint.utils import (
+    ARG_BUILD_FIRST,
     ARG_CLOBBER,
     ARG_LOGLEVEL_LONG,
     ARG_PRE_RUN,
@@ -137,6 +138,7 @@ async def fake_build_and_run_dag(
     pre_run: bool = False,
     blueprint_sources: "Mapping[str, Path] | None" = None,
     clobber_hint: "Callable[[Sequence[str]], str] | None" = None,
+    build_first: bool = False,
 ) -> WorkplanRun:
     return _scheduled_run(wp_path, run_id)
 
@@ -4643,3 +4645,100 @@ def test_handle_run_reloading_refuses_an_attached_run(
         asyncio.run(handle_run_reloading(mock_run_id))
 
     assert "CSTAR_ATTACHED_TEST" not in os.environ
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_build_first_with_pre_run_is_refused(
+    wp_templates_dir: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--build-first` with `--pre-run` is refused, naming both options,
+    before anything is scheduled.
+    """
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app,
+            [ARG_BUILD_FIRST, ARG_PRE_RUN, str(wp_templates_dir / "workplan.yaml")],
+            color=False,
+        )
+
+    assert result.exit_code == 2
+    output = flatten_cli_output(result.output)
+    assert ARG_BUILD_FIRST in output
+    assert ARG_PRE_RUN in output
+    mock_build.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_build_first_warns_and_reaches_build_and_run_dag(
+    wp_templates_dir: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--build-first` warns that it is experimental and is forwarded."""
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app,
+            [ARG_BUILD_FIRST, str(wp_templates_dir / "workplan.yaml")],
+            color=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_build.await_args is not None
+    assert mock_build.await_args.kwargs["build_first"] is True
+    assert "experimental" in flatten_cli_output(result.stderr)
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_build_first_defaults_off_and_is_hidden(
+    wp_templates_dir: Path,
+) -> None:
+    """Verify `build_first` is `False` without the option, which is not in `--help`."""
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app, [str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+    help_result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert result.exit_code == 0, result.output
+    assert mock_build.await_args is not None
+    assert mock_build.await_args.kwargs["build_first"] is False
+    assert ARG_BUILD_FIRST not in help_result.output
+
+
+def test_workplan_submit_build_first_reaches_run_dag_on_reload(
+    tmp_path: Path,
+    wp_templates_dir: Path,
+    mock_run_id: str,
+) -> None:
+    """Verify the reload path forwards `--build-first` to `run_dag`."""
+    wp_path = wp_templates_dir / "workplan.yaml"
+    wp = deserialize(wp_path, Workplan)
+    live_steps = [LiveStep.from_step(step) for step in wp.steps]
+    lwp = LiveWorkplan(**wp.model_dump(exclude={"steps"}), steps=live_steps)
+    trx_path = tmp_path / f"{wp_path.stem}_transformed.yaml"
+    assert serialize(trx_path, lwp)
+    fake_run_result = _recorded_run(mock_run_id, wp_path, tmp_path)
+
+    with (
+        mock.patch(
+            "cstar.cli.workplan.run.handle_run_reloading",
+            mock.AsyncMock(return_value=fake_run_result),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.run_dag",
+            mock.AsyncMock(return_value=fake_run_result),
+        ) as mock_run_dag,
+    ):
+        result = CliRunner().invoke(
+            app, ["--run-id", mock_run_id, ARG_BUILD_FIRST], color=False
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_run_dag.await_args is not None
+    assert mock_run_dag.await_args.kwargs["build_first"] is True

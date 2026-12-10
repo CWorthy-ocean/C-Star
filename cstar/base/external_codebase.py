@@ -214,6 +214,15 @@ class ExternalCodeBase(ABC, LoggingMixin):
                 f"{problem}. Call setup() instead of attach()."
             )
 
+    def detach(self) -> None:
+        """Forget the checkout `get()` or `attach()` adopted.
+
+        `attach()` records the checkout before it checks it, and `get()` skips a
+        codebase that has one, so a caller that removes a refused checkout
+        detaches it first; the next `get()` then stages afresh.
+        """
+        self._working_copy = None
+
     def _attach_problem(self, root: Path) -> str:
         """Return why the checkout at `root` cannot be adopted, or an empty string.
 

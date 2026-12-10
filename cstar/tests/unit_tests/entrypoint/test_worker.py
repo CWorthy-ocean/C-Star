@@ -30,6 +30,7 @@ from cstar.entrypoint.utils import (
     ARG_LOGLEVEL_LONG,
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
+    ARG_PREBUILT,
     ARG_RESUME,
     ARG_URI_LONG,
     ARG_URI_SHORT,
@@ -193,6 +194,24 @@ def test_create_parser_accepts_clobber_flag() -> None:
 
     parsed_clobber = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_CLOBBER])
     assert parsed_clobber.clobber is True
+
+
+def test_create_parser_accepts_prebuilt_option() -> None:
+    """Verify the parser reads `--prebuilt` as a `Path`, `None` when omitted."""
+    parser = create_parser()
+
+    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).prebuilt is None
+    parsed = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_PREBUILT, "/x"])
+    assert parsed.prebuilt == Path("/x")
+
+
+def test_runner_request_prebuilt_defaults_to_none_and_allows_resume() -> None:
+    """Verify `prebuilt` defaults to `None` and is not exclusive with `resume`."""
+    assert RunnerRequest("bp.yaml", UclaRomsBlueprint).prebuilt is None
+    request = RunnerRequest(
+        "bp.yaml", UclaRomsBlueprint, resume=True, prebuilt=Path("/x")
+    )
+    assert request.prebuilt == Path("/x")
 
 
 def test_runner_request_rejects_resume_with_pre_run() -> None:
@@ -794,7 +813,7 @@ async def test_runner_on_start_passes_clobber_to_setup(
     ):
         await sim_runner.execute()
 
-    mock_simulation.setup.assert_called_once_with(clobber=clobber)
+    mock_simulation.setup.assert_called_once_with(clobber=clobber, prebuilt=None)
 
 
 @pytest.mark.asyncio
@@ -1655,3 +1674,26 @@ async def test_runner_on_iteration_records_a_raising_run_as_failed(
 
     assert stub_runner.state.status == ExecutionStatus.FAILED
     assert "model blew up" in stub_runner.result.errors
+
+
+@pytest.mark.asyncio
+async def test_runner_on_start_passes_prebuilt_to_setup(
+    sim_runner: UclaRomsRunner, tmp_path: Path
+) -> None:
+    """The runner stages the simulation with the prebuilt entry of its request."""
+    mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
+    mock_simulation = mock.Mock(
+        run=mock.Mock(return_value=mock_handler), initial_conditions=None
+    )
+    sim_runner.request.prebuilt = tmp_path / "entry"
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+    ):
+        await sim_runner.execute()
+
+    mock_simulation.setup.assert_called_once_with(
+        clobber=False, prebuilt=tmp_path / "entry"
+    )

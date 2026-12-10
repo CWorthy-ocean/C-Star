@@ -42,6 +42,18 @@ ARG_PRE_RUN_HELP: t.Final[str] = (
     "without launching the model. The working directory is left in place so a "
     "later --resume run attaches to it instead of redoing the work."
 )
+ARG_BUILD_FIRST: t.Final[str] = "--build-first"
+ARG_BUILD_FIRST_HELP: t.Final[str] = (
+    "Experimental. Build each step's model on this host before any job is "
+    "queued, once per distinct build, into C-Star's shared build cache; each job "
+    "copies its build from there instead of compiling. Steps whose application "
+    "has nothing to compile are left alone. Cannot be combined with --pre-run."
+)
+ARG_PREBUILT: t.Final[str] = "--prebuilt"
+ARG_PREBUILT_HELP: t.Final[str] = (
+    "Experimental. A build cache entry (written by --build-first on submit) to "
+    "copy the model's build from instead of compiling it; ignored with --resume."
+)
 ARG_STEP: t.Final[str] = "--step"
 ARG_STEP_HELP: t.Final[str] = (
     "The name of the workplan step this run executes; recorded in the step record."
