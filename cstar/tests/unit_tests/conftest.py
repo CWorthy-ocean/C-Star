@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -97,6 +98,21 @@ def _called_from_pooch() -> bool:
     return False
 
 
+def _calling_modules(limit: int = 25) -> str:
+    """Name the modules nearest the lookup on the call stack, outermost first,
+    for the guard's error: a refused lookup is often caught and shown without a
+    traceback (a wizard status line, for one).
+    """
+    names: list[str] = []
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "?")
+        if not names or names[-1] != name:
+            names.append(name)
+        frame = frame.f_back  # type: ignore[assignment]
+    return " > ".join(reversed(names[:limit]))
+
+
 def _refuse_remote_host(host: object) -> None:
     if isinstance(host, bytes):
         host = host.decode()
@@ -104,7 +120,8 @@ def _refuse_remote_host(host: object) -> None:
         return
     msg = (
         f"Unit tests must not use the network (tried to reach {host!r}). "
-        "Mock the fetch or use a local fixture; live fetches made CI flaky."
+        "Mock the fetch or use a local fixture; live fetches made CI flaky. "
+        f"[thread {threading.current_thread().name}; via {_calling_modules()}]"
     )
     raise NetworkAccessInUnitTestError(msg)
 
