@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.3.4.0.json
+name: nest-tiny-parent
+description: 'Tiny nesting example, parent: 24x24 cells over 400 km north-west of
+  Scotland; extracts boundary data for the child'
+application: ucla_roms
+state: notset
+schema_version: 3.4.0
+valid_start_date: '2012-01-01T00:00:00'
+valid_end_date: '2012-01-03T07:00:00'
+code:
+  roms:
+    location: https://github.com/CWorthy-ocean/ucla-roms.git
+    commit: 0.13.0
+  run_time:
+    location: ../builds/run-time
+    branch: na
+    filter:
+      files:
+      - marbl_in
+      - namelist.nml
+  compile_time:
+    location: ../builds/compile-time
+    branch: na
+    filter:
+      files:
+      - cppdefs.opt
+  marbl:
+    location: https://github.com/CWorthy-ocean/MARBL.git
+    commit: marbl0.45.0-max-it-10
+  pio:
+    location: https://github.com/CWorthy-ocean/ParallelIO.git
+    commit: 2.7.1-fork
+initial_conditions:
+  data:
+  - location: ../input_data/nest-tiny-parent_initial_conditions.nc
+    partitioned: false
+grid:
+  data:
+  - location: ../input_data/nest-tiny-parent_grid.nc
+    partitioned: false
+forcing:
+  boundary:
+    data:
+    - location: ../input_data/nest-tiny-parent_boundary.nc
+      partitioned: false
+    - location: ../input_data/nest-tiny-parent_boundary_bgc.nc
+      partitioned: false
+  surface:
+    data:
+    - location: ../input_data/nest-tiny-parent_surface.nc
+      partitioned: false
+    - location: ../input_data/nest-tiny-parent_surface_bgc.nc
+      partitioned: false
+partitioning:
+  n_procs_x: 2
+  n_procs_y: 2
+  use_pio: true
+runtime_params:
+  start_date: '2012-01-01T00:00:00'
+  end_date: '2012-01-03T07:00:00'
+nesting_info:
+  data:
+  - location: ../input_data/nest-tiny-parent_nesting.nc
+    partitioned: false

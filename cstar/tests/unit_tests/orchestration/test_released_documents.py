@@ -1,6 +1,6 @@
-"""Documents shaped like those C-Star 0.19.2 shipped load through today's migrations.
+"""Documents shaped like those C-Star 0.19.2 and 0.20.1 shipped load through today's migrations.
 
-Each fixture in ``fixtures/released-0.19.2`` is read the way a user's file is:
+Each fixture in ``fixtures/released-0.19.2`` and ``fixtures/released-0.20.x`` is read the way a user's file is:
 a Forge blueprint through ``ForgeBlueprint.from_yaml``, a ``ucla_roms`` or GPU
 blueprint through ``localize_and_migrate`` and then ``load_blueprint``, and a
 catalog spec through ``migrate_spec``. Their sources:
@@ -23,6 +23,7 @@ catalog spec through ``migrate_spec``. Their sources:
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from cstar.applications.forge.blueprint import FORGE_BLUEPRINT_VERSION, ForgeBlueprint
@@ -35,6 +36,7 @@ from cstar.orchestration.serialization import load_blueprint
 from cstar.system.migration import version_key
 
 FIXTURES = Path(__file__).parent / "fixtures" / "released-0.19.2"
+FIXTURES_0_20 = Path(__file__).parent / "fixtures" / "released-0.20.x"
 
 CHILD_GRID_KWARGS = {
     "nx": 24,
@@ -60,8 +62,11 @@ def same_major(found: str, current: str) -> bool:
     return version_key(found)[0] == version_key(current)[0]
 
 
-def test_forge_nesting_parent() -> None:
-    bp = ForgeBlueprint.from_yaml(FIXTURES / "forge_parent.yaml")
+@pytest.mark.parametrize(
+    "fixtures", [FIXTURES, FIXTURES_0_20], ids=["0.19.2", "0.20.x"]
+)
+def test_forge_nesting_parent(fixtures: Path) -> None:
+    bp = ForgeBlueprint.from_yaml(fixtures / "forge_parent.yaml")
 
     assert bp.forge_blueprint_version == FORGE_BLUEPRINT_VERSION
     assert list(bp.domain.children) == ["child"]
@@ -70,10 +75,16 @@ def test_forge_nesting_parent() -> None:
     assert bp.domain.nest_period == 3600.0
 
 
-def test_ucla_roms_nesting_parent() -> None:
-    source = FIXTURES / "ucla_roms_3.3.1_nesting_parent.yaml"
-
-    path, _ = localize_and_migrate(str(source))
+@pytest.mark.parametrize(
+    ("fixtures", "name"),
+    [
+        (FIXTURES, "ucla_roms_3.3.1_nesting_parent.yaml"),
+        (FIXTURES_0_20, "ucla_roms_3.4.0_nesting_parent.yaml"),
+    ],
+    ids=["3.3.1", "3.4.0"],
+)
+def test_ucla_roms_nesting_parent(fixtures: Path, name: str) -> None:
+    path, _ = localize_and_migrate(str(fixtures / name))
     bp = load_blueprint(path, UclaRomsBlueprint)
 
     current = UclaRomsBlueprint.model_fields["schema_version"].default
@@ -81,7 +92,7 @@ def test_ucla_roms_nesting_parent() -> None:
     assert list(bp.nesting_info) == ["child"]
     (nesting,) = bp.nesting_info["child"].data
     # Relative to the blueprint the user wrote, wherever a migrated copy went.
-    expected = FIXTURES.parent / "input_data" / "nest-tiny-parent_nesting.nc"
+    expected = fixtures.parent / "input_data" / "nest-tiny-parent_nesting.nc"
     assert Path(nesting.location).resolve() == expected.resolve()
     assert bp.partitioning.use_pio is True
 
@@ -94,10 +105,27 @@ def test_ucla_roms_gpu() -> None:
 
     current = UclaRomsGpuBlueprint.model_fields["schema_version"].default
     assert same_major(bp.schema_version, current)
+    assert version_key(bp.schema_version)[0] == 2
+    assert bp.nesting_info == {}
     assert bp.code.roms.commit == "v0.1.3-beta"
     (grid,) = bp.grid.data
     assert grid.location.endswith("/wales-toy-domain/input_datasets_netcdf/roms_grd.nc")
     assert bp.namelist_overrides == {"time_stepping": {"dt": 360}}
+
+
+def test_ucla_roms_gpu_nesting_parent() -> None:
+    source = FIXTURES_0_20 / "ucla_roms_gpu_1.0.2_nesting_parent.yaml"
+
+    path, _ = localize_and_migrate(str(source))
+    bp = load_blueprint(path, UclaRomsGpuBlueprint)
+
+    assert version_key(bp.schema_version)[0] == 2
+    assert list(bp.nesting_info) == ["child"]
+    (nesting,) = bp.nesting_info["child"].data
+    expected = FIXTURES_0_20.parent / "input_data" / "nest-tiny-parent_nesting.nc"
+    assert Path(nesting.location).resolve() == expected.resolve()
+    assert bp.code.roms.location.endswith("/roms-marbl-gpu.git")
+    assert (bp.tiling.n_procs_x, bp.tiling.n_procs_y) == (2, 2)
 
 
 def test_domain_spec_nesting_parent() -> None:
