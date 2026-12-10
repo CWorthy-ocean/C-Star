@@ -43,14 +43,16 @@ from cstar.orchestration.serialization import (
 
 CMD_NAME: t.Final[str] = "submit"
 CMD_HELP: t.Final[str] = (
-    "Submit a blueprint as a single-step workplan: schedule it and exit."
+    "Submit a blueprint as a single-step workplan: schedule it and exit "
+    "(with --pre-run, prepare it on this host and wait)."
 )
 CMD_HELP_LONG: t.Final[str] = f"""\
 {CMD_HELP}
 
 The run-id defaults to the blueprint's name (slugified). Pass `{ARG_RESUME}` to
 re-enter that run and resume its failed step. Pass `{ARG_PRE_RUN}` to prepare the
-run without launching it; submitting the blueprint again without `{ARG_PRE_RUN}`
+run on this host without launching it: the command waits for the preparation and
+exits non-zero if it fails. Submitting the blueprint again without `{ARG_PRE_RUN}`
 attaches to the prepared directory and launches.
 
 The workplan composed around the blueprint is kept under C-Star's state

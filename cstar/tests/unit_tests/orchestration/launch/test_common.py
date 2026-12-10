@@ -194,9 +194,40 @@ def test_resolve_prior_attempt_pre_run_in_progress_fails_loudly(
     """
     step = _live_step(tmp_path)
 
-    with pytest.raises(CstarExpectationFailed, match="still"):
+    with pytest.raises(CstarExpectationFailed) as excinfo:
         resolve_prior_attempt(step, prior_status, prior_pre_run=True)
 
+    msg = str(excinfo.value)
+    assert msg.startswith("The pre-run of step")
+    assert "Wait for it to finish" in msg
+    assert "re-run with --clobber" not in msg
+    assert KEY_RESUME not in step.workflow_overrides
+
+
+@pytest.mark.parametrize("prior_status", [Status.Submitted, Status.Running])
+@pytest.mark.parametrize("clobber", [False, True])
+@pytest.mark.parametrize("step_pre_run", [False, True])
+def test_resolve_prior_attempt_untracked_pre_run_in_progress_refused(
+    tmp_path: Path, prior_status: Status, clobber: bool, step_pre_run: bool
+) -> None:
+    """A pre-run in progress where this launch can neither track nor stop it is
+    refused whatever the launch asks for: clobbering would queue the step beside
+    a process still writing its working directory.
+    """
+    location = "on login12 under the local launcher (job 4242)"
+    step = _live_step(tmp_path, clobber=clobber, pre_run=step_pre_run)
+
+    with pytest.raises(CstarExpectationFailed) as excinfo:
+        resolve_prior_attempt(
+            step, prior_status, prior_pre_run=True, prior_untracked=location
+        )
+
+    msg = str(excinfo.value)
+    assert msg.startswith("The pre-run of step")
+    assert location in msg
+    assert "--pre-run --clobber" in msg
+    assert "--clobber cannot stop it from here" in msg
+    assert step.workflow_overrides.get(KEY_CLOBBER, False) is clobber
     assert KEY_RESUME not in step.workflow_overrides
 
 
@@ -244,6 +275,25 @@ def test_foreign_location(handle_launcher: str, expected: str) -> None:
     )
 
     assert foreign_location(handle, "local") == expected
+
+
+def test_foreign_location_names_the_recorded_host() -> None:
+    """A handle that recorded its host (a local one does) says where it runs;
+    a same-launcher handle still has no location.
+    """
+    handle = ProcessHandle(
+        pid="12345",
+        name="step",
+        run_id="run",
+        launcher_name="local",
+        host="login12",  # type: ignore[call-arg]
+    )
+
+    assert (
+        foreign_location(handle, "slurm")
+        == "on login12 under the local launcher (job 12345)"
+    )
+    assert foreign_location(handle, "local") == ""
 
 
 @pytest.mark.parametrize(
@@ -301,7 +351,12 @@ def test_resolve_prior_attempt_foreign_in_progress_fails_loudly(
 
 
 def test_resolve_prior_attempt_foreign_in_progress_clobbered(tmp_path: Path) -> None:
-    """With clobber requested, an in-progress foreign attempt is resubmitted."""
+    """With clobber requested, an in-progress foreign attempt is resubmitted.
+
+    This pins the escape for a local run recorded on a compute node no one can
+    reach again; only a pre-run is refused regardless (see
+    `test_resolve_prior_attempt_untracked_pre_run_in_progress_refused`).
+    """
     step = _live_step(tmp_path, clobber=True)
 
     reuse = resolve_prior_attempt(step, Status.Running, prior_untracked=UNDER_SLURM)

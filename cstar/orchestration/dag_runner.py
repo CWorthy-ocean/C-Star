@@ -2,6 +2,7 @@ import asyncio
 import functools
 import os
 import shutil
+import time
 import typing as t
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
@@ -73,6 +74,7 @@ from cstar.orchestration.models import (
     Workplan,
 )
 from cstar.orchestration.orchestration import (
+    KEY_TASK,
     Launcher,
     LiveStep,
     LiveWorkplan,
@@ -122,6 +124,12 @@ log = get_logger(__name__)
 
 POLL_DELAYS: t.Final[tuple[float, ...]] = (0.1, 1, 2, 5, 15, 30, 60)
 """Seconds between orchestrator polls, cycled; restarts whenever a step changes state."""
+
+PRE_RUN_POLL_DELAY: t.Final[float] = 2.0
+"""Seconds between status checks while a pre-run is awaited; short and fixed because a finished step's child process is only reaped by a check."""
+
+PRE_RUN_REPORT_INTERVAL: t.Final[float] = 60.0
+"""Seconds between the lines naming the steps of a pre-run that are still running."""
 
 
 @dataclass
@@ -543,6 +551,109 @@ async def process_plan(orchestrator: Orchestrator) -> DagStatus:
         open_set = {}
 
     return DagStatus({**open_set, **closed_set})
+
+
+def _elapsed_text(seconds: float) -> str:
+    """Format an elapsed time as whole minutes and seconds, e.g. `3 min 4 s`."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes} min {secs} s" if minutes else f"{secs} s"
+
+
+def _steps_text(labels: Iterable[str]) -> str:
+    """Name steps for a message, e.g. `step 'a'` or `steps 'a', 'b'`.
+
+    Parameters
+    ----------
+    labels : Iterable[str]
+        How each step is named, already quoted (`'a'`, or `'a' (Failed)`).
+
+    Returns
+    -------
+    str
+    """
+    names = list(labels)
+    return f"step{'s' if len(names) > 1 else ''} {', '.join(names)}"
+
+
+async def await_pre_run(orchestrator: Orchestrator, run_id: str) -> dict[str, Status]:
+    """Wait until every step launched by a pre-run has ended.
+
+    A pre-run is prepared by detached local processes that record their final
+    status themselves, so nothing is persisted here. The wait polls the tasks
+    this process launched: querying one reaps its finished child process, which
+    a dependent step's proxy needs to see it end.
+
+    Parameters
+    ----------
+    orchestrator : Orchestrator
+        The orchestrator whose plan was processed.
+    run_id : str
+        The run-id, named in the message printed when the wait is cancelled.
+
+    Returns
+    -------
+    dict[str, Status]
+        The final status of each awaited step, by name. Empty when no step was
+        launched.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        If the wait is cancelled; the pre-run continues in the background.
+    """
+    planner = orchestrator.planner
+    # the workplan's own steps only: an external dependency's node holds another
+    # run's task, which this pre-run neither launched nor waits for
+    tasks = {
+        step.name: task
+        for step in planner.workplan.steps
+        if (task := planner.retrieve(step.name, KEY_TASK)) is not None
+    }
+    if not tasks:
+        return {}
+
+    log.info(
+        f"Waiting for the pre-run of {_steps_text(map(repr, tasks))} to finish; "
+        "Ctrl-C stops the wait, not the pre-run."
+    )
+    started = time.monotonic()
+    next_report = started + PRE_RUN_REPORT_INTERVAL
+    final: dict[str, Status] = {}
+
+    try:
+        while len(final) < len(tasks):
+            for name, task in tasks.items():
+                if name in final:
+                    continue
+                status = await orchestrator.launcher.query_status(task)
+                if not Status.is_in_progress(status):
+                    final[name] = status
+                    elapsed = _elapsed_text(time.monotonic() - started)
+                    log.info(
+                        f"The pre-run of step {name!r} ended {status.name} "
+                        f"after {elapsed}."
+                    )
+
+            if len(final) == len(tasks):
+                break
+
+            now = time.monotonic()
+            if now >= next_report:
+                running = _steps_text(repr(n) for n in tasks if n not in final)
+                log.info(
+                    f"The pre-run of {running} is still running "
+                    f"after {_elapsed_text(now - started)}."
+                )
+                next_report = now + PRE_RUN_REPORT_INTERVAL
+            await asyncio.sleep(PRE_RUN_POLL_DELAY)
+    except asyncio.CancelledError:
+        log.warning(
+            "Stopped waiting: the pre-run continues in the background; "
+            f"`cstar run status {run_id}` shows when it has finished."
+        )
+        raise
+
+    return final
 
 
 def original_workplan_backup(wp_path: Path, output_dir: Path) -> Path:
@@ -1177,6 +1288,31 @@ async def drop_spent_clobbers(wp: Workplan, wp_run: WorkplanRun) -> list[str]:
 
 class NoPreparableStepsError(Exception):
     """Raised when pre-run mode leaves no step in the workplan to prepare."""
+
+
+class PreRunFailedError(Exception):
+    """Raised when a pre-run ends with a step that was not prepared.
+
+    The verdict comes from the processes the pre-run awaited, not from the
+    step records: a record can still read `Running` when its process was killed
+    before writing its end, and a step the pre-run skipped keeps whatever an
+    earlier attempt recorded.
+    """
+
+    def __init__(self, run: WorkplanRun, statuses: Mapping[str, Status]) -> None:
+        """Name the steps that were not prepared.
+
+        Parameters
+        ----------
+        run : WorkplanRun
+            The record of the run, for its summary.
+        statuses : Mapping[str, Status]
+            The status each step that was not prepared ended with, by name.
+        """
+        self.run = run
+        self.statuses = dict(statuses)
+        steps = _steps_text(f"{n!r} ({s.name})" for n, s in self.statuses.items())
+        super().__init__(f"The pre-run did not prepare {steps}")
 
 
 def check_pre_run_support(wp: Workplan) -> None:
@@ -2101,6 +2237,9 @@ async def run_dag(
 ) -> WorkplanRun:
     """Execute the steps in the workplan.
 
+    The steps are scheduled and the call returns; for a pre-run it waits until
+    every launched step has ended (see `await_pre_run`).
+
     Parameters
     ----------
     wp_path : Path
@@ -2129,6 +2268,12 @@ async def run_dag(
     -------
     WorkplanRun
         The persisted record describing the run.
+
+    Raises
+    ------
+    PreRunFailedError
+        If the run is a pre-run and a step it launched ended without being
+        prepared.
     """
     steps = t.cast("list[LiveStep]", planner.flatten())
     # before the attempt is recorded: a failed build leaves no trace and queues nothing
@@ -2166,8 +2311,13 @@ async def run_dag(
 
     orchestrator = get_orchestrator(planner, root=root, run_uuid=uuid)
 
-    # schedule the tasks without waiting for completion
+    # schedule the tasks; only a pre-run is waited for, since its attach
+    # is refused while a step is still preparing
     await process_plan(orchestrator)
+    if planner.workplan.pre_run:
+        final = await await_pre_run(orchestrator, run_id)
+        if unprepared := {n: s for n, s in final.items() if s is not Status.Done}:
+            raise PreRunFailedError(wp_run, unprepared)
     return wp_run
 
 
@@ -2219,6 +2369,8 @@ async def build_and_run_dag(
     ------
     NoPreparableStepsError
         If `pre_run` leaves no step to prepare.
+    PreRunFailedError
+        If `pre_run` and a step it launched ended without being prepared.
     CstarExpectationFailed
         If the run was attached from elsewhere (its latest record says so), its
         manifest cannot be read, a step that reached Done or is still queued or

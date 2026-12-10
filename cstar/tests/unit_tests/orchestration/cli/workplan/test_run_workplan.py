@@ -52,6 +52,7 @@ from cstar.orchestration.dag_runner import (
     DagStatus,
     ExecutiveRunSummary,
     NoPreparableStepsError,
+    PreRunFailedError,
     get_launcher,
     original_workplan_backup,
     prepare_workplan,
@@ -3390,6 +3391,55 @@ def test_migrate_steps_keeps_same_named_blueprints_apart(
     ]
 
 
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_run_pre_run_failure_exits_1_and_names_the_step(
+    squash_cli_output: Callable[[str], str],
+) -> None:
+    """Verify a pre-run with a step that was not prepared exits 1 after the
+    summary, says which step and how it ended, and gives the command that
+    prepares it again, instead of reporting it complete.
+    """
+    wp_uri = "https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/cstar/additional_files/templates/wp/workplan.yaml"
+    summary = mock.Mock(
+        workplan_name="wp", run_id="12345", source_workplan="wp.yaml", steps=[]
+    )
+    run = _scheduled_run(Path("wp.yaml"), "12345")
+
+    async def fail(*args: t.Any, **kwargs: t.Any) -> WorkplanRun:
+        raise PreRunFailedError(run, {"prepare": Status.Failed})
+
+    with (
+        mock.patch("cstar.cli.workplan.run.build_and_run_dag", side_effect=fail),
+        mock.patch(
+            "cstar.cli.workplan.run.ExecutiveRunSummary.from_run",
+            mock.AsyncMock(return_value=summary),
+        ) as from_run,
+        mock.patch(
+            "cstar.cli.workplan.run.get_run_summary_display",
+            return_value="<summary>",
+        ),
+    ):
+        result = CliRunner().invoke(
+            app, [ARG_PRE_RUN, "--run-id", "12345", wp_uri], color=False
+        )
+
+    assert result.exit_code == 1, result.output
+    from_run.assert_awaited_once_with(run)
+    squashed = squash_cli_output(result.stdout)
+    assert "<summary>" in result.stdout
+    assert (
+        squash_cli_output("The pre-run did not prepare step 'prepare' (Failed)")
+        in squashed
+    )
+    assert (
+        squash_cli_output(
+            f"`cstar workplan {COMMAND_SUBMIT} wp.yaml --run-id 12345 --pre-run`"
+        )
+        in squashed
+    )
+    assert "Pre-run complete." not in result.stdout
+
+
 @pytest.mark.parametrize("pre_run", [True, False])
 @pytest.mark.usefixtures("read_yaml_intercept")
 def test_workplan_run_pre_run_reaches_build_and_run_dag(
@@ -3416,9 +3466,9 @@ def test_workplan_run_pre_run_reaches_build_and_run_dag(
     assert mock_build_and_run_dag.await_args.kwargs["pre_run"] is pre_run
 
     output = " ".join(result.stdout.split())
-    assert ("Pre-run scheduled." in output) is pre_run
+    assert ("Pre-run complete." in output) is pre_run
     assert ("without --pre-run" in output) is pre_run
-    assert "run scheduling has completed" in output
+    assert ("run scheduling has completed" in output) is not pre_run
     squashed = squash_cli_output(result.stdout)
     assert (
         squash_cli_output(f"`cstar workplan {COMMAND_SUBMIT} ") in squashed

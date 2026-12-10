@@ -159,7 +159,7 @@ def test_pre_run_is_forwarded_and_names_this_command(
     assert result.exit_code == 0, result.output
     assert build_and_run_dag.call_args.kwargs["pre_run"] is pre_run
     output = squash_cli_output(result.output)
-    assert (squash_cli_output("Pre-run scheduled.") in output) is pre_run
+    assert (squash_cli_output("Pre-run complete.") in output) is pre_run
     follow_up = f"`cstar blueprint submit {hello_world_bp_path} {ARG_RUN_ID} {SLUG}`"
     assert (squash_cli_output(follow_up) in output) is pre_run
     assert squash_cli_output("cstar workplan submit") not in output

@@ -389,10 +389,13 @@ cstar blueprint submit wio_toy_blueprint.yaml --run-id <name>-check --pre-run
 cstar run status <name>-check
 ```
 
-The pre-run runs on the login node, and the command can return before it
-finishes: repeat `COLUMNS=200 cstar run status <name>-check` (wide, so the
-table is not cut) until the step is done, and read
-`cstar run log <name>-check ucla_roms` if it failed. If the site forbids
+The pre-run runs on the login node, and the submit command waits for it to
+finish, which can take several minutes: give the command a long timeout. It
+exits with an error if the step failed; read
+`cstar run log <name>-check ucla_roms` then. If the command is stopped before
+the step ends, the pre-run carries on: repeat
+`COLUMNS=200 cstar run status <name>-check` (wide, so the table is not cut)
+until the step is done. If the site forbids
 compiling on login nodes, ask the user to run the same commands inside an
 interactive allocation instead. When it succeeds, add a dated comment:
 `# A ROMS build through C-Star succeeded on <host>, <date>.`

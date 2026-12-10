@@ -1504,6 +1504,98 @@ async def test_locallauncher_launch_cancels_the_prior_process_of_a_clobbered_ste
     assert task.handle.pid == "999999"
 
 
+async def test_locallauncher_launch_pre_run_adopts_a_pre_run_in_progress_here(
+    single_step: LiveStep, mock_run_id: str
+) -> None:
+    """Verify a pre-run launch on the host that started a pre-run still in
+    progress follows it instead of starting another: the way out of a SLURM
+    launch refused while that pre-run runs.
+    """
+    single_step.workflow_overrides[KEY_PRE_RUN] = True
+    prior = _expired_handle(mock_run_id)
+    prior.name = single_step.name
+    prior.pre_run = True
+    prior.host = "login01"
+    await StateRepository().put_sentinel(prior)
+
+    with (
+        mock.patch(HOSTNAME, return_value="login01"),
+        mock.patch.object(LocalLauncher, "_is_alive", return_value=True),
+        mock.patch.object(LocalLauncher, "_terminate") as terminate,
+        mock.patch.object(subprocess, "Popen") as popen,
+    ):
+        task = await LocalLauncher.launch(single_step, [], run_uuid="")
+
+    terminate.assert_not_called()
+    popen.assert_not_called()
+    assert task.handle.pid == prior.pid
+    assert task.handle.pre_run is True
+
+
+async def test_locallauncher_launch_pre_run_prepares_again_after_a_dead_pre_run(
+    single_step: LiveStep, mock_run_id: str
+) -> None:
+    """Verify a pre-run whose process is gone without a final status reads as
+    failed on its host, so a pre-run launch there prepares the step again.
+    """
+    single_step.workflow_overrides[KEY_PRE_RUN] = True
+    prior = _expired_handle(mock_run_id)
+    prior.name = single_step.name
+    prior.pre_run = True
+    prior.host = "login01"
+    await StateRepository().put_sentinel(prior)
+
+    with (
+        mock.patch(HOSTNAME, return_value="login01"),
+        mock.patch.object(LocalLauncher, "_is_alive", return_value=False),
+        mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=999999)),
+    ):
+        task = await LocalLauncher.launch(single_step, [], run_uuid="")
+
+    assert task.handle.pid == "999999"
+    assert task.handle.pre_run is True
+
+
+@pytest.mark.usefixtures("quick_cancel")
+async def test_locallauncher_launch_pre_run_clobber_stops_a_pre_run_in_progress_here(
+    single_step: LiveStep, mock_run_id: str
+) -> None:
+    """Verify `--pre-run --clobber` on the host that started a pre-run still in
+    progress stops it, then prepares the step again.
+    """
+    single_step.workflow_overrides[KEY_PRE_RUN] = True
+    single_step.workflow_overrides[KEY_CLOBBER] = True
+    prior = _expired_handle(mock_run_id)
+    prior.name = single_step.name
+    prior.pre_run = True
+    prior.host = "login01"
+    await StateRepository().put_sentinel(prior)
+    events: list[str] = []
+
+    def terminate(handle: LocalHandle) -> bool:
+        events.append("terminate")
+        return True
+
+    def popen(*args: t.Any, **kwargs: t.Any) -> t.Any:
+        events.append("submit")
+        return mock.Mock(pid=999999)
+
+    with (
+        mock.patch(HOSTNAME, return_value="login01"),
+        mock.patch.object(LocalLauncher, "_is_alive", return_value=True),
+        mock.patch.object(
+            LocalLauncher, "_terminate", mock.Mock(side_effect=terminate)
+        ) as mock_terminate,
+        mock.patch.object(subprocess, "Popen", side_effect=popen),
+    ):
+        task = await LocalLauncher.launch(single_step, [], run_uuid="")
+
+    mock_terminate.assert_called_once()
+    assert mock_terminate.call_args.args[0].pid == prior.pid
+    assert events == ["terminate", "submit"]
+    assert task.handle.pid == "999999"
+
+
 @pytest.mark.usefixtures("quick_cancel")
 async def test_locallauncher_launch_refuses_when_the_prior_process_survives(
     single_step: LiveStep, mock_run_id: str
