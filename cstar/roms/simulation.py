@@ -78,9 +78,13 @@ from cstar.roms.build_key import (
     MAKE_VARIABLE_MPI_WRAPPER,
     MAKE_VARIABLE_PIO,
     MAKE_VARIABLE_USER_LDFLAGS,
+    MAKEDEFS_USER_OPTIONS,
+    PIN_DRIFT_MAKE_VARIABLES,
+    RomsBuildIdentity,
     RomsBuildKey,
     build_provenance,
     dependency_prefixes,
+    kept_build_refusal,
     read_build_record,
     resume_refusal,
     reuse_refusal,
@@ -88,7 +92,9 @@ from cstar.roms.build_key import (
 )
 from cstar.roms.build_verification import (
     assert_single_toolchain_stack,
+    compiler_version,
     explicit_mpi_wrapper,
+    resolved_mpi_wrapper,
     rpath_link_flags,
     verify_roms_linkage,
 )
@@ -3261,27 +3267,10 @@ class ROMSSimulation(Simulation):
         ValueError
             If a codebase or the compile-time code is not staged.
         """
-
-        def commit(codebase: "ExternalCodeBase") -> str:
-            if codebase.working_copy is None:
-                raise ValueError(
-                    f"Cannot describe the ROMS build: {codebase.__class__.__name__} "
-                    "is not staged. Call ROMSSimulation.setup() first."
-                )
-            return codebase.working_copy.checkout_hash
-
-        compile_time_files: dict[str, str] = {}
-        if self.compile_time_code is not None:
-            staged = self.compile_time_code.working_copy
-            if staged is None:
-                raise ValueError(
-                    "Cannot describe the ROMS build: the compile-time code is not "
-                    "staged. Call ROMSSimulation.setup() first."
-                )
-            compile_time_files = {
-                str(path.relative_to(staged.common_parent)): _get_sha256_hash(path)
-                for path in staged.paths
-            }
+        commits = self._commits()
+        ucla_roms_commit = commits["ucla_roms_commit"]
+        assert ucla_roms_commit is not None, "ucla-roms is always a codebase"
+        compile_time_files = self._compile_time_files()
 
         cstar_sysmgr = get_sysmgr()
         environment = cstar_sysmgr.environment
@@ -3302,20 +3291,138 @@ class ROMSSimulation(Simulation):
             )
 
         return RomsBuildKey(
-            ucla_roms_commit=commit(self.codebase),
-            marbl_commit=(
-                commit(self.marbl_codebase) if self.marbl_codebase is not None else None
-            ),
-            pio_commit=(
-                commit(self.pio_codebase) if self.pio_codebase is not None else None
-            ),
+            ucla_roms_commit=ucla_roms_commit,
+            marbl_commit=commits["marbl_commit"],
+            pio_commit=commits["pio_commit"],
             make_variables=dict(make_variables),
             shell_make_variables=from_environment,
             system=cstar_sysmgr.name,
             toolchain_profile=environment.profile,
             modules=tuple(environment.modules),
             prefixes=dependency_prefixes(),
+            compiler_version=compiler_version(
+                resolved_mpi_wrapper(make_variables.get(MAKE_VARIABLE_MPI_WRAPPER))
+            ),
             compile_time_files=compile_time_files,
+        )
+
+    def _commits(self) -> dict[str, str | None]:
+        """Name the commit of each codebase, as `RomsBuildKey` holds them.
+
+        Returns
+        -------
+        dict[str, str | None]
+            ``ucla_roms_commit``, ``marbl_commit`` and ``pio_commit``; `None` for
+            a codebase the simulation does not have. They come from the checkouts
+            when every codebase has one, else from the build key in the step's
+            build record (a step that adopted a prebuilt executable has no
+            checkouts).
+
+        Raises
+        ------
+        ValueError
+            If a codebase is not staged and the build record holds no build key.
+        """
+        present = {
+            "ucla_roms_commit": self.codebase,
+            "marbl_commit": self.marbl_codebase,
+            "pio_commit": self.pio_codebase,
+        }
+        staged = [c for c in present.values() if c is not None]
+        if all(c.working_copy is not None for c in staged):
+            return {
+                name: c.working_copy.checkout_hash
+                if c is not None and c.working_copy is not None
+                else None
+                for name, c in present.items()
+            }
+        record = (
+            read_build_record(self._build_dir / BUILD_RECORD_NAME)
+            if self._build_dir is not None
+            else None
+        )
+        recorded = None if record is None else record.get(BUILD_KEY_ENTRY)
+        if isinstance(recorded, dict) and isinstance(
+            recorded.get("ucla_roms_commit"), str
+        ):
+            return {name: recorded.get(name) for name in present}
+        missing = next(c for c in staged if c.working_copy is None)
+        raise ValueError(
+            f"Cannot describe the ROMS build: {missing.__class__.__name__} "
+            "is not staged. Call ROMSSimulation.setup() first."
+        )
+
+    def _compile_time_files(self) -> dict[str, str]:
+        """Hash the staged compile-time files, by path relative to the build dir.
+
+        Returns
+        -------
+        dict[str, str]
+            Empty for a release without compile-time code.
+
+        Raises
+        ------
+        ValueError
+            If the compile-time code is not staged.
+        """
+        if self.compile_time_code is None:
+            return {}
+        staged = self.compile_time_code.working_copy
+        if staged is None:
+            raise ValueError(
+                "Cannot describe the ROMS build: the compile-time code is not "
+                "staged. Call ROMSSimulation.setup() first."
+            )
+        return {
+            str(path.relative_to(staged.common_parent)): _get_sha256_hash(path)
+            for path in staged.paths
+        }
+
+    def _build_identity(self) -> RomsBuildIdentity:
+        """Describe what this simulation's build is asked to be.
+
+        Needs no codebase checkout and no network, and does not select the
+        namelist schema.
+
+        Returns
+        -------
+        RomsBuildIdentity
+
+        Raises
+        ------
+        ValueError
+            If the compile-time code is not staged.
+        """
+        variables: dict[str, str] = {}
+        if is_flag_enabled(ENV_CSTAR_DEBUG_BUILD_MODE):
+            variables[MAKE_VARIABLE_BUILD_MODE] = "debug"
+        elif MAKE_VARIABLE_BUILD_MODE in os.environ:
+            variables[MAKE_VARIABLE_BUILD_MODE] = os.environ[MAKE_VARIABLE_BUILD_MODE]
+        left_out = {
+            MAKE_VARIABLE_BUILD_MODE,
+            MAKE_VARIABLE_MARBL,
+            MAKE_VARIABLE_PIO,
+            *PIN_DRIFT_MAKE_VARIABLES,
+        }
+        variables.update(
+            {
+                name: os.environ[name]
+                for name in MAKEDEFS_USER_OPTIONS
+                if name in os.environ and name not in left_out
+            }
+        )
+        return RomsBuildIdentity(
+            codebases={
+                c.key: {
+                    "location": c.source.location,
+                    "checkout_target": c.source.checkout_target,
+                }
+                for c in self.codebases
+            },
+            compile_time_files=self._compile_time_files(),
+            marbl=self.marbl_codebase is not None,
+            pio=self.use_pio,
+            build_variables=variables,
         )
 
     def _build_key_for_record(
@@ -3361,16 +3468,16 @@ class ROMSSimulation(Simulation):
         Returns
         -------
         str or None
-            Why the executable cannot be reused (`reuse_refusal`, the recorded
+            Why the executable cannot be reused (`kept_build_refusal`, the recorded
             schema, or its linkage); `None` when it was adopted.
         """
         exe_path = build_dir / ROMS_EXECUTABLE_NAME
         record = read_build_record(build_dir / BUILD_RECORD_NAME)
         try:
             # hashing the executable can fail to read it: that is a miss too
-            if (refusal := reuse_refusal(exe_path, record, key)) is not None:
+            if (refusal := kept_build_refusal(exe_path, record, key)) is not None:
                 return refusal
-            assert record is not None, "reuse_refusal refuses a missing record"
+            assert record is not None, "kept_build_refusal refuses a missing record"
             self._attach_namelist_schema(build_dir)
             verify_roms_linkage(exe_path)
         except (ValueError, RuntimeError, OSError) as e:
@@ -3414,10 +3521,22 @@ class ROMSSimulation(Simulation):
             record = self._build_record(schema)
             # without the executable's hash the record could not be reused
             if key is not None and self._exe_hash is not None:
-                record.update(build_provenance(key, self._exe_hash))
+                record.update(
+                    build_provenance(
+                        key, self._exe_hash, identity_digest=self._identity_digest()
+                    )
+                )
             path.write_text(json.dumps(record, indent=2) + "\n")
         except Exception as e:
             self.log.warning(f"Could not write the ROMS build record {path}: {e}")
+
+    def _identity_digest(self) -> str:
+        """Digest `_build_identity` for the record, or warn and return ``""``."""
+        try:
+            return self._build_identity().digest()
+        except Exception as e:
+            self.log.warning(f"Could not describe the ROMS build identity ({e})")
+            return ""
 
     def _build_record(self, schema: type[RomsNamelistBase]) -> dict[str, Any]:
         """Describe the build for the record written beside the executable.

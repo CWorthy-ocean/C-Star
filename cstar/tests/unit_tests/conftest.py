@@ -132,6 +132,19 @@ def _block_network() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_compiler_calls() -> Generator[None]:
+    """Keep a build key from running the machine's MPI wrapper.
+
+    `ROMSSimulation` reads the compiler version for each build key by running
+    ``<wrapper> --version``; a unit test gets a fixed one instead.
+    """
+    with mock.patch(
+        "cstar.roms.simulation.compiler_version", return_value="GNU Fortran test"
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _clear_release_ref_cache() -> Generator[None]:
     """Forget cached ucla-roms commit-hash resolutions around each unit test.
 

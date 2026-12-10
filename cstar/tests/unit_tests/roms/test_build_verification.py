@@ -9,9 +9,12 @@ import pytest
 from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_VERIFICATION, FLAG_OFF, FLAG_ON
 from cstar.roms.build_verification import (
     DECLARED_PREFIX_VARS,
+    _wrapper_version,
     assert_single_toolchain_stack,
+    compiler_version,
     conda_env_prefix_problem,
     explicit_mpi_wrapper,
+    resolved_mpi_wrapper,
     rpath_link_flags,
     verify_roms_linkage,
 )
@@ -798,3 +801,101 @@ class TestBuildVerificationDisabled:
             pytest.raises(OSError, match="MPIHOME"),
         ):
             assert_single_toolchain_stack(None)
+
+
+class TestResolvedMpiWrapper:
+    """Tests for `resolved_mpi_wrapper`."""
+
+    def test_returns_an_existing_explicit_path(self, tmp_path: Path):
+        """An explicit wrapper that exists is returned as it is."""
+        wrapper = tmp_path / "mpifort"
+        wrapper.touch()
+
+        with mock.patch("cstar.roms.build_verification.get_sysmgr"):
+            assert resolved_mpi_wrapper(str(wrapper)) == wrapper
+
+    def test_finds_the_first_candidate_on_path(self):
+        """Without an explicit path, the first of the compiler's wrappers on PATH."""
+        with (
+            mock.patch(
+                "cstar.roms.build_verification.get_sysmgr",
+                return_value=_fake_sysmgr(compiler="gnu"),
+            ),
+            mock.patch(
+                "cstar.roms.build_verification.shutil.which",
+                return_value="/usr/bin/mpifort",
+            ),
+        ):
+            assert resolved_mpi_wrapper(None) == Path("/usr/bin/mpifort")
+
+    def test_returns_none_when_nothing_is_found(self, tmp_path: Path):
+        """No explicit wrapper and none on PATH is `None`."""
+        with (
+            mock.patch(
+                "cstar.roms.build_verification.get_sysmgr",
+                return_value=_fake_sysmgr(),
+            ),
+            mock.patch("cstar.roms.build_verification.shutil.which", return_value=None),
+        ):
+            assert resolved_mpi_wrapper(None) is None
+            assert resolved_mpi_wrapper(str(tmp_path / "missing")) is None
+
+    def test_ignores_the_disable_flag(self, monkeypatch: pytest.MonkeyPatch):
+        """Unlike the toolchain check, resolution runs with verification disabled."""
+        monkeypatch.setenv(ENV_CSTAR_DISABLE_BUILD_VERIFICATION, FLAG_ON)
+        with (
+            mock.patch(
+                "cstar.roms.build_verification.get_sysmgr",
+                return_value=_fake_sysmgr(),
+            ),
+            mock.patch(
+                "cstar.roms.build_verification.shutil.which",
+                return_value="/usr/bin/mpifort",
+            ),
+        ):
+            assert resolved_mpi_wrapper(None) == Path("/usr/bin/mpifort")
+
+
+class TestCompilerVersion:
+    """Tests for `compiler_version`."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_cache(self):
+        _wrapper_version.cache_clear()
+        yield
+        _wrapper_version.cache_clear()
+
+    @staticmethod
+    def _script(tmp_path: Path, body: str) -> Path:
+        script = tmp_path / "mpifort"
+        script.write_text(f"#!/bin/sh\n{body}\n")
+        script.chmod(0o755)
+        return script
+
+    def test_no_wrapper_is_empty(self):
+        """Without a wrapper there is no version."""
+        assert compiler_version(None) == ""
+
+    def test_takes_the_first_non_empty_line(self, tmp_path: Path):
+        """The first non-empty line of ``--version`` is returned, stripped."""
+        wrapper = self._script(tmp_path, "printf '\\n  GNU Fortran 13.2  \\nsecond\\n'")
+
+        assert compiler_version(wrapper) == "GNU Fortran 13.2"
+
+    def test_a_failing_wrapper_is_empty(self, tmp_path: Path):
+        """A non-zero exit gives an empty string."""
+        wrapper = self._script(tmp_path, "echo oops; exit 3")
+
+        assert compiler_version(wrapper) == ""
+
+    def test_a_missing_wrapper_is_empty(self, tmp_path: Path):
+        """A wrapper that cannot be run gives an empty string."""
+        assert compiler_version(tmp_path / "nothing") == ""
+
+    def test_is_read_once_per_wrapper(self, tmp_path: Path):
+        """A second call does not run the wrapper again."""
+        wrapper = self._script(tmp_path, "echo first")
+        assert compiler_version(wrapper) == "first"
+        self._script(tmp_path, "echo second")
+
+        assert compiler_version(wrapper) == "first"

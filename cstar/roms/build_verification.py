@@ -23,8 +23,10 @@ Both checks can be skipped by setting `CSTAR_DISABLE_BUILD_VERIFICATION=1`, for 
 rare case where a correct but unusual environment trips a false positive.
 """
 
+import functools
 import os
 import shutil
+import subprocess
 import sys
 import typing as t
 from pathlib import Path
@@ -262,6 +264,67 @@ def rpath_link_flags() -> str | None:
     return " ".join(f"-Wl,-rpath,{d}" for d in dirs)
 
 
+def resolved_mpi_wrapper(explicit: str | None) -> Path | None:
+    """Find the MPI Fortran wrapper a ROMS build compiles with.
+
+    Parameters
+    ----------
+    explicit : str | None
+        An explicit path to the wrapper (as returned by `explicit_mpi_wrapper`),
+        or `None` when the Makefile's autodetection is relied upon.
+
+    Returns
+    -------
+    Path | None
+        `explicit` when it is given and exists; otherwise the first of the
+        system compiler's wrapper names (`_MPI_WRAPPER_CANDIDATES`) found on
+        `PATH`; `None` when there is none. Not affected by
+        `CSTAR_DISABLE_BUILD_VERIFICATION`.
+    """
+    if explicit is not None and Path(explicit).exists():
+        return Path(explicit)
+    for name in _MPI_WRAPPER_CANDIDATES.get(
+        get_sysmgr().environment.compiler, ("mpifort",)
+    ):
+        if found := shutil.which(name):
+            return Path(found)
+    return None
+
+
+@functools.cache
+def _wrapper_version(wrapper: str) -> str:
+    """Run ``<wrapper> --version`` once per process; see `compiler_version`."""
+    try:
+        completed = subprocess.run(
+            [wrapper, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        log.debug(f"Could not read the version of {wrapper}: {e}")
+        return ""
+    return next((ln.strip() for ln in completed.stdout.splitlines() if ln.strip()), "")
+
+
+def compiler_version(wrapper: Path | None) -> str:
+    """Name the compiler behind an MPI Fortran wrapper, for the build key.
+
+    Parameters
+    ----------
+    wrapper : Path | None
+        The wrapper (`resolved_mpi_wrapper`).
+
+    Returns
+    -------
+    str
+        The first non-empty line of ``<wrapper> --version``; empty when there is
+        no wrapper or the command fails. Read once per process for each wrapper.
+    """
+    return "" if wrapper is None else _wrapper_version(str(wrapper))
+
+
 def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
     """Assert that the tools that will participate in a ROMS build resolve to a
     single, consistent toolchain stack.
@@ -334,22 +397,13 @@ def assert_single_toolchain_stack(mpi_wrapper: str | None) -> None:
     tools["nf-config"] = str(nf_config)
     tools["nc-config"] = str(nc_config)
 
-    if mpi_wrapper is not None:
-        if not Path(mpi_wrapper).exists():
-            raise OSError(
-                f"Cannot verify ROMS build toolchain: MPI wrapper {mpi_wrapper} "
-                "does not exist."
-            )
-        tools["MPI wrapper"] = mpi_wrapper
-    else:
-        candidates = _MPI_WRAPPER_CANDIDATES.get(
-            cstar_sysmgr.environment.compiler, ("mpifort",)
+    if mpi_wrapper is not None and not Path(mpi_wrapper).exists():
+        raise OSError(
+            f"Cannot verify ROMS build toolchain: MPI wrapper {mpi_wrapper} "
+            "does not exist."
         )
-        for name in candidates:
-            found = shutil.which(name)
-            if found:
-                tools["MPI wrapper"] = found
-                break
+    if (wrapper := resolved_mpi_wrapper(mpi_wrapper)) is not None:
+        tools["MPI wrapper"] = str(wrapper)
 
     resolved: dict[str, Path] = {
         name: Path(path).resolve() for name, path in tools.items()

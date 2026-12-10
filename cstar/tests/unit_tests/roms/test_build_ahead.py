@@ -49,6 +49,7 @@ KEY = RomsBuildKey(
     toolchain_profile="",
     modules=(),
     prefixes={},
+    compiler_version="GNU Fortran 13",
     compile_time_files={"file1.h": "0" * 64},
 )
 SCHEMA_NAME = "RomsNamelistV0_11_0"

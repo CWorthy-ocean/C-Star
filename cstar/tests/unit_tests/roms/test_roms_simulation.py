@@ -41,9 +41,12 @@ from cstar.io.staged_data import StagedFile
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.pio.external_codebase import PIOExternalCodeBase
 from cstar.roms.build_key import (
+    BUILD_IDENTITY_ENTRY,
     BUILD_KEY_ENTRY,
+    BUILD_ORIGIN_ENTRY,
     BUILT_AT_ENTRY,
     BUILT_ON_ENTRY,
+    CACHE_DIGEST_ENTRY,
     EXE_SHA256_ENTRY,
     MAKEDEFS_USER_OPTIONS,
     ROMS_BUILD_KEY_VERSION,
@@ -4636,6 +4639,157 @@ class TestBuildReuse:
 
         assert key.shell_make_variables == {"TARGET_FLAGS": "-O0"}
         assert "Your environment sets" not in caplog.text
+
+    def test_the_build_key_holds_the_compiler_version(self, build_rig: _BuildRig):
+        """The key records what `compiler_version` reports for the resolved wrapper."""
+        with mock.patch(
+            "cstar.roms.simulation.resolved_mpi_wrapper",
+            return_value=Path("/w/mpifort"),
+        ) as resolved:
+            key = build_rig.sim.build_key()
+
+        resolved.assert_called_once_with(None)
+        assert key.compiler_version == "GNU Fortran test"
+
+    def test_commits_come_from_the_checkouts(self, build_rig: _BuildRig):
+        """With every codebase checked out, the commits are the checkouts' hashes."""
+        assert build_rig.sim._commits() == {
+            "ucla_roms_commit": "abc123",
+            "marbl_commit": "marbl1",
+            "pio_commit": None,
+        }
+
+    def test_commits_come_from_the_build_record_without_checkouts(
+        self, build_rig: _BuildRig
+    ):
+        """A step with no checkout takes the commits from its build record's key."""
+        sim = build_rig.sim
+        sim.build()
+        recorded = json.loads(build_rig.record_path.read_text())[BUILD_KEY_ENTRY]
+        with mock.patch.object(
+            ROMSExternalCodeBase,
+            "working_copy",
+            new_callable=mock.PropertyMock,
+            return_value=None,
+        ):
+            assert sim._commits() == {
+                "ucla_roms_commit": recorded["ucla_roms_commit"],
+                "marbl_commit": recorded["marbl_commit"],
+                "pio_commit": recorded["pio_commit"],
+            }
+
+    def test_commits_refuse_an_unstaged_codebase_without_a_record(
+        self, build_rig: _BuildRig
+    ):
+        """No checkout and no recorded key is the error `build_key` always raised."""
+        with (
+            mock.patch.object(
+                ROMSExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ),
+            pytest.raises(ValueError, match="is not staged"),
+        ):
+            build_rig.sim._commits()
+
+    def test_build_identity_needs_no_checkout(self, build_rig: _BuildRig):
+        """The identity is composed from the declaration, with no codebase staged."""
+        with (
+            mock.patch.object(
+                ROMSExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ),
+            mock.patch.object(
+                MARBLExternalCodeBase,
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ),
+        ):
+            identity = build_rig.sim._build_identity()
+
+        sim = build_rig.sim
+        assert identity.codebases["roms"] == {
+            "location": sim.codebase.source.location,
+            "checkout_target": sim.codebase.source.checkout_target,
+        }
+        assert identity.marbl is True
+        assert identity.pio == sim.use_pio
+        assert set(identity.compile_time_files) == {
+            f.basename
+            for f in sim.compile_time_code.source  # type: ignore[union-attr]
+        }
+
+    def test_build_identity_follows_build_mode_and_flags_not_the_wrapper(
+        self, build_rig: _BuildRig, monkeypatch: pytest.MonkeyPatch
+    ):
+        """BUILD_MODE and TARGET_FLAGS change the identity; MPI_WRAPPER does not."""
+        sim = build_rig.sim
+        plain = sim._build_identity().digest()
+
+        monkeypatch.setenv("BUILD_MODE", "debug")
+        assert sim._build_identity().build_variables == {"BUILD_MODE": "debug"}
+        assert sim._build_identity().digest() != plain
+        monkeypatch.delenv("BUILD_MODE")
+
+        monkeypatch.setenv("TARGET_FLAGS", "")
+        assert sim._build_identity().build_variables == {"TARGET_FLAGS": ""}
+        assert sim._build_identity().digest() != plain
+        monkeypatch.delenv("TARGET_FLAGS")
+
+        monkeypatch.setenv("MPI_WRAPPER", "/opt/mpi/bin/mpifort")
+        monkeypatch.setenv("MARBL", "no")
+        assert sim._build_identity().digest() == plain
+
+    def test_build_record_holds_the_origin_and_the_identity(self, build_rig: _BuildRig):
+        """A compiled build records origin ``compiled``, the identity digest, no cache."""
+        build_rig.sim.build()
+
+        record = json.loads(build_rig.record_path.read_text())
+        assert record[BUILD_ORIGIN_ENTRY] == "compiled"
+        assert record[BUILD_IDENTITY_ENTRY] == build_rig.sim._build_identity().digest()
+        assert record[CACHE_DIGEST_ENTRY] == ""
+
+    def test_an_identity_that_cannot_be_composed_is_recorded_empty(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """A failure computing the identity warns and writes an empty digest."""
+        sim = build_rig.sim
+        caplog.set_level(logging.WARNING, logger=sim.log.name)
+
+        with mock.patch.object(
+            ROMSSimulation, "_build_identity", side_effect=ValueError("nope")
+        ):
+            sim.build()
+
+        record = json.loads(build_rig.record_path.read_text())
+        assert record[BUILD_IDENTITY_ENTRY] == ""
+        assert "Could not describe the ROMS build identity" in caplog.text
+
+    def test_a_pinned_build_is_kept_across_site_drift(
+        self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture
+    ):
+        """A record marked pinned is adopted though its modules differ, not its commit."""
+        sim = build_rig.sim
+        sim.build()
+
+        def _pin(record: dict[str, Any]) -> None:
+            record[BUILD_ORIGIN_ENTRY] = "pinned"
+            record[BUILD_KEY_ENTRY]["modules"] = ["other"]
+
+        build_rig.edit_record(_pin)
+        fresh = build_rig.fresh()
+        build_rig.run.reset_mock()
+
+        fresh.build()
+
+        assert build_rig.make_commands == []
+        build_rig.edit_record(lambda r: r[BUILD_KEY_ENTRY].update(ucla_roms_commit="x"))
+        build_rig.fresh().build()
+        assert len(build_rig.make_commands) == 1
 
     def test_a_record_that_cannot_be_composed_warns(
         self, build_rig: _BuildRig, caplog: pytest.LogCaptureFixture

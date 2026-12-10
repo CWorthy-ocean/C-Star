@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Final
 
 from cstar.base.external_codebase import ExternalCodeBase
 from cstar.base.utils import _run_cmd
@@ -9,6 +10,24 @@ from cstar.roms.build_verification import (
     rpath_link_flags,
 )
 from cstar.system.manager import get_sysmgr
+
+RUNTIME_TOOLS: Final[tuple[str, ...]] = ("ncjoin", "extract_data_join")
+"""The Tools-Roms programs C-Star runs after the model, to join its partitioned
+output (`_ncjoin_wildcard` and `_extract_data_join_wildcard` in
+`cstar.roms.simulation`)."""
+
+
+def put_tools_on_path(tools_dir: Path) -> None:
+    """Prepend the Tools-Roms directory to ``PATH``, unless it is already first.
+
+    Parameters
+    ----------
+    tools_dir : Path
+        The Tools-Roms directory.
+    """
+    path = os.environ.get("PATH", "")
+    if path.split(os.pathsep)[0] != str(tools_dir):
+        os.environ["PATH"] = os.pathsep.join(filter(None, [str(tools_dir), path]))
 
 
 class ROMSExternalCodeBase(ExternalCodeBase):
@@ -42,10 +61,7 @@ class ROMSExternalCodeBase(ExternalCodeBase):
         assert self.working_copy is not None  # verified by ExternalCodeBase._export_env
         roms_root = self.working_copy.path
 
-        cstar_sysmgr = get_sysmgr()
-        cstar_sysmgr.environment.set_env_var(
-            "PATH", f"{roms_root / 'Tools-Roms'}:{os.environ.get('PATH')}"
-        )
+        put_tools_on_path(roms_root / "Tools-Roms")
 
     def _configure(self) -> None:
         self._export_env()

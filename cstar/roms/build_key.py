@@ -7,8 +7,10 @@ it beside the executable (`cstar_build.json`) with the executable's SHA-256, and
 reuses an executable only when the recorded key equals the key of the simulation
 that would use it (`reuse_refusal`). `ROMSSimulation.attach`, which resumes a run
 with the executable it started with, applies a looser rule (`resume_refusal`) that
-accepts a change in the machine's environment. The GPU model keeps its own key
-(`GpuBuildKey`).
+accepts a change in the machine's environment. A build a workflow run pinned is
+kept across site drift only (`kept_build_refusal`). `RomsBuildIdentity` names what
+a build is asked to be before any codebase is checked out. The GPU model keeps its
+own key (`GpuBuildKey`).
 """
 
 import dataclasses
@@ -19,13 +21,14 @@ import socket
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
 from cstar.base.utils import _get_sha256_hash
 from cstar.roms.build_verification import DECLARED_PREFIX_VARS, _get_dependency_root
 
-ROMS_BUILD_KEY_VERSION: Final[int] = 1
+ROMS_BUILD_KEY_VERSION: Final[int] = 2
 """The version of what `RomsBuildKey` holds; raising it invalidates every recorded
 key, so a build recorded by an earlier C-Star is rebuilt rather than reused."""
 
@@ -68,6 +71,7 @@ ENVIRONMENT_FIELDS: Final[frozenset[str]] = frozenset(
         "toolchain_profile",
         "modules",
         "prefixes",
+        "compiler_version",
         "shell_make_variables",
         "key_version",
     }
@@ -93,6 +97,35 @@ ENVIRONMENT_MAKE_VARIABLES: Final[frozenset[str]] = frozenset(
 environment, like `ENVIRONMENT_FIELDS`; the other entries (``MARBL``, ``PIO``)
 count as build."""
 
+PIN_DRIFT_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "system",
+        "toolchain_profile",
+        "modules",
+        "prefixes",
+        "compiler_version",
+        "key_version",
+    }
+)
+"""The `RomsBuildKey` fields in which a run's pinned build may differ from the key
+of the job that uses it: the site drifts (a module is updated, the compiler is
+patched) while the run's build stays. Narrower than `ENVIRONMENT_FIELDS`, the
+resume rule: ``shell_make_variables`` is not here as a whole, so a make variable
+set in the shell counts as a different build unless it is in
+`PIN_DRIFT_MAKE_VARIABLES`."""
+
+PIN_DRIFT_MAKE_VARIABLES: Final[frozenset[str]] = frozenset(
+    {
+        MAKE_VARIABLE_MPI_WRAPPER,
+        MAKE_VARIABLE_USER_LDFLAGS,
+        MAKE_VARIABLE_COMPILER,
+    }
+)
+"""The entries of the ``make_variables`` and ``shell_make_variables`` fields that
+count as site drift for a pinned build (`PIN_DRIFT_FIELDS`). Narrower than `ENVIRONMENT_MAKE_VARIABLES`,
+the resume rule: ``BUILD_MODE`` is not here, so a pinned build compiled in
+another mode is a different build."""
+
 BUILD_KEY_ENTRY: Final[str] = "build_key"
 """The entry of the build record that holds the `RomsBuildKey` of the build."""
 
@@ -104,6 +137,29 @@ BUILT_ON_ENTRY: Final[str] = "built_on"
 
 BUILT_AT_ENTRY: Final[str] = "built_at"
 """The entry of the build record that holds when the build finished (UTC)."""
+
+BUILD_ORIGIN_ENTRY: Final[str] = "build_origin"
+"""The entry of the build record that holds a `BuildOrigin`."""
+
+BUILD_IDENTITY_ENTRY: Final[str] = "build_identity"
+"""The entry of the build record that holds the `RomsBuildIdentity` digest of the
+simulation that built or received the executable (empty when it could not be
+computed)."""
+
+CACHE_DIGEST_ENTRY: Final[str] = "cache_digest"
+"""The entry of the build record that holds the key digest of the cache entry the
+executable was copied from; empty when it was compiled in the step."""
+
+
+class BuildOrigin(StrEnum):
+    """Where the executable of a step came from."""
+
+    COMPILED = "compiled"
+    """Compiled in this step."""
+    CACHE = "cache"
+    """Copied from a cache entry found by its key."""
+    PINNED = "pinned"
+    """Copied from the cache entry the run pinned."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -139,6 +195,9 @@ class RomsBuildKey:
     prefixes: Mapping[str, str | None]
     """The library prefixes in `DECLARED_PREFIX_VARS`, read as the build reads
     them: from the toolchain's environment, then the process environment."""
+    compiler_version: str
+    """The first line of the MPI Fortran wrapper's ``--version``; empty when
+    unknown."""
     compile_time_files: Mapping[str, str]
     """The SHA-256 of each staged compile-time file, by its path relative to the
     build directory; empty for a release without compile-time code."""
@@ -162,8 +221,7 @@ class RomsBuildKey:
         str
             The hex digest; equal keys have equal digests on any machine.
         """
-        canonical = json.dumps(self.record(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        return _digest(self.record())
 
     def differences(self, recorded: Mapping[str, Any]) -> list[str]:
         """Describe each field in which a recorded key differs from this one.
@@ -184,7 +242,11 @@ class RomsBuildKey:
         return [text for _, _, text in self._differing(recorded)]
 
     def split_differences(
-        self, recorded: Mapping[str, Any]
+        self,
+        recorded: Mapping[str, Any],
+        *,
+        environment_fields: frozenset[str] = ENVIRONMENT_FIELDS,
+        environment_make_variables: frozenset[str] = ENVIRONMENT_MAKE_VARIABLES,
     ) -> tuple[list[str], list[str]]:
         """Sort the `differences` into what was built and where it was built.
 
@@ -192,21 +254,30 @@ class RomsBuildKey:
         ----------
         recorded : Mapping[str, Any]
             A key as the build record holds it.
+        environment_fields : frozenset[str], optional
+            The fields that count as environment as a whole; the default is the
+            resume rule (`ENVIRONMENT_FIELDS`), `PIN_DRIFT_FIELDS` the pin's.
+        environment_make_variables : frozenset[str], optional
+            For the mapping fields ``make_variables`` and ``shell_make_variables``
+            when not in `environment_fields`, the entries that count as
+            environment (`ENVIRONMENT_MAKE_VARIABLES` by default,
+            `PIN_DRIFT_MAKE_VARIABLES` for the pin).
 
         Returns
         -------
         tuple[list[str], list[str]]
             The differences in what the executable was compiled from (code,
             compile-time files, the `make` variables the blueprint sets, and any
-            field not in `ENVIRONMENT_FIELDS`), then those in the machine's
-            environment (`ENVIRONMENT_FIELDS`, which includes another key
-            version, and `ENVIRONMENT_MAKE_VARIABLES`).
+            field not in `environment_fields`), then those in the machine's
+            environment (`environment_fields`, which include another key
+            version in both rules, and `environment_make_variables`).
         """
         build: list[str] = []
         environment: list[str] = []
         for name, entry, text in self._differing(recorded):
-            if name in ENVIRONMENT_FIELDS or (
-                name == "make_variables" and entry in ENVIRONMENT_MAKE_VARIABLES
+            if name in environment_fields or (
+                name in ("make_variables", "shell_make_variables")
+                and entry in environment_make_variables
             ):
                 environment.append(text)
             else:
@@ -249,6 +320,45 @@ class RomsBuildKey:
                     None,
                     f"{name}: {_shown(recorded, name)} then, {_shown(current, name)} now",
                 )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RomsBuildIdentity:
+    """What a ROMS build is asked to be, before any codebase is checked out.
+
+    Unlike `RomsBuildKey` it holds no commit, toolchain or machine detail: it is
+    computed from the simulation's declaration alone, with no checkout and no
+    network, so a workflow can name the build its steps share before building it.
+    """
+
+    codebases: Mapping[str, Mapping[str, str | None]]
+    """For each codebase (``roms``, ``marbl``, ``pio``; only those present), its
+    ``location`` (repository) and ``checkout_target`` (branch, tag or hash)."""
+    compile_time_files: Mapping[str, str]
+    """The SHA-256 of each staged compile-time file, by its path relative to the
+    build directory; empty for a release without compile-time code."""
+    marbl: bool
+    """Whether the build includes MARBL."""
+    pio: bool
+    """Whether the build includes ParallelIO."""
+    build_variables: Mapping[str, str]
+    """The `make` variables the user's settings choose (``BUILD_MODE``, and the
+    `MAKEDEFS_USER_OPTIONS` set in the environment), minus those that follow the
+    site (`PIN_DRIFT_MAKE_VARIABLES`) or the build switches (``MARBL``, ``PIO``)."""
+
+    def record(self) -> dict[str, Any]:
+        """Return the identity in JSON types, as `RomsBuildKey.record` does."""
+        return json.loads(json.dumps(dataclasses.asdict(self)))
+
+    def digest(self) -> str:
+        """Return the SHA-256 of the identity's canonical JSON."""
+        return _digest(self.record())
+
+
+def _digest(record: Mapping[str, Any]) -> str:
+    """Return the SHA-256 of a record's canonical JSON (sorted keys, no spaces)."""
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 _UNSET: Final = object()
@@ -294,7 +404,14 @@ def dependency_prefixes() -> dict[str, str | None]:
     return {var: _get_dependency_root(var) for var in DECLARED_PREFIX_VARS}
 
 
-def build_provenance(key: RomsBuildKey, exe_sha256: str) -> dict[str, Any]:
+def build_provenance(
+    key: RomsBuildKey,
+    exe_sha256: str,
+    *,
+    origin: BuildOrigin = BuildOrigin.COMPILED,
+    identity_digest: str = "",
+    cache_digest: str = "",
+) -> dict[str, Any]:
     """Describe a finished build for its record: the entries the reuse rule reads.
 
     Parameters
@@ -303,18 +420,29 @@ def build_provenance(key: RomsBuildKey, exe_sha256: str) -> dict[str, Any]:
         The key the executable was built for.
     exe_sha256 : str
         The executable's SHA-256.
+    origin : BuildOrigin, optional
+        Where the executable came from; compiled in the step by default.
+    identity_digest : str, optional
+        The `RomsBuildIdentity` digest; empty when it could not be computed.
+    cache_digest : str, optional
+        The key digest of the cache entry the executable was copied from; empty
+        when it was compiled.
 
     Returns
     -------
     dict[str, Any]
-        `BUILD_KEY_ENTRY`, `EXE_SHA256_ENTRY`, `BUILT_ON_ENTRY` (the host name)
-        and `BUILT_AT_ENTRY` (UTC, ISO 8601).
+        `BUILD_KEY_ENTRY`, `EXE_SHA256_ENTRY`, `BUILT_ON_ENTRY` (the host name),
+        `BUILT_AT_ENTRY` (UTC, ISO 8601), `BUILD_ORIGIN_ENTRY`,
+        `BUILD_IDENTITY_ENTRY` and `CACHE_DIGEST_ENTRY`.
     """
     return {
         BUILD_KEY_ENTRY: key.record(),
         EXE_SHA256_ENTRY: exe_sha256,
         BUILT_ON_ENTRY: socket.gethostname(),
         BUILT_AT_ENTRY: datetime.now(UTC).isoformat(timespec="seconds"),
+        BUILD_ORIGIN_ENTRY: str(origin),
+        BUILD_IDENTITY_ENTRY: identity_digest,
+        CACHE_DIGEST_ENTRY: cache_digest,
     }
 
 
@@ -371,6 +499,47 @@ def reuse_refusal(
     if not isinstance(recorded, dict):
         return "its build record holds no build key (an earlier C-Star built it)"
     return _built_refusal(exe_path, record, key.differences(recorded))
+
+
+def kept_build_refusal(
+    exe_path: Path, record: Mapping[str, Any] | None, key: RomsBuildKey
+) -> str | None:
+    """Say why an executable a step already holds cannot be kept for a build key.
+
+    A build the run pinned (`BuildOrigin.PINNED`) is kept across site drift
+    (`PIN_DRIFT_FIELDS`, `PIN_DRIFT_MAKE_VARIABLES`) and refused when it differs
+    in what was built; any other build follows `reuse_refusal`. Either way the
+    executable must be unchanged since it was built. The caller then verifies the
+    executable's linkage.
+
+    Parameters
+    ----------
+    exe_path : Path
+        The executable.
+    record : Mapping[str, Any] or None
+        Its build record (`read_build_record`), or `None` when there is none.
+    key : RomsBuildKey
+        The key of the simulation that would use the executable.
+
+    Returns
+    -------
+    str or None
+        Why it cannot be kept, naming each key field that differs; `None` when
+        it can.
+    """
+    if record is None or record.get(BUILD_ORIGIN_ENTRY) != BuildOrigin.PINNED:
+        return reuse_refusal(exe_path, record, key)
+    if not exe_path.is_file():
+        return _no_executable(exe_path)
+    recorded = record.get(BUILD_KEY_ENTRY)
+    if not isinstance(recorded, dict):
+        return "its build record holds no build key (an earlier C-Star built it)"
+    build, _ = key.split_differences(
+        recorded,
+        environment_fields=PIN_DRIFT_FIELDS,
+        environment_make_variables=PIN_DRIFT_MAKE_VARIABLES,
+    )
+    return _built_refusal(exe_path, record, build)
 
 
 def _no_executable(exe_path: Path) -> str:

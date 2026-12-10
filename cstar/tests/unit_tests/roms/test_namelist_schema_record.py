@@ -19,9 +19,12 @@ from cstar.base.exceptions import CstarExpectationFailed
 from cstar.io.source_data import SourceData
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.roms.build_key import (
+    BUILD_IDENTITY_ENTRY,
     BUILD_KEY_ENTRY,
+    BUILD_ORIGIN_ENTRY,
     BUILT_AT_ENTRY,
     BUILT_ON_ENTRY,
+    CACHE_DIGEST_ENTRY,
     EXE_SHA256_ENTRY,
     MAKEDEFS_USER_OPTIONS,
     build_provenance,
@@ -216,6 +219,9 @@ def test_branch_pinned_build_records_newest_schema(
         EXE_SHA256_ENTRY: "dummy_hash",
         BUILT_ON_ENTRY: record[BUILT_ON_ENTRY],
         BUILT_AT_ENTRY: record[BUILT_AT_ENTRY],
+        BUILD_ORIGIN_ENTRY: "compiled",
+        BUILD_IDENTITY_ENTRY: sim._build_identity().digest(),
+        CACHE_DIGEST_ENTRY: "",
     }
     assert record[BUILD_KEY_ENTRY]["marbl_commit"] == "marbl1"
     assert isinstance(record[BUILT_ON_ENTRY], str)
