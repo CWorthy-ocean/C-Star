@@ -286,6 +286,37 @@ async def test_a_refused_cancel_fails_one_step_and_not_the_others(
 
 
 @pytest.mark.usefixtures("state_home")
+async def test_a_scheduler_error_fails_one_step_and_not_the_others(
+    tmp_path: Path, launcher: type[_FakeLauncher]
+) -> None:
+    """Verify an unexpected error while cancelling one step leaves the others cancelled."""
+    statuses = {"a": Status.Submitted, "b": Status.Submitted}
+    await _write(launcher, statuses)
+    original = launcher.cancel.__func__  # type: ignore[attr-defined]
+
+    async def _cancel(
+        cls: type[_FakeLauncher], item: Task[ProcessHandle]
+    ) -> Task[ProcessHandle]:
+        if item.handle.name == "a":
+            raise RuntimeError("scancel: command not found")
+        return await original(cls, item)
+
+    with mock.patch.object(launcher, "cancel", classmethod(_cancel)):
+        outcomes = await cancel_run_steps(
+            RUN_ID,
+            launcher,
+            _workplan(tmp_path, statuses),
+            include_running=False,
+            dry_run=False,
+        )
+
+    by_step = {o.step: o for o in outcomes}
+    assert by_step["a"].failed
+    assert "scancel: command not found" in by_step["a"].error
+    assert by_step["b"].after is Status.Cancelled
+
+
+@pytest.mark.usefixtures("state_home")
 @pytest.mark.parametrize("ended", [Status.Done, Status.Failed])
 async def test_a_step_that_ended_by_itself_is_not_a_failure(
     tmp_path: Path, launcher: type[_FakeLauncher], ended: Status

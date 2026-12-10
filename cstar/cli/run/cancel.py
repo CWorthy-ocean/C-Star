@@ -75,8 +75,10 @@ def _state(status: Status) -> str:
     return "running" if Status.is_running(status) else "queued"
 
 
-def _describe(outcome: CancelOutcome) -> str:
-    return f"{outcome.step!r} ({outcome.launcher} job {outcome.job_id}"
+def _describe(outcome: CancelOutcome, state: str = "") -> str:
+    """Name a step and its job, and the state given, as `'step' (local job 1, queued)`."""
+    detail = f", {state}" if state else ""
+    return f"{outcome.step!r} ({outcome.launcher} job {outcome.job_id}{detail})"
 
 
 def _fail(message: str) -> t.NoReturn:
@@ -85,13 +87,13 @@ def _fail(message: str) -> t.NoReturn:
 
 
 def _print_outcome(outcome: CancelOutcome, *, dry_run: bool) -> None:
-    where = _describe(outcome)
+    state = _state(outcome.before)
     if outcome.failed:
         typer.echo(f"Could not cancel {outcome.step!r}: {outcome.error}", err=True)
     elif dry_run:
-        typer.echo(f"Would cancel {where}, {_state(outcome.before)})")
+        typer.echo(f"Would cancel {_describe(outcome, state)}")
     elif outcome.after is Status.Cancelled:
-        typer.echo(f"Cancelled {where}, was {_state(outcome.before)})")
+        typer.echo(f"Cancelled {_describe(outcome, f'was {state}')}")
     else:
         name = outcome.after.name if outcome.after else "unknown"
         typer.echo(f"{outcome.step!r} had already ended ({name})")
@@ -127,13 +129,13 @@ def _print_hint(
     outcomes: list[CancelOutcome],
     status: DagStatus | None,
     *,
-    verb: str,
+    include_running: bool,
 ) -> None:
     cancelled = [o for o in outcomes if o.after is Status.Cancelled]
     if not cancelled:
         return
     command = _resubmit_command(run)
-    if verb == COMMAND_PAUSE:
+    if not include_running:
         typer.echo(
             f"To continue the run, submit it again: `{command}`. Finished steps are "
             "kept and the cancelled steps are submitted again; a step still "
@@ -169,7 +171,7 @@ def _confirm_stop(preview: list[CancelOutcome]) -> None:
     if not running:
         return
     for outcome in running:
-        typer.echo(f"  {_describe(outcome)})")
+        typer.echo(f"  {_describe(outcome)}")
     try:
         agreed = typer.confirm(
             f"Stop {len(running)} running step(s)? They start over or resume "
@@ -189,10 +191,19 @@ def _load(run: WorkplanRun) -> tuple[LiveWorkplan, t.Any]:
     return workplan, launcher
 
 
-def _cancel_run(ctx: typer.Context, *, verb: str, yes: bool, dry_run: bool) -> None:
-    """Pause or cancel the run named in the context, per `verb`."""
+def _cancel_run(
+    ctx: typer.Context,
+    *,
+    verb: str,
+    include_running: bool,
+    yes: bool,
+    dry_run: bool,
+) -> None:
+    """Cancel the queued steps of the run named in the context, and if asked its running ones.
+
+    `verb` names the command in its messages.
+    """
     run = get_from_ctxmap(ctx, KEY_RUN, WorkplanRun)
-    include_running = verb == COMMAND_CANCEL
     if run.attached:
         _fail(
             f"Run {run.run_id!r} was attached from elsewhere: its steps run where "
@@ -210,30 +221,24 @@ def _cancel_run(ctx: typer.Context, *, verb: str, yes: bool, dry_run: bool) -> N
         log.debug("The run could not be loaded", exc_info=True)
         _fail(f"Unable to {verb} run {run.run_id!r}: {ex}")
 
-    try:
-        if include_running and not (yes or dry_run):
-            _confirm_stop(
-                asyncio.run(
-                    cancel_run_steps(
-                        run.run_id,
-                        launcher,
-                        workplan,
-                        include_running=True,
-                        dry_run=True,
-                    )
+    def _cancel(*, dry: bool) -> list[CancelOutcome]:
+        try:
+            return asyncio.run(
+                cancel_run_steps(
+                    run.run_id,
+                    launcher,
+                    workplan,
+                    include_running=include_running,
+                    dry_run=dry,
                 )
             )
-        outcomes = asyncio.run(
-            cancel_run_steps(
-                run.run_id,
-                launcher,
-                workplan,
-                include_running=include_running,
-                dry_run=dry_run,
-            )
-        )
-    except (CstarError, CstarExpectationFailed) as ex:
-        _fail(f"Unable to {verb} run {run.run_id!r}: {ex}")
+        except Exception as ex:  # such as a scheduler that cannot be queried
+            log.debug("Cancelling the steps of the run failed", exc_info=True)
+            _fail(f"Unable to {verb} run {run.run_id!r}: {ex}")
+
+    if include_running and not (yes or dry_run):
+        _confirm_stop(_cancel(dry=True))
+    outcomes = _cancel(dry=dry_run)
 
     if not outcomes:
         what = "queued or running" if include_running else "queued"
@@ -251,13 +256,13 @@ def _cancel_run(ctx: typer.Context, *, verb: str, yes: bool, dry_run: bool) -> N
     except Exception as ex:  # record-keeping never stops the command
         log.warning(f"Could not refresh the records of run {run.run_id!r}: {ex}")
 
-    if verb == COMMAND_PAUSE and status is not None:
+    if not include_running and status is not None:
         left = sorted(n for n, s in status.details.items() if Status.is_running(s))
         if left:
             typer.echo(f"Still running, and left to finish: {', '.join(left)}.")
 
     if not dry_run:
-        _print_hint(run, workplan, outcomes, status, verb=verb)
+        _print_hint(run, workplan, outcomes, status, include_running=include_running)
 
     if any(o.failed for o in outcomes):
         raise typer.Exit(1)
@@ -270,7 +275,9 @@ def pause(
     dry_run: t.Annotated[bool, typer.Option(ARG_DRY_RUN, help=HELP_DRY_RUN)] = False,
 ) -> None:
     """Cancel the queued steps of a run."""
-    _cancel_run(ctx, verb=COMMAND_PAUSE, yes=True, dry_run=dry_run)
+    _cancel_run(
+        ctx, verb=COMMAND_PAUSE, include_running=False, yes=False, dry_run=dry_run
+    )
 
 
 @app.command(name=COMMAND_CANCEL, help=HELP_CANCEL_LONG, short_help=HELP_CANCEL_SHORT)
@@ -281,4 +288,6 @@ def cancel(
     yes: t.Annotated[bool, typer.Option(ARG_YES, help=HELP_YES)] = False,
 ) -> None:
     """Cancel the queued and running steps of a run."""
-    _cancel_run(ctx, verb=COMMAND_CANCEL, yes=yes, dry_run=dry_run)
+    _cancel_run(
+        ctx, verb=COMMAND_CANCEL, include_running=True, yes=yes, dry_run=dry_run
+    )

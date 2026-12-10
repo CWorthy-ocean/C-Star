@@ -568,6 +568,12 @@ async def cancel_run_steps(
                 final = await end_attempt(launcher, step, handle)
             except CstarExpectationFailed as ex:
                 return outcome(error=str(ex))
+            except Exception as ex:  # a scheduler error: this step fails, not all
+                log.debug(f"Cancelling step {handle.name!r} failed", exc_info=True)
+                return outcome(
+                    error=f"Could not cancel job {handle.pid} of step "
+                    f"{handle.name!r}: {ex}"
+                )
             handle.status = final
             try:
                 await on_status_changed(handle)

@@ -161,6 +161,24 @@ def test_a_failed_outcome_exits_1_and_names_the_step(
     assert "Could not cancel 'c': it runs on another host" in result.output
 
 
+@pytest.mark.parametrize("verb", ["pause", "cancel"])
+def test_a_scheduler_error_is_one_line_and_exit_1(
+    setup: tuple[_Setup, WorkplanRun], verb: str
+) -> None:
+    """Verify an error other than a C-Star one is reported, not a traceback."""
+    mocks, _ = setup
+    mocks.cancel_run_steps.side_effect = RuntimeError("sacct: cannot reach slurmdbd")
+
+    result = _invoke(verb, RUN_ID, "--dry-run")
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert f"Unable to {verb} run {RUN_ID!r}: sacct: cannot reach slurmdbd" in (
+        result.output
+    )
+    mocks.refresh.assert_not_called()
+
+
 def test_a_step_that_ended_by_itself_is_not_a_failure(
     setup: tuple[_Setup, WorkplanRun],
 ) -> None:
