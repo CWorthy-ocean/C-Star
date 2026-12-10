@@ -30,6 +30,7 @@ from cstar.execution.file_system import (
 from cstar.orchestration.adapter import DIRECTIVES_FILENAME, prepare_directive_file
 from cstar.orchestration.compute_environment import (
     ComputeEnvironment,
+    SchedulerComputeSpec,
     resolve_compute_environment,
 )
 from cstar.orchestration.formatting import format_validation_errors
@@ -41,13 +42,13 @@ from cstar.orchestration.index import (
     run_uri,
 )
 from cstar.orchestration.launch.common import is_foreign_handle
-from cstar.orchestration.launch.slurm import SlurmComputeSpec
 from cstar.orchestration.manifest import (
     RUN_MANIFEST_NAME,
     product_paths,
     require_recorded_files,
 )
 from cstar.orchestration.models import (
+    KEY_SCHEDULER,
     Blueprint,
     DeferredBlueprintRef,
     KeyValueStore,
@@ -1313,7 +1314,7 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     inspected at submit time, the scheduler reads the persisted
     `compute_overrides` instead of the blueprint to determine CPU
     requirements. When the step's `compute_overrides` does not already
-    declare `["slurm"]["num_cpus"]`, this injects it from the merged
+    declare `["scheduler"]["num_cpus"]`, this injects it from the merged
     blueprint's `compute_needs` (`num_cpus`, and `num_gpus` for a GPU run), so
     the transformed workplan records the requirement regardless of whether the
     blueprint can be read later.
@@ -1359,10 +1360,10 @@ def _inject_compute(step: LiveStep, needs: "ComputeNeeds") -> LiveStep:
     """Record a step's compute needs in its `compute_overrides`.
 
     Declared values win; the needs are merged beneath whatever the step
-    already declares under `["slurm"]`. `num_gpus` is recorded when the
+    already declares under `["scheduler"]`. `num_gpus` is recorded when the
     blueprint needs GPUs, and `single_node` when it confines its work to one
     node, so the launcher can size the job without reading the blueprint. The
-    shape of the recorded mapping comes from `ComputeNeeds.slurm_overrides`.
+    shape of the recorded mapping comes from `ComputeNeeds.scheduler_overrides`.
 
     Parameters
     ----------
@@ -1379,25 +1380,25 @@ def _inject_compute(step: LiveStep, needs: "ComputeNeeds") -> LiveStep:
     Raises
     ------
     CstarExpectationFailed
-        If the step declares a non-mapping `slurm` compute override.
+        If the step declares a non-mapping `scheduler` compute override.
     ValueError
-        If the merged `slurm` overrides are not a valid `SlurmComputeSpec`, e.g.
+        If the merged `scheduler` overrides are not a valid `SchedulerComputeSpec`, e.g.
         a step declaring more `num_gpus` than `num_cpus`.
     """
-    declared = step.compute_overrides.get("slurm", {})
+    declared = step.compute_overrides.get(KEY_SCHEDULER, {})
     if not isinstance(declared, Mapping):
         msg = (
-            f"Step {step.name!r} declares a non-mapping `slurm` compute "
+            f"Step {step.name!r} declares a non-mapping `scheduler` compute "
             f"override: {declared!r}"
         )
         raise CstarExpectationFailed(msg)
 
     new_overrides = deep_merge(
-        {"slurm": needs.slurm_overrides()},
+        {KEY_SCHEDULER: needs.scheduler_overrides()},
         dict(step.compute_overrides),
     )
     try:
-        SlurmComputeSpec.model_validate(new_overrides["slurm"])
+        SchedulerComputeSpec.model_validate(new_overrides[KEY_SCHEDULER])
     except ValidationError as ex:
         msg = (
             f"Step {step.name!r}: invalid compute overrides: "
@@ -1408,7 +1409,7 @@ def _inject_compute(step: LiveStep, needs: "ComputeNeeds") -> LiveStep:
 
 
 def _inject_compute_defaults(step: LiveStep, env: ComputeEnvironment) -> LiveStep:
-    """Record the workplan-wide SLURM defaults in a step's `compute_overrides`.
+    """Record the workplan-wide scheduler defaults in a step's `compute_overrides`.
 
     Declared step values win; the workplan's defaults fill in the rest. A step
     that declares GPUs does not take the workplan's CPU `queue_name`,
@@ -1424,30 +1425,30 @@ def _inject_compute_defaults(step: LiveStep, env: ComputeEnvironment) -> LiveSte
     Returns
     -------
     LiveStep
-        The step with `compute_overrides` carrying the workplan's SLURM
+        The step with `compute_overrides` carrying the workplan's scheduler
         defaults, or the step itself when the workplan declares none.
     """
-    if env.slurm is None:
+    if env.scheduler is None:
         return step
 
-    defaults = env.slurm.model_dump(exclude_defaults=True)
-    declared = step.compute_overrides.get("slurm", {})
+    defaults = env.scheduler.model_dump(exclude_defaults=True)
+    declared = step.compute_overrides.get(KEY_SCHEDULER, {})
     if isinstance(declared, Mapping) and declared.get("single_node"):
         # a single-node step cannot take a workplan-wide node count
         defaults.pop("num_nodes", None)
     if isinstance(declared, Mapping) and declared.get("num_gpus", 0) > 0:
         # the workplan's CPU queue, account, node count and tasks per node
         # describe CPU nodes; a GPU step takes the system's GPU defaults
-        # (`CSTAR_SLURM_GPU_*`) and sizes its nodes from its GPUs
+        # (`CSTAR_SCHEDULER_GPU_*`) and sizes its nodes from its GPUs
         for key in ("queue_name", "account_name", "num_nodes", "cpus_per_node"):
             defaults.pop(key, None)
 
-    new_overrides = deep_merge({"slurm": defaults}, dict(step.compute_overrides))
+    new_overrides = deep_merge({KEY_SCHEDULER: defaults}, dict(step.compute_overrides))
     try:
-        SlurmComputeSpec.model_validate(new_overrides["slurm"])
+        SchedulerComputeSpec.model_validate(new_overrides[KEY_SCHEDULER])
     except ValidationError as ex:
         msg = (
-            f"Step {step.name!r}: the workplan's compute_environment.slurm defaults "
+            f"Step {step.name!r}: the workplan's compute_environment.scheduler defaults "
             f"conflict with the step's compute overrides: {format_validation_errors(ex)}"
         )
         raise ValueError(msg) from ex

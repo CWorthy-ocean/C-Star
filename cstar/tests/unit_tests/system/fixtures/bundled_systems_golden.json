@@ -38,8 +38,8 @@
     "mpi_prefix": "srun --kill-on-bad-exit=1",
     "name": "anvil",
     "required_settings": [
-      "CSTAR_SLURM_ACCOUNT",
-      "CSTAR_SLURM_QUEUE"
+      "CSTAR_SCHEDULER_ACCOUNT",
+      "CSTAR_SCHEDULER_QUEUE"
     ],
     "scheduler": {
       "account": "tg-abc123",
@@ -142,8 +142,8 @@
     "mpi_prefix": "srun",
     "name": "bouchet",
     "required_settings": [
-      "CSTAR_SLURM_ACCOUNT",
-      "CSTAR_SLURM_QUEUE"
+      "CSTAR_SCHEDULER_ACCOUNT",
+      "CSTAR_SCHEDULER_QUEUE"
     ],
     "scheduler": {
       "account": "tg-abc123",
@@ -473,7 +473,7 @@
     "mpi_prefix": "srun --mpi=pmi2 --kill-on-bad-exit=1",
     "name": "expanse",
     "required_settings": [
-      "CSTAR_SLURM_ACCOUNT"
+      "CSTAR_SCHEDULER_ACCOUNT"
     ],
     "scheduler": {
       "account": "tg-abc123",
@@ -835,7 +835,7 @@
     "mpi_prefix": "ibrun",
     "name": "stampede3",
     "required_settings": [
-      "CSTAR_SLURM_QUEUE"
+      "CSTAR_SCHEDULER_QUEUE"
     ],
     "scheduler": {
       "account": "TG-ABC123",

@@ -552,7 +552,7 @@ def test_save_workplan_writes_the_forge_then_run_workplan(tmp_path):
     assert run.depends_on == ["forge"]
     assert isinstance(run.blueprint_path, DeferredBlueprintRef)
     assert run.blueprint_path.from_step == "forge"
-    assert run.compute_overrides["slurm"]["num_cpus"] == wiz.config.n_procs
+    assert run.compute_overrides["scheduler"]["num_cpus"] == wiz.config.n_procs
     assert "download=" in wiz.review_card.workplan_download.value
     assert calls == [1]
     assert "cstar workplan submit" in wiz.review_card.workplan_status.value

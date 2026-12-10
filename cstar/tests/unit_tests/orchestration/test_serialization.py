@@ -197,11 +197,11 @@ def test_serialization_workplan_happy_path(
     assert workplan.steps[0].application == Application.UCLA_ROMS
     assert workplan.steps[0].blueprint_overrides == {}
     assert workplan.steps[0].workflow_overrides["segment_length"] in {16, 16.0}
-    slurm_overrides = t.cast(
-        "dict[str, t.Any]", workplan.steps[0].compute_overrides["slurm"]
+    scheduler_overrides = t.cast(
+        "dict[str, t.Any]", workplan.steps[0].compute_overrides["scheduler"]
     )
-    assert slurm_overrides["max_walltime"] == "00:10:00"
-    assert slurm_overrides["num_nodes"] == 4
+    assert scheduler_overrides["max_walltime"] == "00:10:00"
+    assert scheduler_overrides["num_nodes"] == 4
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
@@ -260,7 +260,7 @@ def test_serialization_workplan_compute_env(
 
     slurm_defaults = {"num_nodes": 4, "cpus_per_node": 16}
 
-    data["compute_environment"] = {"slurm": slurm_defaults}
+    data["compute_environment"] = {"scheduler": slurm_defaults}
 
     for i, step in enumerate(data.get("steps", [])):
         empty_bp_path = tmp_path / f"blueprint-{i:00}.yaml"
@@ -275,7 +275,7 @@ def test_serialization_workplan_compute_env(
 
     compute_env = workplan.compute_environment
 
-    assert compute_env["slurm"] == slurm_defaults
+    assert compute_env["scheduler"] == slurm_defaults
 
 
 def test_serialization_workplan_runtime_vars(

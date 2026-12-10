@@ -1,15 +1,30 @@
+import os
 import typing as t
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from cstar.base.adapter import ConfiguredModelAdapter, CstarAdaptationError
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
-from cstar.orchestration.launch.slurm import SlurmComputeSpec
+from cstar.base.utils import WALLTIME_RE
 from cstar.orchestration.models import (
-    COMPUTE_OVERRIDE_NAMESPACES,
+    KEY_SCHEDULER,
+    LAUNCHER_NAMES,
     ConfiguredBaseModel,
     KeyValueStore,
+    rename_legacy_scheduler_key,
+)
+from cstar.orchestration.utils import (
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 
 log = get_logger(__name__)
@@ -19,6 +34,177 @@ LEGACY_KEYS: t.Final[frozenset[str]] = frozenset({"num_nodes", "num_cpus_per_pro
 
 Nothing ever read them. They are dropped with a warning so workplans and
 recorded runs written against those templates still load."""
+
+
+class SchedulerComputeSpec(BaseModel):
+    """The resources a step asks of the scheduler launcher that submits it.
+
+    That launcher is SLURM today and may be PBS later. The fields name no
+    scheduler, though values such as a queue or an account fit only one
+    machine, and on the wrong machine they fail before anything is queued.
+
+    A launcher that cannot honour a field (an account on a service that has
+    none, say) refuses the workplan at `cstar workplan check`; it never drops
+    the field. SLURM honours every field.
+    """
+
+    num_cpus: int = Field(default=1)
+    """Total number of CPUs required by the job."""
+    num_nodes: int | None = None
+    """The number of nodes to request.
+
+    When unset, C-Star derives the minimum node count from the queue's CPUs
+    per node so jobs that fit on one node stay on one node.
+    """
+    cpus_per_node: int | None = None
+    """The number of CPUs to request per node.
+
+    Also used as the assumed per-node capacity when deriving the node count,
+    e.g. to target a partition's larger node types instead of its smallest.
+    """
+    single_node: bool = False
+    """Whether the job is confined to a single node.
+
+    Set from the blueprint's `single_node` at schedule time. The job is pinned
+    to one node and `num_cpus` is clamped to the queue's CPUs per node rather
+    than spilling onto nodes a single-process application cannot use.
+    """
+    max_walltime: str = Field(default="", pattern=WALLTIME_RE)
+    """The maximum walltime for the job, `HH:MM:SS` or SLURM's `D-HH:MM:SS`."""
+    num_gpus: int = Field(default=0, ge=0)
+    """GPU-bearing tasks: each needs one GPU; zero for a CPU job.
+
+    The node count follows from the system's GPUs per node.
+    """
+    gpus_per_node: int | None = Field(default=None, ge=1)
+    """GPUs per node to plan against; unset, the system's registered value."""
+    queue_name: str = ""
+    """The queue (partition or QOS) the job is submitted to."""
+    account_name: str = ""
+    """The account the job is charged to."""
+
+    model_config: t.ClassVar[ConfigDict] = ConfigDict(
+        extra="forbid", str_strip_whitespace=True
+    )
+    """Configure model to ignore empty strings.
+
+    Unknown keys are rejected: they would otherwise be dropped silently, and a
+    typo'd `num_gpus` would run a CPU job.
+    """
+
+    @model_validator(mode="after")
+    def _single_node_needs_one_node(self) -> "SchedulerComputeSpec":
+        """Reject a `single_node` spec that also asks for more than one node, so
+        the contradiction surfaces when the workplan is checked rather than at
+        submission.
+        """
+        if self.single_node and self.num_nodes is not None and self.num_nodes != 1:
+            msg = (
+                f"single_node is set but num_nodes={self.num_nodes}; a single-node "
+                "job must use num_nodes=1 (or leave num_nodes unset)"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _gpus_per_node_needs_gpus(self) -> "SchedulerComputeSpec":
+        """Reject GPU planning values that contradict the rest of the spec, so
+        the contradiction surfaces when the workplan is checked rather than at
+        submission.
+        """
+        if self.gpus_per_node is None:
+            return self
+        if self.num_gpus == 0:
+            msg = (
+                f"gpus_per_node is set ({self.gpus_per_node}) but num_gpus=0; "
+                "set num_gpus, or drop gpus_per_node for a CPU job"
+            )
+            raise ValueError(msg)
+        if self.single_node and self.num_gpus > self.gpus_per_node:
+            msg = (
+                f"single_node is set but num_gpus={self.num_gpus} exceeds "
+                f"gpus_per_node={self.gpus_per_node}; a single-node job cannot "
+                "span more than one node's GPUs"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _gpus_need_tasks(self) -> "SchedulerComputeSpec":
+        """Reject more GPUs than tasks, so the contradiction surfaces when the
+        workplan is checked rather than at submission.
+        """
+        if self.num_gpus > self.num_cpus:
+            msg = (
+                f"num_gpus={self.num_gpus} exceeds num_cpus={self.num_cpus}; "
+                "a GPU job needs at least one task per GPU, so set num_cpus"
+            )
+            raise ValueError(msg)
+        return self
+
+    @property
+    def environment(self) -> dict[str, str]:
+        environment: dict[str, str] = {}
+        if self.account_name and self.account_name != os.getenv(
+            ENV_CSTAR_SCHEDULER_ACCOUNT
+        ):
+            environment[ENV_CSTAR_SCHEDULER_ACCOUNT] = self.account_name
+
+        if self.queue_name and self.queue_name != os.getenv(ENV_CSTAR_SCHEDULER_QUEUE):
+            environment[ENV_CSTAR_SCHEDULER_QUEUE] = self.queue_name
+
+        if self.max_walltime and self.max_walltime != os.getenv(
+            ENV_CSTAR_SCHEDULER_MAX_WALLTIME
+        ):
+            environment[ENV_CSTAR_SCHEDULER_MAX_WALLTIME] = self.max_walltime
+
+        return environment
+
+
+class SchedulerComputeAdapter(
+    ConfiguredModelAdapter[KeyValueStore, SchedulerComputeSpec]
+):
+    """Adapts a `KeyValueStore` containing optional overrides into a `SchedulerComputeSpec`."""
+
+    def adapt(self, model: KeyValueStore) -> SchedulerComputeSpec:
+        """Adapt the input into a `SchedulerComputeSpec`.
+
+        Parameters
+        ----------
+        model : KeyValueStore
+            The `KeyValueStore` to be adapted.
+
+        Returns
+        -------
+        SchedulerComputeSpec
+
+        Raises
+        ------
+        CstarExpectationFailed
+            If the input cannot be used to attempt adaptation.
+        CstarAdaptationError
+            If the input cannot be successfully adapted to the target type.
+        """
+        if not model:
+            msg = "Compute overrides were not supplied to the SchedulerComputeAdapter"
+            raise CstarExpectationFailed(msg)
+
+        overrides_ = t.cast("dict[str, str | int]", model.get(KEY_SCHEDULER, {}))
+        if not overrides_:
+            msg = "No scheduler overrides were supplied to the SchedulerComputeAdapter"
+            raise CstarExpectationFailed(msg)
+
+        try:
+            compute = SchedulerComputeSpec.model_validate(overrides_)
+
+            if not compute.model_dump(exclude_defaults=True):
+                msg = "Non-default scheduler compute overrides were not specified."
+                log.debug(msg)
+
+            return compute
+        except ValidationError as ex:
+            msg = f"Unable to adapt model {model!r} into SchedulerComputeSpec"
+            raise CstarAdaptationError(msg) from ex
 
 
 class ComputeEnvironment(ConfiguredBaseModel):
@@ -32,9 +218,15 @@ class ComputeEnvironment(ConfiguredBaseModel):
     """The name of the system the workplan was written for. Informational: a
     mismatch with the current system produces a warning."""
 
-    slurm: SlurmComputeSpec | None = Field(default=None)
-    """Workplan-wide SLURM defaults, overridden by a step's own
-    `compute_overrides["slurm"]`."""
+    scheduler: SchedulerComputeSpec | None = Field(default=None)
+    """Workplan-wide scheduler defaults, overridden by a step's own
+    `compute_overrides["scheduler"]`."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rename_legacy_scheduler_key(cls, data: t.Any) -> t.Any:
+        """Read a legacy `slurm` block as `scheduler`."""
+        return rename_legacy_scheduler_key(data, "compute_environment")
 
     @model_validator(mode="before")
     @classmethod
@@ -52,10 +244,10 @@ class ComputeEnvironment(ConfiguredBaseModel):
     @classmethod
     def _known_launcher(cls, value: str) -> str:
         """Reject a launcher name that no launcher answers to."""
-        if value and value not in COMPUTE_OVERRIDE_NAMESPACES:
+        if value and value not in LAUNCHER_NAMES:
             raise ValueError(
                 f"unknown launcher {value!r}: expected one of "
-                f"{', '.join(sorted(COMPUTE_OVERRIDE_NAMESPACES))} or unset"
+                f"{', '.join(sorted(LAUNCHER_NAMES))} or unset"
             )
         return value
 
@@ -102,7 +294,7 @@ class ComputeEnvironmentAdapter(
 
 def resolve_compute_environment(model: KeyValueStore) -> ComputeEnvironment:
     """Adapt a `compute_environment` mapping, treating an empty one as the
-    default (no launcher or SLURM defaults requested).
+    default (no launcher or scheduler defaults requested).
 
     Parameters
     ----------

@@ -19,24 +19,23 @@ from cstar.base.utils import utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.adapter import StepToRunRequestAdapter
-from cstar.orchestration.compute_environment import ComputeEnvironment
-from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import (
-    SlurmComputeSpec,
-    SlurmHandle,
-    SlurmLauncher,
+from cstar.orchestration.compute_environment import (
+    ComputeEnvironment,
+    SchedulerComputeSpec,
 )
+from cstar.orchestration.launch.local import LocalLauncher
+from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.models import KEY_CLOBBER, KEY_PRE_RUN, ComputeNeeds, Step
 from cstar.orchestration.orchestration import LiveStep, Status, Workplan
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.transforms import _inject_compute, _inject_compute_defaults
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.environment import EnvSettingsBase
 from cstar.system.manager import registered_context
@@ -121,11 +120,11 @@ def test_slurmlauncher_adapt_step_unset_queue_on_elja(
     tmp_path: Path,
     wp_templates_dir: Path,
 ) -> None:
-    """On Elja, where the queue is optional, a step with `CSTAR_SLURM_QUEUE` and
-    `CSTAR_SLURM_ACCOUNT` unset is submitted to the primary `any_cpu` partition.
+    """On Elja, where the queue is optional, a step with `CSTAR_SCHEDULER_QUEUE` and
+    `CSTAR_SCHEDULER_ACCOUNT` unset is submitted to the primary `any_cpu` partition.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
     wp_path = wp_templates_dir / "single_step.yaml"
     workplan = deserialize(wp_path, Workplan)
     live_step = LiveStep.from_step(workplan.steps[0])
@@ -161,7 +160,9 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
     workplan = deserialize(wp_path, Workplan)
     live_step = LiveStep.from_step(
         workplan.steps[0],
-        update={"compute_overrides": {"slurm": {"num_cpus": 300, "single_node": True}}},
+        update={
+            "compute_overrides": {"scheduler": {"num_cpus": 300, "single_node": True}}
+        },
     )
 
     mock_mgr = mock.Mock()
@@ -204,7 +205,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
     ),
     [
         pytest.param(
-            {"slurm": {"queue_name": "alt-q"}},
+            {"scheduler": {"queue_name": "alt-q"}},
             "default-account",
             "alt-q",
             "42:00:00",
@@ -214,7 +215,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="queue-name",
         ),
         pytest.param(
-            {"slurm": {"num_cpus": "42"}},
+            {"scheduler": {"num_cpus": "42"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -224,7 +225,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="num-cpus",
         ),
         pytest.param(
-            {"slurm": {"num_nodes": "99"}},
+            {"scheduler": {"num_nodes": "99"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -234,7 +235,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="num-nodes",
         ),
         pytest.param(
-            {"slurm": {"max_walltime": "01:00:00"}},
+            {"scheduler": {"max_walltime": "01:00:00"}},
             "default-account",
             "default-q",
             "01:00:00",
@@ -244,7 +245,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="walltime",
         ),
         pytest.param(
-            {"slurm": {"cpus_per_node": "32"}},
+            {"scheduler": {"cpus_per_node": "32"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -254,7 +255,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="cpus-per-node",
         ),
         pytest.param(
-            {"slurm": {"account_name": "alt-account"}},
+            {"scheduler": {"account_name": "alt-account"}},
             "alt-account",
             "default-q",
             "42:00:00",
@@ -265,7 +266,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
         ),
         pytest.param(
             {
-                "slurm": {
+                "scheduler": {
                     "account_name": "alt-account",
                     "queue_name": "alt-q",
                     "num_cpus": 10,
@@ -301,7 +302,7 @@ def test_slurmlauncher_adapt_step_with_overrides(
     NOTE: the launcher no longer reads the blueprint to determine `num_cpus`;
     the default compute spec's `num_cpus` is a literal floor of 1. The
     workplan transformer is responsible for injecting the real cpu
-    requirement into `compute_overrides["slurm"]["num_cpus"]` at schedule
+    requirement into `compute_overrides["scheduler"]["num_cpus"]` at schedule
     time, so cases below that do not declare `num_cpus` in their overrides
     fall back to that floor of 1.
     """
@@ -329,9 +330,9 @@ def test_slurmlauncher_adapt_step_with_overrides(
         mock.patch.dict(
             os.environ,
             {
-                ENV_CSTAR_SLURM_ACCOUNT: "default-account",
-                ENV_CSTAR_SLURM_MAX_WALLTIME: "42:00:00",
-                ENV_CSTAR_SLURM_QUEUE: "default-q",
+                ENV_CSTAR_SCHEDULER_ACCOUNT: "default-account",
+                ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "42:00:00",
+                ENV_CSTAR_SCHEDULER_QUEUE: "default-q",
             },
         ),
         mock.patch("cstar.execution.scheduler_job.get_sysmgr", mock_getsysmgr),
@@ -358,13 +359,13 @@ def test_slurmlauncher_adapt_step_with_overrides(
 
     # confirm slurm-specific env vars are captured in the command
     if exp_queue != minimum_spec.queue_name:
-        assert f"{ENV_CSTAR_SLURM_QUEUE}={exp_queue!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_QUEUE}={exp_queue!r}" in job.commands
 
     if exp_account != minimum_spec.account_name:
-        assert f"{ENV_CSTAR_SLURM_ACCOUNT}={exp_account!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}={exp_account!r}" in job.commands
 
     if exp_walltime != minimum_spec.max_walltime:
-        assert f"{ENV_CSTAR_SLURM_MAX_WALLTIME}={exp_walltime!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME}={exp_walltime!r}" in job.commands
 
 
 @pytest.fixture
@@ -423,7 +424,7 @@ def test_compute_spec_invalid_overrides_fail_loudly(
     """
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"max_walltime": "not-a-walltime"}}},
+        update={"compute_overrides": {"scheduler": {"max_walltime": "not-a-walltime"}}},
     )
 
     with pytest.raises(CstarError):
@@ -435,10 +436,10 @@ def test_compute_spec_invalid_overrides_fail_loudly(
     [
         pytest.param({}, "", "cpu-account", id="gpu-settings-unset"),
         pytest.param(
-            {ENV_CSTAR_SLURM_GPU_QUEUE: "gpu-q"}, "gpu-q", "cpu-account", id="queue"
+            {ENV_CSTAR_SCHEDULER_GPU_QUEUE: "gpu-q"}, "gpu-q", "cpu-account", id="queue"
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_GPU_ACCOUNT: "gpu-account"},
+            {ENV_CSTAR_SCHEDULER_GPU_ACCOUNT: "gpu-account"},
             "",
             "gpu-account",
             id="account",
@@ -456,16 +457,16 @@ def test_compute_spec_gpu_step_takes_gpu_defaults(
     queue; the account falls back to the CPU one, and an unset queue stays empty
     so the job takes the system's GPU queue.
     """
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "cpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_MAX_WALLTIME, "04:00:00")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "cpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "04:00:00")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8, "num_gpus": 2}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8, "num_gpus": 2}}},
     )
 
     spec = SlurmLauncher._get_compute_spec(step)  # type: ignore
@@ -481,13 +482,13 @@ def test_compute_spec_gpu_step_override_beats_gpu_defaults(
     monkeypatch: pytest.MonkeyPatch, deferred_live_step: LiveStep
 ) -> None:
     """A queue or account in the step's own overrides wins over the GPU settings."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_QUEUE, "gpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, "gpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, "gpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, "gpu-account")
     step = LiveStep.from_step(
         deferred_live_step,
         update={
             "compute_overrides": {
-                "slurm": {
+                "scheduler": {
                     "num_cpus": 2,
                     "num_gpus": 2,
                     "queue_name": "debug-q",
@@ -507,13 +508,13 @@ def test_compute_spec_cpu_step_ignores_gpu_settings(
     monkeypatch: pytest.MonkeyPatch, deferred_live_step: LiveStep
 ) -> None:
     """A CPU step, with or without overrides, keeps the CPU queue and account."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "cpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_QUEUE, "gpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, "gpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "cpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, "gpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, "gpu-account")
     with_overrides = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8}}},
     )
 
     for step in (deferred_live_step, with_overrides):
@@ -530,7 +531,7 @@ def test_compute_spec_unknown_override_key_fails_loudly(
     """A misspelt override aborts submission rather than running a CPU job."""
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_gpu": 2}}},
+        update={"compute_overrides": {"scheduler": {"num_gpu": 2}}},
     )
 
     with pytest.raises(CstarError):
@@ -560,14 +561,14 @@ def test_slurmlauncher_adapt_step_gpu_job(
     wp_templates_dir: Path,
 ) -> None:
     """A step asking for GPUs becomes a job on the system's GPU nodes."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
     workplan = deserialize(wp_templates_dir / "single_step.yaml", Workplan)
     live_step = LiveStep.from_step(
         workplan.steps[0],
-        update={"compute_overrides": {"slurm": {"num_cpus": 6, "num_gpus": 6}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 6, "num_gpus": 6}}},
     )
 
     mock_mgr = _gpu_system_manager(tmp_path)
@@ -592,10 +593,10 @@ def test_slurmlauncher_adapt_step_gpu_job(
 @pytest.fixture
 def gpu_account(monkeypatch: pytest.MonkeyPatch) -> None:
     """Settings for a GPU job: an account, and no queue so the system's applies."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
 
 
 def _scheduled_step(workplan_step: Step, needs: ComputeNeeds) -> LiveStep:
@@ -603,7 +604,7 @@ def _scheduled_step(workplan_step: Step, needs: ComputeNeeds) -> LiveStep:
     then the workplan-wide defaults, which set `num_nodes: 5`.
     """
     env = ComputeEnvironment(
-        slurm=SlurmComputeSpec(num_nodes=5, max_walltime="01:00:00")
+        scheduler=SchedulerComputeSpec(num_nodes=5, max_walltime="01:00:00")
     )
     return _inject_compute_defaults(
         _inject_compute(LiveStep.from_step(workplan_step), needs), env
@@ -674,11 +675,13 @@ def test_compute_spec_single_node_rejects_multiple_nodes() -> None:
     and is rejected by the spec itself, before any job is built.
     """
     with pytest.raises(ValidationError, match="single_node is set but num_nodes=2"):
-        SlurmComputeSpec(num_cpus=64, num_nodes=2, single_node=True)
+        SchedulerComputeSpec(num_cpus=64, num_nodes=2, single_node=True)
 
     # one node, or an unset node count, is consistent
-    assert SlurmComputeSpec(num_cpus=64, num_nodes=1, single_node=True).num_nodes == 1
-    assert SlurmComputeSpec(num_cpus=64, single_node=True).num_nodes is None
+    assert (
+        SchedulerComputeSpec(num_cpus=64, num_nodes=1, single_node=True).num_nodes == 1
+    )
+    assert SchedulerComputeSpec(num_cpus=64, single_node=True).num_nodes is None
 
 
 def test_compute_spec_single_node_multiple_nodes_fails_loudly(
@@ -691,7 +694,7 @@ def test_compute_spec_single_node_multiple_nodes_fails_loudly(
         deferred_live_step,
         update={
             "compute_overrides": {
-                "slurm": {"num_cpus": 64, "num_nodes": 2, "single_node": True}
+                "scheduler": {"num_cpus": 64, "num_nodes": 2, "single_node": True}
             }
         },
     )
@@ -710,7 +713,7 @@ def test_compute_spec_deferred_with_overrides(deferred_live_step: LiveStep) -> N
     """
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8}}},
     )
 
     spec = SlurmLauncher._get_compute_spec(step)  # type: ignore

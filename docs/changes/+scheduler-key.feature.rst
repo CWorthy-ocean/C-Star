@@ -1,0 +1,3 @@
+A workplan now asks for its queue, account, walltime, CPUs, nodes and GPUs under ``scheduler`` (``compute_overrides.scheduler``, ``compute_environment.scheduler``), a key that names no scheduler, in workplan schema 1.3.0.
+- A workplan older than schema 1.3.0, or one without ``schema_version``, may still use ``slurm``, which is read as ``scheduler``; a 1.3.0 workplan that uses ``slurm`` is refused.
+- The matching settings are ``CSTAR_SCHEDULER_ACCOUNT``, ``CSTAR_SCHEDULER_QUEUE``, ``CSTAR_SCHEDULER_MAX_WALLTIME``, ``CSTAR_SCHEDULER_GPU_ACCOUNT`` and ``CSTAR_SCHEDULER_GPU_QUEUE``, which ``cstar init`` writes.

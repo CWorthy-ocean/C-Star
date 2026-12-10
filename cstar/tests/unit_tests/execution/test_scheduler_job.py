@@ -17,7 +17,10 @@ from cstar.execution.scheduler_job import (
     get_slurm_batches,
     get_slurm_steps,
 )
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE
+from cstar.orchestration.utils import (
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_QUEUE,
+)
 from cstar.system.environment import EnvSettingsBase
 from cstar.system.manager import registered_context
 from cstar.system.scheduler import (
@@ -1241,18 +1244,28 @@ def slurm_system() -> Iterator[None]:
     ("settings_klass", "account_key", "queue_name", "missing"),
     [
         pytest.param(
-            ANVIL_SETTINGS, "", "test_queue", [ENV_CSTAR_SLURM_ACCOUNT], id="account"
+            ANVIL_SETTINGS,
+            "",
+            "test_queue",
+            [ENV_CSTAR_SCHEDULER_ACCOUNT],
+            id="account",
         ),
-        pytest.param(ANVIL_SETTINGS, "acct", "", [ENV_CSTAR_SLURM_QUEUE], id="queue"),
+        pytest.param(
+            ANVIL_SETTINGS, "acct", "", [ENV_CSTAR_SCHEDULER_QUEUE], id="queue"
+        ),
         pytest.param(
             ANVIL_SETTINGS,
             "",
             "",
-            [ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE],
+            [ENV_CSTAR_SCHEDULER_ACCOUNT, ENV_CSTAR_SCHEDULER_QUEUE],
             id="both",
         ),
         pytest.param(
-            EXPANSE_SETTINGS, "", "", [ENV_CSTAR_SLURM_ACCOUNT], id="expanse-account"
+            EXPANSE_SETTINGS,
+            "",
+            "",
+            [ENV_CSTAR_SCHEDULER_ACCOUNT],
+            id="expanse-account",
         ),
     ],
 )
@@ -1286,7 +1299,7 @@ def test_create_scheduler_job_requires_slurm_settings(
     msg = str(ex.value)
     assert f"{' and '.join(missing)} must be set" in msg
     assert "cstar init" in msg
-    unset = {ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE}.difference(missing)
+    unset = {ENV_CSTAR_SCHEDULER_ACCOUNT, ENV_CSTAR_SCHEDULER_QUEUE}.difference(missing)
     assert not any(name in msg for name in unset)
 
 
@@ -1395,7 +1408,7 @@ def test_create_scheduler_job_gpu_job_takes_system_queue() -> None:
     )
     assert job.queue_name == "gpu_queue"
 
-    with pytest.raises(CstarError, match=f"{ENV_CSTAR_SLURM_QUEUE} must be set"):
+    with pytest.raises(CstarError, match=f"{ENV_CSTAR_SCHEDULER_QUEUE} must be set"):
         create_scheduler_job(
             commands="echo Hello, World",
             cpus=4,
@@ -1408,7 +1421,7 @@ def test_create_scheduler_job_gpu_job_takes_system_queue() -> None:
 @pytest.mark.usefixtures("gpu_slurm_system")
 def test_create_scheduler_job_gpu_job_still_needs_account() -> None:
     """Verify a GPU job is refused without the account the system requires."""
-    with pytest.raises(CstarError, match=f"{ENV_CSTAR_SLURM_ACCOUNT} must be set"):
+    with pytest.raises(CstarError, match=f"{ENV_CSTAR_SCHEDULER_ACCOUNT} must be set"):
         create_scheduler_job(
             commands="echo Hello, World",
             cpus=4,
@@ -1457,7 +1470,7 @@ def test_create_scheduler_job_gpu_account_required() -> None:
     """Verify a GPU job without an account is refused where the GPU nodes need one,
     builds once it has one, and a CPU job without an account is unaffected.
     """
-    with pytest.raises(CstarError, match="CSTAR_SLURM_GPU_ACCOUNT"):
+    with pytest.raises(CstarError, match="CSTAR_SCHEDULER_GPU_ACCOUNT"):
         create_scheduler_job(
             commands="echo Hello, World",
             cpus=4,

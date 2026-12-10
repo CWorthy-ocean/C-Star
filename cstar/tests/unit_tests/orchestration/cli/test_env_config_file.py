@@ -10,6 +10,7 @@ from cstar.base.env import (
     ENV_CSTAR_RUNID,
     ENV_CSTAR_SCRATCH_DIRS,
     REMOVED_SETTINGS,
+    RENAMED_SETTINGS,
     USER_CONFIG_HEADER,
     get_env_item,
     read_user_config,
@@ -17,7 +18,7 @@ from cstar.base.env import (
 )
 from cstar.base.feature import ENV_FF_DEVELOPER_MODE
 from cstar.cli.environment.config_file import app_set, app_unset
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT
+from cstar.orchestration.utils import ENV_CSTAR_SCHEDULER_ACCOUNT
 
 EXISTING_FILE = f"""\
 # my notes
@@ -143,10 +144,14 @@ def test_set_quotes_value_starting_with_a_quote(
     """A value that begins with a quote character is protected so it reads back
     as written.
     """
-    result = runner.invoke(app_set, [ENV_CSTAR_SLURM_ACCOUNT, "'acct'"], color=False)
+    result = runner.invoke(
+        app_set, [ENV_CSTAR_SCHEDULER_ACCOUNT, "'acct'"], color=False
+    )
 
     assert result.exit_code == 0
-    assert read_user_config(isolate_user_config) == {ENV_CSTAR_SLURM_ACCOUNT: "'acct'"}
+    assert read_user_config(isolate_user_config) == {
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "'acct'"
+    }
     assert "reads back as" not in result.stdout
 
 
@@ -158,10 +163,12 @@ def test_set_reports_the_expanded_value(
     """
     monkeypatch.setenv("MYVAR", "/my/var")
 
-    result = runner.invoke(app_set, [ENV_CSTAR_SLURM_ACCOUNT, "$MYVAR/x"], color=False)
+    result = runner.invoke(
+        app_set, [ENV_CSTAR_SCHEDULER_ACCOUNT, "$MYVAR/x"], color=False
+    )
 
     assert result.exit_code == 0
-    assert f"{ENV_CSTAR_SLURM_ACCOUNT}=$MYVAR/x" in isolate_user_config.read_text()
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=$MYVAR/x" in isolate_user_config.read_text()
     assert "reads back as '/my/var/x'" in result.stdout.replace("\n", "")
 
 
@@ -276,6 +283,7 @@ REJECTED_NAMES = [
     ENV_CSTAR_CONFIG_HOME,
     ENV_CSTAR_RUNID,
     next(iter(REMOVED_SETTINGS)),
+    next(iter(RENAMED_SETTINGS)),
 ]
 
 
@@ -320,12 +328,12 @@ def test_unset_comments_out_a_name_written_without_equals(
 ) -> None:
     """`unset` takes out a line naming a setting with no ``=``."""
     path = isolate_user_config
-    path.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}\n{EXISTING_FILE}")
+    path.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}\n{EXISTING_FILE}")
 
-    result = runner.invoke(app_unset, [ENV_CSTAR_SLURM_ACCOUNT], color=False)
+    result = runner.invoke(app_unset, [ENV_CSTAR_SCHEDULER_ACCOUNT], color=False)
 
     assert result.exit_code == 0, result.output
-    assert path.read_text() == f"# {ENV_CSTAR_SLURM_ACCOUNT}=\n{EXISTING_FILE}"
+    assert path.read_text() == f"# {ENV_CSTAR_SCHEDULER_ACCOUNT}=\n{EXISTING_FILE}"
 
 
 def test_set_fills_in_a_name_written_without_equals(
@@ -333,12 +341,12 @@ def test_set_fills_in_a_name_written_without_equals(
 ) -> None:
     """`set` gives a value to a line naming the setting with no ``=``, in place."""
     path = isolate_user_config
-    path.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}\n{EXISTING_FILE}")
+    path.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}\n{EXISTING_FILE}")
 
-    result = runner.invoke(app_set, [ENV_CSTAR_SLURM_ACCOUNT, "m1234"], color=False)
+    result = runner.invoke(app_set, [ENV_CSTAR_SCHEDULER_ACCOUNT, "m1234"], color=False)
 
     assert result.exit_code == 0, result.output
-    assert path.read_text() == f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n{EXISTING_FILE}"
+    assert path.read_text() == f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n{EXISTING_FILE}"
 
 
 def test_set_keeps_lines_the_loader_skips(
@@ -411,3 +419,16 @@ def test_set_stores_a_log_level_in_upper_case(
     assert f"Set {ENV_CSTAR_LOG_LEVEL}=DEBUG in" in result.stdout
     assert "reads back as" not in result.stdout
     assert read_user_config(path) == {ENV_CSTAR_LOG_LEVEL: "DEBUG"}
+
+
+def test_set_refuses_an_old_name_naming_the_new_one(
+    runner: CliRunner,
+    isolate_user_config: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `set` of a renamed setting's old name is refused naming the new name."""
+    result = runner.invoke(app_set, ["CSTAR_SLURM_ACCOUNT", "x"], color=False)
+
+    assert result.exit_code == 2
+    assert ENV_CSTAR_SCHEDULER_ACCOUNT in flatten_cli_output(result.stderr)
+    assert not isolate_user_config.exists()

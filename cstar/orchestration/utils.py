@@ -7,55 +7,55 @@ _GROUP_ORCH: t.Final[str] = "Orchestration"
 _GROUP_DEV: t.Final[str] = "Developer Only"
 
 
-ENV_CSTAR_SLURM_ACCOUNT: t.Annotated[
-    t.Literal["CSTAR_SLURM_ACCOUNT"],
+ENV_CSTAR_SCHEDULER_ACCOUNT: t.Annotated[
+    t.Literal["CSTAR_SCHEDULER_ACCOUNT"],
     EnvVar(
-        "Account ID to be used by the SLURM scheduler.",
+        "Account charged for the jobs C-Star submits.",
         _GROUP_ORCH,
         "",
     ),
-] = "CSTAR_SLURM_ACCOUNT"
-"""Environment variable containing the account ID to be used by the SLURM scheduler."""
+] = "CSTAR_SCHEDULER_ACCOUNT"
+"""Environment variable containing the account charged for submitted jobs."""
 
-ENV_CSTAR_SLURM_MAX_WALLTIME: t.Annotated[
-    t.Literal["CSTAR_SLURM_MAX_WALLTIME"],
+ENV_CSTAR_SCHEDULER_MAX_WALLTIME: t.Annotated[
+    t.Literal["CSTAR_SCHEDULER_MAX_WALLTIME"],
     EnvVar(
-        "Maximum walltime allowed by the SLURM scheduler.",
+        "Walltime each submitted job asks for, `HH:MM:SS`.",
         _GROUP_ORCH,
         "48:00:00",
     ),
-] = "CSTAR_SLURM_MAX_WALLTIME"
-"""Environment variable containing the maximum walltime allowed by the SLURM scheduler."""
+] = "CSTAR_SCHEDULER_MAX_WALLTIME"
+"""Environment variable containing the walltime each submitted job asks for."""
 
-ENV_CSTAR_SLURM_QUEUE: t.Annotated[
-    t.Literal["CSTAR_SLURM_QUEUE"],
+ENV_CSTAR_SCHEDULER_QUEUE: t.Annotated[
+    t.Literal["CSTAR_SCHEDULER_QUEUE"],
     EnvVar(
-        "SLURM priority (queue) used by the SLURM scheduler.",
+        "Queue (partition or QOS) C-Star submits jobs to.",
         _GROUP_ORCH,
         "",
     ),
-] = "CSTAR_SLURM_QUEUE"
-"""Environment variable containing the SLURM priority (queue) used by the SLURM scheduler."""
+] = "CSTAR_SCHEDULER_QUEUE"
+"""Environment variable containing the queue (partition or QOS) jobs are submitted to."""
 
-ENV_CSTAR_SLURM_GPU_ACCOUNT: t.Annotated[
-    t.Literal["CSTAR_SLURM_GPU_ACCOUNT"],
+ENV_CSTAR_SCHEDULER_GPU_ACCOUNT: t.Annotated[
+    t.Literal["CSTAR_SCHEDULER_GPU_ACCOUNT"],
     EnvVar(
-        "Account charged for GPU jobs; unset, GPU jobs use CSTAR_SLURM_ACCOUNT. "
+        "Account charged for GPU jobs; unset, GPU jobs use CSTAR_SCHEDULER_ACCOUNT. "
         "On Perlmutter GPU projects end in `_g`.",
         _GROUP_ORCH,
         "",
     ),
-] = "CSTAR_SLURM_GPU_ACCOUNT"
+] = "CSTAR_SCHEDULER_GPU_ACCOUNT"
 """Environment variable containing the account charged for GPU jobs."""
 
-ENV_CSTAR_SLURM_GPU_QUEUE: t.Annotated[
-    t.Literal["CSTAR_SLURM_GPU_QUEUE"],
+ENV_CSTAR_SCHEDULER_GPU_QUEUE: t.Annotated[
+    t.Literal["CSTAR_SCHEDULER_GPU_QUEUE"],
     EnvVar(
         "Partition or QOS for GPU jobs; unset, the system's registered GPU queue.",
         _GROUP_ORCH,
         "",
     ),
-] = "CSTAR_SLURM_GPU_QUEUE"
+] = "CSTAR_SCHEDULER_GPU_QUEUE"
 """Environment variable containing the partition or QOS used for GPU jobs."""
 
 

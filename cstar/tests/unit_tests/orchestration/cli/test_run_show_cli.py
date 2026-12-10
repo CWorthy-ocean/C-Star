@@ -254,7 +254,7 @@ def test_a_run_id_refreshes_without_the_settings_a_launch_needs(run: FakeRun) ->
     write_record(run)
     unset = CstarExpectationFailed(
         "Unable to load environment variables required by the system: "
-        "CSTAR_SLURM_ACCOUNT"
+        "CSTAR_SCHEDULER_ACCOUNT"
     )
 
     with (

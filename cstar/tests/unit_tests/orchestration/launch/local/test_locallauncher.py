@@ -194,7 +194,7 @@ def test_proxy_script_records_running_only_after_its_sentinel(
         pytest.param({"local": {}}, id="empty local overrides"),
         pytest.param({}, id="no overrides"),
         pytest.param(
-            {"slurm": {"num_cpus": 4}},
+            {"scheduler": {"num_cpus": 4}},
             id="foreign launcher overrides ignored",
         ),
     ],
@@ -396,7 +396,9 @@ def test_check_preconditions_ignores_malformed_local_overrides() -> None:
     ("overrides_by_step", "available"),
     [
         pytest.param({"a": WALLTIME}, {"gtimeout": "/brew/gtimeout"}, id="resolves"),
-        pytest.param({"a": {}, "b": {"slurm": {"num_cpus": 4}}}, {}, id="no walltime"),
+        pytest.param(
+            {"a": {}, "b": {"scheduler": {"num_cpus": 4}}}, {}, id="no walltime"
+        ),
     ],
 )
 def test_check_preconditions_passes(

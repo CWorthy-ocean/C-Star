@@ -48,7 +48,7 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.file_system import DirectoryManager
 from cstar.orchestration.serialization import read_blueprint_raw
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT
+from cstar.orchestration.utils import ENV_CSTAR_SCHEDULER_ACCOUNT
 from cstar.system.migration import (
     BlueprintMigration,
     CstarManualMigrationError,
@@ -488,9 +488,9 @@ def test_root_callback_skips_unknown_and_removed_settings(
     flatten_cli_output : Callable[[str], str]
         Fixture that joins the output lines that rich wrapped.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
     isolate_user_config.write_text(
-        f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n"
+        f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n"
         "CSTAR_ORCH_TRX_FREQ=1D\n"
         "CSTAR_FROM_A_NEWER_VERSION=1\n"
     )
@@ -501,7 +501,7 @@ def test_root_callback_skips_unknown_and_removed_settings(
     assert result.stderr.count("Ignoring a line in") == 2
     assert "CSTAR_ORCH_TRX_FREQ has no effect" in result.stderr
     assert "CSTAR_FROM_A_NEWER_VERSION is not a setting C-Star" in result.stderr
-    assert f"{ENV_CSTAR_SLURM_ACCOUNT}: m1234 [config]" in flatten_cli_output(
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}: m1234 [config]" in flatten_cli_output(
         result.stdout
     )
 
@@ -585,16 +585,16 @@ def test_root_callback_loads_the_configuration_file(
     flatten_cli_output : Callable[[str], str]
         Fixture that joins the output lines that rich wrapped.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    isolate_user_config.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    isolate_user_config.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
 
     result = CliRunner().invoke(root_app, ["env", "show"], color=False)
 
     assert result.exit_code == 0, result.stderr
-    assert f"{ENV_CSTAR_SLURM_ACCOUNT}: m1234 [config]" in flatten_cli_output(
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}: m1234 [config]" in flatten_cli_output(
         result.stdout
     )
-    assert os.environ[ENV_CSTAR_SLURM_ACCOUNT] == "m1234"
+    assert os.environ[ENV_CSTAR_SCHEDULER_ACCOUNT] == "m1234"
 
 
 def test_root_callback_applies_a_log_level_from_the_file_to_existing_loggers(

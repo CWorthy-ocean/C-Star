@@ -12,7 +12,7 @@ from cstar.base.env import ENV_CSTAR_SYSTEM, load_user_config_for_repair
 from cstar.base.exceptions import CstarError
 from cstar.base.gitutils import GIT_INSTALL_COMMAND, require_git
 from cstar.cli.system.add import looks_like_path, read_draft
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_MAX_WALLTIME
+from cstar.orchestration.utils import ENV_CSTAR_SCHEDULER_MAX_WALLTIME
 from cstar.roms.build_verification import (
     DECLARED_PREFIX_VARS,
     _resolved_conda_prefix,
@@ -442,7 +442,7 @@ def check_scheduler(
                 if command
                 else "no walltime limit reported"
             )
-            detail = f"{said}; a job asks for {ENV_CSTAR_SLURM_MAX_WALLTIME}"
+            detail = f"{said}; a job asks for {ENV_CSTAR_SCHEDULER_MAX_WALLTIME}"
             results.append(CheckResult(step, STATUS_PASS, detail))
         else:
             results.append(

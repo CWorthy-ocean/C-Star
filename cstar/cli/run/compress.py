@@ -63,11 +63,14 @@ from cstar.orchestration.manifest import (
     fold_step_records,
     read_run_manifest,
 )
-from cstar.orchestration.models import Step, Workplan
+from cstar.orchestration.models import KEY_SCHEDULER, Step, Workplan
 from cstar.orchestration.orchestration import LiveWorkplan, Status
 from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.tracking import WorkplanRun, require_writable
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE
+from cstar.orchestration.utils import (
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_QUEUE,
+)
 from cstar.roms.outputs import OUTPUT_STREAMS
 from cstar.system.manager import get_sysmgr, outside_scheduler_job
 
@@ -279,7 +282,7 @@ def _duration(seconds: float) -> str:
 def _job_settings(
     total_bytes: int, per_worker: int, yes: bool, cpus: int | None
 ) -> dict[str, t.Any]:
-    """Ask for the SLURM resources of a submitted job; returns `compute_overrides.slurm`.
+    """Ask for the SLURM resources of a submitted job; returns `compute_overrides.scheduler`.
 
     `cpus` skips the question about the cores.
     """
@@ -299,21 +302,21 @@ def _job_settings(
     walltime = f"{hours:02d}:00:00"
     if not yes:
         walltime = typer.prompt("  Walltime (HH:MM:SS)", default=walltime)
-    queue = os.getenv(ENV_CSTAR_SLURM_QUEUE, "")
-    account = os.getenv(ENV_CSTAR_SLURM_ACCOUNT, "")
+    queue = os.getenv(ENV_CSTAR_SCHEDULER_QUEUE, "")
+    account = os.getenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "")
     if not yes:
         queue = typer.prompt("  Queue", default=queue or "shared")
         account = typer.prompt("  Account", default=account, show_default=bool(account))
-    slurm: dict[str, t.Any] = {
+    scheduler: dict[str, t.Any] = {
         "num_cpus": cpus,
         "max_walltime": walltime,
         "single_node": True,
     }
     if queue:
-        slurm["queue_name"] = queue
+        scheduler["queue_name"] = queue
     if account:
-        slurm["account_name"] = account
-    return slurm
+        scheduler["account_name"] = account
+    return scheduler
 
 
 def _resolve_run(
@@ -491,8 +494,8 @@ def compress(
     if not submit and not now:
         has_slurm = shutil.which("sbatch") is not None
         submit = _yn("Submit as a SLURM job?", has_slurm, yes) if has_slurm else False
-    slurm = _job_settings(total, per_worker, yes, workers) if submit else {}
-    n_workers = int(slurm.get("num_cpus", 0))
+    scheduler = _job_settings(total, per_worker, yes, workers) if submit else {}
+    n_workers = int(scheduler.get("num_cpus", 0))
     if not n_workers:
         if (
             chosen
@@ -554,7 +557,7 @@ def compress(
                     name=COMMAND_COMPRESS,
                     application=APP_NAME,
                     blueprint=str(bp_path),
-                    compute_overrides={"slurm": slurm},
+                    compute_overrides={KEY_SCHEDULER: scheduler},
                 )
             ],
         )

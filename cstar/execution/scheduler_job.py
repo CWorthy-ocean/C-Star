@@ -18,8 +18,11 @@ from cstar.base.exceptions import CstarError
 from cstar.base.feature import is_flag_enabled
 from cstar.base.utils import _run_cmd
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE
-from cstar.system.environment import SlurmSettingsBase
+from cstar.orchestration.utils import (
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_QUEUE,
+)
+from cstar.system.environment import SchedulerSettingsBase
 from cstar.system.manager import get_sysmgr
 from cstar.system.scheduler import (
     PBSScheduler,
@@ -452,18 +455,18 @@ def create_scheduler_job(
         raise TypeError(f"Unsupported scheduler type: {type(scheduler).__name__}")
 
     klass = sysmgr.environment.settings_klass
-    if klass is not None and issubclass(klass, SlurmSettingsBase):
+    if klass is not None and issubclass(klass, SchedulerSettingsBase):
         # a GPU job on a system with GPU nodes takes that system's GPU queue
         supplied = {
-            ENV_CSTAR_SLURM_ACCOUNT: bool(account_key),
-            ENV_CSTAR_SLURM_QUEUE: bool(queue_name)
+            ENV_CSTAR_SCHEDULER_ACCOUNT: bool(account_key),
+            ENV_CSTAR_SCHEDULER_QUEUE: bool(queue_name)
             or (gpus > 0 and scheduler.gpu is not None),
         }
         required = klass.required_settings()
         if missing := [n for n, ok in supplied.items() if n in required and not ok]:
             msg = (
                 f"Unable to submit a job: {' and '.join(missing)} must be set on "
-                "this system. Run `cstar init` to save your SLURM settings, or "
+                "this system. Run `cstar init` to save your scheduler settings, or "
                 "export them in your shell."
             )
             raise CstarError(msg)
@@ -475,9 +478,9 @@ def create_scheduler_job(
         and not account_key
     ):
         raise CstarError(
-            "GPU jobs on this system need an account: set CSTAR_SLURM_GPU_ACCOUNT "
-            "(or CSTAR_SLURM_ACCOUNT), run `cstar init`, or give `account_name` "
-            "in the step's compute_overrides.slurm (a GPU step does not take the "
+            "GPU jobs on this system need an account: set CSTAR_SCHEDULER_GPU_ACCOUNT "
+            "(or CSTAR_SCHEDULER_ACCOUNT), run `cstar init`, or give `account_name` "
+            "in the step's compute_overrides.scheduler (a GPU step does not take the "
             "workplan-wide account_name)."
         )
 

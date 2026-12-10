@@ -36,7 +36,7 @@ from pydantic import (
 from cstar.base.env import BUNDLED_CATALOG_ROOT
 from cstar.base.exceptions import CstarError
 from cstar.base.log import get_logger
-from cstar.system.environment import EnvSettingsBase, SlurmSettingsBase
+from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.migration import VersionedDocument
 from cstar.system.scheduler import (
     PBSQueue,
@@ -83,8 +83,8 @@ REQUIRE_QUEUE: t.Final = "queue"
 """A `require` entry: a job must name its queue."""
 
 _REQUIRED_FIELDS: t.Final[dict[str, str]] = {
-    REQUIRE_ACCOUNT: "SLURM_ACCOUNT",
-    REQUIRE_QUEUE: "SLURM_QUEUE",
+    REQUIRE_ACCOUNT: "SCHEDULER_ACCOUNT",
+    REQUIRE_QUEUE: "SCHEDULER_QUEUE",
 }
 """The settings field each `require` entry makes required."""
 
@@ -485,7 +485,7 @@ class SystemSpec(_SpecModel, VersionedDocument):
     def settings_klass(self) -> type[EnvSettingsBase]:
         """Build the settings class that loads what a job on this system needs.
 
-        A system with a scheduler gets a `SlurmSettingsBase` whose fields named
+        A system with a scheduler gets a `SchedulerSettingsBase` whose fields named
         by `require` are required (`min_length=1`, which `required_settings`
         reads) and whose others may be empty; a system without one needs nothing.
         Each call builds a new class, so callers build it once.
@@ -500,7 +500,7 @@ class SystemSpec(_SpecModel, VersionedDocument):
         }
         return create_model(
             f"{self.class_stem}Settings",
-            __base__=SlurmSettingsBase,
+            __base__=SchedulerSettingsBase,
             __doc__=f"The settings a job on {self.name} needs.",
             **optional,
         )

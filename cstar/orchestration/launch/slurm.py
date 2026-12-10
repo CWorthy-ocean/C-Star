@@ -2,14 +2,12 @@ import asyncio
 import os
 import typing as t
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-
 from cstar.applications.core import get_application
-from cstar.base.adapter import ConfiguredModelAdapter, CstarAdaptationError
+from cstar.base.adapter import CstarAdaptationError
 from cstar.base.env import ENV_CSTAR_RUNID, get_env_item
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import get_logger
-from cstar.base.utils import WALLTIME_RE, _run_cmd, utc_now
+from cstar.base.utils import _run_cmd, utc_now
 from cstar.execution.file_system import rotate_file
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
@@ -19,6 +17,10 @@ from cstar.execution.scheduler_job import (
     get_slurm_batches,
 )
 from cstar.orchestration.adapter import StepToRunRequestAdapter
+from cstar.orchestration.compute_environment import (
+    SchedulerComputeAdapter,
+    SchedulerComputeSpec,
+)
 from cstar.orchestration.launch.common import (
     build_attempt_log_header,
     cancel_prior_attempt,
@@ -39,11 +41,11 @@ from cstar.orchestration.orchestration import (
 )
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.manager import get_sysmgr
 
@@ -52,164 +54,6 @@ if t.TYPE_CHECKING:
     from cstar.orchestration.orchestration import LiveStep
 
 log = get_logger(__name__)
-
-
-class SlurmComputeSpec(BaseModel):
-    num_cpus: int = Field(default=1)
-    """Total number of CPUs required by the job."""
-    num_nodes: int | None = None
-    """The number of nodes to request.
-
-    When unset, C-Star derives the minimum node count from the queue's CPUs
-    per node so jobs that fit on one node stay on one node.
-    """
-    cpus_per_node: int | None = None
-    """The number of CPUs to request per node.
-
-    Also used as the assumed per-node capacity when deriving the node count,
-    e.g. to target a partition's larger node types instead of its smallest.
-    """
-    single_node: bool = False
-    """Whether the job is confined to a single node.
-
-    Set from the blueprint's `single_node` at schedule time. The job is pinned
-    to one node and `num_cpus` is clamped to the queue's CPUs per node rather
-    than spilling onto nodes a single-process application cannot use.
-    """
-    max_walltime: str = Field(default="", pattern=WALLTIME_RE)
-    """The maximum walltime for the job, `HH:MM:SS` or SLURM's `D-HH:MM:SS`."""
-    num_gpus: int = Field(default=0, ge=0)
-    """GPU-bearing tasks: each needs one GPU; zero for a CPU job.
-
-    The node count follows from the system's GPUs per node.
-    """
-    gpus_per_node: int | None = Field(default=None, ge=1)
-    """GPUs per node to plan against; unset, the system's registered value."""
-    queue_name: str = ""
-    """The priority of the job."""
-    account_name: str = ""
-    """The SLURM account to run the job under."""
-
-    model_config: t.ClassVar[ConfigDict] = ConfigDict(
-        extra="forbid", str_strip_whitespace=True
-    )
-    """Configure model to ignore empty strings.
-
-    Unknown keys are rejected: they would otherwise be dropped silently, and a
-    typo'd `num_gpus` would run a CPU job.
-    """
-
-    @model_validator(mode="after")
-    def _single_node_needs_one_node(self) -> "SlurmComputeSpec":
-        """Reject a `single_node` spec that also asks for more than one node, so
-        the contradiction surfaces when the workplan is checked rather than at
-        submission.
-        """
-        if self.single_node and self.num_nodes is not None and self.num_nodes != 1:
-            msg = (
-                f"single_node is set but num_nodes={self.num_nodes}; a single-node "
-                "job must use num_nodes=1 (or leave num_nodes unset)"
-            )
-            raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _gpus_per_node_needs_gpus(self) -> "SlurmComputeSpec":
-        """Reject GPU planning values that contradict the rest of the spec, so
-        the contradiction surfaces when the workplan is checked rather than at
-        submission.
-        """
-        if self.gpus_per_node is None:
-            return self
-        if self.num_gpus == 0:
-            msg = (
-                f"gpus_per_node is set ({self.gpus_per_node}) but num_gpus=0; "
-                "set num_gpus, or drop gpus_per_node for a CPU job"
-            )
-            raise ValueError(msg)
-        if self.single_node and self.num_gpus > self.gpus_per_node:
-            msg = (
-                f"single_node is set but num_gpus={self.num_gpus} exceeds "
-                f"gpus_per_node={self.gpus_per_node}; a single-node job cannot "
-                "span more than one node's GPUs"
-            )
-            raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _gpus_need_tasks(self) -> "SlurmComputeSpec":
-        """Reject more GPUs than tasks, so the contradiction surfaces when the
-        workplan is checked rather than at submission.
-        """
-        if self.num_gpus > self.num_cpus:
-            msg = (
-                f"num_gpus={self.num_gpus} exceeds num_cpus={self.num_cpus}; "
-                "a GPU job needs at least one task per GPU, so set num_cpus"
-            )
-            raise ValueError(msg)
-        return self
-
-    @property
-    def environment(self) -> dict[str, str]:
-        environment: dict[str, str] = {}
-        if self.account_name and self.account_name != os.getenv(
-            ENV_CSTAR_SLURM_ACCOUNT
-        ):
-            environment[ENV_CSTAR_SLURM_ACCOUNT] = self.account_name
-
-        if self.queue_name and self.queue_name != os.getenv(ENV_CSTAR_SLURM_QUEUE):
-            environment[ENV_CSTAR_SLURM_QUEUE] = self.queue_name
-
-        if self.max_walltime and self.max_walltime != os.getenv(
-            ENV_CSTAR_SLURM_MAX_WALLTIME
-        ):
-            environment[ENV_CSTAR_SLURM_MAX_WALLTIME] = self.max_walltime
-
-        return environment
-
-
-class SlurmComputeAdapter(ConfiguredModelAdapter[KeyValueStore, SlurmComputeSpec]):
-    """Adapts a `KeyValueStore` containing optional overrides into a `SlurmComputeSpec`."""
-
-    def adapt(self, model: KeyValueStore) -> SlurmComputeSpec:
-        """Adapt the input into a `SlurmComputeSpec`.
-
-        Parameters
-        ----------
-        model : KeyValueStore
-            The `KeyValueStore` to be adapted.
-
-        Returns
-        -------
-        SlurmComputeSpec
-
-        Raises
-        ------
-        CstarExpectationFailed
-            If the input cannot be used to attempt adaptation.
-        CstarAdaptationError
-            If the input cannot be successfully adapted to the target type.
-        """
-        if not model:
-            msg = "Compute overrides were not supplied to the SlurmComputeAdapter"
-            raise CstarExpectationFailed(msg)
-
-        overrides_ = t.cast("dict[str, str | int]", model.get("slurm", {}))
-        if not overrides_:
-            msg = "No SLURM overrides were supplied to the SlurmComputeAdapter"
-            raise CstarExpectationFailed(msg)
-
-        try:
-            compute = SlurmComputeSpec.model_validate(overrides_)
-
-            if not compute.model_dump(exclude_defaults=True):
-                msg = "Non-default SLURM compute overrides were not specified."
-                log.debug(msg)
-
-            return compute
-        except ValidationError as ex:
-            msg = f"Unable to adapt model {model!r} into SlurmComputeSpec"
-            raise CstarAdaptationError(msg) from ex
 
 
 class SlurmHandle(ProcessHandle):
@@ -235,20 +79,20 @@ class SlurmLauncher(Launcher[SlurmHandle]):
     def configured_queue() -> str:
         """Get the queue to use for SLURM jobs.
 
-        Read from the environment variable `CSTAR_SLURM_QUEUE`.
+        Read from the environment variable `CSTAR_SCHEDULER_QUEUE`.
 
         Returns
         -------
         str
             The queue to use for SLURM jobs.
         """
-        return get_env_item(ENV_CSTAR_SLURM_QUEUE).value
+        return get_env_item(ENV_CSTAR_SCHEDULER_QUEUE).value
 
     @staticmethod
     def configured_gpu_queue() -> str:
         """Get the queue to use for GPU SLURM jobs.
 
-        Read from the environment variable `CSTAR_SLURM_GPU_QUEUE`.
+        Read from the environment variable `CSTAR_SCHEDULER_GPU_QUEUE`.
 
         Returns
         -------
@@ -256,13 +100,13 @@ class SlurmLauncher(Launcher[SlurmHandle]):
             The queue to use for GPU jobs; empty when unset, in which case the
             system's registered GPU queue applies.
         """
-        return get_env_item(ENV_CSTAR_SLURM_GPU_QUEUE).value
+        return get_env_item(ENV_CSTAR_SCHEDULER_GPU_QUEUE).value
 
     @staticmethod
     def configured_gpu_account() -> str:
         """Get the account to charge for GPU SLURM jobs.
 
-        Read from the environment variable `CSTAR_SLURM_GPU_ACCOUNT`.
+        Read from the environment variable `CSTAR_SCHEDULER_GPU_ACCOUNT`.
 
         Returns
         -------
@@ -270,14 +114,14 @@ class SlurmLauncher(Launcher[SlurmHandle]):
             The account for GPU jobs; empty when unset, in which case GPU jobs
             use `configured_account()`.
         """
-        return get_env_item(ENV_CSTAR_SLURM_GPU_ACCOUNT).value
+        return get_env_item(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT).value
 
     _SPEC_ENV: t.ClassVar[dict[str, str]] = {
-        "account_name": ENV_CSTAR_SLURM_ACCOUNT,
-        "queue_name": ENV_CSTAR_SLURM_QUEUE,
-        "max_walltime": ENV_CSTAR_SLURM_MAX_WALLTIME,
+        "account_name": ENV_CSTAR_SCHEDULER_ACCOUNT,
+        "queue_name": ENV_CSTAR_SCHEDULER_QUEUE,
+        "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
     }
-    """The `SlurmComputeSpec` field each `configured_*` environment variable backs.
+    """The `SchedulerComputeSpec` field each `configured_*` environment variable backs.
 
     Only the CPU settings are listed: a GPU step takes its queue from the system
     when none is configured, so a workplan's CPU steps still need these set.
@@ -288,8 +132,8 @@ class SlurmLauncher(Launcher[SlurmHandle]):
         """Return the environment variables the workplan supplies SLURM values for.
 
         A variable counts as supplied when the workplan's
-        `compute_environment.slurm` sets the matching field, or when every
-        step's `compute_overrides.slurm` does. Overrides that do not form a
+        `compute_environment.scheduler` sets the matching field, or when every
+        step's `compute_overrides.scheduler` does. Overrides that do not form a
         valid spec supply nothing here; scheduling reports them.
 
         Parameters
@@ -304,7 +148,7 @@ class SlurmLauncher(Launcher[SlurmHandle]):
 
         def supplied(store: KeyValueStore) -> set[str]:
             try:
-                spec = SlurmComputeAdapter().adapt(store)
+                spec = SchedulerComputeAdapter().adapt(store)
             except (CstarExpectationFailed, CstarAdaptationError):
                 return set()
             return {var for field, var in cls._SPEC_ENV.items() if getattr(spec, field)}
@@ -322,37 +166,37 @@ class SlurmLauncher(Launcher[SlurmHandle]):
     def configured_walltime() -> str:
         """Get the max-walltime to use for SLURM jobs.
 
-        Read from the environment variable `CSTAR_SLURM_MAX_WALLTIME`.
+        Read from the environment variable `CSTAR_SCHEDULER_MAX_WALLTIME`.
 
         Returns
         -------
         str
             The max-walltime to use for SLURM jobs.
         """
-        return get_env_item(ENV_CSTAR_SLURM_MAX_WALLTIME).value
+        return get_env_item(ENV_CSTAR_SCHEDULER_MAX_WALLTIME).value
 
     @staticmethod
     def configured_account() -> str:
         """Get the account to use for SLURM jobs.
 
-        Read from the environment variable `CSTAR_SLURM_ACCOUNT`.
+        Read from the environment variable `CSTAR_SCHEDULER_ACCOUNT`.
 
         Returns
         -------
         str
             The account to use for SLURM jobs.
         """
-        return get_env_item(ENV_CSTAR_SLURM_ACCOUNT).value
+        return get_env_item(ENV_CSTAR_SCHEDULER_ACCOUNT).value
 
     @staticmethod
-    def _get_default_compute_spec(step: "LiveStep") -> SlurmComputeSpec:
+    def _get_default_compute_spec(step: "LiveStep") -> SchedulerComputeSpec:
         """Create the default CPU compute spec for SLURM.
 
         A GPU step does not use this default; see `_get_compute_spec`.
 
         `num_cpus` here is only a floor: the workplan transformer records
         each step's actual cpu requirement into
-        `compute_overrides["slurm"]["num_cpus"]` at schedule time (read from
+        `compute_overrides["scheduler"]["num_cpus"]` at schedule time (read from
         the blueprint where it can be), and `_get_compute_spec` overlays
         those `compute_overrides` on top of this default. The launcher
         itself never inspects blueprint content, so this stays correct for
@@ -366,16 +210,16 @@ class SlurmLauncher(Launcher[SlurmHandle]):
 
         Returns
         -------
-        SlurmComputeSpec
+        SchedulerComputeSpec
         """
-        return SlurmComputeSpec(
+        return SchedulerComputeSpec(
             max_walltime=SlurmLauncher.configured_walltime(),
             queue_name=SlurmLauncher.configured_queue(),
             account_name=SlurmLauncher.configured_account(),
         )
 
     @staticmethod
-    def _get_compute_spec(step: "LiveStep") -> SlurmComputeSpec:
+    def _get_compute_spec(step: "LiveStep") -> SchedulerComputeSpec:
         """Return a compute spec that has been customized with any
         overrides specified in the step.
 
@@ -386,12 +230,12 @@ class SlurmLauncher(Launcher[SlurmHandle]):
 
         Returns
         -------
-        SlurmComputeSpec
+        SchedulerComputeSpec
         """
-        overrides: SlurmComputeSpec | None = None
+        overrides: SchedulerComputeSpec | None = None
         if step.compute_overrides:
             try:
-                overrides = SlurmComputeAdapter().adapt(step.compute_overrides)
+                overrides = SchedulerComputeAdapter().adapt(step.compute_overrides)
             except CstarExpectationFailed:
                 # overrides carry nothing for this launcher; keep the default
                 msg = f"No SLURM overrides for step {step.name!r}; using defaults"
@@ -409,7 +253,7 @@ class SlurmLauncher(Launcher[SlurmHandle]):
         # submitted to the GPU queue; with none configured the queue stays empty
         # and the job takes the system's registered GPU queue.
         default_compute = (
-            SlurmComputeSpec(
+            SchedulerComputeSpec(
                 max_walltime=SlurmLauncher.configured_walltime(),
                 queue_name=SlurmLauncher.configured_gpu_queue(),
                 account_name=SlurmLauncher.configured_gpu_account()

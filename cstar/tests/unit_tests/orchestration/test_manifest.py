@@ -838,7 +838,7 @@ class TestDescribeSteps:
         base = self._hash(tmp_path)
 
         assert base == self._hash(
-            tmp_path, compute_overrides={"slurm": {"num_cpus": 4}}
+            tmp_path, compute_overrides={"scheduler": {"num_cpus": 4}}
         )
         assert base == self._hash(tmp_path, workflow_overrides={"clobber": True})
 
