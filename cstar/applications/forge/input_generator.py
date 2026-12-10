@@ -42,6 +42,7 @@ from cstar.applications.forge.blueprint import (
     NestedChild,
     OpenBoundaries,
     UserProvidedFile,
+    children_include_pressure_fluxes,
 )
 from cstar.applications.forge.engine import CHILD_VERTICAL_KWARGS
 from cstar.applications.forge.file_system import INPUT_RECORD_NAME
@@ -1238,8 +1239,8 @@ class RomsInputGenerator(InputGenerator):
                 # As 0.20.0 recorded them, so its inputs are reused; only the grid
                 # step reads the nesting settings.
                 nesting_period=self.nest_period,
-                nesting_include_pressure_fluxes=any(
-                    c.include_pressure_fluxes for c in self.children.values()
+                nesting_include_pressure_fluxes=children_include_pressure_fluxes(
+                    self.children
                 ),
             )
             content.update({name: getattr(self, name) for name in step.run_dates})

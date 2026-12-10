@@ -109,7 +109,7 @@ from cstar.system.migration import for_writing
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from cstar.applications.ucla_roms_gpu.models import TilingParameterSet
     from cstar.orchestration.models import CatalogSpecKind
@@ -840,12 +840,21 @@ class NestedChild(_Section):
     ``Domain.grid_kwargs_parent``."""
     include_pressure_fluxes: bool = Field(default=False)
     """Whether to include baroclinic pressure fluxes in this child's nesting file
-    (passed to make_nesting_info as include_pressure_fluxes)."""
+    (passed to make_nesting_info as include_pressure_fluxes). The parent run then
+    computes them every step (``calc_pflx``); only sponge tuning in the child
+    reads them."""
 
 
 NestedChildren = Annotated[
     dict[ChildName, NestedChild], Field(max_length=EXTRACT_CHILDREN_MAX)
 ]
+
+
+def children_include_pressure_fluxes(children: Mapping[str, NestedChild]) -> bool:
+    """Whether any child's nesting file asks the parent run for the baroclinic
+    pressure fluxes ``up``/``vp``, which ROMS computes only with ``calc_pflx``.
+    """
+    return any(child.include_pressure_fluxes for child in children.values())
 
 
 class Domain(_Section):

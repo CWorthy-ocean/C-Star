@@ -335,7 +335,7 @@ fields:
     hint: How often boundary values are written to the nesting files, for all children.
   nesting.nest_pressure_fluxes:
     label: Include pressure fluxes
-    hint: Includes baroclinic pressure flux variables in this child's nesting file.
+    hint: Includes baroclinic pressure flux variables in this child's nesting file; this run then computes them every step (calc_pflx).
   parent_enable:
     label: Enable parent domain
     hint: Declares that this grid is nested inside a coarser parent grid.
