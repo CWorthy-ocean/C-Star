@@ -19,6 +19,7 @@ from cstar.base.provenance import package_versions, system_name
 from cstar.base.utils import utc_now
 from cstar.entrypoint.service import Service
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_CLOBBER_HELP,
     ARG_DIRECTIVES_URI_LONG,
@@ -28,7 +29,6 @@ from cstar.entrypoint.utils import (
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
-    ARG_PREBUILT,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -388,7 +388,7 @@ def create_parser() -> argparse.ArgumentParser:
         help=ARG_PRE_RUN_HELP,
     )
     parser.add_argument(
-        ARG_PREBUILT,
+        ARG_BUILD_PINS,
         type=Path,
         default=None,
         help=argparse.SUPPRESS,

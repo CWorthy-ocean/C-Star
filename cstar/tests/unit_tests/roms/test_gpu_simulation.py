@@ -617,16 +617,6 @@ class TestGpuEnvironment:
             mock.call.base_setup(clobber=True),
         ]
 
-    def test_setup_refuses_a_prebuilt_build_before_anything_is_staged(
-        self, sim: ROMSGpuSimulation, gpu_system: mock.Mock
-    ) -> None:
-        with mock.patch.object(ROMSSimulation, "setup") as mock_base_setup:
-            with pytest.raises(ValueError, match="compiles in its job"):
-                sim.setup(prebuilt=Path("x"))
-
-        gpu_system.environment_for.assert_not_called()
-        mock_base_setup.assert_not_called()
-
     def test_setup_refuses_a_build_cache_request(
         self, sim: ROMSGpuSimulation, gpu_system: mock.Mock
     ) -> None:

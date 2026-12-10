@@ -360,17 +360,15 @@ def test_entry_locked_body_errors_propagate(cache_home: Path) -> None:
     with pytest.raises(LockTimeoutError, match="from the body"):
         with entry_locked(entry):
             raise LockTimeoutError("from the body")
-    with pytest.raises(ValueError, match="boom"):
-        with entry_locked(entry):
-            raise ValueError("boom")
+    with pytest.raises(ValueError, match="boom"), entry_locked(entry):
+        raise ValueError("boom")
 
 
 def test_entry_locked_acquisition_timeout(cache_home: Path) -> None:
     """A lock held elsewhere raises `LockTimeoutError` at entry."""
     entry = builds_root(APP) / DIGEST
-    with _lock_held(entry), pytest.raises(LockTimeoutError):
-        with entry_locked(entry):
-            pytest.fail("the lock should not have been acquired")
+    with _lock_held(entry), pytest.raises(LockTimeoutError), entry_locked(entry):
+        pytest.fail("the lock should not have been acquired")
 
 
 def test_entry_locked_unsupported_warns(
@@ -388,8 +386,84 @@ def test_entry_locked_unsupported_warns(
     with (
         mock.patch("cstar.io.build_cache.locked", unsupported),
         caplog.at_level(logging.WARNING),
+        entry_locked(entry),
     ):
-        with entry_locked(entry):
-            ran = True
+        ran = True
     assert ran
     assert "File locking is not supported" in caplog.text
+
+
+class TestPins:
+    """A run's pins: their path, lock, exclusive create and atomic replace."""
+
+    def test_pin_path(self, tmp_path: Path) -> None:
+        assert build_cache.pin_path(tmp_path, APP, DIGEST) == (
+            tmp_path / APP / f"{DIGEST}.json"
+        )
+        assert build_cache.PINS_DIR_NAME == "build-pins"
+
+    def test_create_is_exclusive(self, tmp_path: Path) -> None:
+        pin = build_cache.pin_path(tmp_path, APP, DIGEST)
+
+        assert build_cache.create_pin(pin, {"cache_digest": "a"}) is True
+        assert build_cache.create_pin(pin, {"cache_digest": "b"}) is False
+
+        assert build_cache.read_pin(pin) == {"cache_digest": "a"}
+
+    def test_replace_keeps_the_history(self, tmp_path: Path) -> None:
+        pin = build_cache.pin_path(tmp_path, APP, DIGEST)
+        build_cache.create_pin(pin, {"cache_digest": "a"})
+
+        build_cache.replace_pin(pin, {"cache_digest": "b"})
+        build_cache.replace_pin(pin, {"cache_digest": "c"})
+
+        content = build_cache.read_pin(pin)
+        assert content is not None
+        assert content["cache_digest"] == "c"
+        assert content["history"] == [{"cache_digest": "a"}, {"cache_digest": "b"}]
+
+    def test_replace_of_a_missing_pin_writes_it(self, tmp_path: Path) -> None:
+        pin = build_cache.pin_path(tmp_path, APP, DIGEST)
+
+        build_cache.replace_pin(pin, {"cache_digest": "a"})
+
+        assert build_cache.read_pin(pin) == {"cache_digest": "a", "history": []}
+
+    @pytest.mark.parametrize("text", [None, "", "{not json", "[1, 2]", '"text"'])
+    def test_read_tolerates_junk(self, tmp_path: Path, text: str | None) -> None:
+        pin = tmp_path / "pin.json"
+        if text is not None:
+            pin.write_text(text)
+
+        assert build_cache.read_pin(pin) is None
+
+    def test_the_lock_is_exclusive_and_times_out(self, tmp_path: Path) -> None:
+        pin = tmp_path / "pin.json"
+
+        with build_cache.pin_locked(pin):
+            with (
+                mock.patch.object(build_cache, "CACHE_LOCK_TIMEOUT", 0.1),
+                pytest.raises(LockTimeoutError),
+                build_cache.pin_locked(pin),
+            ):
+                pass
+        with build_cache.pin_locked(pin):
+            pass
+        assert (tmp_path / "pin.json.lock").exists()
+
+    def test_an_unsupported_lock_warns_and_carries_on(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            mock.patch.object(
+                build_cache, "locked", side_effect=LockUnsupportedError("no flock")
+            ),
+            build_cache.pin_locked(tmp_path / "pin.json"),
+        ):
+            pass
+
+        assert "not supported" in caplog.text
+
+    def test_the_lock_order_is_documented(self) -> None:
+        assert "pin lock" in str(build_cache.__doc__)
+        assert "before any cache entry" in str(build_cache.__doc__)

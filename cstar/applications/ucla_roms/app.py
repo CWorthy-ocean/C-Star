@@ -309,8 +309,7 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self.log.trace("Setting up simulation")
             self.simulation.setup(
                 clobber=self.request.clobber,
-                prebuilt=self.request.prebuilt,
-                build_reuse=None if self.request.prebuilt else BuildReuse(),
+                build_reuse=BuildReuse(pins_dir=self.request.build_pins),
             )
             self.log.trace("Building simulation")
             self.simulation.build()
@@ -438,6 +437,8 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         *,
         rebuild: bool = False,
         fresh: "Collection[Path]" = (),
+        pins_dir: Path | None = None,
+        rebuild_request: str = "",
     ) -> Path:
         """Make sure the shared build cache holds the ROMS build of `blueprint`.
 
@@ -451,6 +452,10 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
             Rebuild a matching entry that already exists, unless it is in `fresh`.
         fresh : Collection[Path]
             Entries this submit has already rebuilt.
+        pins_dir : Path, optional
+            The run's pin directory.
+        rebuild_request : str
+            A submit's request for one fresh build; empty when there is none.
 
         Returns
         -------
@@ -460,7 +465,13 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         # deferred: `cstar.roms.simulation` imports this package
         from cstar.roms.simulation import ROMSSimulation
 
-        return ROMSSimulation.build_ahead(blueprint, rebuild=rebuild, fresh=fresh)
+        return ROMSSimulation.build_ahead(
+            blueprint,
+            rebuild=rebuild,
+            fresh=fresh,
+            pins_dir=pins_dir,
+            rebuild_request=rebuild_request,
+        )
 
     @override
     def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
@@ -593,7 +604,7 @@ def main() -> int:
         resume=args.resume,
         pre_run=args.pre_run,
         clobber=args.clobber,
-        prebuilt=args.prebuilt,
+        build_pins=args.build_pins,
         step=args.step,
     )
 

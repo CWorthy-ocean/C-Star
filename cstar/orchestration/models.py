@@ -108,11 +108,10 @@ before its model launch (stage inputs, clone and compile, generate the
 namelist) and then stop, by an application that supports it. A later run of
 the same step attaches to the prepared working directory."""
 
-KEY_PREBUILT: t.Final[str] = "prebuilt"
-"""The `workflow_overrides` key holding the build cache entry a step's job copies
-its build from instead of compiling (set by ``--build-first`` on submit, for an
-application that builds ahead). A resumed step attaches to its own build and
-ignores it."""
+KEY_BUILD_PINS: t.Final[str] = "build_pins"
+"""The `workflow_overrides` key holding the run's build pin directory, which a
+step's job adopts its build through (set on submit, in memory, for an application
+that builds ahead). A resumed step attaches to its own build and ignores it."""
 
 COMPUTE_OVERRIDE_NAMESPACES: t.Final[frozenset[str]] = frozenset({"local", "slurm"})
 """Launcher namespaces recognized as top-level `Step.compute_overrides` keys.
@@ -1119,19 +1118,20 @@ class Step(ConfiguredBaseModel):
         return bool(self.workflow_overrides.get(KEY_PRE_RUN, False))
 
     @property
-    def prebuilt(self) -> str:
-        """Return the build cache entry this step's job copies its build from.
+    def build_pins(self) -> str:
+        """Return the run's build pin directory, which this step's job adopts its
+        build through.
 
         Returns
         -------
         str
-            The entry's path, or an empty string when there is none or the step
-            is resumed: a resumed step attaches to the build in its own working
+            The directory, or an empty string when there is none or the step is
+            resumed: a resumed step attaches to the build in its own working
             directory.
         """
         if self.resume:
             return ""
-        return str(self.workflow_overrides.get(KEY_PREBUILT) or "")
+        return str(self.workflow_overrides.get(KEY_BUILD_PINS) or "")
 
     @property
     def is_deferred(self) -> bool:

@@ -1,6 +1,6 @@
 """Tests for the shared build cache on the ROMS side: `ROMSSimulation.build_ahead`
-(the submit host builds once into the cache) and `setup(prebuilt=...)` (a job
-copies the build instead of compiling).
+(the submit host builds once into the cache) and `setup(build_reuse=...)` (a job
+looks the build up in the cache and copies it instead of compiling).
 
 No network and no compiler: codebase staging and `make` are replaced, the build key
 is a fixed `RomsBuildKey`, and every file lives under `tmp_path`.
@@ -161,7 +161,15 @@ def step(
         yield sim
 
 
-def entry_for(tmp_path: Path, key_record: dict[str, Any] | None = None) -> Path:
+def entry_for(cache_home: Path, key_record: dict[str, Any] | None = None) -> Path:
+    """Write the entry the lookup finds for `KEY`, holding `key_record`."""
+    entry = cache_home / BUILDS_DIR_NAME / APP_NAME / KEY.digest()
+    write_entry(entry, KEY.record() if key_record is None else key_record)
+    return entry
+
+
+def plain_entry(tmp_path: Path, key_record: dict[str, Any] | None = None) -> Path:
+    """Write an entry outside the cache, for a test that names it."""
     entry = tmp_path / "entries" / "entry"
     write_entry(entry, KEY.record() if key_record is None else key_record)
     return entry
@@ -171,20 +179,22 @@ def build_dir_of(step: ROMSSimulation) -> Path:
     return step.fs_manager.compile_time_code_dir
 
 
-class TestSetupPrebuilt:
-    """`setup(prebuilt=entry)` adopts a matching entry and falls back with a warning."""
+class TestSetupLookup:
+    """`setup(build_reuse=...)` adopts the entry its key names and falls back with a
+    warning.
+    """
 
     def test_adopts_a_matching_entry(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Only the executable, its record and the tools are copied: no codebase,
         nothing compiled, and the environment is as it was apart from the tools.
         """
-        entry = entry_for(tmp_path)
+        entry = entry_for(cache_home)
         caplog.set_level(logging.INFO, logger=step.log.name)
 
         with mock.patch("cstar.roms.simulation._run_cmd") as run:
-            step._setup_code(entry)
+            step._setup_code(BuildReuse())
 
         mocks = step.attach_mocks  # type: ignore[attr-defined]
         for name in ("roms_setup", "marbl_setup", "roms_configure", "marbl_configure"):
@@ -216,26 +226,26 @@ class TestSetupPrebuilt:
         assert f"Adopted the ROMS build from {entry}" in caplog.text
 
     def test_the_entry_is_left_alone(
-        self, step: ROMSSimulation, tmp_path: Path
+        self, step: ROMSSimulation, cache_home: Path
     ) -> None:
         """The entry's own record keeps its entries: the origin goes in the step's."""
-        entry = entry_for(tmp_path)
+        entry = entry_for(cache_home)
         before = RomsFileSystemManager(entry).compile_time_code_dir / BUILD_RECORD_NAME
         text = before.read_text()
 
-        step._setup_code(entry)
+        step._setup_code(BuildReuse())
 
         assert before.read_text() == text
         assert BUILD_ORIGIN_ENTRY not in json.loads(text)
 
     def test_build_then_runs_no_make(
-        self, step: ROMSSimulation, tmp_path: Path
+        self, step: ROMSSimulation, cache_home: Path
     ) -> None:
         """After adopting, `build()` finds a reusable executable and skips `make`,
         with no checkout in the step.
         """
-        entry = entry_for(tmp_path)
-        step._setup_code(entry)
+        entry_for(cache_home)
+        step._setup_code(BuildReuse())
 
         with (
             mock.patch("cstar.roms.simulation._run_cmd") as run,
@@ -249,16 +259,16 @@ class TestSetupPrebuilt:
         assert step.exe_path == build_dir_of(step) / "roms"
 
     def test_a_different_key_is_refused_and_cleaned_up(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A key differing in one field warns by name; the staged codebases are
         configured and the step holds nothing of the entry.
         """
         record = copy.deepcopy(KEY.record())
         record["make_variables"]["BUILD_MODE"] = "debug"
-        entry = entry_for(tmp_path, record)
+        entry_for(cache_home, record)
 
-        step._setup_code(entry)
+        step._setup_code(BuildReuse())
 
         assert "make_variables.BUILD_MODE" in caplog.text
         assert "Building it in this job instead" in caplog.text
@@ -273,13 +283,13 @@ class TestSetupPrebuilt:
         assert step.fs_manager.codebases_dir.is_dir()
 
     def test_an_entry_without_the_tools_is_refused(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An entry that lacks a runtime tool is not used and the step compiles."""
-        entry = tmp_path / "entries" / "entry"
+        entry = entry_of(cache_home)
         write_entry(entry, KEY.record(), tools=("ncjoin",))
 
-        step._setup_code(entry)
+        step._setup_code(BuildReuse())
 
         assert "extract_data_join" in caplog.text
         assert "Building it in this job instead" in caplog.text
@@ -289,10 +299,10 @@ class TestSetupPrebuilt:
         assert not (build_dir_of(step) / ADOPTED_TOOLS_DIR_NAME).exists()
 
     def test_a_copy_cut_short_is_removed(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Whatever was copied before a failure is removed before the step compiles."""
-        entry = entry_for(tmp_path)
+        entry_for(cache_home)
         real_copy2 = shutil.copy2
         calls: list[Path] = []
 
@@ -304,7 +314,7 @@ class TestSetupPrebuilt:
             return real_copy2(src, dst, **kwargs)
 
         with mock.patch("cstar.roms.simulation.shutil.copy2", copy_some):
-            step._setup_code(entry)
+            step._setup_code(BuildReuse())
 
         assert "No space left on device" in caplog.text
         assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
@@ -313,15 +323,15 @@ class TestSetupPrebuilt:
         assert os.environ["PATH"] == "/usr/bin"
 
     def test_a_failure_to_write_the_record_is_a_refusal(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The record is bookkeeping: failing to rewrite it undoes the adoption."""
-        entry = entry_for(tmp_path)
+        entry_for(cache_home)
 
         with mock.patch(
             "cstar.roms.simulation.write_text_atomic", side_effect=OSError("read-only")
         ):
-            step._setup_code(entry)
+            step._setup_code(BuildReuse())
 
         assert "read-only" in caplog.text
         assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
@@ -329,34 +339,32 @@ class TestSetupPrebuilt:
         assert step.exe_path is None
         assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
 
-    def test_a_missing_entry_warns(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_a_miss_configures(
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """An entry that does not exist is a warning, not an error."""
-        entry = tmp_path / "nowhere"
+        """A miss is logged, and the step configures and compiles."""
+        caplog.set_level(logging.INFO, logger=step.log.name)
+        step._setup_code(BuildReuse())
 
-        step._setup_code(entry)
-
-        assert "does not exist" in caplog.text
-        assert str(entry) in caplog.text
+        assert "holds no ROMS build for this key" in caplog.text
         assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
 
     def test_a_lock_timeout_warns(
-        self, step: ROMSSimulation, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, step: ROMSSimulation, cache_home: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An entry whose lock stays held is not used, and the job builds."""
-        entry = entry_for(tmp_path)
+        entry_for(cache_home)
 
         with mock.patch(
             "cstar.roms.simulation.entry_locked", side_effect=LockTimeoutError("held")
         ):
-            step._setup_code(entry)
+            step._setup_code(BuildReuse())
 
         assert "lock stayed held" in caplog.text
         assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
         assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
 
-    def test_without_prebuilt_nothing_is_adopted(self, step: ROMSSimulation) -> None:
+    def test_without_build_reuse_nothing_is_adopted(self, step: ROMSSimulation) -> None:
         """The normal path stages and configures as before."""
         step._setup_code()
 
@@ -817,9 +825,10 @@ class TestAdoptedStepKeepsItsSchema:
     """After WP2, a step that adopted its build has no checkout to name a release."""
 
     def test_build_keeps_the_recorded_schema_without_a_warning(
-        self, step: ROMSSimulation, tmp_path: Path
+        self, step: ROMSSimulation, cache_home: Path
     ) -> None:
-        step._setup_code(entry_for(tmp_path))
+        entry_for(cache_home)
+        step._setup_code(BuildReuse())
         schema = step._namelist_schema
         assert schema is not None and schema.__name__ == SCHEMA_NAME
         assert step.codebase.working_copy is None
@@ -839,12 +848,13 @@ class TestAdoptedStepKeepsItsSchema:
         assert not [w for w in caught if "is not a release tag" in str(w.message)]
 
     def test_staging_the_codebases_recomputes_the_key_and_variables(
-        self, step: ROMSSimulation, compiling: mock.MagicMock, tmp_path: Path
+        self, step: ROMSSimulation, compiling: mock.MagicMock, cache_home: Path
     ) -> None:
         """A refused executable stages the codebases, and the make variables and key
         are then read from the checkout.
         """
-        step._setup_code(entry_for(tmp_path))
+        entry_for(cache_home)
+        step._setup_code(BuildReuse())
         exe = build_dir_of(step) / ROMS_EXECUTABLE_NAME
         exe.write_text("changed")  # its hash no longer matches the record
 
@@ -882,7 +892,7 @@ class TestCacheEntryRefusal:
         self, step: ROMSSimulation, tmp_path: Path
     ) -> None:
         """A matching entry with its codebases has no refusal."""
-        entry = entry_for(tmp_path)
+        entry = plain_entry(tmp_path)
         step._setup_code()  # stages the compile-time code, as build_ahead has
 
         with mock.patch("cstar.roms.simulation.verify_roms_linkage"):
@@ -890,7 +900,7 @@ class TestCacheEntryRefusal:
 
     def test_a_missing_executable(self, step: ROMSSimulation, tmp_path: Path) -> None:
         """An entry without its executable is refused."""
-        entry = entry_for(tmp_path)
+        entry = plain_entry(tmp_path)
         step._setup_code()
         (RomsFileSystemManager(entry).compile_time_code_dir / "roms").unlink()
 
@@ -900,14 +910,14 @@ class TestCacheEntryRefusal:
         """A key differing in one field is refused, naming the field."""
         record = copy.deepcopy(KEY.record())
         record["marbl_commit"] = "old"
-        entry = entry_for(tmp_path, record)
+        entry = plain_entry(tmp_path, record)
         step._setup_code()
 
         assert "marbl_commit" in str(step._cache_entry_refusal(entry, KEY))
 
     def test_a_missing_codebase(self, step: ROMSSimulation, tmp_path: Path) -> None:
         """An entry without a codebase directory is refused."""
-        entry = entry_for(tmp_path)
+        entry = plain_entry(tmp_path)
         step._setup_code()
         shutil.rmtree(RomsFileSystemManager(entry).codebase_subdir("marbl"))
 

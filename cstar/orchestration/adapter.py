@@ -7,10 +7,10 @@ import yaml
 
 from cstar.base.adapter import ConfiguredModelAdapter, ModelEnricher
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
-    ARG_PREBUILT,
     ARG_RESUME,
     ARG_STEP,
 )
@@ -91,8 +91,8 @@ class StepToRunRequestAdapter(ConfiguredModelAdapter["LiveStep", "RunRequest"]):
         if model.pre_run:
             cmd_array.append(ARG_PRE_RUN)
 
-        if model.prebuilt:
-            cmd_array.extend([ARG_PREBUILT, model.prebuilt])
+        if model.build_pins:
+            cmd_array.extend([ARG_BUILD_PINS, model.build_pins])
 
         if model.directives:
             directives_path = prepare_directive_file(model)

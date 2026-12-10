@@ -346,7 +346,7 @@ rule (a major ``schema_version`` with a migration, see
 that warns, each time it is used, that it is experimental and may change
 without notice is outside this rule, and so is any hidden option it hands to the
 jobs it queues. Today that is ``--build-first`` on ``cstar workplan submit`` and
-``cstar blueprint submit``, and the ``--prebuilt`` it hands each job's
+``cstar blueprint submit``, and the ``--build-pins`` a workplan hands each job's
 ``cstar blueprint run``. Such an option can be renamed, changed or removed in
 any release without a deprecation, and it gets no release note while it stays
 hidden. Unhiding it makes it an ordinary option that follows this rule from

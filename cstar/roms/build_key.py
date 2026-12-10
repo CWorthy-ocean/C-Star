@@ -355,6 +355,94 @@ class RomsBuildIdentity:
         return _digest(self.record())
 
 
+@dataclass(frozen=True, kw_only=True)
+class RomsBuildPin:
+    """The ROMS build a workflow run settled on for one build identity.
+
+    The first step of a run to obtain the build writes it, and the run's later
+    steps adopt the cache entry it names, so the steps of a run share one
+    executable. It lives in the run root at
+    ``<run root>/build-pins/ucla_roms/<identity digest>.json`` (see
+    `cstar.io.build_cache.pin_path`), as the JSON `record` holds it.
+    """
+
+    identity_digest: str
+    """The `RomsBuildIdentity` digest the pin is for, which names its file."""
+    cache_digest: str
+    """The `RomsBuildKey` digest of the cache entry, which is the entry's
+    directory name (not a path, so a moved run finds the entry in the cache home
+    it runs with)."""
+    exe_sha256: str
+    """The SHA-256 of the entry's executable."""
+    build_key: Mapping[str, Any]
+    """The entry's `RomsBuildKey`, as its build record holds it."""
+    namelist_schema: str
+    """The name of the namelist schema the executable was built for."""
+    step: str = ""
+    """The name of the step that pinned the build; empty when unknown."""
+    pinned_at: str = ""
+    """When the pin was written (UTC, ISO 8601)."""
+    rebuild_request: str = ""
+    """The submit's request for a fresh build that made this pin; empty unless
+    one did."""
+    history: tuple[Mapping[str, Any], ...] = ()
+    """The pins this one replaced, oldest first, each as `record` held it."""
+
+    @classmethod
+    def new(cls, **fields: Any) -> "RomsBuildPin":
+        """Make a pin stamped with the current time (`pinned_at`)."""
+        fields.setdefault("pinned_at", datetime.now(UTC).isoformat(timespec="seconds"))
+        return cls(**fields)
+
+    def record(self) -> dict[str, Any]:
+        """Return the pin in JSON types, as the pin file holds it."""
+        return json.loads(json.dumps(dataclasses.asdict(self)))
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> "RomsBuildPin | None":
+        """Read a pin back from its record.
+
+        Parameters
+        ----------
+        record : Mapping[str, Any]
+            A record read from a pin file.
+
+        Returns
+        -------
+        RomsBuildPin or None
+            `None` when the record is malformed (a missing or mistyped field), so
+            a damaged pin counts as no pin.
+        """
+        text_fields = (
+            "identity_digest",
+            "cache_digest",
+            "exe_sha256",
+            "namelist_schema",
+            "step",
+            "pinned_at",
+            "rebuild_request",
+        )
+        try:
+            values: dict[str, Any] = {
+                name: record.get(name, "") for name in text_fields
+            }
+            history = record.get("history", [])
+            build_key = record["build_key"]
+        except (KeyError, AttributeError):
+            return None
+        if (
+            not all(isinstance(v, str) for v in values.values())
+            or not all(
+                values[n] for n in ("identity_digest", "cache_digest", "exe_sha256")
+            )
+            or not isinstance(build_key, dict)
+            or not isinstance(history, list)
+            or not all(isinstance(h, dict) for h in history)
+        ):
+            return None
+        return cls(**values, build_key=build_key, history=tuple(history))
+
+
 def _digest(record: Mapping[str, Any]) -> str:
     """Return the SHA-256 of a record's canonical JSON (sorted keys, no spaces)."""
     canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))

@@ -1,5 +1,5 @@
-"""The submit phase of ``--build-first`` (`build_steps_ahead`, `record_prebuilt`) and
-its place in `run_dag`.
+"""The submit phase of ``--build-first`` (`build_steps_ahead`) and the build pin
+directory `run_dag` hands each step that builds ahead.
 """
 
 import logging
@@ -11,17 +11,14 @@ from unittest import mock
 import pytest
 
 from cstar.applications.core import BuildSupport
-from cstar.entrypoint.utils import ARG_BUILD_FIRST, ARG_PREBUILT
+from cstar.entrypoint.utils import ARG_BUILD_FIRST, ARG_BUILD_PINS
+from cstar.io.build_cache import PINS_DIR_NAME
 from cstar.orchestration.adapter import StepToRunRequestAdapter
-from cstar.orchestration.dag_runner import (
-    build_steps_ahead,
-    record_prebuilt,
-    run_dag,
-)
+from cstar.orchestration.dag_runner import build_steps_ahead, run_dag
 from cstar.orchestration.launch.local import LocalHandle
 from cstar.orchestration.models import (
+    KEY_BUILD_PINS,
     KEY_CLOBBER,
-    KEY_PREBUILT,
     KEY_RESUME,
     Step,
 )
@@ -79,6 +76,7 @@ def _step(
     application: str = "ucla_roms",
     overrides: dict[str, t.Any] | None = None,
     blueprint: t.Any = None,
+    depends_on: list[str] | None = None,
 ) -> LiveStep:
     """Build a live step of `application` with the given workflow overrides."""
     if blueprint is None:
@@ -89,6 +87,7 @@ def _step(
         application=application,
         blueprint=blueprint,
         workflow_overrides=overrides or {},
+        depends_on=depends_on or [],
     )
     return LiveStep.from_step(step, update={"working_dir": tmp_path / "tasks" / name})
 
@@ -100,36 +99,52 @@ async def _record_status(name: str, run_id: str, status: Status) -> None:
     await StateRepository().put_sentinel(handle)
 
 
+PINS = "/runs/r1/build-pins"
+"""The pin directory a step is given in these tests."""
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("mock_run_id")
-async def test_an_ahead_step_is_built_and_gets_its_entry(
+async def test_an_ahead_step_is_built_into_the_run_s_pins(
     tmp_path: Path, apps: dict[str, _FakeApp], patched_apps: mock.Mock
 ) -> None:
-    """Verify an AHEAD step's merged blueprint goes to its application's hook, and
-    the entry it returns becomes the step's prebuilt override.
+    """Verify an AHEAD step's merged blueprint goes to its application's hook with
+    the step's pin directory, and the step records nothing of the entry.
     """
-    step = _step(tmp_path, "segment1")
+    step = _step(tmp_path, "segment1", overrides={KEY_BUILD_PINS: PINS})
 
     entries = await build_steps_ahead([step], pre_run=False)
 
     apps["ucla_roms"].build_ahead.assert_called_once_with(
-        "blueprint of segment1", rebuild=False, fresh=frozenset()
+        "blueprint of segment1",
+        rebuild=False,
+        fresh=frozenset(),
+        pins_dir=Path(PINS),
     )
     assert entries == {"segment1": ENTRY.as_posix()}
-    assert step.workflow_overrides[KEY_PREBUILT] == ENTRY.as_posix()
-    assert step.prebuilt == ENTRY.as_posix()
+    assert step.workflow_overrides == {KEY_BUILD_PINS: PINS}
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("mock_run_id", "patched_apps")
-async def test_the_entry_reaches_the_command_line(tmp_path: Path) -> None:
-    """Verify the job of a step built ahead is handed its entry with --prebuilt."""
-    step = _step(tmp_path, "segment1")
+async def test_a_step_without_pins_is_built_without_a_pin_directory(
+    tmp_path: Path, apps: dict[str, _FakeApp]
+) -> None:
+    """Verify a step that carries no pin directory is built with `pins_dir=None`."""
+    await build_steps_ahead([_step(tmp_path, "segment1")], pre_run=False)
 
-    await build_steps_ahead([step], pre_run=False)
+    assert apps["ucla_roms"].build_ahead.call_args.kwargs["pins_dir"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mock_run_id", "patched_apps")
+async def test_the_pin_directory_reaches_the_command_line(tmp_path: Path) -> None:
+    """Verify the job of a step is handed the pin directory with --build-pins."""
+    step = _step(tmp_path, "segment1", overrides={KEY_BUILD_PINS: PINS})
+
     command = StepToRunRequestAdapter().adapt(step).command
 
-    assert command[command.index(ARG_PREBUILT) + 1] == ENTRY.as_posix()
+    assert command[command.index(ARG_BUILD_PINS) + 1] == PINS
 
 
 @pytest.mark.asyncio
@@ -153,7 +168,7 @@ async def test_steps_without_an_ahead_build_are_left_to_their_jobs(
     for app in apps.values():
         app.build_ahead.assert_not_called()
     for step in (python_step, gpu_step, deferred):
-        assert KEY_PREBUILT not in step.workflow_overrides
+        assert KEY_BUILD_PINS not in step.workflow_overrides
     assert "metrics" not in caplog.text
     assert "Step 'gpu' compiles in its job" in caplog.text
     assert "Step 'forged' compiles in its job" in caplog.text
@@ -178,8 +193,7 @@ async def test_done_and_resumed_steps_are_not_built(
     entries = await build_steps_ahead([done, redo, failed, resumed], pre_run=False)
 
     assert sorted(entries) == ["failed", "redo"]
-    assert KEY_PREBUILT not in done.workflow_overrides
-    assert KEY_PREBUILT not in resumed.workflow_overrides
+    assert resumed.build_pins == ""
 
 
 @pytest.mark.asyncio
@@ -198,9 +212,9 @@ async def test_clobber_rebuilds_a_shared_entry_once(
 
     calls = apps["ucla_roms"].build_ahead.call_args_list
     assert [c.kwargs for c in calls] == [
-        {"rebuild": False, "fresh": frozenset()},
-        {"rebuild": True, "fresh": frozenset()},
-        {"rebuild": True, "fresh": frozenset({ENTRY})},
+        {"rebuild": False, "fresh": frozenset(), "pins_dir": None},
+        {"rebuild": True, "fresh": frozenset(), "pins_dir": None},
+        {"rebuild": True, "fresh": frozenset({ENTRY}), "pins_dir": None},
     ]
 
 
@@ -243,46 +257,58 @@ def _write_trx(tmp_path: Path, steps: list[LiveStep]) -> Path:
     return trx_path
 
 
-def test_record_prebuilt_writes_only_the_entries(tmp_path: Path) -> None:
-    """Verify the entries are written into the transformed workplan on disk, and
-    the in-memory selections of a re-entry (clobber, resume) are not.
-    """
-    trx_path = _write_trx(tmp_path, [_step(tmp_path, "a"), _step(tmp_path, "b")])
-
-    record_prebuilt(trx_path, {"a": ENTRY.as_posix()})
-
-    reloaded = {s.name: s for s in LiveWorkplan.load(trx_path).steps}
-    assert reloaded["a"].workflow_overrides == {KEY_PREBUILT: ENTRY.as_posix()}
-    assert reloaded["b"].workflow_overrides == {}
-
-
-def test_record_prebuilt_warns_instead_of_raising(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patched_apps")
+async def test_run_dag_gives_only_ahead_steps_the_pin_directory(
+    tmp_path: Path, apps: dict[str, _FakeApp], mock_run_id: str
 ) -> None:
-    """Verify a transformed workplan that cannot be rewritten is warned about."""
-    with caplog.at_level(logging.WARNING):
-        record_prebuilt(tmp_path / "missing.yaml", {"a": ENTRY.as_posix()})
+    """Verify `run_dag` sets the pin directory, in the run root, for every step
+    whose application builds ahead (a deferred one included) and for no other, and
+    leaves the transformed workplan on disk as it was.
+    """
+    on_disk = [
+        _step(tmp_path, "a"),
+        _step(tmp_path, "forged", blueprint={"from_step": "a"}, depends_on=["a"]),
+        _step(tmp_path, "gpu", application="ucla_roms_gpu"),
+        _step(tmp_path, "metrics", application="hello_world"),
+    ]
+    trx_path = _write_trx(tmp_path, on_disk)
+    text = trx_path.read_text()
+    planner = Planner(LiveWorkplan.load(trx_path))
 
-    assert "Could not record the prebuilt builds" in caplog.text
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator") as orchestrator,
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+    ):
+        await run_dag(tmp_path / "workplan.yaml", trx_path, mock_run_id, planner)
+
+    scheduled = {s.name: s for s in orchestrator.call_args.args[0].flatten()}
+    pins = (trx_path.parent.resolve() / PINS_DIR_NAME).as_posix()
+    assert scheduled["a"].build_pins == pins
+    assert scheduled["forged"].build_pins == pins
+    assert scheduled["gpu"].build_pins == ""
+    assert scheduled["metrics"].build_pins == ""
+    assert trx_path.read_text() == text
+    apps["ucla_roms"].build_ahead.assert_not_called()
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patched_apps")
-async def test_run_dag_builds_first_and_records_the_entries(
+async def test_run_dag_builds_first_into_the_pins(
     tmp_path: Path, apps: dict[str, _FakeApp], mock_run_id: str
 ) -> None:
-    """Verify `run_dag(build_first=True)` builds before scheduling, hands the steps
-    their entries, and records them in the transformed workplan, while a clobber
-    selected only in memory stays off disk.
+    """Verify `run_dag(build_first=True)` builds before scheduling, with the pin
+    directory of the run root, and writes nothing of it to the transformed workplan.
     """
     on_disk = [_step(tmp_path, "a"), _step(tmp_path, "b")]
     trx_path = _write_trx(tmp_path, on_disk)
+    text = trx_path.read_text()
     workplan = LiveWorkplan.load(trx_path)
     workplan.steps[1].workflow_overrides[KEY_CLOBBER] = True
     planner = Planner(workplan)
 
     with (
-        mock.patch("cstar.orchestration.dag_runner.get_orchestrator") as orchestrator,
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator"),
         mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
     ):
         await run_dag(
@@ -293,14 +319,10 @@ async def test_run_dag_builds_first_and_records_the_entries(
             build_first=True,
         )
 
-    scheduled = orchestrator.call_args.args[0]
-    assert {s.name: s.prebuilt for s in scheduled.flatten()} == {
-        "a": ENTRY.as_posix(),
-        "b": ENTRY.as_posix(),
-    }
-    reloaded = {s.name: s for s in LiveWorkplan.load(trx_path).steps}
-    assert reloaded["a"].workflow_overrides == {KEY_PREBUILT: ENTRY.as_posix()}
-    assert reloaded["b"].workflow_overrides == {KEY_PREBUILT: ENTRY.as_posix()}
+    pins = trx_path.parent.resolve() / PINS_DIR_NAME
+    calls = apps["ucla_roms"].build_ahead.call_args_list
+    assert [c.kwargs["pins_dir"] for c in calls] == [pins, pins]
+    assert trx_path.read_text() == text
 
 
 @pytest.mark.asyncio

@@ -49,10 +49,12 @@ ARG_BUILD_FIRST_HELP: t.Final[str] = (
     "copies its build from there instead of compiling. Steps whose application "
     "has nothing to compile are left alone. Cannot be combined with --pre-run."
 )
-ARG_PREBUILT: t.Final[str] = "--prebuilt"
-ARG_PREBUILT_HELP: t.Final[str] = (
-    "Experimental. A build cache entry (written by --build-first on submit) to "
-    "copy the model's build from instead of compiling it; ignored with --resume."
+ARG_BUILD_PINS: t.Final[str] = "--build-pins"
+ARG_BUILD_PINS_HELP: t.Final[str] = (
+    "Experimental. The run's build pin directory, given by the workflow; a step "
+    "that adopts the run's pinned build copies it from C-Star's shared build "
+    "cache instead of compiling, and pins the build it adopts or makes when the "
+    "run has none yet. Ignored with --resume."
 )
 ARG_STEP: t.Final[str] = "--step"
 ARG_STEP_HELP: t.Final[str] = (

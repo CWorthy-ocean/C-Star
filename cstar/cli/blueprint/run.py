@@ -28,14 +28,14 @@ from cstar.cli.common import (
 )
 from cstar.entrypoint.config import get_service_config
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
+    ARG_BUILD_PINS_HELP,
     ARG_CLOBBER,
     ARG_CLOBBER_HELP,
     ARG_DIRECTIVES_URI_LONG,
     ARG_DIRECTIVES_URI_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
-    ARG_PREBUILT,
-    ARG_PREBUILT_HELP,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -237,9 +237,9 @@ def run(
         str,
         typer.Option(ARG_STEP, help=ARG_STEP_HELP),
     ] = "",
-    prebuilt: t.Annotated[
+    build_pins: t.Annotated[
         Path | None,
-        typer.Option(ARG_PREBUILT, help=ARG_PREBUILT_HELP, hidden=True),
+        typer.Option(ARG_BUILD_PINS, help=ARG_BUILD_PINS_HELP, hidden=True),
     ] = None,
 ) -> None:
     """Execute a blueprint here, in the foreground, and wait for it.
@@ -274,9 +274,9 @@ def run(
                 f"application {app_config.name!r} does not support {ARG_PRE_RUN}",
             ),
             (
-                prebuilt is not None
+                build_pins is not None
                 and app_config.build_support is not BuildSupport.AHEAD,
-                f"application {app_config.name!r} does not support {ARG_PREBUILT}",
+                f"application {app_config.name!r} does not support {ARG_BUILD_PINS}",
             ),
         )
         if condition
@@ -285,8 +285,8 @@ def run(
         raise typer.BadParameter(
             "; ".join(problems),
             param_hint=(
-                ARG_PREBUILT
-                if prebuilt is not None
+                ARG_BUILD_PINS
+                if build_pins is not None
                 else ARG_PRE_RUN
                 if pre_run
                 else ARG_RESUME
@@ -318,7 +318,7 @@ def run(
         pre_run=pre_run,
         clobber=clobber,
         step=step,
-        prebuilt=prebuilt,
+        build_pins=build_pins,
     )
 
     try:

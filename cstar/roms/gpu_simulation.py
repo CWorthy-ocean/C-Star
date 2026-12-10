@@ -580,7 +580,6 @@ class ROMSGpuSimulation(ROMSSimulation):
     def setup(
         self,
         clobber: bool = False,
-        prebuilt: Path | None = None,
         build_reuse: BuildReuse | None = None,
     ) -> None:
         """Prepare this simulation locally, in the system's GPU toolchain.
@@ -594,17 +593,14 @@ class ROMSGpuSimulation(ROMSSimulation):
         clobber : bool
             Empty the working directory first, so a prior attempt's files are not
             reused.
-        prebuilt : Path, optional
-            Must be `None`: the GPU model compiles in its job and adopts no build
-            from the build cache.
         build_reuse : BuildReuse, optional
-            Must be `None`, for the same reason: the GPU model neither looks up
-            nor publishes a build.
+            Must be `None`: the GPU model compiles in its job and neither looks
+            up, publishes nor pins a build.
 
         Raises
         ------
         ValueError
-            If `prebuilt` or `build_reuse` is given.
+            If `build_reuse` is given.
         CstarError
             If the system has no GPU toolchain.
         ValueError
@@ -613,12 +609,6 @@ class ROMSGpuSimulation(ROMSSimulation):
             `_check_restoring_data`, which also logs a warning for restoring data
             whose switch is off).
         """
-        if prebuilt is not None:
-            msg = (
-                f"{self.__class__.__name__} compiles in its job; it cannot adopt the "
-                f"prebuilt build at {prebuilt}"
-            )
-            raise ValueError(msg)
         if build_reuse is not None:
             msg = (
                 f"{self.__class__.__name__} compiles in its job; it does not use "

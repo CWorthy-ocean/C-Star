@@ -25,12 +25,12 @@ from cstar.entrypoint.runner import (
     create_parser,
 )
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_LOGLEVEL_LONG,
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
-    ARG_PREBUILT,
     ARG_RESUME,
     ARG_URI_LONG,
     ARG_URI_SHORT,
@@ -197,22 +197,25 @@ def test_create_parser_accepts_clobber_flag() -> None:
     assert parsed_clobber.clobber is True
 
 
-def test_create_parser_accepts_prebuilt_option() -> None:
-    """Verify the parser reads `--prebuilt` as a `Path`, `None` when omitted."""
+def test_create_parser_accepts_build_pins_option() -> None:
+    """Verify the parser reads `--build-pins` as a `Path`, `None` when omitted, and
+    keeps it out of `--help`.
+    """
     parser = create_parser()
 
-    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).prebuilt is None
-    parsed = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_PREBUILT, "/x"])
-    assert parsed.prebuilt == Path("/x")
+    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).build_pins is None
+    parsed = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_BUILD_PINS, "/x"])
+    assert parsed.build_pins == Path("/x")
+    assert ARG_BUILD_PINS not in parser.format_help()
 
 
-def test_runner_request_prebuilt_defaults_to_none_and_allows_resume() -> None:
-    """Verify `prebuilt` defaults to `None` and is not exclusive with `resume`."""
-    assert RunnerRequest("bp.yaml", UclaRomsBlueprint).prebuilt is None
+def test_runner_request_build_pins_defaults_to_none_and_allows_resume() -> None:
+    """Verify `build_pins` defaults to `None` and is not exclusive with `resume`."""
+    assert RunnerRequest("bp.yaml", UclaRomsBlueprint).build_pins is None
     request = RunnerRequest(
-        "bp.yaml", UclaRomsBlueprint, resume=True, prebuilt=Path("/x")
+        "bp.yaml", UclaRomsBlueprint, resume=True, build_pins=Path("/x")
     )
-    assert request.prebuilt == Path("/x")
+    assert request.build_pins == Path("/x")
 
 
 def test_runner_request_rejects_resume_with_pre_run() -> None:
@@ -815,7 +818,7 @@ async def test_runner_on_start_passes_clobber_to_setup(
         await sim_runner.execute()
 
     mock_simulation.setup.assert_called_once_with(
-        clobber=clobber, prebuilt=None, build_reuse=BuildReuse()
+        clobber=clobber, build_reuse=BuildReuse()
     )
 
 
@@ -1680,15 +1683,15 @@ async def test_runner_on_iteration_records_a_raising_run_as_failed(
 
 
 @pytest.mark.asyncio
-async def test_runner_on_start_passes_prebuilt_to_setup(
+async def test_runner_on_start_passes_build_pins_to_setup(
     sim_runner: UclaRomsRunner, tmp_path: Path
 ) -> None:
-    """The runner stages the simulation with the prebuilt entry of its request."""
+    """The runner stages the simulation with the pin directory of its request."""
     mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
     mock_simulation = mock.Mock(
         run=mock.Mock(return_value=mock_handler), initial_conditions=None
     )
-    sim_runner.request.prebuilt = tmp_path / "entry"
+    sim_runner.request.build_pins = tmp_path / "build-pins"
 
     with (
         mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
@@ -1698,5 +1701,5 @@ async def test_runner_on_start_passes_prebuilt_to_setup(
         await sim_runner.execute()
 
     mock_simulation.setup.assert_called_once_with(
-        clobber=False, prebuilt=tmp_path / "entry", build_reuse=None
+        clobber=False, build_reuse=BuildReuse(pins_dir=tmp_path / "build-pins")
     )
