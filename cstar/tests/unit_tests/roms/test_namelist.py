@@ -19,6 +19,7 @@ from cstar.roms.namelist import (
     CdrLiteOutputSettings,
     CdrLiteSettings,
     CdrLiteSettingsV0_12_0,
+    ExtractDataSettings,
     ExtractDataSettingsV0_12_0,
     ImplicitFsSettings,
     MarblBiogeochemistrySettingsV0_11_0,
@@ -1621,7 +1622,7 @@ _TWO_CHILDREN = {
     "theta_s_chd": [5.0, 6.0],
     "theta_b_chd": [2.0, 3.0],
     "hc_chd": [250.0, 300.0],
-    "extract_root_name": ["child_a", "child_b"],
+    "extract_root_name": ["child-a", "child-b"],
 }
 
 
@@ -1638,7 +1639,7 @@ def test_extract_v0_12_0_accepts_one_entry_per_child(tmp_path):
     nml.write(out)
     reread = RomsNamelistV0_12_0.read(out)
     assert reread.extract_data_settings.n_chd == [90, 50]
-    assert reread.extract_data_settings.extract_root_name == ["child_a", "child_b"]
+    assert reread.extract_data_settings.extract_root_name == ["child-a", "child-b"]
     assert reread == nml
 
 
@@ -2022,6 +2023,37 @@ def test_param_settings_v0_4_0_rejects_negative_cdr_tracer_counts(field):
     """`nt_cdr_oae`/`nt_cdr_dor` must be `>= 0`."""
     with pytest.raises(ValidationError):
         ParamSettingsV0_4_0(**_PARAM_SETTINGS_KWARGS, **{field: -1})
+
+
+@pytest.mark.parametrize("root", ["", "out/salish_sea"])
+def test_extract_root_name_is_not_checked_in_the_template(root):
+    """C-Star replaces the template's root name, so the model takes any, the
+    ucla-roms 0.17.1 template's blank one included; the composed namelist is
+    checked in `ROMSSimulation.roms_runtime_settings`.
+    """
+    settings = ExtractDataSettingsV0_12_0(
+        **{**_TWO_CHILDREN, "extract_root_name": root}
+    )
+    assert settings.extract_root_name == root
+    ExtractDataSettings(
+        do_extract=True,
+        output_period_extract=3600.0,
+        nrpf_extract=24,
+        extract_file="a.nc",
+        n_chd=90,
+        theta_s_chd=5.0,
+        theta_b_chd=2.0,
+        hc_chd=250.0,
+        extract_root_name=root,
+    )
+
+
+def test_extract_root_name_accepts_valid_children():
+    roots = ["out/monterey", "out/salish-sea"]
+    settings = ExtractDataSettingsV0_12_0(
+        **{**_TWO_CHILDREN, "extract_root_name": roots}
+    )
+    assert settings.extract_root_name == roots
 
 
 def test_retired_entry_prefers_the_key_then_the_whole_group():

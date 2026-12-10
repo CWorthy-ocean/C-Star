@@ -64,9 +64,10 @@ def test_forge_nesting_parent() -> None:
     bp = ForgeBlueprint.from_yaml(FIXTURES / "forge_parent.yaml")
 
     assert bp.forge_blueprint_version == FORGE_BLUEPRINT_VERSION
-    assert bp.domain.grid_kwargs_child == CHILD_GRID_KWARGS
-    assert bp.domain.metadata_child == {"period": 3600.0}
-    assert bp.domain.nesting_include_pressure_fluxes is False
+    assert list(bp.domain.children) == ["child"]
+    assert bp.domain.children["child"].grid_kwargs == CHILD_GRID_KWARGS
+    assert bp.domain.children["child"].include_pressure_fluxes is False
+    assert bp.domain.nest_period == 3600.0
 
 
 def test_ucla_roms_nesting_parent() -> None:
@@ -77,8 +78,8 @@ def test_ucla_roms_nesting_parent() -> None:
 
     current = UclaRomsBlueprint.model_fields["schema_version"].default
     assert same_major(bp.schema_version, current)
-    assert bp.nesting_info is not None
-    (nesting,) = bp.nesting_info.data
+    assert list(bp.nesting_info) == ["child"]
+    (nesting,) = bp.nesting_info["child"].data
     # Relative to the blueprint the user wrote, wherever a migrated copy went.
     expected = FIXTURES.parent / "input_data" / "nest-tiny-parent_nesting.nc"
     assert Path(nesting.location).resolve() == expected.resolve()
@@ -106,9 +107,10 @@ def test_domain_spec_nesting_parent() -> None:
 
     assert spec.found == "1.0.0"
     assert spec.target == SPEC_SCHEMA_VERSIONS["DomainSpec"]
-    assert spec.content["grid_kwargs_child"] == CHILD_GRID_KWARGS
-    assert spec.content["metadata_child"] == {"period": 3600.0}
-    assert spec.content["nesting_include_pressure_fluxes"] is True
+    assert spec.content["children"] == {
+        "child": {"grid_kwargs": CHILD_GRID_KWARGS, "include_pressure_fluxes": True}
+    }
+    assert spec.content["nest_period"] == 3600.0
 
 
 def test_model_spec() -> None:

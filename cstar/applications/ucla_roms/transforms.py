@@ -30,6 +30,7 @@ from cstar.roms.outputs import (
     CarbonateSensitivityFile,
     RestartFile,
     TimestampedOutputFile,
+    child_name_problems,
     warn_on_restart_start_date_mismatch,
 )
 from cstar.roms.source_coverage import check_source_coverage
@@ -792,6 +793,10 @@ class NestingDirective(OverrideDirective):
     The keys `bry_path` and `rst_path` were removed in 0.20.0; a config that
     still uses one is refused with the edit that replaces it.
 
+    A parent that wrote boundary files for several children needs `child_name`
+    to pick the child this run is nested in; it may be left out when the
+    sources hold one child's files.
+
     Before the run starts, `verify` refuses boundary files whose records leave
     a gap or do not span the step's `start_date` to `end_date`.
     """
@@ -809,6 +814,8 @@ class NestingDirective(OverrideDirective):
     """Removed in 0.20.0; kept to refuse a config that still uses it and for the wizard's rewrite."""
     KEY_RST_PATH: t.Final[str] = "rst_path"
     """Removed in 0.20.0; kept to refuse a config that still uses it and for the wizard's rewrite."""
+    KEY_CHILD_NAME: t.Final[str] = "child_name"
+    """Key naming the child grid whose boundary files to use."""
     SOURCE_DELIMITER: t.Final[str] = SOURCE_DELIMITER
     """Delimiter separating multiple sources in a `path`/`step` value."""
 
@@ -830,7 +837,8 @@ class NestingDirective(OverrideDirective):
         list[str]
         """
         found_keys = set(config.keys())
-        supported_keys = {cls.KEY_PATH, cls.KEY_STEP}
+        boundary_keys = {cls.KEY_PATH, cls.KEY_STEP}
+        supported_keys = boundary_keys | {cls.KEY_CHILD_NAME}
         removed = {
             cls.KEY_BRY_PATH: repr(cls.KEY_PATH),
             cls.KEY_RST_PATH: (
@@ -845,6 +853,8 @@ class NestingDirective(OverrideDirective):
             for key, replacement in removed.items()
             if key in found_keys
         ]
+        if cls.KEY_CHILD_NAME in config:
+            problems.extend(child_name_problems(str(config[cls.KEY_CHILD_NAME])))
 
         unsupported = (
             "Invalid nesting transform configuration; supported configuration: "
@@ -853,7 +863,7 @@ class NestingDirective(OverrideDirective):
         )
         if found_keys - supported_keys - removed.keys():
             return [*problems, unsupported]
-        if not found_keys & supported_keys:
+        if not found_keys & boundary_keys:
             # a removed key alone is answered by its removal message
             return problems or [unsupported]
 
@@ -931,16 +941,19 @@ class NestingDirective(OverrideDirective):
         NotImplementedError
             If the supplied configuration is not supported, uses a removed
             key, or its value is empty after splitting.
+        ValueError
+            If the sources hold several children's files and `child_name` is
+            not given.
         FileNotFoundError
-            If a listed source contains no boundary files, or a listed step
-            has no `output` directory.
+            If a listed source contains no boundary files (or none for
+            `child_name`), or a listed step has no `output` directory.
         CstarError
             If a file a listed step's record lists is missing.
         """
         if problems := self._config_problems(self._config):
             raise NotImplementedError("; ".join(problems))
 
-        self._boundary_files = collect_output_files(
+        files = collect_output_files(
             BoundaryFile,
             ArtifactKind.boundary_forcing,
             self._config.get(self.KEY_PATH),
@@ -948,6 +961,24 @@ class NestingDirective(OverrideDirective):
             self._workplan,
             role=EXTRACT_ROLE,
         )
+        children = sorted({f.path.name.partition("_")[0] for f in files})
+        if child_name := self._config.get(self.KEY_CHILD_NAME):
+            files = [
+                f
+                for f in files
+                if f.path.name.startswith(f"{child_name}{BoundaryFile.SUFFIX}.")
+            ]
+            if not files:
+                raise FileNotFoundError(
+                    f"No boundary files for child {child_name!r}; the sources hold "
+                    f"boundary files for: {', '.join(children)}"
+                )
+        elif len(children) > 1:
+            raise ValueError(
+                f"The boundary sources hold files for several children "
+                f"({', '.join(children)}); add `{self.KEY_CHILD_NAME}: <one of them>`"
+            )
+        self._boundary_files = files
 
         overrides = BoundaryFileTrxAdapter.adapt(self._boundary_files)
 

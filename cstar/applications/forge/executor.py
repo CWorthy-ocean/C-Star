@@ -25,21 +25,23 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationError,
-    field_validator,
     model_validator,
 )
+from roms_tools.setup.utils import check_and_set_boundaries
 
 import cstar.applications.ucla_roms.models as cstar_models
 from cstar.applications.forge import input_generator, source_datasets
 from cstar.applications.forge.blueprint import (
     CDR_MODES,
-    CHILD_METADATA_KEY,
+    CHILD_GRID_NETCDF_STEM_PREFIX,
     DEFAULT_EMITTED_APPLICATION,
+    NESTING_NETCDF_STEM_PREFIX,
     NESTING_PERIOD_DEFAULT,
     RUNTIME_GRID_KWARGS,
     CarbonateSensitivitySpec,
     EmittedApplication,
     Forcing,
+    NestedChild,
     OpenBoundaries,
     UserProvidedFile,
     emitted_blueprint_description,
@@ -208,7 +210,6 @@ _TOPO_NAN_MARKER = "NaN values found in regridded topography"
 _GRID_LABELS = {
     "parent": "parent grid (domain.grid_kwargs_parent)",
     "self": "grid (domain.grid_kwargs)",
-    "child": "child grid (domain.grid_kwargs_child)",
 }
 
 
@@ -258,8 +259,9 @@ def emitted_blueprint_data(
     dict
         `data` unchanged for ``ucla_roms``. For ``ucla_roms_gpu``, a copy with
         ``code`` cut to the repositories the GPU build uses (``roms``, ``run_time``),
-        ``tiling`` in place of ``partitioning``, and the application name, schema
-        version and ``$schema`` reference of ``UclaRomsGpuBlueprint``.
+        ``tiling`` in place of ``partitioning``, the one child's dataset in place of
+        the ``nesting_info`` mapping, and the application name, schema version and
+        ``$schema`` reference of ``UclaRomsGpuBlueprint``.
     """
     if application != GPU_APP_NAME:
         return data
@@ -269,6 +271,9 @@ def emitted_blueprint_data(
     gpu = {k: v for k, v in data.items() if k not in ("partitioning", "code")}
     gpu["code"] = {k: data["code"][k] for k in ("roms", "run_time")}
     gpu["tiling"] = tiling.model_dump(mode="json", exclude_none=True)
+    # The GPU model reads one child (the resolver refuses more).
+    if nesting := gpu.pop("nesting_info", None):
+        (gpu["nesting_info"],) = nesting.values()
     gpu["application"] = GPU_APP_NAME
     gpu["schema_version"] = schema_version
     if "$schema" in gpu:
@@ -327,9 +332,8 @@ class ForgeExecutor(BaseModel):
     grid_kwargs_parent: dict[str, Any] | None = Field(
         default=None, validate_default=False
     )
-    grid_kwargs_child: dict[str, Any] | None = Field(
-        default=None, validate_default=False
-    )
+    children: dict[str, NestedChild] = Field(default_factory=dict)
+    nest_period: float = Field(default=NESTING_PERIOD_DEFAULT, gt=0)
     grid_file: UserProvidedFile | None = Field(
         default=None,
         validate_default=False,
@@ -526,15 +530,9 @@ class ForgeExecutor(BaseModel):
     grid_parent: rt.Grid | None = Field(
         default=None, init=False, validate_default=False, exclude=True
     )
-    grid_child: rt.Grid | None = Field(
-        default=None, init=False, validate_default=False, exclude=True
+    grid_children: dict[str, rt.Grid] = Field(
+        default_factory=dict, init=False, exclude=True
     )
-    nesting_period: float = Field(default=NESTING_PERIOD_DEFAULT, gt=0)
-    """Extraction period (seconds) of the nesting data a parent writes for its child:
-    both the ``period`` of ``nesting.nc`` and the namelist's
-    ``extract_data.extract_period``. Unused without a child."""
-    nesting_include_pressure_fluxes: bool = False
-    """Whether the nesting data includes baroclinic pressure fluxes."""
     _datasets: dict[str, xr.Dataset | list[xr.Dataset]] | None = PrivateAttr(
         default=None
     )
@@ -576,25 +574,6 @@ class ForgeExecutor(BaseModel):
         if self.end_date <= self.start_date:
             raise ValueError("end_date must be after start_date")
         return self
-
-    @field_validator("grid_kwargs_child")
-    @classmethod
-    def _child_settings_not_in_grid_kwargs(
-        cls, value: dict[str, Any] | None
-    ) -> dict[str, Any] | None:
-        """Refuse a child DomainSpec's ``metadata`` block in ``grid_kwargs_child``
-        (a field validator, so before ``model_post_init`` builds the grids): the
-        nesting settings travel as ``nesting_period`` and
-        ``nesting_include_pressure_fluxes``, which ``from_forge_blueprint`` fills
-        from the validated ``Domain`` (see ``split_child_nesting_metadata``).
-        """
-        if value and CHILD_METADATA_KEY in value:
-            raise ValueError(
-                f"grid_kwargs_child carries a {CHILD_METADATA_KEY!r} block; pass the "
-                "child's settings as nesting_period/nesting_include_pressure_fluxes, "
-                "or build the executor with ForgeExecutor.from_forge_blueprint"
-            )
-        return value
 
     @model_validator(mode="after")
     def _resolve_cdr_mode(self) -> ForgeExecutor:
@@ -672,7 +651,7 @@ class ForgeExecutor(BaseModel):
                     "longitude/latitude coverage (plus a few cells' margin) -- "
                     "check the footprint above against that file's lon/lat range. "
                     "A nested parent/child grid can name its own topography_source/"
-                    "topography_path inside grid_kwargs_parent/grid_kwargs_child."
+                    "topography_path inside grid_kwargs_parent/children[<name>].grid_kwargs."
                 ) from exc
 
     def _resolve_topography_source(
@@ -713,7 +692,7 @@ class ForgeExecutor(BaseModel):
         self, grid_kwargs: dict[str, Any]
     ) -> tuple[str, str | None]:
         """The ``(name, path)`` topography pair a nested grid's kwargs dict
-        (``grid_kwargs_parent`` / ``grid_kwargs_child``) resolves to.
+        (``grid_kwargs_parent`` / a child's ``grid_kwargs``) resolves to.
 
         Both keys are optional in the dict and are *inputs to Forge*, not
         ``rt.Grid`` kwargs (they're popped before the build):
@@ -761,8 +740,8 @@ class ForgeExecutor(BaseModel):
         pairs = {"self": (domain_name, self.topography_path)}
         if self.grid_kwargs_parent is not None:
             pairs["parent"] = self._nested_topography_pair(self.grid_kwargs_parent)
-        if self.grid_kwargs_child is not None:
-            pairs["child"] = self._nested_topography_pair(self.grid_kwargs_child)
+        for name, child in self.children.items():
+            pairs[f"child {name}"] = self._nested_topography_pair(child.grid_kwargs)
         return pairs
 
     def _explicit_path_topography_names(self) -> set[str]:
@@ -820,13 +799,10 @@ class ForgeExecutor(BaseModel):
         self._require_host()
 
         if self.grid_file is not None:
-            if (
-                self.grid_kwargs_parent is not None
-                or self.grid_kwargs_child is not None
-            ):
+            if self.grid_kwargs_parent is not None or self.children:
                 raise ValueError(
                     "grid_file is set (a user-supplied grid) but grid_kwargs_parent/"
-                    "grid_kwargs_child is also set; a custom grid file plus nesting "
+                    "children is also set; a custom grid file plus nesting "
                     "is unsupported (the ForgeBlueprint schema already forbids this "
                     "combination for a resolver-built blueprint)."
                 )
@@ -866,56 +842,50 @@ class ForgeExecutor(BaseModel):
                         self.grid_kwargs_parent, topo
                     )
                 else:
-                    # Likewise for "child" and grid_kwargs_child.
-                    assert self.grid_kwargs_child is not None
-                    self.grid_kwargs_child = self._with_topography(
-                        self.grid_kwargs_child, topo
+                    # Likewise for "child <name>" and that child's grid_kwargs.
+                    child_name = label.removeprefix("child ")
+                    child = self.children[child_name]
+                    self.children[child_name] = child.model_copy(
+                        update={
+                            "grid_kwargs": self._with_topography(
+                                child.grid_kwargs, topo
+                            )
+                        }
                     )
 
-            # Create grids, 4 cases:
-            # has child and no parent, has child and parent, has parent and no child, no parent no child
-
-            # I am a parent but not a child
-            if self.grid_kwargs_child is not None and self.grid_kwargs_parent is None:
-                # Make both parent and child, to make the nesting data.
-                self.grid_child = self._build_grid("child", self.grid_kwargs_child)
-                self.grid = self._build_grid("self", self.grid_kwargs)
-                with mem_log("align_grids(self, child)", enabled=self.verbose):
-                    self.grid_child = rt.align_grids(
-                        self.grid, self.grid_child, verbose=self.verbose
-                    )
-
-            # I am a parent and a child
-            elif (
-                self.grid_kwargs_child is not None
-                and self.grid_kwargs_parent is not None
-            ):
-                # Adapt this grid to its parent, but create nesting data for its child
+            # A child's grid is built to make its nesting data; this grid is adapted
+            # to its parent, then each child to this grid.
+            if self.grid_kwargs_parent is not None:
                 self.grid_parent = self._build_grid("parent", self.grid_kwargs_parent)
-                self.grid_child = self._build_grid("child", self.grid_kwargs_child)
-                self.grid = self._build_grid("self", self.grid_kwargs)
+            for name, child in self.children.items():
+                self.grid_children[name] = self._build_grid(
+                    f"child {name}", child.grid_kwargs
+                )
+            self.grid = self._build_grid("self", self.grid_kwargs)
 
+            if self.grid_parent is not None:
                 with mem_log("align_grids(parent, self)", enabled=self.verbose):
                     self.grid = rt.align_grids(
                         self.grid_parent, self.grid, verbose=self.verbose
                     )
-                with mem_log("align_grids(self, child)", enabled=self.verbose):
-                    self.grid_child = rt.align_grids(
-                        self.grid, self.grid_child, verbose=self.verbose
+                # The sides the parent's make_nesting_info extracts for this grid.
+                derived = check_and_set_boundaries(None, self.grid.ds["mask_rho"])
+                stated = self.open_boundaries.model_dump()
+                if derived != stated:
+                    log.warning(
+                        "open_boundaries of child domain %r set from its grid after "
+                        "alignment to the parent, to match what the parent "
+                        "extracts: %s (the blueprint had %s)",
+                        self.name,
+                        derived,
+                        stated,
                     )
-
-            # I am a child but not a parent
-            elif self.grid_kwargs_child is None and self.grid_kwargs_parent is not None:
-                # Adapt this grid to its parent. no nesting data needed
-                self.grid_parent = self._build_grid("parent", self.grid_kwargs_parent)
-                self.grid = self._build_grid("self", self.grid_kwargs)
-
-                with mem_log("align_grids(parent, self)", enabled=self.verbose):
-                    self.grid = rt.align_grids(
-                        self.grid_parent, self.grid, verbose=self.verbose
+                self.open_boundaries = OpenBoundaries(**derived)
+            for name, grid_child in self.grid_children.items():
+                with mem_log(f"align_grids(self, child {name})", enabled=self.verbose):
+                    self.grid_children[name] = rt.align_grids(
+                        self.grid, grid_child, verbose=self.verbose
                     )
-            else:
-                self.grid = self._build_grid("self", self.grid_kwargs)
 
         # Initialize blueprint with basic structure
         log.debug("model_post_init: initializing blueprint structure for %r", self.name)
@@ -945,9 +915,9 @@ class ForgeExecutor(BaseModel):
 
         # The grid is always generated from the injected grid object.
         _add_nc("grid")
-        if self.grid_child is not None:
-            _add_nc("grid_child")
-            _add_nc("nesting")
+        for name in self.grid_children:
+            _add_nc(f"{CHILD_GRID_NETCDF_STEM_PREFIX}{name}")
+            _add_nc(f"{NESTING_NETCDF_STEM_PREFIX}{name}")
 
         if inputs_cfg.get("initial_conditions"):
             _add_nc("initial_conditions")
@@ -2136,9 +2106,9 @@ class ForgeExecutor(BaseModel):
             input_data_dir=self.input_data_dir,
             grid=self.grid,
             grid_parent=self.grid_parent,
-            grid_child=self.grid_child,
-            nesting_period=self.nesting_period,
-            nesting_include_pressure_fluxes=self.nesting_include_pressure_fluxes,
+            grid_children=self.grid_children,
+            children=self.children,
+            nest_period=self.nest_period,
             settings_compile_time=self._settings_compile_time,
             settings_run_time=self._settings_run_time,
             has_bgc=self._has_bgc,
@@ -2194,11 +2164,10 @@ class ForgeExecutor(BaseModel):
             if ucla_roms_blueprint_elements.cdr_forcing
             else None
         )
-        ucla_roms_blueprint_dict["nesting_info"] = (
-            ucla_roms_blueprint_elements.nesting_info.model_dump()
-            if ucla_roms_blueprint_elements.nesting_info
-            else None
-        )
+        ucla_roms_blueprint_dict["nesting_info"] = {
+            name: dataset.model_dump()
+            for name, dataset in ucla_roms_blueprint_elements.nesting_info.items()
+        }
 
         # Settings are stored in a sidecar YAML, not in the blueprint itself.
         ucla_roms_blueprint_dict["runtime_params"] = None
@@ -2226,9 +2195,10 @@ class ForgeExecutor(BaseModel):
                 "resolved_settings is required (the ForgeBlueprint ``model_settings``); "
                 "construct via ForgeExecutor.from_forge_blueprint."
             )
-        self._settings_compile_time = {
-            "cppdefs": copy.deepcopy(self.resolved_settings.get("cppdefs", {}))
-        }
+        cppdefs = copy.deepcopy(self.resolved_settings.get("cppdefs", {}))
+        for side, is_open in self.open_boundaries.model_dump().items():
+            cppdefs[f"obc_{side}"] = is_open
+        self._settings_compile_time = {"cppdefs": cppdefs}
 
     def _init_settings_run_time(self) -> None:
         """

@@ -123,24 +123,23 @@ class TestResolverRefusesConflicts:
     def test_child_level_count_override(self) -> None:
         with pytest.raises(ValueError, match="extract_data.n_chd"):
             _build(
-                grid_kwargs_child=_CHILD_GRID_KWARGS,
-                metadata_child={"period": 3600.0},
+                children={"child": {"grid_kwargs": _CHILD_GRID_KWARGS}},
                 run_time_overrides={"extract_data": {"n_chd": 90}},
             )
 
     def test_extract_period_override_names_the_blueprint_field(self) -> None:
         with pytest.raises(ValueError, match="extract_data.extract_period") as excinfo:
             _build(
-                grid_kwargs_child=_CHILD_GRID_KWARGS,
-                metadata_child={"period": 3600.0},
+                children={"child": {"grid_kwargs": _CHILD_GRID_KWARGS}},
+                nest_period=3600.0,
                 run_time_overrides={"extract_data": {"extract_period": 1800.0}},
             )
-        assert "domain.metadata_child.period" in str(excinfo.value)
+        assert "domain.nest_period" in str(excinfo.value)
 
-    def test_extract_period_override_equal_to_metadata_child_is_kept(self) -> None:
+    def test_extract_period_override_equal_to_nest_period_is_kept(self) -> None:
         cfg = _build(
-            grid_kwargs_child=_CHILD_GRID_KWARGS,
-            metadata_child={"period": 1800.0},
+            children={"child": {"grid_kwargs": _CHILD_GRID_KWARGS}},
+            nest_period=1800.0,
             run_time_overrides={"extract_data": {"extract_period": 1800.0}},
         )
         assert cfg.model_settings["extract_data"]["extract_period"] == 1800.0
@@ -171,13 +170,11 @@ class TestChildVerticalCoordinates:
     @pytest.mark.parametrize("missing", ["N", "theta_s", "theta_b", "hc"])
     def test_resolver_requires_them(self, missing: str) -> None:
         child = {k: v for k, v in _CHILD_GRID_KWARGS.items() if k != missing}
-        with pytest.raises(ValueError, match=f"grid_kwargs_child is missing {missing}"):
-            _build(grid_kwargs_child=child, metadata_child={"period": 3600.0})
+        with pytest.raises(ValueError, match=f"grid_kwargs is missing {missing}"):
+            _build(children={"child": {"grid_kwargs": child}})
 
     def test_resolver_copies_them_into_extract_data(self) -> None:
-        cfg = _build(
-            grid_kwargs_child=_CHILD_GRID_KWARGS, metadata_child={"period": 3600.0}
-        )
+        cfg = _build(children={"child": {"grid_kwargs": _CHILD_GRID_KWARGS}})
         extract = cfg.model_settings["extract_data"]
         assert (
             extract["n_chd"],
@@ -207,6 +204,11 @@ class TestKnownDerivedValues:
         known = known_derived_values(cfg)
         assert "np_xi" not in known["param"]
         assert "np_eta" not in known["param"]
+
+    def test_child_leaves_open_boundaries_open(self) -> None:
+        assert "obc_east" in known_derived_values(_build())["cppdefs"]
+        cfg = _build(grid_kwargs_parent=_GRID_KWARGS, grid_kwargs=_CHILD_GRID_KWARGS)
+        assert known_derived_values(cfg)["cppdefs"] == {}
 
 
 class _Refused(Exception):
@@ -300,9 +302,7 @@ class TestConfigureBuildUsesGeneratedValues:
         derived leaf: the resolver's old child fallbacks, a coarse-grid flag from
         the ModelSpec, a hand-edited tile count and boundary switch.
         """
-        cfg = _build(
-            grid_kwargs_child=_CHILD_GRID_KWARGS, metadata_child={"period": 3600.0}
-        )
+        cfg = _build(children={"child": {"grid_kwargs": _CHILD_GRID_KWARGS}})
         settings = cfg.model_settings
         settings["extract_data"].update(n_chd=90, hc_chd=250.0)
         settings["blk_frc"]["interp_frc"] = False

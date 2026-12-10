@@ -133,7 +133,7 @@ Defined in ``cstar/applications/forge/blueprint.py``, which subclasses
 C-Star application (see `Forge as a real C-Star application`_ below), not
 just a Pydantic model that happens to carry an ``application`` string.
 
-Top-level shape: ``forge_blueprint_version`` (int, currently 13; bumped on a
+Top-level shape: ``forge_blueprint_version`` (int, currently 14; bumped on a
 breaking change or when an older build would reject a file, see below) -
 ``application`` (=``"forge"``, C-Star app
 discriminator, required by the ``Blueprint`` base) - ``name``/``description``
@@ -141,7 +141,8 @@ discriminator, required by the ``Blueprint`` base) - ``name``/``description``
 user-editable canonical name -- ``casename``/``working_dir``/
 ``B_{name}.yaml``/netCDF stems all derive from it) - ``run`` (start/end date,
 model_reference_date) - ``domain`` (``grid_name``, grid_kwargs,
-topography_source, open_boundaries, partitioning, nesting) - ``forcing``
+topography_source, open_boundaries, partitioning, nesting: ``nest_period`` and
+``children``, up to 8 named child grids in namelist order) - ``forcing``
 (flat: initial_conditions, a single boundary section (``BoundaryForcing``,
 mirroring ``InitialConditions``), surface/tidal/river lists,
 resolved_datasets) - ``cdr`` (``CdrSpec``: a 5-mode CDR-forcing selection --
@@ -197,7 +198,10 @@ resolver leaves it out where the ucla-roms pin reads no ``cppdefs.opt``) and
 adds the optional ``emitted_application`` and
 ``domain.partitioning.nodes``/``writers_per_node`` of the GPU target (`The GPU
 target (experimental)`_), which a v11 build rejects. v13 adds the optional
-``code.roms_tools`` pin, which a v12 build rejects.
+``code.roms_tools`` pin, which a v12 build rejects. v14 moves the one child
+of ``domain.grid_kwargs_child``/``metadata_child``/
+``nesting_include_pressure_fluxes`` into ``domain.children`` and
+``domain.nest_period`` (``nest_children_from_legacy``).
 
 ``model_name``/``grid_name`` live in ``composition.model.name``/``domain.grid_name``;
 ``grid_name`` is results-affecting -- ``SourceDatasets`` keys cache

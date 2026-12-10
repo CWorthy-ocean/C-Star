@@ -4,16 +4,20 @@ the lock a pre-made grid file puts on the grid fields.
 """
 
 import copy
+import shutil
 from typing import ClassVar
 
 import pytest
 
 from cstar.base.env import BUNDLED_CATALOG_ROOT
+from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
+from cstar.roms.outputs import EXTRACT_CHILDREN_MAX
 from cstar.tests.unit_tests.wizard.helpers import (
     _nested_config_at_1800,
     _new_wizard,
     _write_tiny_netcdf,
 )
+from cstar.wizard.fields import _dd_values
 from cstar.wizard.wizard import ForgeBlueprintWizard
 
 
@@ -56,15 +60,17 @@ def test_grid_previews_build_every_bundled_domain(monkeypatch, name):
 
     wiz = ForgeBlueprintWizard()
     wiz.domain_card.domain_dd.value = name
-    wiz.domain_card.nest_domain_dd.value = name
+    wiz.domain_card.nest_enable.value = True
+    row = wiz.domain_card._child_rows[0]
+    row.domain_dd.value = name
     wiz.domain_card.parent_domain_dd.value = name
     wiz.domain_card.on_plot(None)
-    wiz.domain_card._on_nest_plot(None)
+    wiz.domain_card._on_nest_plot(row)
     wiz.domain_card.on_parent_plot(None)
 
     for status in (
         wiz.domain_card.plot_status,
-        wiz.domain_card.nest_plot_status,
+        row.plot_status,
         wiz.domain_card.parent_plot_status,
     ):
         assert "✓" in status.value, status.value
@@ -119,19 +125,68 @@ def test_nest_plot_button_renders_parent_and_child_via_plot_nesting(monkeypatch)
     monkeypatch.setattr(roms_tools, "plot_nesting", _fake_plot_nesting, raising=False)
 
     wiz = ForgeBlueprintWizard()
-    wiz.domain_card._on_nest_plot(None)
+    wiz.domain_card.nest_enable.value = True
+    row = wiz.domain_card._child_rows[0]
+    wiz.domain_card._on_nest_plot(row)
 
-    assert any(c[0] == "plot_nesting" for c in calls), (
-        wiz.domain_card.nest_plot_status.value
-    )
+    assert any(c[0] == "plot_nesting" for c in calls), row.plot_status.value
     assert not any(c[0] == "plot" for c in calls)  # doesn't touch the parent plot
-    assert len(wiz.domain_card.nest_plot_img.value) > 0
+    assert len(row.plot_img.value) > 0
     # The parent plot/status are untouched by the nesting-section refresh
     # (plot_status still carries its initial empty-state hint).
     assert (
         wiz.domain_card.plot_status.value == "Click Refresh preview to draw the grid."
     )
     assert wiz.domain_card.plot_img.value == b""
+
+
+def test_nest_plot_zoom_toggle_redraws_without_rebuilding(monkeypatch):
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import roms_tools
+    import xarray as xr
+
+    built = []
+    lon, lat = np.meshgrid([10.0, 12.0], [40.0, 41.0])
+
+    class _FakeGrid:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+            dims = ("eta_rho", "xi_rho")
+            self.ds = xr.Dataset({"lon_rho": (dims, lon), "lat_rho": (dims, lat)})
+
+    def _fake_plot_nesting(parent, child, **kw):
+        _, ax = plt.subplots(subplot_kw={"projection": ccrs.PlateCarree()})
+        ax.set_xlim(0, 30)
+        ax.set_ylim(30, 50)
+
+    limits = []
+    real_savefig = plt.Figure.savefig
+
+    def _spy_savefig(self, *a, **kw):
+        limits.append((self.axes[0].get_xlim(), self.axes[0].get_ylim()))
+        return real_savefig(self, *a, **kw)
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", _fake_plot_nesting, raising=False)
+    monkeypatch.setattr(plt.Figure, "savefig", _spy_savefig)
+
+    wiz = ForgeBlueprintWizard()
+    wiz.domain_card.nest_enable.value = True
+    row = wiz.domain_card._child_rows[0]
+    row.zoom_btn.value = True
+    assert limits == []
+
+    wiz.domain_card._on_nest_plot(row)
+    n_built = len(built)
+    xlim, ylim = limits[-1]
+    assert xlim == pytest.approx((9.9, 12.1))
+    assert ylim == pytest.approx((39.95, 41.05))
+
+    row.zoom_btn.value = False
+    assert limits[-1] == ((0, 30), (30, 50))
+    assert len(built) == n_built
 
 
 def test_nest_plot_figure_survives_inline_backend_show(monkeypatch):
@@ -172,11 +227,13 @@ def test_nest_plot_figure_survives_inline_backend_show(monkeypatch):
     monkeypatch.setattr(plt.Figure, "savefig", _spy_savefig)
 
     wiz = ForgeBlueprintWizard()
-    wiz.domain_card._on_nest_plot(None)
+    wiz.domain_card.nest_enable.value = True
+    row = wiz.domain_card._child_rows[0]
+    wiz.domain_card._on_nest_plot(row)
 
-    assert not wiz.domain_card.nest_plot_status.value.startswith(
-        "<span class='forge-st-err'>"
-    ), wiz.domain_card.nest_plot_status.value
+    assert not row.plot_status.value.startswith("<span class='forge-st-err'>"), (
+        row.plot_status.value
+    )
     # A blank new figure (created after a premature close) would have zero axes;
     # the real drawn figure has one axis with the plotted line.
     assert captured.get("axes"), "expected the drawn figure's axes, got a blank figure"
@@ -239,33 +296,33 @@ class TestNestedTopographyWidgets:
         wiz = _new_wizard()
         wiz.domain_card.parent_enable.value = True
         wiz.domain_card.nest_enable.value = True
+        wiz.domain_card._child_rows[0].name.value = "inner"
         kw = wiz._gather()
-        for key in ("grid_kwargs_parent", "grid_kwargs_child"):
-            assert "topography_source" not in kw[key]
-            assert "topography_path" not in kw[key]
+        for gk in (kw["grid_kwargs_parent"], kw["children"]["inner"]["grid_kwargs"]):
+            assert "topography_source" not in gk
+            assert "topography_path" not in gk
 
     def test_round_trips_through_populate_from(self, monkeypatch):
         wiz = _new_wizard()
         self._pick_parent(wiz, monkeypatch, self._SPEC)
         wiz.domain_card.nest_enable.value = True
-        wiz.domain_card.child_topo_path.value = (
-            "/hpc/data/child_tile.nc"  # path-only override
-        )
+        wiz.domain_card._child_rows[0].name.value = "inner"
+        wiz.domain_card._child_rows[0].topo_path.value = "/hpc/data/child_tile.nc"
         wiz._rebuild()
         cfg = wiz.config
         assert cfg is not None, wiz.review_card.derived.value
-        assert (
-            cfg.domain.grid_kwargs_child["topography_path"] == "/hpc/data/child_tile.nc"
-        )
-        assert "topography_source" not in cfg.domain.grid_kwargs_child
+        child_gk = cfg.domain.children["inner"].grid_kwargs
+        assert child_gk["topography_path"] == "/hpc/data/child_tile.nc"
+        assert "topography_source" not in child_gk
 
         wiz2 = ForgeBlueprintWizard()
         wiz2._populate_from(cfg)
 
         assert wiz2.domain_card.parent_topo_source.value == "SRTM15"
         assert wiz2.domain_card.parent_topo_path.value == "/hpc/data/srtm15_west.nc"
-        assert wiz2.domain_card.child_topo_source.value == "(same as this grid)"
-        assert wiz2.domain_card.child_topo_path.value == "/hpc/data/child_tile.nc"
+        row2 = wiz2.domain_card._child_rows[0]
+        assert row2.topo_source.value == "(same as this grid)"
+        assert row2.topo_path.value == "/hpc/data/child_tile.nc"
         assert (
             wiz2._gather()["grid_kwargs_parent"] == wiz._gather()["grid_kwargs_parent"]
         )
@@ -336,10 +393,10 @@ class TestNestedTopographyWidgets:
         assert "EMOD" not in wiz.domain_card.parent_plot_status.value
 
 
-def test_nest_period_loads_from_metadata_child_over_a_stale_snapshot():
-    """A stored extract_period that differs from ``metadata_child.period`` (a
+def test_nest_period_loads_from_the_domain_over_a_stale_snapshot():
+    """A stored extract_period that differs from ``domain.nest_period`` (a
     workplan override of the domain's period, a hand edit) is a stale copy: the
-    run writes metadata_child's period, so the wizard shows and keeps that.
+    run writes nest_period, so the wizard shows and keeps that.
     """
     cfg = _nested_config_at_1800()
     settings = copy.deepcopy(cfg.model_settings)
@@ -349,12 +406,13 @@ def test_nest_period_loads_from_metadata_child_over_a_stale_snapshot():
 
     assert wiz2.domain_card.nest_period.value == 1800.0
     assert wiz2.config.model_settings["extract_data"]["extract_period"] == 1800.0
-    assert wiz2._gather()["metadata_child"] == {"period": 1800.0}
+    assert wiz2._gather()["nest_period"] == 1800.0
 
 
-def test_nest_period_falls_back_to_metadata_child_without_an_extract_period():
+def test_nest_period_loads_without_an_extract_period():
     wiz = _new_wizard()
     wiz.domain_card.nest_enable.value = True
+    wiz.domain_card._child_rows[0].name.value = "inner"
     wiz.domain_card.nest_period.value = 1800.0
     wiz._rebuild()
     cfg = wiz.config
@@ -376,3 +434,406 @@ def test_set_grid_widgets_locked_toggles_grid_lock_banner():
 
     wiz.domain_card._set_grid_widgets_locked(False)
     assert wiz.domain_card.grid_lock_banner.layout.display == "none"
+
+
+def test_child_boundary_boxes_are_read_only():
+    wiz = _new_wizard()
+    bnd = wiz.domain_card.bnd
+    assert not any(w.disabled for w in bnd.values())
+    wiz.domain_card.parent_enable.value = True
+    assert all(w.disabled for w in bnd.values())
+    wiz.domain_card.parent_enable.value = False
+    assert not any(w.disabled for w in bnd.values())
+
+
+class TestChildRows:
+    @staticmethod
+    def _two_children():
+        wiz = _new_wizard()
+        card = wiz.domain_card
+        card.nest_enable.value = True
+        first = card._child_rows[0]
+        first.name.value = "monterey"
+        first.w["nx"].value = 14
+        card._add_child_row()
+        second = card._child_rows[1]
+        second.name.value = "sf-bay"
+        second.pressure_fluxes.value = True
+        card.nest_period.value = 1800.0
+        return wiz
+
+    def test_ticking_the_checkbox_adds_one_row_and_no_more(self):
+        wiz = _new_wizard()
+        card = wiz.domain_card
+        assert card._child_rows == []
+
+        card.nest_enable.value = True
+        card.nest_enable.value = False
+        card.nest_enable.value = True
+
+        assert len(card._child_rows) == 1
+        assert card.child_rows_box.children == (card._child_rows[0].widget,)
+
+    def test_ticking_the_checkbox_names_the_first_child(self):
+        wiz = _new_wizard()
+
+        wiz.domain_card.nest_enable.value = True
+
+        assert wiz.domain_card._child_rows[0].name.value == "child"
+        assert wiz.config is not None
+        assert list(wiz.config.domain.children) == ["child"]
+
+    def test_children_are_gathered_in_row_order(self):
+        wiz = self._two_children()
+
+        kw = wiz._gather()
+
+        assert list(kw["children"]) == ["monterey", "sf-bay"]
+        assert kw["children"]["monterey"]["grid_kwargs"]["nx"] == 14
+        assert kw["children"]["monterey"]["include_pressure_fluxes"] is False
+        assert kw["children"]["sf-bay"]["include_pressure_fluxes"] is True
+        assert kw["nest_period"] == 1800.0
+        assert list(wiz.config.domain.children) == ["monterey", "sf-bay"]
+
+    def test_removing_a_row_drops_its_child(self):
+        wiz = self._two_children()
+        card = wiz.domain_card
+
+        card._remove_child_row(card._child_rows[0])
+
+        assert list(wiz._gather()["children"]) == ["sf-bay"]
+        assert len(card.child_rows_box.children) == 1
+
+        card._remove_child_row(card._child_rows[0])
+
+        assert card.nest_enable.value is False
+        assert "children" not in wiz._gather()
+
+    @pytest.mark.parametrize("name", ["salish_sea", "a" * 21, ""])
+    def test_a_bad_name_is_refused_with_the_message(self, name):
+        wiz = self._two_children()
+        rows = wiz.domain_card._child_rows
+
+        rows[1].name.value = name
+
+        with pytest.raises(ValueError, match="child"):
+            wiz._gather()
+        assert wiz.config is None
+        if name:
+            assert name in rows[1].name_status.value
+        assert rows[0].name_status.value == ""
+
+    def test_unequal_n_warns_only_without_pio(self):
+        wiz = self._two_children()
+        card = wiz.domain_card
+        first, second = card._child_rows
+        wiz.run_card.use_pio_chk.value = True
+        second.w["N"].value = first.w["N"].value + 5
+        assert card.child_n_status.value == ""
+
+        wiz.run_card.use_pio_chk.value = False
+        assert "same N" in card.child_n_status.value
+
+        second.w["N"].value = first.w["N"].value
+        assert card.child_n_status.value == ""
+
+    def test_a_duplicate_name_is_refused_on_both_rows(self):
+        wiz = self._two_children()
+        rows = wiz.domain_card._child_rows
+
+        rows[1].name.value = "monterey"
+
+        with pytest.raises(ValueError, match="more than one"):
+            wiz._gather()
+        assert wiz.config is None
+        for row in rows:
+            assert "more than one" in row.name_status.value
+
+    def test_two_children_round_trip_through_populate_from(self):
+        wiz = self._two_children()
+        cfg = wiz.config
+        assert cfg is not None, wiz.review_card.derived.value
+
+        wiz2 = _new_wizard()
+        wiz2._populate_from(cfg)
+
+        card2 = wiz2.domain_card
+        assert card2.nest_enable.value is True
+        assert [r.name.value for r in card2._child_rows] == ["monterey", "sf-bay"]
+        assert card2._child_rows[0].w["nx"].value == 14
+        assert card2._child_rows[1].pressure_fluxes.value is True
+        assert card2.nest_period.value == 1800.0
+        assert wiz2._gather()["children"] == wiz._gather()["children"]
+
+    def test_the_add_button_disables_at_the_maximum(self):
+        wiz = _new_wizard()
+        card = wiz.domain_card
+        card.nest_enable.value = True
+
+        for _ in range(EXTRACT_CHILDREN_MAX - 1):
+            assert card.add_child_btn.disabled is False
+            card._add_child_row()
+
+        assert len(card._child_rows) == EXTRACT_CHILDREN_MAX
+        assert card.add_child_btn.disabled is True
+
+        card._remove_child_row(card._child_rows[-1])
+
+        assert card.add_child_btn.disabled is False
+
+    def test_a_child_presets_metadata_block_is_dropped(self, monkeypatch):
+        spec = {
+            "grid_kwargs": {
+                "nx": 30,
+                "ny": 40,
+                "size_x": 300.0,
+                "size_y": 400.0,
+                "metadata": {"period": 1800.0},
+            }
+        }
+        wiz = _new_wizard()
+        card = wiz.domain_card
+        monkeypatch.setattr(wiz.catalog, "domain_data", lambda _name: dict(spec))
+        monkeypatch.setattr(card, "_on_nest_plot", lambda _row: None)
+        card.nest_enable.value = True
+        row = card._child_rows[0]
+        row.name.value = "inner"
+        row.domain_dd.value = _dd_values(row.domain_dd)[1]
+
+        cfg = wiz.config
+        assert cfg is not None, wiz.review_card.derived.value
+        assert cfg.domain.children["inner"].grid_kwargs["nx"] == 30
+        assert "metadata" not in cfg.domain.children["inner"].grid_kwargs
+        assert "metadata" not in row.grid_kwargs()
+
+
+class _FakeGrid:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
+def _set_cells(widgets, size_x, size_y, n=10):
+    widgets["nx"].value = n
+    widgets["ny"].value = n
+    widgets["size_x"].value = size_x
+    widgets["size_y"].value = size_y
+
+
+@pytest.mark.parametrize(
+    ("child_size", "expected"),
+    [((10.0, 40.0), "5.0:1 in x"), ((40.0, 10.0), "5.0:1 in y"), ((12.5, 12.5), "")],
+)
+def test_child_plot_warns_past_4_to_1(monkeypatch, child_size, expected):
+    import roms_tools
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    _set_cells(card.grid_w, 50.0, 50.0)  # 5 km cells
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    _set_cells(row.w, *child_size)
+
+    card._on_nest_plot(row)
+
+    assert "✓" in row.plot_status.value
+    if expected:
+        assert expected in row.plot_status.value
+        assert row.plot_status.value.count(":1 in") == 1
+    else:
+        assert "⚠" not in row.plot_status.value
+
+
+def test_parent_preview_warns_when_this_grid_is_past_4_to_1(monkeypatch):
+    import roms_tools
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    _set_cells(card.grid_w, 50.0, 50.0)  # 5 km cells
+    card.parent_enable.value = True
+    _set_cells(card.parent_w, 100.0, 300.0)  # 2:1 in x, 6:1 in y
+
+    card.on_parent_plot(None)
+
+    assert "6.0:1 in y" in card.parent_plot_status.value
+    assert "in x" not in card.parent_plot_status.value
+
+
+_CHILD_ROW_SETTINGS = {
+    "nx": 14,
+    "ny": 9,
+    "N": 7,
+    "size_x": 120.0,
+    "size_y": 80.0,
+    "center_lon": -122.5,
+    "center_lat": 36.8,
+    "rot": -15.0,
+    "theta_s": 6.5,
+    "theta_b": 1.5,
+    "hc": 150.0,
+}
+
+
+def test_parent_preview_draws_nothing_unless_this_is_a_child_grid(monkeypatch):
+    import roms_tools
+
+    def no_grid(**_kwargs):
+        raise AssertionError("no grid should be built")
+
+    monkeypatch.setattr(roms_tools, "Grid", no_grid)
+    card = _new_wizard().domain_card
+    card.parent_plot_img.layout.display = ""
+
+    card.on_parent_plot(None)
+
+    assert card.parent_plot_img.layout.display == "none"
+    assert "This is a child grid" in card.parent_plot_status.value
+
+
+def test_a_child_row_saves_a_spec_that_loads_it_as_a_child(tmp_path, monkeypatch):
+    """Every grid setting of a saved child row comes back when the spec is picked
+    as the main grid of a fresh wizard and as another child row's preset.
+    """
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    card.grid_w["nx"].value = 30
+    card.topo_source.value = "SRTM15"
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.name.value = "inner"
+    for key, value in _CHILD_ROW_SETTINGS.items():
+        assert row.w[key].value != value
+        row.w[key].value = value
+    row.topo_source.value = "EMOD"
+    row.topo_path.value = "/data/emod.nc"
+    row.save_name.value = "my-child"
+    saved = row.grid_kwargs()
+
+    card._on_save_child(row)
+
+    assert "Saved 'my-child'" in row.save_status.value, row.save_status.value
+    data = catalog.domain_data("my-child")
+    assert data["grid_name"] == "my-child"
+    assert "children" not in data
+    assert "partitioning" not in data
+    assert data["grid_kwargs_parent"]["nx"] == 30
+    assert data["grid_kwargs_parent"]["topography_source"] == "SRTM15"
+
+    main = ForgeBlueprintWizard(catalog=catalog).domain_card
+    main.domain_dd.value = "my-child"
+    loaded = main._base_grid_kwargs()
+    assert {k: loaded.get(k) for k in _CHILD_ROW_SETTINGS} == _CHILD_ROW_SETTINGS
+    assert (main.topo_source.value, main.topo_path.value) == ("EMOD", "/data/emod.nc")
+    assert main.parent_enable.value is True
+    assert main.parent_w["nx"].value == 30
+    assert main.parent_topo_source.value == "SRTM15"
+
+    other = ForgeBlueprintWizard(catalog=catalog).domain_card
+    monkeypatch.setattr(other, "_on_nest_plot", lambda _row: None)
+    other.nest_enable.value = True
+    other_row = other._child_rows[0]
+    other_row.domain_dd.value = "my-child"
+    assert other_row.grid_kwargs() == saved
+
+
+def test_a_child_spec_save_refuses_a_bad_name():
+    wiz = _new_wizard()
+    card = wiz.domain_card
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.save_name.value = "a/b"
+
+    card._on_save_child(row)
+
+    assert "Invalid name" in row.save_status.value
+
+
+def test_a_child_spec_save_keeps_the_edits_of_a_picked_domain(tmp_path):
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    picked = _dd_values(card.domain_dd)[1]
+    card.domain_dd.value = picked
+    card.grid_w["nx"].value += 7
+    nx = card.grid_w["nx"].value
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    row.name.value = "inner"
+    row.save_name.value = "my-child"
+
+    card._on_save_child(row)
+
+    assert "Saved 'my-child'" in row.save_status.value, row.save_status.value
+    assert card.domain_dd.value == picked
+    assert "my-child" in _dd_values(card.domain_dd)
+    assert card.grid_w["nx"].value == nx
+    assert card._child_rows == [row]
+    assert card.nest_enable.value is True
+
+
+def test_a_saved_child_builds_on_as_a_middle_grid(tmp_path):
+    """Outer -> middle -> inner: a child spec saved from the outer grid loads as a
+    child, with only its boundary boxes locked (the parent sets them); adding its
+    own child makes it a child and a parent at once.
+    """
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    catalog = DomainCatalog(catalog_root=root)
+    outer = ForgeBlueprintWizard(catalog=catalog)
+    outer.domain_card.grid_w["nx"].value = 30
+    outer.domain_card.nest_enable.value = True
+    row = outer.domain_card._child_rows[0]
+    row.name.value = "middle"
+    row.w["nx"].value = 14
+    row.save_name.value = "middle"
+    outer.domain_card._on_save_child(row)
+    assert "Saved 'middle'" in row.save_status.value, row.save_status.value
+
+    wiz = ForgeBlueprintWizard(catalog=catalog)
+    card = wiz.domain_card
+    card.domain_dd.value = "middle"
+
+    assert card.parent_enable.value is True
+    assert card.parent_w["nx"].value == 30
+    assert card.grid_w["nx"].value == 14
+    assert card.nest_enable.value is False
+    assert all(w.disabled for w in card.bnd.values())
+    editable = [
+        *card.grid_w.values(),
+        *card.parent_w.values(),
+        card.parent_enable,
+        card.nest_enable,
+    ]
+    assert not any(w.disabled for w in editable)
+
+    card.nest_enable.value = True
+    inner = card._child_rows[0]
+    inner.name.value = "inner"
+
+    assert all(w.disabled for w in card.bnd.values())
+    editable = [
+        *inner.w.values(),
+        inner.name,
+        inner.topo_source,
+        inner.topo_path,
+        inner.pressure_fluxes,
+        card.nest_period,
+        card.add_child_btn,
+        card.parent_enable,
+    ]
+    assert not any(w.disabled for w in editable)
+    cfg = wiz.config
+    assert cfg is not None, wiz.review_card.derived.value
+    assert cfg.domain.is_child and cfg.domain.is_parent
+    assert cfg.domain.grid_kwargs_parent["nx"] == 30
+    assert list(cfg.domain.children) == ["inner"]
+    assert cfg.forcing.boundary is None
+    assert "extract_data" in cfg.model_settings

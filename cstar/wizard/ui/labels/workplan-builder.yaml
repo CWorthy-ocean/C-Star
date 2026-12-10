@@ -202,6 +202,10 @@ fields:
     label: Boundaries from
     symbol: nest-from
     hint: Several sources are joined with ";".
+  step.nest_child_name:
+    label: Child name
+    symbol: child_name
+    hint: Can be blank only when the parent has one child.
   step.cs_kind:
     label: Carbonate sensitivities from
     symbol: carbonate-sensitivity-from

@@ -134,12 +134,11 @@ _ACCORDION_EXCLUDED_FIELDS: dict[str, frozenset[str]] = {
     # the generic overrides layer -- excluding it here keeps a loaded blueprint's
     # domain.v_sponge from being reconstructed as a phantom accordion override.
     "v_sponge": frozenset({"v_sponge"}),
-    # extract_data is the parent side of nesting: the child grid, extraction period
-    # and file come from the Grid card's nesting widgets (nest_period, the child
-    # grid), resolved by build_forge_blueprint. extract_root_name goes into the
-    # namelist Forge writes, where C-Star replaces it at run time (ROMSSimulation,
-    # under the run's output directory), so a value here would change nothing.
-    # Only nrpf stays editable in the Output card.
+    # extract_data is the parent side of nesting: the child grids, their names,
+    # extraction period and files come from the Grid card's nesting widgets
+    # (nest_period, the child rows), resolved by build_forge_blueprint. C-Star puts
+    # each extract_root_name under the run's output directory at run time
+    # (ROMSSimulation). Only nrpf stays editable in the Output card.
     "extract_data": frozenset(
         {
             "do_extract",
@@ -357,9 +356,8 @@ _OUTPUT_SECTION_TITLES: dict[str, str] = {
 # Per-section note shown under the section header.
 _SECTION_NOTES: dict[str, str] = {
     "extract_data": (
-        "Child grid, extraction period and file come from the nesting options in "
-        "the Grid card; C-Star names the child's boundary files when it runs the "
-        "model."
+        "Child grids, extraction period and files come from the nesting options "
+        "in the Grid card."
     ),
 }
 

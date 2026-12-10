@@ -19,6 +19,7 @@ from unittest import mock
 
 import pytest
 import xarray as xr
+import yaml
 
 import cstar
 from cstar.base.additional_code import AdditionalCode
@@ -1959,7 +1960,21 @@ class TestFromBlueprint:
         assert len(sim.boundary_forcing) == 2
         assert len(sim.surface_forcing) == 2
         assert sim.tidal_forcing is not None
+        assert sim.nesting_info == {}
         self.assert_a_gpu_simulation(sim)
+
+    def test_nesting_info_is_the_default_child(self, tmp_path: Path) -> None:
+        bp = yaml.safe_load(BUNDLED_BLUEPRINT.read_text())
+        location = "https://my.files/wales_nesting-child.nc"
+        bp["nesting_info"] = {"data": [{"location": location, "hash": "abc123"}]}
+        path = tmp_path / "nested.yaml"
+        path.write_text(yaml.safe_dump(bp, sort_keys=False))
+
+        sim = ROMSGpuSimulation.from_blueprint(str(path))
+
+        assert list(sim.nesting_info) == ["child"]
+        assert sim.nesting_info["child"].source.location == location
+        assert sim.nesting_info["child"].source.file_hash == "abc123"
 
     @staticmethod
     def assert_a_gpu_simulation(sim: ROMSGpuSimulation) -> None:

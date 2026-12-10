@@ -241,7 +241,9 @@ def test_run_card_stands_alone():
 def test_domain_card_stands_alone():
     """DomainCard marks dt touched and rebuilds on an edit, but not under suspend."""
     rebuild, kw, suspend = _common()
-    card = DomainCard(W, default_catalog, **kw, show_summary=lambda _msg: None)
+    card = DomainCard(
+        W, default_catalog, **kw, show_summary=lambda _msg: None, spec_fields=dict
+    )
     _check_layout(card)
     assert not card._dt_touched
     before = rebuild.calls
@@ -291,6 +293,6 @@ def test_wizard_rebuilds_last_on_every_card_widget():
             total += 1
             last = w._trait_notifiers["value"]["change"][-1]
             assert last == wiz._rebuild, (type(card).__name__, w)
-    # The 45 widgets of the wizard's old hard-coded list (25 entries, two of them
-    # dicts of nested-grid widgets) and the Run card's 9 simple-CDR fields.
-    assert total >= 54
+    # The wizard's old hard-coded list and the Run card's 9 simple-CDR fields; a
+    # child row's widgets rebuild from the row's own handlers instead.
+    assert total >= 40

@@ -125,13 +125,23 @@ from cstar.roms.input_dataset import (
     first_piece_with_records,
     missing_carbonate_sensitivity_variables,
     netcdf_dimension_size,
+    netcdf_variable_names,
 )
 from cstar.roms.namelist import (
+    ExtractDataSettingsV0_12_0,
     RomsNamelistBase,
+    extract_root_name_problems,
+    long_child_name_problems,
     namelist_schema_for_ref,
     namelist_schema_named,
+    per_child_value,
 )
-from cstar.roms.outputs import EXTRACT_ROOT_NAME, OUTPUT_ROOT_NAME, restart_timestamp
+from cstar.roms.outputs import (
+    DEFAULT_CHILD_NAME,
+    OUTPUT_ROOT_NAME,
+    BoundaryFile,
+    restart_timestamp,
+)
 from cstar.roms.precheck import (
     ALWAYS_BUILT_CPPDEFS,
     NamelistConsistencyError,
@@ -225,7 +235,11 @@ def _ncjoin_wildcard(
 
 
 def _extract_data_join_wildcard(
-    wildcard_pattern: str, input_dir: Path, output_dir: Path, logger: logging.Logger
+    wildcard_pattern: str,
+    input_dir: Path,
+    output_dir: Path,
+    logger: logging.Logger,
+    children: "Sequence[str]",
 ) -> None:
     """Spatially join netcdfs matching the wildcard pattern using extract_data_join,
     move the joined output to output_dir, and remove the unjoined outputs.
@@ -240,6 +254,8 @@ def _extract_data_join_wildcard(
         Location to move the joined output to.
     logger : logging.Logger
         Logger object to post log messages to.
+    children : Sequence[str]
+        The names of the child grids; each one's joined boundary file is moved.
     """
     logger.info(f"Spatial extract/join of netCDF files {wildcard_pattern!r} starting")
     _run_cmd(
@@ -251,9 +267,18 @@ def _extract_data_join_wildcard(
     out_file_name = wildcard_pattern.replace(".*.nc", ".nc")
     _, out_file_timestamp_dot_nc = out_file_name.split(".", maxsplit=1)
 
-    out_file_name = f"{EXTRACT_ROOT_NAME}_bry.{out_file_timestamp_dot_nc}"
-    joined_file = input_dir / out_file_name
-    out_file = joined_file.rename(output_dir / out_file_name)
+    joined_files = [
+        input_dir / f"{name}{BoundaryFile.SUFFIX}.{out_file_timestamp_dot_nc}"
+        for name in children
+    ]
+    for name, joined_file in zip(children, joined_files, strict=True):
+        if not joined_file.exists():
+            raise FileNotFoundError(
+                f"extract_data_join left no file for child {name!r} "
+                f"({joined_file.name}); found "
+                f"{sorted(p.name for p in input_dir.glob('*.nc'))}"
+            )
+    out_files = [f.rename(output_dir / f.name) for f in joined_files]
 
     ocean_file_name = f"ocean.{out_file_timestamp_dot_nc}"
     ocean_file = input_dir / ocean_file_name
@@ -261,7 +286,7 @@ def _extract_data_join_wildcard(
 
     remove_files(input_dir, wildcard_pattern)
 
-    logger.info(f"Spatial extract/join of {str(out_file)!r} is complete")
+    logger.info(f"Spatial extract/join of {[str(f) for f in out_files]} is complete")
 
 
 class IOLayout(StrEnum):
@@ -444,7 +469,7 @@ class ROMSSimulation(Simulation):
         tidal_forcing: "ROMSTidalForcing | None" = None,
         river_forcing: "ROMSRiverForcing | None" = None,
         cdr_forcing: "ROMSCdrForcing | None" = None,
-        nesting_info: "ROMSNestingInfo | None" = None,
+        nesting_info: "dict[str, ROMSNestingInfo] | None" = None,
         boundary_forcing: list["ROMSBoundaryForcing"] | None = None,
         surface_forcing: list["ROMSSurfaceForcing"] | None = None,
         forcing_corrections: list["ROMSForcingCorrections"] | None = None,
@@ -578,8 +603,10 @@ class ROMSSimulation(Simulation):
         self._validate_input(cdr_forcing)
         self.cdr_forcing = cdr_forcing
 
-        self._validate_input(nesting_info)
-        self.nesting_info = nesting_info
+        self.nesting_info: dict[str, ROMSNestingInfo] = (
+            {} if nesting_info is None else nesting_info
+        )
+        self._validate_input(list(self.nesting_info.values()))
 
         self._validate_input(surface_forcing, ROMSSurfaceForcing)
         self.surface_forcing: list[ROMSSurfaceForcing] = (
@@ -1375,6 +1402,8 @@ class ROMSSimulation(Simulation):
             `pydantic.ValidationError` is chained as `__cause__`.
             If the effective `time_stepping.dt` (after overrides) is not
             positive.
+            If `nesting_info` lists the child grids in a different order from
+            the namelist's `extract_root_name`.
             If a file name in the namelist is too long for ROMS to read (a
             :class:`~cstar.roms.precheck.NamelistConsistencyError`, naming each
             offending key with its value and length): a name longer than
@@ -1419,10 +1448,47 @@ class ROMSSimulation(Simulation):
                 self.cdr_forcing.working_copy.path  # type: ignore[union-attr]
             )
 
-        if self.nesting_info and self.nesting_info.working_copy:
-            nml.extract_data_settings.extract_file = self._namelist_path(
-                self.nesting_info.working_copy.path  # type: ignore[union-attr]
+        children = list(self.nesting_info)
+        if len(children) > 1 and not isinstance(
+            nml.extract_data_settings, ExtractDataSettingsV0_12_0
+        ):
+            raise ValueError(
+                f"{len(children)} child grids ({', '.join(children)}) need a ucla-roms "
+                f">= 0.12.0 namelist, but the namelist ({chosen_by}) takes one child"
             )
+        # Only a partitioned run's extract_data_join reads the names back.
+        if self.io_layout is IOLayout.PARTITIONED and (
+            problems := long_child_name_problems(
+                children, self.codebase.source.checkout_target
+            )
+        ):
+            raise ValueError("; ".join(problems))
+
+        named = nml.extract_data_settings.extract_root_name
+        if len(children) > 1 and not isinstance(named, list):
+            raise ValueError(
+                f"nesting_info lists {len(children)} child grids, but the namelist "
+                f"({chosen_by}) gives one extract_root_name, so it does not say "
+                "which child each entry of n_chd, theta_s_chd, theta_b_chd and "
+                "hc_chd is for; list the child names in extract_root_name in that "
+                "order"
+            )
+        if children and isinstance(named, list):
+            names = [str(r).rsplit("/", 1)[-1] for r in named]
+            if names != children:
+                raise ValueError(
+                    f"nesting_info lists the child grids as {', '.join(children)}, "
+                    f"but the namelist ({chosen_by}) lists {', '.join(names)} in "
+                    "extract_root_name, the order of n_chd, theta_s_chd, theta_b_chd "
+                    "and hc_chd; list nesting_info in the namelist's order"
+                )
+
+        if children and all(ds.working_copy for ds in self.nesting_info.values()):
+            files = [
+                self._namelist_path(ds.working_copy.path)  # type: ignore[union-attr]
+                for ds in self.nesting_info.values()
+            ]
+            nml.extract_data_settings.extract_file = per_child_value(files)
 
         # a joined layout writes directly to output_dir without join/partition
         # steps, otherwise the step should put intermediate work in the
@@ -1440,12 +1506,18 @@ class ROMSSimulation(Simulation):
         # Note: only PARALLEL_IO builds honor extract_root_name;
         # non-PIO builds name extraction files from output_root_name (already
         # pointing at the same directory).
-        nml.extract_data_settings.extract_root_name = f"{root}/{EXTRACT_ROOT_NAME}"
+        roots = [f"{root}/{name}" for name in children or [DEFAULT_CHILD_NAME]]
+        nml.extract_data_settings.extract_root_name = per_child_value(roots)
 
         # User overrides are layered on last, so they take precedence over
         # any of the derived settings above.
         overrides = self.namelist_overrides
         nml = self._layer_namelist_overrides(nml, schema, chosen_by)
+        extract = nml.extract_data_settings
+        if extract.do_extract and (
+            problems := extract_root_name_problems(extract.extract_root_name)
+        ):
+            raise ValueError(f"namelist_overrides: {'; '.join(problems)}")
 
         # The discretization is authoritative for the processor grid: applied
         # after the override merge so np_xi/np_eta cannot drift from the
@@ -1650,7 +1722,7 @@ class ROMSSimulation(Simulation):
                 self.tidal_forcing,
                 self.river_forcing,
                 self.cdr_forcing,
-                self.nesting_info,
+                *self.nesting_info.values(),
                 *self.boundary_forcing,
                 *self.surface_forcing,
                 *self.forcing_corrections,
@@ -1786,9 +1858,14 @@ class ROMSSimulation(Simulation):
             simulation_kwargs["cdr_forcing"] = ROMSCdrForcing(**cdr_forcing_kwargs)
 
         # Construct any ROMSNestingInfo instance:
-        nesting_info_kwargs = simulation_dict.get("nesting_info")
-        if nesting_info_kwargs is not None:
-            simulation_kwargs["nesting_info"] = ROMSNestingInfo(**nesting_info_kwargs)
+        nesting_info_entries = simulation_dict.get("nesting_info")
+        if nesting_info_entries is not None:
+            if not all(isinstance(v, dict) for v in nesting_info_entries.values()):
+                nesting_info_entries = {DEFAULT_CHILD_NAME: nesting_info_entries}
+            simulation_kwargs["nesting_info"] = {
+                name: ROMSNestingInfo(**kwargs)
+                for name, kwargs in nesting_info_entries.items()
+            }
 
         # Construct any ROMSBoundaryForcing instances:
         boundary_forcing_entries = simulation_dict.get("boundary_forcing", [])
@@ -1898,8 +1975,10 @@ class ROMSSimulation(Simulation):
             simulation_dict["river_forcing"] = self.river_forcing.to_dict()
         if self.cdr_forcing is not None:
             simulation_dict["cdr_forcing"] = self.cdr_forcing.to_dict()
-        if self.nesting_info is not None:
-            simulation_dict["nesting_info"] = self.nesting_info.to_dict()
+        if self.nesting_info:
+            simulation_dict["nesting_info"] = {
+                name: ds.to_dict() for name, ds in self.nesting_info.items()
+            }
         if len(self.surface_forcing) > 0:
             simulation_dict["surface_forcing"] = [
                 sf.to_dict() for sf in self.surface_forcing
@@ -2506,6 +2585,7 @@ class ROMSSimulation(Simulation):
         self._validate_carbonate_sensitivity_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
+        self._validate_nesting_prefixes()
 
     @property
     def is_setup(self) -> bool:
@@ -3853,6 +3933,9 @@ class ROMSSimulation(Simulation):
         ValueError
             If the namelist's river count does not match the river forcing file
             (see `_validate_river_count`).
+        ValueError
+            If a nesting file's variables are not named for its `nesting_info`
+            key (see `_validate_nesting_prefixes`).
 
         Notes
         -----
@@ -3870,6 +3953,7 @@ class ROMSSimulation(Simulation):
         self._validate_carbonate_sensitivity_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
+        self._validate_nesting_prefixes()
 
         if self.io_layout is IOLayout.JOINED:
             if self.use_pio:
@@ -4140,6 +4224,36 @@ class ROMSSimulation(Simulation):
             "through the blueprint's namelist_overrides), or regenerate the "
             "namelist and the river file together with Forge."
         )
+
+    def _validate_nesting_prefixes(self) -> None:
+        """Ensure the variables of each staged nesting file are named
+        `<name>_...`, where `<name>` is its `nesting_info` key.
+
+        Without ParallelIO, `extract_data_join` names each child's boundary file
+        after that prefix, and `post_run` looks for `<name>_bry` files.
+
+        Raises
+        ------
+        ValueError
+            If a nesting file's variables have another prefix.
+        """
+        if self.use_pio:
+            return
+        for name, dataset in self.nesting_info.items():
+            if not dataset.exists_locally or not (
+                files := dataset._working_copy_files()
+            ):
+                continue
+            prefixes = {v.split("_", 1)[0] for v in netcdf_variable_names(files[0])}
+            if prefixes != {name}:
+                raise ValueError(
+                    f"The nesting file {files[0].name} is keyed {name!r} in "
+                    "nesting_info, but its variables are named "
+                    f"{', '.join(sorted(prefixes))}_...: without ParallelIO, ROMS "
+                    "names the child's boundary files after that prefix. Key the "
+                    "file by its prefix, or remake it with roms-tools' "
+                    f"make_nesting_info(prefix={name!r})."
+                )
 
     def _validate_forcing_coverage(self) -> None:
         """Refuse a run whose staged forcing does not cover its window.
@@ -4529,17 +4643,21 @@ class ROMSSimulation(Simulation):
 
         def _spatial_join(wildcard_pattern: str) -> None:
             """Choose and execute correct joining function for the file type."""
-            joiner = (
-                _extract_data_join_wildcard
-                if "ext" in wildcard_pattern
-                else _ncjoin_wildcard
-            )
-            joiner(
-                wildcard_pattern,
-                input_dir=temp_output_dir,
-                output_dir=output_dir,
-                logger=self.log,
-            )
+            if "ext" in wildcard_pattern:
+                _extract_data_join_wildcard(
+                    wildcard_pattern,
+                    input_dir=temp_output_dir,
+                    output_dir=output_dir,
+                    logger=self.log,
+                    children=list(self.nesting_info) or [DEFAULT_CHILD_NAME],
+                )
+            else:
+                _ncjoin_wildcard(
+                    wildcard_pattern,
+                    input_dir=temp_output_dir,
+                    output_dir=output_dir,
+                    logger=self.log,
+                )
 
         unique_wildcards = {
             str(Path(fname.stem).with_suffix(".*.nc")) for fname in files

@@ -178,7 +178,7 @@ class TestLoadSaveKeepsTheData:
         )
         wiz.domain_card.parent_domain_dd.value = preset
         spec_gk = wiz.catalog.domain_data(preset).get("grid_kwargs") or {}
-        assert wiz.domain_card._nested_grid_kwargs("parent").get(
+        assert wiz.domain_card._nested_grid_kwargs().get(
             "close_narrow_channels"
         ) == spec_gk.get("close_narrow_channels")
 

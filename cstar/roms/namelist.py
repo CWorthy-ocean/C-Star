@@ -105,8 +105,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from cstar.base.gitutils import _describe_nearest_tag, _describe_remote_nearest_tag
 from cstar.base.log import get_logger
+from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, child_name_problems
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 log = get_logger(__name__)
@@ -116,9 +118,6 @@ log = get_logger(__name__)
 # overflow the declared array at run time.
 MARBL_TRACERS_TO_WRITE_MAX = 40
 MARBL_DIAGNOSTICS_TO_WRITE_MAX = 64
-# ucla-roms >= 0.12.0: `max_extract_chd` in src/param.F90, the length of the
-# &EXTRACT_DATA_SETTINGS per-child arrays.
-EXTRACT_CHILDREN_MAX = 8
 
 # ucla-roms releases with breaking namelist changes, as comparable version
 # tuples (named so registry entries read as versions, not bare tuples).
@@ -511,6 +510,18 @@ class FrcOutputSettings(_NmlGroup):
     """Number of time records in forcing files"""
 
 
+def per_child_value(values: list[Any]) -> Any:
+    return values[0] if len(values) == 1 else values
+
+
+def extract_root_name_problems(roots: Any) -> list[str]:
+    return [
+        f"extract_root_name entry {i} ({root!r}): {problem}"
+        for i, root in enumerate(_as_list(roots))
+        for problem in child_name_problems(str(root).rsplit("/", 1)[-1])
+    ]
+
+
 class _ExtractDataSettingsCommon(_NmlGroup):
     """The ``&EXTRACT_DATA_SETTINGS`` keys every release reads as one value;
     the per-child keys are on :class:`ExtractDataSettings` (one child) and
@@ -587,35 +598,40 @@ class ExtractDataSettingsV0_12_0(_ExtractDataSettingsCommon):
         """Reject a per-child layout ROMS stops on at startup (see the class
         docstring), reporting every problem at once.
         """
-        entries = {key: _as_list(getattr(self, key)) for key in _EXTRACT_PER_CHILD_KEYS}
-        problems = [
-            f"{key} has {len(values)} entries; ucla-roms reads at most "
-            f"{EXTRACT_CHILDREN_MAX} (max_extract_chd)"
-            for key, values in entries.items()
-            if len(values) > EXTRACT_CHILDREN_MAX
-        ]
-        n_children = len(entries["extract_file"])
-        if self.do_extract and n_children > 1:
-            if any(not str(f).strip() for f in entries["extract_file"]):
-                problems.append(
-                    "extract_file has a blank entry; each child domain needs its "
-                    "nesting file"
-                )
-            problems.extend(
-                f"{key} has {len(entries[key])} entries for {n_children} child "
-                "domains (extract_file); give one per child"
-                for key in ("n_chd", "theta_s_chd", "theta_b_chd", "hc_chd")
-                if len(entries[key]) != n_children
-            )
-            roots = entries["extract_root_name"]
-            if isinstance(self.extract_root_name, list) and len(roots) != n_children:
-                problems.append(
-                    f"extract_root_name has {len(roots)} entries for {n_children} "
-                    "child domains (extract_file); give one per child"
-                )
-        if problems:
+        values = {key: getattr(self, key) for key in _EXTRACT_PER_CHILD_KEYS}
+        if problems := extract_children_problems(values, self.do_extract):
             raise ValueError("; ".join(problems))
         return self
+
+
+def extract_children_problems(values: Mapping[str, Any], do_extract: bool) -> list[str]:
+    entries = {key: _as_list(values[key]) for key in _EXTRACT_PER_CHILD_KEYS}
+    problems = [
+        f"{key} has {len(entry)} entries; ucla-roms reads at most "
+        f"{EXTRACT_CHILDREN_MAX} (max_extract_chd)"
+        for key, entry in entries.items()
+        if len(entry) > EXTRACT_CHILDREN_MAX
+    ]
+    n_children = len(entries["extract_file"])
+    if do_extract and n_children > 1:
+        if any(not str(f).strip() for f in entries["extract_file"]):
+            problems.append(
+                "extract_file has a blank entry; each child domain needs its "
+                "nesting file"
+            )
+        problems.extend(
+            f"{key} has {len(entries[key])} entries for {n_children} child "
+            "domains (extract_file); give one per child"
+            for key in ("n_chd", "theta_s_chd", "theta_b_chd", "hc_chd")
+            if len(entries[key]) != n_children
+        )
+        roots = entries["extract_root_name"]
+        if isinstance(values["extract_root_name"], list) and len(roots) != n_children:
+            problems.append(
+                f"extract_root_name has {len(roots)} entries for {n_children} "
+                "child domains (extract_file); give one per child"
+            )
+    return problems
 
 
 class _SpongeTuneSettingsCommon(_NmlGroup):
@@ -2944,6 +2960,42 @@ def _parse_semver(ref: str) -> tuple[int, int, int] | None:
 def roms_version_from_ref(ref: str | None) -> tuple[int, int, int] | None:
     """The ``(major, minor, patch)`` a ucla-roms git ref pins, or ``None`` when it is not a release tag (branch name, commit hash, empty)."""
     return _parse_semver(ref) if ref else None
+
+
+SHORT_CHILD_NAME_MAX: Final = 12
+"""The longest child name ucla-roms before 0.17.1 keeps whole without ParallelIO:
+`extract_data.F90` reads ``<name>_eta_rho`` into a 20-character buffer."""
+
+LONG_CHILD_NAMES_MIN_ROMS: Final = (0, 17, 1)
+"""The first ucla-roms release that keeps longer names whole (ucla-roms #562)."""
+
+
+def long_child_name_problems(names: Iterable[str], roms_ref: str | None) -> list[str]:
+    """Child names that ucla-roms `roms_ref`, built without ParallelIO, would cut
+    short. A pin that is not a release tag only warns.
+    """
+    long_names = [name for name in names if len(name) > SHORT_CHILD_NAME_MAX]
+    if not long_names:
+        return []
+    message = (
+        f"child names {', '.join(long_names)} are longer than "
+        f"{SHORT_CHILD_NAME_MAX} characters, which ucla-roms before 0.17.1 cuts "
+        "short without ParallelIO"
+    )
+    version = roms_version_from_ref(roms_ref)
+    if version is None:
+        warnings.warn(
+            f"{message}; check that ucla-roms {roms_ref!r} is 0.17.1 or later",
+            UserWarning,
+            stacklevel=2,
+        )
+        return []
+    if version < LONG_CHILD_NAMES_MIN_ROMS:
+        return [
+            f"{message} (pinned: {roms_ref}); shorten them, build with "
+            "ParallelIO, or use ucla-roms 0.17.1 or later"
+        ]
+    return []
 
 
 _COMMIT_HASH_RE = re.compile(r"[0-9a-fA-F]{7,40}")

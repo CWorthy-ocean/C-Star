@@ -39,7 +39,6 @@ from cstar.applications.ucla_roms.adapter import (
     ForcingCorrectionAdapter,
     GridAdapter,
     InitialConditionAdapter,
-    NestingInfoAdapter,
     RiverForcingAdapter,
     SurfaceForcingAdapter,
     TidalForcingAdapter,
@@ -50,6 +49,7 @@ from cstar.base.utils import _get_sha256_hash, _run_cmd
 from cstar.entrypoint.utils import ARG_CLOBBER
 from cstar.execution.file_system import is_remote_resource
 from cstar.io.source_data import SourceData
+from cstar.orchestration.models import VersionedResource
 from cstar.orchestration.serialization import load_blueprint
 from cstar.roms.build_verification import (
     _get_dependency_root,
@@ -68,8 +68,9 @@ from cstar.roms.gpu_layout import (
     suggested_writers_per_node,
     writers_per_file,
 )
-from cstar.roms.input_dataset import netcdf_variable_names
+from cstar.roms.input_dataset import ROMSNestingInfo, netcdf_variable_names
 from cstar.roms.namelist import gpu_namelist_schema_for_ref
+from cstar.roms.outputs import DEFAULT_CHILD_NAME
 from cstar.roms.precheck import check_gpu_array_sizes, check_gpu_features
 from cstar.roms.simulation import IOLayout, ROMSSimulation
 from cstar.system.manager import get_sysmgr
@@ -86,7 +87,6 @@ if TYPE_CHECKING:
         ROMSForcingCorrections,
         ROMSInitialConditions,
         ROMSModelGrid,
-        ROMSNestingInfo,
         ROMSRiverForcing,
         ROMSSurfaceForcing,
         ROMSTidalForcing,
@@ -400,7 +400,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         tidal_forcing: ROMSTidalForcing | None = None,
         river_forcing: ROMSRiverForcing | None = None,
         cdr_forcing: ROMSCdrForcing | None = None,
-        nesting_info: ROMSNestingInfo | None = None,
+        nesting_info: dict[str, ROMSNestingInfo] | None = None,
         boundary_forcing: list[ROMSBoundaryForcing] | None = None,
         surface_forcing: list[ROMSSurfaceForcing] | None = None,
         forcing_corrections: list[ROMSForcingCorrections] | None = None,
@@ -1246,7 +1246,22 @@ class ROMSGpuSimulation(ROMSSimulation):
             boundary_forcing=BoundaryForcingAdapter(bp).adapt(),
             surface_forcing=SurfaceForcingAdapter(bp).adapt(),
             cdr_forcing=CdrForcingAdapter(bp).adapt(),
-            nesting_info=NestingInfoAdapter(bp).adapt(),
+            nesting_info=(
+                {
+                    DEFAULT_CHILD_NAME: ROMSNestingInfo(
+                        location=str(bp.nesting_info.data[0].location),
+                        file_hash=(
+                            bp.nesting_info.data[0].hash
+                            if isinstance(bp.nesting_info.data[0], VersionedResource)
+                            else None
+                        ),
+                        start_date=None,
+                        end_date=None,
+                    )
+                }
+                if bp.nesting_info
+                else {}
+            ),
             nodes=bp.tiling.nodes,
             writers_per_node=bp.tiling.writers_per_node,
         )

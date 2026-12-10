@@ -67,7 +67,7 @@ from collections import Counter
 from datetime import UTC, datetime, time
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, Self, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Self, get_args
 
 import yaml
 from packaging.version import InvalidVersion, Version
@@ -103,6 +103,7 @@ from cstar.orchestration.models import (
     SpecSelection,
 )
 from cstar.orchestration.serialization import read_blueprint_raw
+from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, ChildName
 from cstar.system.migration import for_writing
 
 logger = logging.getLogger(__name__)
@@ -473,7 +474,10 @@ _HASH_EXCLUDE = frozenset({"forge_blueprint_version", "composition"})
 # writes the key only when it is pinned. Nothing to migrate: an unpinned file stays
 # unpinned. The same exception as v11: a v12 build rejects the new key, so the bump
 # makes it say "upgrade cstar-ocean".
-FORGE_BLUEPRINT_VERSION = 13
+# v14 (2026-12): ``domain.grid_kwargs_child``/``metadata_child``/
+# ``nesting_include_pressure_fluxes`` become ``domain.children`` (named, ordered) and
+# ``domain.nest_period``; the migration names the one old child.
+FORGE_BLUEPRINT_VERSION = 14
 
 EmittedApplication = Literal["ucla_roms", "ucla_roms_gpu"]
 """The C-Star application whose blueprint a Forge run emits. ``ucla_roms_gpu``
@@ -500,6 +504,11 @@ DEFAULT_APPLICATION = "forge"
 # (``cstar.applications.forge.resolve.default_blueprint_description``). The wizard
 # reads a loaded file that carries it as having no description of its own.
 PLACEHOLDER_DESCRIPTION = "Generated blueprint"
+
+# The stems of a child's generated grid and nesting NetCDF files are these
+# prefixes followed by the child's name (``<domain>_grid_child-<name>.nc``).
+CHILD_GRID_NETCDF_STEM_PREFIX = "grid_child-"
+NESTING_NETCDF_STEM_PREFIX = "nesting-"
 
 
 def emitted_blueprint_filename(name: str) -> str:
@@ -639,9 +648,8 @@ RUNTIME_GRID_KWARGS: frozenset[str] = frozenset({"verbose"})
 CHILD_METADATA_KEY = "metadata"
 """The grid_kwargs key of a DomainSpec's ``metadata`` block (``prefix``,
 ``period``, ``include_bgc``): the domain's settings as somebody's nesting child, not
-an ``rt.Grid`` keyword. A blueprint folds a child's block into
-``Domain.metadata_child`` (:func:`split_child_nesting_metadata`); on this grid or
-its parent the block is inert."""
+an ``rt.Grid`` keyword. A blueprint holds those settings in ``Domain.nest_period``
+and each child's ``include_pressure_fluxes``, so the block is inert."""
 
 # grid_kwargs keys that are not rt.Grid keywords at all.
 _NESTING_GRID_KWARGS: frozenset[str] = frozenset({CHILD_METADATA_KEY})
@@ -821,85 +829,23 @@ class Partitioning(_Section):
 
 
 NESTING_PERIOD_DEFAULT: float = 3600.0
-"""roms-tools' ``make_nesting_info`` default ``period`` (seconds): the extraction
-period of a child whose ``Domain.metadata_child`` states none."""
-
-# The keys a nesting child's settings may carry, as roms-tools' make_nesting_info
-# names them. A DomainSpec states them in its CHILD_METADATA_KEY block; a blueprint
-# keeps only the period, in Domain.metadata_child (see
-# split_child_nesting_metadata).
-_NESTING_METADATA_KEYS: frozenset[str] = frozenset(
-    {"period", "prefix", "include_bgc", "include_pressure_fluxes"}
-)
-# ucla-roms reads the variable prefix from the nesting file and refuses one with an
-# "_"; Forge writes one child, so roms-tools' default is the only prefix it needs.
-_NESTING_PREFIX = "child"
+"""roms-tools' ``make_nesting_info`` default ``period`` (seconds): the default
+``Domain.nest_period``."""
 
 
-def split_child_nesting_metadata(
-    grid_kwargs_child: dict[str, Any] | None,
-    metadata_child: dict[str, Any] | None,
-    include_pressure_fluxes: bool,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
-    """Fold a child's nesting settings into the blueprint's one place for each.
+class NestedChild(_Section):
+    grid_kwargs: dict[str, Any]
+    """roms-tools ``Grid`` kwargs of the child grid. Accepts the same optional
+    ``topography_source`` / ``topography_path`` overrides as
+    ``Domain.grid_kwargs_parent``."""
+    include_pressure_fluxes: bool = Field(default=False)
+    """Whether to include baroclinic pressure fluxes in this child's nesting file
+    (passed to make_nesting_info as include_pressure_fluxes)."""
 
-    Returns ``(grid_kwargs_child, metadata_child, include_pressure_fluxes)`` for a
-    :class:`Domain`: ``grid_kwargs_child`` without the ``metadata`` block a
-    DomainSpec carries, ``metadata_child`` holding only the extraction ``period``
-    (``None`` when neither source states one), and the pressure-flux switch. The
-    block and ``metadata_child`` are merged key by key, ``metadata_child`` winning
-    (the wizard's period widget over a child preset's block).
 
-    A merged ``include_pressure_fluxes: true`` turns the switch on (it never turns
-    it off); ``include_bgc`` is dropped, since the executor follows the parent's
-    ``bgc_mode``; ``prefix`` is dropped when it is roms-tools' default
-    ``"child"``. A different prefix, a period that is not a finite positive
-    number, or any other key raises ``ValueError``. Idempotent.
-    """
-    child = grid_kwargs_child
-    block: dict[str, Any] = {}
-    if isinstance(child, dict) and CHILD_METADATA_KEY in child:
-        block = dict(child[CHILD_METADATA_KEY] or {})
-        child = {k: v for k, v in child.items() if k != CHILD_METADATA_KEY}
-    stated = dict(metadata_child or {})
-    if "period" in block and "period" in stated and block["period"] != stated["period"]:
-        logger.debug(
-            "Nesting period: metadata_child's %r wins over grid_kwargs_child's "
-            "metadata %r.",
-            stated["period"],
-            block["period"],
-        )
-    merged = {**block, **stated}
-    problems = []
-    if unknown := sorted(set(merged) - _NESTING_METADATA_KEYS):
-        problems.append(
-            f"unknown key(s) {', '.join(unknown)}; a child's nesting settings take "
-            f"{', '.join(sorted(_NESTING_METADATA_KEYS))}"
-        )
-    if merged.get("prefix", _NESTING_PREFIX) != _NESTING_PREFIX:
-        problems.append(
-            f"prefix {merged['prefix']!r} is not supported; Forge writes one child "
-            f"with roms-tools' default prefix {_NESTING_PREFIX!r}"
-        )
-    period = merged.get("period")
-    if period is not None and (
-        isinstance(period, bool)
-        or not isinstance(period, int | float)
-        or not math.isfinite(period)
-        or period <= 0
-    ):
-        problems.append(
-            f"period {period!r} must be a finite positive number of seconds"
-        )
-    if problems:
-        raise ValueError("Nesting child settings: " + "; ".join(problems))
-    if merged.get("include_pressure_fluxes"):
-        include_pressure_fluxes = True
-    return (
-        child,
-        {"period": period} if period is not None else None,
-        include_pressure_fluxes,
-    )
+NestedChildren = Annotated[
+    dict[ChildName, NestedChild], Field(max_length=EXTRACT_CHILDREN_MAX)
+]
 
 
 class Domain(_Section):
@@ -935,21 +881,16 @@ class Domain(_Section):
     domain-level *path* is then deliberately not inherited); give only
     ``topography_path`` to read the domain-level dataset from another file.
     See ``ForgeExecutor._nested_topography_pair``."""
-    grid_kwargs_child: dict[str, Any] | None = None
-    """roms-tools ``Grid`` kwargs of the finer child grid this domain extracts
-    nesting data for. Accepts the same optional ``topography_source`` /
-    ``topography_path`` overrides as ``grid_kwargs_parent``. A child DomainSpec's
-    ``metadata`` block is folded into ``metadata_child`` and
-    ``nesting_include_pressure_fluxes`` on validation (see
-    :func:`split_child_nesting_metadata`), so it never stays here."""
-    metadata_child: dict[str, Any] | None = None
-    """The child's nesting settings: only ``period``, the extraction period in
-    seconds (:data:`NESTING_PERIOD_DEFAULT` when unset). The one source for both the
-    namelist's ``extract_data.extract_period`` and the period written to
-    ``nesting.nc``; see :attr:`child_extract_period`."""
-    nesting_include_pressure_fluxes: bool = False
-    """Whether to include baroclinic pressure fluxes in the nesting extraction file
-    (passed to make_nesting_info / make_edata as include_pressure_fluxes)."""
+    nest_period: float = Field(
+        default=NESTING_PERIOD_DEFAULT, gt=0, allow_inf_nan=False
+    )
+    """Seconds between the boundary records written for the children (ROMS
+    ``output_period_extract``), shared by all of them. The one source for both the
+    namelist's ``extract_data.extract_period`` and the period written to each
+    nesting file."""
+    children: NestedChildren = Field(default_factory=dict)
+    """The finer grids this domain extracts nesting data for, in the order ROMS
+    reads them, by child name (the name ROMS gives the child's boundary files)."""
     v_sponge: float | None = None
     """Sponge-layer viscosity. A first-class, domain-owned property (mirrors
     ``open_boundaries``): the resolver derives it from grid spacing
@@ -968,7 +909,7 @@ class Domain(_Section):
     keys roms-tools still accepts alongside a ``filename`` (``theta_s``/
     ``theta_b``/``hc``/``N``) -- not the generation-geometry keys (see
     ``_grid_file_excludes_generation_geometry``) -- and nesting
-    (``grid_kwargs_parent``/``grid_kwargs_child``) is unsupported (v1)."""
+    (``grid_kwargs_parent``/``children``) is unsupported (v1)."""
 
     @property
     def is_child(self) -> bool:
@@ -977,43 +918,8 @@ class Domain(_Section):
 
     @property
     def is_parent(self) -> bool:
-        """Whether this domain is a parent that extracts nesting data for a child."""
-        return self.grid_kwargs_child is not None
-
-    @property
-    def child_extract_period(self) -> float | None:
-        """The child's extraction period in seconds (``metadata_child["period"]``,
-        else :data:`NESTING_PERIOD_DEFAULT`); ``None`` when there is no child.
-        """
-        if not self.is_parent:
-            return None
-        return float((self.metadata_child or {}).get("period", NESTING_PERIOD_DEFAULT))
-
-    @model_validator(mode="before")
-    @classmethod
-    def _fold_child_metadata(cls, data: Any) -> Any:
-        """Fold a child DomainSpec's ``grid_kwargs_child["metadata"]`` into
-        ``metadata_child``/``nesting_include_pressure_fluxes`` on every entry point
-        (a file saved before this rule, a hand-written one, direct construction);
-        see :func:`split_child_nesting_metadata`.
-        """
-        if not isinstance(data, dict):
-            return data
-        child, meta = data.get("grid_kwargs_child"), data.get("metadata_child")
-        if not isinstance(child, dict | None) or not isinstance(meta, dict | None):
-            return data  # field validation reports the wrong type
-        child, meta, fluxes = split_child_nesting_metadata(
-            child, meta, data.get("nesting_include_pressure_fluxes", False)
-        )
-        data = dict(data)
-        for key, value, default in (
-            ("grid_kwargs_child", child, None),
-            ("metadata_child", meta, None),
-            ("nesting_include_pressure_fluxes", fluxes, False),
-        ):
-            if key in data or value != default:
-                data[key] = value
-        return data
+        """Whether this domain is a parent that extracts nesting data for children."""
+        return bool(self.children)
 
     @model_validator(mode="after")
     def _grid_file_excludes_generation_geometry(self) -> Domain:
@@ -1033,10 +939,10 @@ class Domain(_Section):
                 "grid file is supplied directly. Only theta_s/theta_b/hc/N are "
                 "allowed alongside grid_file."
             )
-        if self.grid_kwargs_parent is not None or self.grid_kwargs_child is not None:
+        if self.grid_kwargs_parent is not None or self.children:
             raise ValueError(
                 "domain.grid_file (a user-supplied grid) cannot be combined with "
-                "nesting (grid_kwargs_parent/grid_kwargs_child); custom grid + "
+                "nesting (grid_kwargs_parent/children); custom grid + "
                 "nesting is unsupported."
             )
         return self
