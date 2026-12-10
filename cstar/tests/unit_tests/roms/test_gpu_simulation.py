@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
 
+import numpy as np
 import pytest
 import xarray as xr
 import yaml
@@ -42,6 +43,7 @@ from cstar.roms.input_dataset import (
     ROMSForcingCorrections,
     ROMSInitialConditions,
     ROMSModelGrid,
+    ROMSNestingInfo,
     ROMSSurfaceForcing,
 )
 from cstar.roms.namelist import RomsGpuNamelistV0_2_0, RomsNamelistV0_11_0
@@ -58,7 +60,7 @@ V0_11_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_11_
 V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 PACKAGE_ROOT = Path(cstar.__file__).parent
 TEMPLATE_BLUEPRINT = (
-    PACKAGE_ROOT / "additional_files/templates/bp/ucla_roms_gpu/blueprint.1.0.0.yaml"
+    PACKAGE_ROOT / "additional_files/templates/bp/ucla_roms_gpu/blueprint.2.0.0.yaml"
 )
 BUNDLED_BLUEPRINT = (
     PACKAGE_ROOT / "catalog/bundled/blueprints/ucla_roms_gpu/wales-toy-gpu.yaml"
@@ -1922,6 +1924,37 @@ class TestFromDict:
             ROMSGpuSimulation.from_dict(sim.to_dict(), directory=tmp_path)
 
 
+class TestNestingInfo:
+    @staticmethod
+    def _staged(tmp_path: Path, prefix: str) -> ROMSNestingInfo:
+        source = tmp_path / "src" / f"nesting-{prefix}.nc"
+        source.parent.mkdir(exist_ok=True)
+        xr.Dataset(
+            {f"{prefix}_south_r": (("two", f"{prefix}_xi_rho"), np.zeros((2, 3)))}
+        ).to_netcdf(source)
+        dataset = ROMSNestingInfo(location=str(source))
+        dataset.get(tmp_path / "staged")
+        return dataset
+
+    def test_more_than_one_child_is_refused(
+        self, make_simulation: SimulationFactory, tmp_path: Path
+    ) -> None:
+        nesting = {name: self._staged(tmp_path, name) for name in ("a", "b")}
+
+        with pytest.raises(ValueError, match="1 child grid at most.*a, b"):
+            make_simulation(nesting_info=nesting)
+
+    def test_the_prefix_need_not_match_the_key(
+        self, make_simulation: SimulationFactory, tmp_path: Path
+    ) -> None:
+        """roms-marbl-gpu names its output from `extract_root_name`, not the prefix."""
+        sim = make_simulation(
+            nesting_info={"monterey": self._staged(tmp_path, "other")}
+        )
+
+        sim._validate_nesting_prefixes()
+
+
 @pytest.mark.usefixtures("offline_remote_files")
 class TestFromBlueprint:
     @pytest.fixture(autouse=True)
@@ -1963,18 +1996,20 @@ class TestFromBlueprint:
         assert sim.nesting_info == {}
         self.assert_a_gpu_simulation(sim)
 
-    def test_nesting_info_is_the_default_child(self, tmp_path: Path) -> None:
+    def test_nesting_info_is_keyed_by_the_childs_name(self, tmp_path: Path) -> None:
         bp = yaml.safe_load(BUNDLED_BLUEPRINT.read_text())
-        location = "https://my.files/wales_nesting-child.nc"
-        bp["nesting_info"] = {"data": [{"location": location, "hash": "abc123"}]}
+        location = "https://my.files/wales_nesting-monterey.nc"
+        bp["nesting_info"] = {
+            "monterey": {"data": [{"location": location, "hash": "abc123"}]}
+        }
         path = tmp_path / "nested.yaml"
         path.write_text(yaml.safe_dump(bp, sort_keys=False))
 
         sim = ROMSGpuSimulation.from_blueprint(str(path))
 
-        assert list(sim.nesting_info) == ["child"]
-        assert sim.nesting_info["child"].source.location == location
-        assert sim.nesting_info["child"].source.file_hash == "abc123"
+        assert list(sim.nesting_info) == ["monterey"]
+        assert sim.nesting_info["monterey"].source.location == location
+        assert sim.nesting_info["monterey"].source.file_hash == "abc123"
 
     @staticmethod
     def assert_a_gpu_simulation(sim: ROMSGpuSimulation) -> None:

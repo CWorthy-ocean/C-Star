@@ -17,6 +17,7 @@ from cstar.applications.ucla_roms.transforms import (
     ContinuanceDirective,
     NestingDirective,
 )
+from cstar.applications.ucla_roms_gpu.migration import UclaRomsGpuSchemaAdapterV1V2
 from cstar.applications.ucla_roms_gpu.models import (
     APP_NAME,
     TOOLCHAIN,
@@ -70,6 +71,7 @@ class UclaRomsGpuApplication(
     pre_runnable = True
     build_support = BuildSupport.IN_JOB
     toolchain = TOOLCHAIN
+    migrations = (UclaRomsGpuSchemaAdapterV1V2,)
 
     @override
     def clobbered_dirs(self, root: Path) -> "Sequence[Path]":

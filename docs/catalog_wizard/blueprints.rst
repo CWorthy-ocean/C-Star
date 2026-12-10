@@ -63,6 +63,7 @@ Domain and grid
    child grid is a row with its own name, grid and topography; **+ Add child
    grid** adds another, up to eight. The name becomes the child's
    ``<name>_bry.*.nc`` boundary files and its ``child_name`` in ``nest-from``.
+   The experimental GPU model reads one child grid.
 
 .. figure:: ../images/wizard-domain.png
    :alt: The Domain and grid section: grid geometry beside a drawn grid preview, vertical coordinate, bathymetry, derived values and nesting

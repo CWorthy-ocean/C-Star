@@ -18,8 +18,8 @@ from cstar.applications.ucla_roms_gpu.models import (
 from cstar.catalog.domain_catalog import DomainCatalog
 from cstar.cli.blueprint.schemas import generate_schema
 
-TEMPLATE_NAME = "blueprint.1.0.0.yaml"
-"""The file name of the template for schema 1.0.0 of the blueprint."""
+TEMPLATE_NAME = "blueprint.2.0.0.yaml"
+"""The file name of the template for schema 2.0.0 of the blueprint."""
 
 PINNED_TAG = "v0.1.3-beta"
 """The roms-marbl-gpu release the template pins."""
@@ -46,7 +46,7 @@ class TestShippedBlueprints:
         bp = UclaRomsGpuBlueprint.model_validate(template_dict)
 
         assert bp.application == APP_NAME
-        assert bp.schema_version == "1.0.0"
+        assert bp.schema_version == "2.0.0"
         assert bp.code.roms.checkout_target == PINNED_TAG
 
     def test_bundled_example_validates(self) -> None:
@@ -63,7 +63,7 @@ class TestShippedBlueprints:
         self, template_dict: dict[str, t.Any]
     ) -> None:
         bp = UclaRomsGpuBlueprint.model_validate(template_dict)
-        published = "ucla_roms_gpu/ucla_roms_gpu_schema.1.0.0.json"
+        published = "ucla_roms_gpu/ucla_roms_gpu_schema.2.0.0.json"
 
         assert bp.schema_ref.endswith(f"/docs/schemas/bp/{published}")
         assert bp.model_dump(mode="json")["$schema"] == bp.schema_ref
@@ -77,6 +77,30 @@ class TestShippedBlueprints:
         repo_root = Path(cstar.__file__).resolve().parents[1]
         published = repo_root / "docs" / "schemas" / "bp" / APP_NAME / generated.name
         assert published.read_text() == generated.read_text()
+
+
+class TestNestingInfo:
+    NESTING: t.ClassVar[dict[str, t.Any]] = {
+        "data": [{"location": "https://example.com/nest.nc"}]
+    }
+
+    def test_defaults_to_no_children(self, template_dict: dict[str, t.Any]) -> None:
+        bp = UclaRomsGpuBlueprint.model_validate(template_dict)
+
+        assert bp.nesting_info == {}
+
+    def test_is_keyed_by_the_child_name(self, template_dict: dict[str, t.Any]) -> None:
+        template_dict["nesting_info"] = {"monterey": self.NESTING}
+
+        bp = UclaRomsGpuBlueprint.model_validate(template_dict)
+
+        assert list(bp.nesting_info) == ["monterey"]
+
+    def test_two_children_are_refused(self, template_dict: dict[str, t.Any]) -> None:
+        template_dict["nesting_info"] = {"a": self.NESTING, "b": self.NESTING}
+
+        with pytest.raises(ValidationError, match="at most 1 item"):
+            UclaRomsGpuBlueprint.model_validate(template_dict)
 
 
 class TestTiling:
