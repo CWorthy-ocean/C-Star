@@ -1,11 +1,14 @@
 """The Forge blueprint wizard's Grid card (card 2): the Domain pick and the grid.
 
 `DomainCard` owns the card's widgets: the Domain dropdown and grid name, the grid
-geometry and vertical coordinate, the bathymetry (topography, hmin, channel closing,
-land-mask shapefile), a pre-made grid file to attach instead, the properties derived
-from the grid (open boundaries, sponge viscosity, time step), the grid previews, and
-the nested child and parent grids. It owns their observers, its share of the
-resolver kwargs and of loading a blueprint back, and the card's status chip.
+geometry (the map, the grid spacing and the vertical levels, with the extent, centre
+and rotation the map holds shown read-only), the vertical coordinate, the
+bathymetry (topography, hmin,
+channel closing, land-mask shapefile), a pre-made grid file to attach instead, the
+properties derived from the grid (open boundaries, sponge viscosity, time step), and
+the nested child and parent grids with their previews. It owns their observers, its
+share of the resolver kwargs and of loading a blueprint back, and the card's status
+chip.
 
 `ForgeBlueprintWizard` places the card's rows, and keeps the reactions that reach
 other cards: a catalog Domain pick (`DomainCard.load_picked_domain`, then the Run
@@ -20,8 +23,12 @@ from __future__ import annotations
 
 import copy
 import html
+import math
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
+
+from roms_tools.constants import MAXIMUM_GRID_SIZE
 
 from cstar.applications.forge.blueprint import (
     SpecRef,
@@ -39,6 +46,7 @@ from cstar.wizard.fields import (
     _user_file_status_html,
 )
 from cstar.wizard.ui import components
+from cstar.wizard.ui.domain_map import DomainMap
 from cstar.wizard.ui.labels import label_for, section_for
 
 if TYPE_CHECKING:
@@ -52,8 +60,18 @@ if TYPE_CHECKING:
 _NESTED_TOPO_PATH_PLACEHOLDER = "Leave blank to use the source above"
 
 
+# What the map shows in place of its handles while it cannot be dragged.
+_GRID_FILE_NOTE = "Grid file attached: the domain can't be edited."
+_DRAFTING_NOTE = "Entering exact values: press Update map to apply them."
+
 _GRID_INT = ("nx", "ny", "N")
 _GRID_FLOAT = ("size_x", "size_y", "center_lon", "center_lat", "rot")
+# The fields the map shows: extent, placement and rotation, plus nx/ny, which a
+# resize changes (it holds the resolution fixed). Everything but the vertical N.
+_MAP_KEYS = _GRID_FLOAT + tuple(k for k in _GRID_INT if k != "N")
+# The typed grid spacings: each is size / cells along its axis, and an edit keeps it
+# exactly while the cell count and extent snap to it. Name -> (extent, cells).
+_SPACING_AXES = {"dx": ("size_x", "nx"), "dy": ("size_y", "ny")}
 _SCOORD = ("theta_s", "theta_b", "hc")
 _DEFAULT_GRID = dict(
     nx=6,
@@ -175,10 +193,47 @@ def _display_round(value: float) -> float:
     return round(value, 1) if abs(value) >= 1 else float(f"{value:.3g}")
 
 
+def _typed_map_geometry(values: dict[str, Any]) -> dict[str, float | int]:
+    """The map's geometry keys with nx/ny as int and the rest as float, so a dict
+    from the fields and one from the map compare equal.
+    """
+    return {
+        k: int(values[k]) if k in _GRID_INT else float(values[k]) for k in _MAP_KEYS
+    }
+
+
+def _read_grid_file_geometry(path: Path) -> dict[str, float | int]:
+    """The geometry a roms-tools grid netCDF records, read without its data arrays.
+
+    Cell counts come from the rho dimensions, which roms-tools pads with a ghost
+    cell on each side (``Grid._from_file`` takes ``xi_rho - 2``); N is the
+    ``s_rho`` length; extent, centre and rotation are the global attributes
+    ``Grid._add_global_metadata`` writes, and the s-coordinate values the
+    attributes ``Grid.update_vertical_coordinate`` writes. Keys the file lacks (a
+    hand-made file) are left out. A file with no rho dimensions is not a grid.
+    """
+    import xarray as xr
+
+    found: dict[str, float | int] = {}
+    with xr.open_dataset(path, decode_cf=False) as ds:
+        if "xi_rho" not in ds.sizes or "eta_rho" not in ds.sizes:
+            raise ValueError("no xi_rho/eta_rho dimensions, so not a ROMS grid file")
+        found["nx"] = int(ds.sizes["xi_rho"]) - 2
+        found["ny"] = int(ds.sizes["eta_rho"]) - 2
+        if "s_rho" in ds.sizes:
+            found["N"] = int(ds.sizes["s_rho"])
+        for k in _GRID_FLOAT + _SCOORD:
+            try:
+                found[k] = float(ds.attrs[k])
+            except (KeyError, TypeError, ValueError):
+                continue
+    return found
+
+
 class DomainCard:
     """The wizard's Grid card: the Domain pick, the grid and its bathymetry or a
     pre-made grid file, the open boundaries, sponge viscosity and time step derived
-    from it until set, the grid previews, and the nested child and parent grids.
+    from it until set, and the nested child and parent grids with their previews.
 
     The callables are the wizard's: ``rebuild`` re-resolves the blueprint,
     ``suspend`` returns the wizard's suspend context manager, ``is_suspended`` says
@@ -237,6 +292,57 @@ class DomainCard:
                 layout=W.Layout(width="200px"),
                 tooltip=_tip("grid", k),
             )
+        # The map holds the extent, centre and rotation; these boxes only show them.
+        for k in _MAP_KEYS:
+            self.grid_w[k].disabled = True
+        # "Enter exact values" swaps the read-only boxes for draft inputs (Text, so
+        # an empty box is told apart from a zero) that apply only on "Update map".
+        self.geo_edit_chk = W.Checkbox(
+            value=False,
+            description=label_for("geo_edit_chk", "Enter exact values").label,
+            indent=False,
+            tooltip=_tip("grid", "geo_edit_chk"),
+        )
+        self.exact_w = {
+            k: W.Text(
+                description=f"{k}:",
+                style={"description_width": "90px"},
+                layout=W.Layout(width="200px"),
+                tooltip=_tip("grid", k),
+            )
+            for k in _MAP_KEYS
+        }
+        self.exact_update_btn = W.Button(
+            description=label_for("buttons.update_map", "Update map").label,
+            icon="check",
+        )
+        self.exact_status = W.HTML("")
+        # The block under the rule: the checkbox, then the read-only boxes or the
+        # drafts (children set in rows). Its editing class, set while drafting,
+        # makes the draft captions look editable (see WIZARD_CSS).
+        self.geo_shown = W.VBox()
+        self.geo_shown.add_class("forge-geo-shown")
+        self.geo_readonly = W.VBox()
+        self.geo_exact = W.VBox()
+        # The typed inputs beside the map: grid spacing in km (see _SPACING_AXES).
+        self.spacing_w = {
+            k: W.FloatText(
+                value=0.0,
+                description=f"{k}:",
+                style={"description_width": "90px"},
+                layout=W.Layout(width="200px"),
+                tooltip=_tip("grid", k),
+            )
+            for k in _SPACING_AXES
+        }
+        # A second view of the geometry fields; the fields stay authoritative.
+        # `_applying_map` is set while `_apply_geometry` writes them (see wire).
+        self.domain_map = DomainMap(geometry=self._map_geometry())
+        self._applying_map = False
+        # Set while the spacing boxes are refreshed from the fields, so that is not
+        # taken for a typed edit.
+        self._showing_spacing = False
+        self._show_spacing()
         self.scoord_chk = W.Checkbox(
             value=True,
             description=label_for(
@@ -472,6 +578,7 @@ class DomainCard:
         # _finish_grid_file_attach). Both None when detached.
         self._grid_file: dict[str, Any] | None = None
         self._grid_file_grid: Any | None = None
+        self._sync_geometry_mode()
         # Snapshot of grid_w/scoord_chk taken the moment an attach first
         # overwrites them with the loaded file's own values (see
         # _finish_grid_file_attach) -- restored by _on_grid_file_detach so the
@@ -496,6 +603,11 @@ class DomainCard:
         self.grid_file_detach_btn = W.Button(
             description=label_for("buttons.detach", "Detach").label, icon="unlink"
         )
+        self.grid_file_copy_btn = W.Button(
+            description=label_for("buttons.copy_geometry", "Copy its geometry").label,
+            icon="copy",
+            tooltip=_tip("grid", "copy_geometry"),
+        )
         self.grid_file_upload = W.FileUpload(
             accept=".nc", multiple=False, description="…or upload"
         )
@@ -515,23 +627,6 @@ class DomainCard:
             tooltip=_tip("timestep", "dt_btn"),
         )
         self.dt_status = W.HTML("")
-
-        # --- grid plot ---
-        self.plot_btn = W.Button(
-            description=label_for("buttons.refresh_plot", "Refresh plot").label,
-            icon="refresh",
-            tooltip="Build the grid from current settings and render it. Updates "
-            "automatically when a domain is selected from the catalog.",
-        )
-        self.plot_status = W.HTML("Click Refresh preview to draw the grid.")
-        # width 100% of its column (400-600px): a fixed-size image would hold its
-        # column at 600px and squeeze the fields beside it
-        self.plot_img = W.Image(
-            format="png",
-            layout=W.Layout(
-                width="100%", min_width="400px", max_width="600px", display="none"
-            ),
-        )
 
         # Domain-derived properties (v_sponge, open boundaries): "touched" means a
         # manual edit (or a value restored from a loaded blueprint/DomainSpec) has
@@ -599,6 +694,169 @@ class DomainCard:
         """Every grid geometry widget's value, for a cache keyed on the grid."""
         return tuple(sorted((k, repr(w.value)) for k, w in self.grid_w.items()))
 
+    def _map_geometry(self) -> dict[str, float | int]:
+        """The fields the map shows, typed as the map's JS and roms-tools expect."""
+        return _typed_map_geometry({k: self.grid_w[k].value for k in _MAP_KEYS})
+
+    def _on_map_field_change(self, _change: Any) -> None:
+        # Deliberately not gated on `_is_suspended`: catalog picks, blueprint loads
+        # and grid-file populates write the fields under a suspend and the map must
+        # follow. Skipped while a map commit is writing the fields, else its first
+        # field would push a half-updated dict back at the map.
+        if self.geo_edit_chk.value:
+            self._fill_drafts()
+        if not self._applying_map:
+            self.domain_map.geometry = self._map_geometry()
+
+    def _on_map_commit(self, change: Any) -> None:
+        if not self._applying_map:
+            self._apply_geometry(_typed_map_geometry(change["new"]))
+
+    def _sync_geometry_mode(self, _change: Any = None) -> None:
+        """The one rule for how the geometry can be edited: by dragging the map or
+        the spacing boxes, by typing drafts ("Enter exact values"), or not at all
+        (a grid file is attached). Sets the toggle, the draft and read-only views,
+        the spacing boxes and the map's lock and its note together.
+        """
+        attached = self.grid_file_attached
+        if attached and self.geo_edit_chk.value:
+            self.geo_edit_chk.value = False  # re-enters here, then falls through
+        drafting = self.geo_edit_chk.value
+        self.geo_edit_chk.disabled = attached
+        self.geo_readonly.layout.display = "none" if drafting else ""
+        self.geo_exact.layout.display = "" if drafting else "none"
+        if drafting:
+            self.geo_shown.add_class("forge-geo-shown--editing")
+        else:
+            self.geo_shown.remove_class("forge-geo-shown--editing")
+        for w in self.spacing_w.values():
+            # Spacing edits apply at once, which would fight the drafts.
+            w.disabled = attached or drafting
+        self.domain_map.lock_note = (
+            _GRID_FILE_NOTE if attached else _DRAFTING_NOTE if drafting else ""
+        )
+        self.domain_map.locked = attached or drafting
+
+    def _on_geo_edit_toggle(self, _change: Any) -> None:
+        self.exact_status.value = ""
+        if self.geo_edit_chk.value:
+            self._fill_drafts()
+        self._sync_geometry_mode()
+
+    def _fill_drafts(self) -> None:
+        """Show the fields' values in the drafts (ints for the cell counts, floats
+        without trailing noise). Called on toggling on and whenever a field
+        changes; a pick, a blueprint load or a copy overwrite what was typed, as
+        explicit actions do.
+        """
+        for k in _MAP_KEYS:
+            v = self.grid_w[k].value
+            self.exact_w[k].value = str(v) if k in _GRID_INT else f"{v:.10g}"
+
+    def _exact_problems(self) -> tuple[dict[str, float | int], list[str]]:
+        """The drafts as a geometry, and a complaint for each one that is empty,
+        not a number or out of the range roms-tools accepts.
+        """
+        values: dict[str, float | int] = {}
+        problems: list[str] = []
+        for k in _MAP_KEYS:
+            name = label_for(f"grid.{k}", k).label
+            text = self.exact_w[k].value.strip()
+            if not text:
+                problems.append(f"{name} is missing")
+                continue
+            try:
+                v = float(text)
+            except ValueError:
+                v = math.nan
+            if not math.isfinite(v):
+                problems.append(f"{name} is not a number")
+            elif k in _GRID_INT:
+                if v != int(v) or v < 2:
+                    problems.append(f"{name} must be a whole number, at least 2")
+                else:
+                    values[k] = int(v)
+            elif k.startswith("size") and not 0 < v <= MAXIMUM_GRID_SIZE:
+                problems.append(
+                    f"{name} must be above 0 and at most {MAXIMUM_GRID_SIZE} km"
+                )
+            elif k == "center_lat" and not -90 < v < 90:
+                problems.append(f"{name} must be between \u221290 and 90")
+            elif k == "center_lon" and not -360 <= v <= 360:
+                problems.append(f"{name} must be between \u2212360 and 360")
+            else:
+                values[k] = v
+        return values, problems
+
+    def _on_exact_update(self, _btn: Any) -> None:
+        """Apply the drafts to the fields and the map, all or nothing."""
+        values, problems = self._exact_problems()
+        if problems:
+            self.exact_status.value = components.status_span(
+                "err", " \u00b7 ".join(problems)
+            )
+            return
+        self._apply_geometry(_typed_map_geometry(values))
+        self._fill_drafts()
+        self.exact_status.value = components.status_span("ok", "\u2713 Map updated")
+
+    def _apply_geometry(
+        self, new: dict[str, float | int], *, scoord: bool = False
+    ) -> bool:
+        """Write geometry fields (all of `_MAP_KEYS` for the map and the spacing;
+        a grid file's copy adds N and the s-coordinate values) to the fields and
+        the map with one rebuild. ``scoord`` also ticks the s-coordinate box. Returns
+        whether anything changed (nothing was rebuilt if not).
+        """
+        if (not scoord or self.scoord_chk.value) and all(
+            self.grid_w[k].value == v for k, v in new.items()
+        ):
+            return False
+        self._applying_map = True
+        try:
+            # Suspended so the seven writes trigger no rebuild; the one call below
+            # does what a typed edit does (stale mask-derived boundaries reset).
+            with self._suspend():
+                for k, v in new.items():
+                    if self.grid_w[k].value != v:
+                        self.grid_w[k].value = v
+                if scoord:
+                    self.scoord_chk.value = True
+            self.domain_map.geometry = self._map_geometry()
+        finally:
+            self._applying_map = False
+        self._show_spacing()
+        self._on_grid_kwarg_change(None)
+        return True
+
+    def _show_spacing(self, _change: Any = None) -> None:
+        """Show each spacing as extent / cells, in km to three decimals (left as it
+        was while a cell count is zero, an invalid grid the rebuild reports).
+        """
+        self._showing_spacing = True
+        try:
+            for k, (size, cells) in _SPACING_AXES.items():
+                if self.grid_w[cells].value:
+                    self.spacing_w[k].value = round(
+                        self.grid_w[size].value / self.grid_w[cells].value, 3
+                    )
+        finally:
+            self._showing_spacing = False
+
+    def _on_spacing_edit(self, key: str, change: Any) -> None:
+        """A typed spacing is kept exactly: the cell count rounds to fit it (two
+        at least, as on the map) and the extent becomes whole cells of it, centre
+        and rotation unchanged. A spacing that is not positive is put back.
+        """
+        if self._showing_spacing:
+            return
+        spacing = float(change["new"])
+        if spacing > 0:
+            size, cells = _SPACING_AXES[key]
+            n = max(2, round(self.grid_w[size].value / spacing))
+            self._apply_geometry({**self._map_geometry(), cells: n, size: n * spacing})
+        self._show_spacing()
+
     # ---- wiring and layout ---------------------------------------------------
     def wire(self) -> None:
         """Register the card's own observers and click handlers. The wizard calls
@@ -607,10 +865,12 @@ class DomainCard:
         ``parent_enable``, and its rebuild on `rebuild_on` last, itself.
         """
         self.dt_btn.on_click(self._on_compute_dt)
-        self.plot_btn.on_click(self.on_plot)
         self.nest_plot_btn.on_click(self._on_nest_plot)
         self.grid_file_attach_btn.on_click(self._on_grid_file_attach)
         self.grid_file_detach_btn.on_click(self._on_grid_file_detach)
+        self.grid_file_copy_btn.on_click(self._on_grid_file_copy)
+        self.geo_edit_chk.observe(self._on_geo_edit_toggle, names="value")
+        self.exact_update_btn.on_click(self._on_exact_update)
         self.grid_file_path.observe(self._on_grid_file_path_submit, names="value")
         self.grid_file_upload.observe(self._on_grid_file_upload, names="value")
         self.nest_domain_dd.observe(self._on_nest_domain, names="value")
@@ -626,6 +886,15 @@ class DomainCard:
             self.mask_shapefile,
         ):
             w.observe(self._on_grid_kwarg_change, names="value")
+        for k in _MAP_KEYS:
+            self.grid_w[k].observe(self._on_map_field_change, names="value")
+        # Every route that changes an extent or a cell count (a map commit, a pick,
+        # a blueprint load, a grid file) moves the spacings with it.
+        for k in sum(_SPACING_AXES.values(), ()):
+            self.grid_w[k].observe(self._show_spacing, names="value")
+        for k, w in self.spacing_w.items():
+            w.observe(partial(self._on_spacing_edit, k), names="value")
+        self.domain_map.observe(self._on_map_commit, names="geometry")
         # Domain-derived properties: a manual edit "touches" the property so
         # nothing auto-overwrites it again (mirrors _on_editor_edit for the
         # advanced-settings accordion).
@@ -661,28 +930,48 @@ class DomainCard:
 
     def rows(self) -> list[Any]:
         """The card body's rows, in order: the Domain pick and grid name, the grid
-        file, the lock banner, the geometry with its preview, the vertical
+        file, the lock banner, the geometry with its map, the vertical
         coordinate, the bathymetry, the derived properties and the nesting pane.
         The wizard adds its error banner above them. Builds ``gridfile_accordion``.
         """
         W = self.W
         # Danger-styled destructive actions.
         self.grid_file_detach_btn.button_style = "danger"
-        geometry_rows = [
-            components.field_row(
-                W, f"grid.{k}", self.grid_w[k], width="110px", label_width="170px"
-            )
-            for k in (_GRID_INT + _GRID_FLOAT)
-        ]
-        # The stylesheet sizes the fields and the preview column (`forge-geo-row`
-        # in WIZARD_CSS): the fields keep their room, and in a narrow card the
-        # preview moves below them.
-        grid_plot_col = W.VBox(
-            [self.plot_btn, self.plot_status, self.plot_img],
-            layout=W.Layout(padding="0 0 0 20px"),
+
+        def geo_rows(widgets: dict[str, Any], keys: tuple[str, ...]) -> list[Any]:
+            return [
+                components.field_row(
+                    W, f"grid.{k}", widgets[k], width="110px", label_width="170px"
+                )
+                for k in keys
+            ]
+
+        # The typed inputs, then the values the map holds, which only show.
+        shown_keys = tuple(k for k in _GRID_INT + _GRID_FLOAT if k in _MAP_KEYS)
+        shown_grid = components.field_grid(W, geo_rows(self.grid_w, shown_keys))
+        self.geo_readonly.children = (shown_grid,)
+        self.geo_exact.children = (
+            components.field_grid(W, geo_rows(self.exact_w, shown_keys)),
+            W.HBox([self.exact_update_btn, self.exact_status]),
         )
-        geometry_grid = components.field_grid(W, geometry_rows)
-        geometry_row = W.HBox([geometry_grid, grid_plot_col])
+        self.geo_shown.children = (
+            self.geo_edit_chk,
+            self.geo_readonly,
+            self.geo_exact,
+        )
+        fields_col = W.VBox(
+            [
+                components.field_grid(
+                    W, geo_rows(self.spacing_w, tuple(_SPACING_AXES))
+                ),
+                *geo_rows(self.grid_w, ("N",)),
+                self.geo_shown,
+            ]
+        )
+        fields_col.add_class("forge-geo-fields")
+        # The stylesheet sizes the two columns (`forge-geo-row` in WIZARD_CSS): the
+        # map takes the width the fields leave, and in a narrow card it moves below.
+        geometry_row = W.HBox([fields_col, self.domain_map])
         geometry_row.add_class("forge-geo-row")
         geometry_sub = components.subsection(W, "grid.geometry", geometry_row)
         vertical_sub = components.subsection(
@@ -719,6 +1008,7 @@ class DomainCard:
                         [
                             self.grid_file_path,
                             self.grid_file_attach_btn,
+                            self.grid_file_copy_btn,
                             self.grid_file_detach_btn,
                         ]
                     ),
@@ -1257,13 +1547,16 @@ class DomainCard:
 
     def _set_grid_widgets_locked(self, locked: bool) -> None:
         """Disable/re-enable every grid-generation widget a user-provided grid
-        file makes meaningless: geometry/vertical kwargs, mask/topography, and
+        file makes meaningless: grid spacing/vertical kwargs, mask/topography, and
         nesting (custom grid + nesting is unsupported -- see
         ``Domain._grid_file_excludes_generation_geometry``). Open boundaries and
         v_sponge stay editable/derivable -- both work fine off a loaded grid.
         """
+        # The toggle, the spacing boxes and the map follow _sync_geometry_mode, which
+        # reads the attached state the caller has already set.
+        self._sync_geometry_mode()
         for w in (
-            *self.grid_w.values(),
+            *(w for k, w in self.grid_w.items() if k not in _MAP_KEYS),
             self.scoord_chk,
             self.hmin,
             self.close_narrow_chk,
@@ -1353,6 +1646,45 @@ class DomainCard:
         # Explicit click always re-loads/re-hashes (the file may have changed on
         # disk since the last attach) -- no dedupe here.
         self._attach_grid_file_from_path(path_str)
+
+    def _on_grid_file_copy(self, _btn: Any) -> None:
+        """Fill the grid fields from the grid file in the path box and generate a
+        new grid from them, instead of using the file itself (Attach does that).
+
+        A file already attached is detached first (the path box holds its path,
+        and the box would otherwise re-attach it), so the copy lands on unlocked
+        fields. Nothing changes when the file cannot be read.
+        """
+        path_str = self.grid_file_path.value.strip()
+        if not path_str:
+            self.grid_file_status.value = components.status_span(
+                "err", "Enter a path first."
+            )
+            return
+        try:
+            path = Path(path_str).expanduser().resolve()
+            if not path.exists():
+                raise FileNotFoundError(f"grid file not found: {path}")
+            found = _read_grid_file_geometry(path)
+        except Exception as exc:
+            self.grid_file_status.value = components.status_span(
+                "err", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        was_attached = self.grid_file_attached
+        if was_attached:
+            self._detach_grid_file()
+        changed = self._apply_geometry(found, scoord=all(k in found for k in _SCOORD))
+        if was_attached and not changed:
+            self._rebuild()  # the fields already match, but the grid is generated now
+        missing = [k for k in (*_MAP_KEYS, "N", *_SCOORD) if k not in found]
+        self.grid_file_status.value = (
+            components.status_span(
+                "warn", f"copied; not in the file, left unchanged: {', '.join(missing)}"
+            )
+            if missing
+            else components.status_span("ok", "geometry copied from the file")
+        )
 
     def _maybe_attach_grid_file(self) -> None:
         """Attach the path in the grid-file box unless it's blank or already the
@@ -1838,36 +2170,6 @@ class DomainCard:
             return True
         self._on_derive_domain_properties(None)
         return self._boundaries_derived
-
-    def on_plot(self, _):
-        """Build a roms_tools.Grid from the current grid kwargs and render it."""
-        self.plot_status.value = "<i>building grid…</i>"
-        try:
-            import io
-
-            import matplotlib.pyplot as plt
-
-            plt.ioff()
-            try:
-                grid = self.build_grid_from_widgets()
-                grid.plot()
-                fig = plt.gcf()
-                buf = io.BytesIO()
-                fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
-                plt.close(fig)
-            finally:
-                plt.ion()
-
-            buf.seek(0)
-            self.plot_img.value = buf.read()
-            self.plot_img.layout.display = ""
-            self.plot_status.value = components.status_span("ok", "✓") + getattr(
-                self, "_grid_build_topo_note", ""
-            )
-        except Exception as exc:
-            self.plot_status.value = components.status_span(
-                "err", f"{type(exc).__name__}: {exc}"
-            )
 
     def _on_nest_plot(self, _):
         """Build the parent+child roms_tools Grids and render ``plot_nesting``

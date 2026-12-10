@@ -202,6 +202,8 @@ def test_every_grid_key_is_one_of_the_11_grid_kwargs():
     grid_keys = [k.split(".", 1)[1] for k in fields if k.startswith("grid.")]
     assert grid_keys, "expected at least one grid.<k> field key"
     for k in grid_keys:
+        if k in ("dx", "dy"):  # the grid-spacing inputs, derived from the kwargs
+            continue
         assert k in _GRID_KWARGS, f"grid.{k} is not one of the 11 grid kwargs"
 
 

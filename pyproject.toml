@@ -85,6 +85,8 @@ dependencies = [
     # as a core dependency, not an optional extra, so `pip install cstar-ocean`
     # is enough to run it --
     "ipywidgets",
+    # the Grid card's interactive domain map (cstar/wizard/ui/domain_map.py)
+    "anywidget",
     "voila",
     "jupyterlab",
     "matplotlib",

@@ -110,6 +110,7 @@ Directory map
     |       +-- shell.py                   # AppShell: brand header + page nav + page stack
     |       +-- components.py              # WIZARD_CSS + card/field_row/field_grid/subsection/chip/banner helpers
     |       +-- labels/                    # Per-page label glossary (label_for/section_for)
+    |       +-- domain_map.py              # DomainMap: draggable grid footprint on a map (JS in static/)
     |       +-- catalog_bar.py             # CatalogBar: catalog-location input + two-click Reload confirm
     |       +-- branding.py                # [C]Worthy palette tokens, header bar, favicon, page title
     +-- cli/
