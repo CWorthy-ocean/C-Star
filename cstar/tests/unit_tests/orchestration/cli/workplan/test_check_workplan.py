@@ -681,14 +681,22 @@ def test_deep_check_tutorial_workplan(
     check is run with that directory as the working directory, matching how
     a user would invoke it there.
 
+    The tutorial enables ParallelIO, whose check needs NETCDFHOME and
+    PNETCDFHOME. They are set here rather than taken from the system manager,
+    which is cached for the whole process: what an earlier test left there
+    must not decide this one.
+
     Parameters
     ----------
     package_path : Path
         Absolute path to the c-star package on disk
     monkeypatch : pytest.MonkeyPatch
-        Fixture used to change the working directory for the invocation.
+        Fixture used to change the working directory and set the library
+        locations for the invocation.
     """
     monkeypatch.chdir(package_path / "docs" / "tutorials")
+    for name in ("NETCDFHOME", "PNETCDFHOME"):
+        monkeypatch.setenv(name, str(package_path))
 
     runner = CliRunner()
     result = runner.invoke(app, ["workplan_laptop_example.yaml"], color=False)
