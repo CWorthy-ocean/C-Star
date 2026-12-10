@@ -277,6 +277,31 @@ def _isolate_system_manager() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _wide_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render rich output 1000 columns wide in each unit test.
+
+    Without a width, rich uses the terminal's, or 80 columns, so a long tmp path
+    in a table or error panel wraps, and whether it does depends on the machine
+    and, under pytest-xdist, on the worker's tmp directory. A test that wants
+    another width passes ``COLUMNS`` to `CliRunner.invoke`.
+    """
+    monkeypatch.setenv("COLUMNS", "1000")
+
+
+@pytest.fixture(autouse=True)
+def _close_figures() -> Generator[None]:
+    """Close every pyplot figure a unit test left open.
+
+    Code that saves ``plt.gcf()`` after a plotting call (the wizard's grid
+    previews) would otherwise draw a figure from an earlier test, such as a
+    cartopy map whose coastlines it then tries to download.
+    """
+    yield
+    if "matplotlib.pyplot" in sys.modules:
+        sys.modules["matplotlib.pyplot"].close("all")
+
+
+@pytest.fixture(autouse=True)
 def _no_project_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove the project home from the environment of each unit test.
 

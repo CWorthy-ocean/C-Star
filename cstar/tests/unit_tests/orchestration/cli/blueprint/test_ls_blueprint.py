@@ -56,7 +56,7 @@ def _json(args: list[str]) -> list[dict]:
 
 
 def test_table_lists_catalog_entries_and_emitted_blueprints(emitted: Path) -> None:
-    result = runner.invoke(app, ["ls"], env={"COLUMNS": "300"})
+    result = runner.invoke(app, ["ls"])
 
     assert result.exit_code == 0, result.output
     assert "wio-toy-simple" in result.stdout
@@ -176,7 +176,7 @@ def test_brackets_in_a_name_print_as_written() -> None:
     """Rich reads `[...]` in a plain string as markup; the table must not."""
     _emit("odd", "[bold]odd")
 
-    result = runner.invoke(app, ["ls", "-a", "ucla_roms"], env={"COLUMNS": "300"})
+    result = runner.invoke(app, ["ls", "-a", "ucla_roms"])
 
     assert result.exit_code == 0, result.output
     assert "[bold]odd" in result.stdout
