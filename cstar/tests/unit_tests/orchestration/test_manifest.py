@@ -2389,6 +2389,23 @@ class TestMergeProducts:
 
         assert merged.metadata == {"stream": "avg", "keep": 1, "new": "x"}
 
+    def test_a_reported_digest_fills_a_declared_product_without_one(self) -> None:
+        declared = Product(kind="build", path="roms", size_bytes=7)
+        reported = Product(kind="build", path="roms", digest="sha256:ff")
+
+        (merged,) = merge_products([declared], [reported])
+
+        assert merged.digest == "sha256:ff"
+        assert (merged.kind, merged.size_bytes) == ("build", 7)
+
+    def test_a_declared_digest_is_kept(self) -> None:
+        declared = Product(kind="build", path="roms", digest="sha256:aa")
+        reported = Product(kind="build", path="roms", digest="sha256:ff")
+
+        (merged,) = merge_products([declared], [reported])
+
+        assert merged.digest == "sha256:aa"
+
     def test_declarations_own_kind_and_size(self) -> None:
         declared = Product(kind="restart", path="r.nc", size_bytes=7)
         reported = Product(kind="other", path="r.nc", size_bytes=99)

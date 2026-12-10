@@ -792,7 +792,8 @@ def merge_products(
 ) -> list[Product]:
     """Merge the products found by declared patterns with those a runtime hook reported.
 
-    Declarations own kind and size, hooks own metadata.
+    Declarations own kind and size, hooks own metadata and may supply a digest
+    for a declared product that has none.
 
     Parameters
     ----------
@@ -813,9 +814,12 @@ def merge_products(
         if known is None:
             undeclared.append(product)
         else:
-            merged[product.path] = known.model_copy(
-                update={"metadata": {**known.metadata, **product.metadata}}
-            )
+            update: dict[str, t.Any] = {
+                "metadata": {**known.metadata, **product.metadata}
+            }
+            if not known.digest and product.digest:
+                update["digest"] = product.digest
+            merged[product.path] = known.model_copy(update=update)
     return [*merged.values(), *undeclared]
 
 

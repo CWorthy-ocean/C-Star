@@ -10,14 +10,16 @@ from dataclasses import dataclass, field
 from itertools import cycle
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, Field, computed_field
 
 from cstar.applications.core import BuildSupport, get_application
 from cstar.base.digest import digest_scheme
-from cstar.base.env import capture_environment
+from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_CACHE, capture_environment
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
+from cstar.base.feature import is_flag_enabled
 from cstar.base.log import get_logger
 from cstar.base.utils import MAX_CONCURRENCY, slugify, utc_now
 from cstar.entrypoint.utils import (
@@ -69,6 +71,7 @@ from cstar.orchestration.models import (
     KEY_BUILD_PINS,
     KEY_CLOBBER,
     KEY_PRE_RUN,
+    KEY_REBUILD,
     KEY_RESUME,
     Step,
     StepRef,
@@ -2270,6 +2273,13 @@ BUILD_FIRST_WITH_PRE_RUN: t.Final[str] = (
 """The refusal of ``--build-first`` for a pre-run, by the submit commands and by
 `build_steps_ahead` for a recorded pre-run re-entered with it."""
 
+BUILD_FIRST_WITH_BUILD_CACHE_OFF: t.Final[str] = (
+    f"{ARG_BUILD_FIRST} cannot be combined with {ENV_CSTAR_DISABLE_BUILD_CACHE}=1: "
+    "the build cache is off, so there is no build to make ahead of the jobs"
+)
+"""The refusal of ``--build-first`` while the build cache is off, by the submit
+commands and by `build_steps_ahead`."""
+
 
 async def build_steps_ahead(
     steps: "Sequence[LiveStep]", *, pre_run: bool
@@ -2309,10 +2319,13 @@ async def build_steps_ahead(
     Raises
     ------
     ValueError
-        If the run is a pre-run: a pre-run already builds on this host.
+        If the run is a pre-run (a pre-run already builds on this host), or the
+        build cache is off (`CSTAR_DISABLE_BUILD_CACHE`).
     """
     if pre_run:
         raise ValueError(BUILD_FIRST_WITH_PRE_RUN)
+    if is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE):
+        raise ValueError(BUILD_FIRST_WITH_BUILD_CACHE_OFF)
 
     repo = StateRepository()
     rebuilt: set[Path] = set()
@@ -2345,6 +2358,7 @@ async def build_steps_ahead(
             rebuild=step.clobber,
             fresh=frozenset(rebuilt),
             pins_dir=Path(step.build_pins) if step.build_pins else None,
+            rebuild_request=step.rebuild_request,
         )
         if step.clobber:
             rebuilt.add(entry)
@@ -2363,6 +2377,7 @@ async def run_dag(
     carried: CarriedInputs | None = None,
     *,
     build_first: bool = False,
+    rebuild: bool = False,
 ) -> WorkplanRun:
     """Execute the steps in the workplan.
 
@@ -2392,6 +2407,11 @@ async def run_dag(
     build_first : bool
         Build each step that builds ahead into the shared build cache, here,
         before anything is recorded or queued (`--build-first`).
+    rebuild : bool
+        Compile each step's model afresh for this submit instead of reusing a
+        matching build from the build cache (`--rebuild`): the steps share one
+        request id, so the first to build replaces the cached build and the rest
+        use the new one.
 
     Returns
     -------
@@ -2415,9 +2435,13 @@ async def run_dag(
     # only, like the clobber and resume selections: the transformed workplan on disk
     # is never rewritten, and a re-entry sets it again from its own root.
     pins_dir = (root / PINS_DIR_NAME).as_posix()
+    # one request per submit: the steps that build recognise the build it made
+    rebuild_request = uuid4().hex if rebuild else ""
     for step in steps:
         if get_application(step.application).build_support is BuildSupport.AHEAD:
             step.workflow_overrides[KEY_BUILD_PINS] = pins_dir
+            if rebuild_request:
+                step.workflow_overrides[KEY_REBUILD] = rebuild_request
 
     # before the attempt is recorded: a failed build leaves no trace and queues nothing
     if build_first:
@@ -2469,6 +2493,7 @@ async def build_and_run_dag(
     clobber_hint: "Callable[[Sequence[str]], str]" = clobber_each_step,
     *,
     build_first: bool = False,
+    rebuild: bool = False,
 ) -> WorkplanRun:
     """Execute the steps in the workplan.
 
@@ -2497,6 +2522,8 @@ async def build_and_run_dag(
         ran (see `refuse_edited_steps`).
     build_first : bool
         Build each step that builds ahead on this host first (see `run_dag`).
+    rebuild : bool
+        Compile each step's model afresh for this submit (see `run_dag`).
 
     Returns
     -------
@@ -2533,4 +2560,5 @@ async def build_and_run_dag(
         step_facts=facts,
         carried=carried,
         build_first=build_first,
+        rebuild=rebuild,
     )

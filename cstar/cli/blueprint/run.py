@@ -36,6 +36,8 @@ from cstar.entrypoint.utils import (
     ARG_DIRECTIVES_URI_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
+    ARG_REBUILD_REQUEST,
+    ARG_REBUILD_REQUEST_HELP,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -241,6 +243,10 @@ def run(
         Path | None,
         typer.Option(ARG_BUILD_PINS, help=ARG_BUILD_PINS_HELP, hidden=True),
     ] = None,
+    rebuild_request: t.Annotated[
+        str,
+        typer.Option(ARG_REBUILD_REQUEST, help=ARG_REBUILD_REQUEST_HELP, hidden=True),
+    ] = "",
 ) -> None:
     """Execute a blueprint here, in the foreground, and wait for it.
 
@@ -278,6 +284,12 @@ def run(
                 and app_config.build_support is not BuildSupport.AHEAD,
                 f"application {app_config.name!r} does not support {ARG_BUILD_PINS}",
             ),
+            (
+                bool(rebuild_request)
+                and app_config.build_support is not BuildSupport.AHEAD,
+                f"application {app_config.name!r} does not support "
+                f"{ARG_REBUILD_REQUEST}",
+            ),
         )
         if condition
     ]
@@ -287,6 +299,8 @@ def run(
             param_hint=(
                 ARG_BUILD_PINS
                 if build_pins is not None
+                else ARG_REBUILD_REQUEST
+                if rebuild_request
                 else ARG_PRE_RUN
                 if pre_run
                 else ARG_RESUME
@@ -319,6 +333,7 @@ def run(
         clobber=clobber,
         step=step,
         build_pins=build_pins,
+        rebuild_request=rebuild_request,
     )
 
     try:

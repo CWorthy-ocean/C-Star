@@ -15,6 +15,7 @@ from cstar.execution.file_system import StateDirectoryManager
 from cstar.orchestration.models import (
     KEY_BUILD_PINS,
     KEY_PRE_RUN,
+    KEY_REBUILD,
     KEY_RESUME,
     BlueprintCore,
     DeferredBlueprintRef,
@@ -2669,3 +2670,26 @@ def test_a_prebuilt_override_from_0_20_1_still_loads_and_is_ignored(
 
     assert step.workflow_overrides == {"prebuilt": "/c/builds/ucla_roms/abc"}
     assert step.build_pins == ""
+
+
+def test_step_rebuild_request_is_the_override_or_empty(
+    fake_blueprint_path: Path,
+) -> None:
+    """Verify `Step.rebuild_request` is the request id, `""` if absent or resumed."""
+    requested = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_REBUILD: "abc123"},
+    )
+    resumed = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_REBUILD: "abc123", KEY_RESUME: True},
+    )
+    plain = Step(name="step", application="hello_world", blueprint=fake_blueprint_path)
+
+    assert requested.rebuild_request == "abc123"
+    assert resumed.rebuild_request == ""
+    assert plain.rebuild_request == ""

@@ -15,6 +15,7 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_STEP,
 )
@@ -26,6 +27,7 @@ from cstar.orchestration.models import (
     KEY_BUILD_PINS,
     KEY_CLOBBER,
     KEY_PRE_RUN,
+    KEY_REBUILD,
     KEY_RESUME,
     Application,
 )
@@ -411,3 +413,22 @@ def test_adapt_omits_build_pins_for_resumed_step(tmp_path: Path) -> None:
 
     assert ARG_RESUME in command
     assert ARG_BUILD_PINS not in command
+
+
+def test_adapt_appends_rebuild_request(tmp_path: Path) -> None:
+    """Verify `--rebuild-request <id>` is appended for a step with the override."""
+    command = _pins_command(tmp_path, {KEY_REBUILD: "abc123"})
+
+    assert command[command.index(ARG_REBUILD_REQUEST) + 1] == "abc123"
+
+
+def test_adapt_omits_rebuild_request_without_override_or_when_resumed(
+    tmp_path: Path,
+) -> None:
+    """Verify no `--rebuild-request` is appended without the override, nor to a
+    resumed step.
+    """
+    assert ARG_REBUILD_REQUEST not in _pins_command(tmp_path, {})
+    resumed = _pins_command(tmp_path, {KEY_REBUILD: "abc123", KEY_RESUME: True})
+    assert ARG_RESUME in resumed
+    assert ARG_REBUILD_REQUEST not in resumed

@@ -56,6 +56,16 @@ ARG_BUILD_PINS_HELP: t.Final[str] = (
     "cache instead of compiling, and pins the build it adopts or makes when the "
     "run has none yet. Ignored with --resume."
 )
+ARG_REBUILD: t.Final[str] = "--rebuild"
+ARG_REBUILD_HELP: t.Final[str] = (
+    "Compile ROMS afresh for this submission instead of reusing a matching build "
+    "from the build cache: the first step that builds replaces the cached build, "
+    "and the run's later steps use the new one."
+)
+ARG_REBUILD_REQUEST: t.Final[str] = "--rebuild-request"
+ARG_REBUILD_REQUEST_HELP: t.Final[str] = (
+    "Experimental. The submit's request for a fresh build (from --rebuild on submit)."
+)
 ARG_STEP: t.Final[str] = "--step"
 ARG_STEP_HELP: t.Final[str] = (
     "The name of the workplan step this run executes; recorded in the step record."

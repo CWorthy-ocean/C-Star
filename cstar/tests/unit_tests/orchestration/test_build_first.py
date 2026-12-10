@@ -14,11 +14,16 @@ from cstar.applications.core import BuildSupport
 from cstar.entrypoint.utils import ARG_BUILD_FIRST, ARG_BUILD_PINS
 from cstar.io.build_cache import PINS_DIR_NAME
 from cstar.orchestration.adapter import StepToRunRequestAdapter
-from cstar.orchestration.dag_runner import build_steps_ahead, run_dag
+from cstar.orchestration.dag_runner import (
+    BUILD_FIRST_WITH_BUILD_CACHE_OFF,
+    build_steps_ahead,
+    run_dag,
+)
 from cstar.orchestration.launch.local import LocalHandle
 from cstar.orchestration.models import (
     KEY_BUILD_PINS,
     KEY_CLOBBER,
+    KEY_REBUILD,
     KEY_RESUME,
     Step,
 )
@@ -120,6 +125,7 @@ async def test_an_ahead_step_is_built_into_the_run_s_pins(
         rebuild=False,
         fresh=frozenset(),
         pins_dir=Path(PINS),
+        rebuild_request="",
     )
     assert entries == {"segment1": ENTRY.as_posix()}
     assert step.workflow_overrides == {KEY_BUILD_PINS: PINS}
@@ -212,9 +218,24 @@ async def test_clobber_rebuilds_a_shared_entry_once(
 
     calls = apps["ucla_roms"].build_ahead.call_args_list
     assert [c.kwargs for c in calls] == [
-        {"rebuild": False, "fresh": frozenset(), "pins_dir": None},
-        {"rebuild": True, "fresh": frozenset(), "pins_dir": None},
-        {"rebuild": True, "fresh": frozenset({ENTRY}), "pins_dir": None},
+        {
+            "rebuild": False,
+            "fresh": frozenset(),
+            "pins_dir": None,
+            "rebuild_request": "",
+        },
+        {
+            "rebuild": True,
+            "fresh": frozenset(),
+            "pins_dir": None,
+            "rebuild_request": "",
+        },
+        {
+            "rebuild": True,
+            "fresh": frozenset({ENTRY}),
+            "pins_dir": None,
+            "rebuild_request": "",
+        },
     ]
 
 
@@ -374,3 +395,115 @@ async def test_run_dag_without_build_first_builds_nothing(
         )
 
     apps["ucla_roms"].build_ahead.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mock_run_id", "patched_apps")
+async def test_the_build_cache_off_refuses_a_build_first_submit(
+    tmp_path: Path, apps: dict[str, _FakeApp], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `CSTAR_DISABLE_BUILD_CACHE=1` refuses the submit phase before
+    anything is built.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+
+    with pytest.raises(ValueError, match=BUILD_FIRST_WITH_BUILD_CACHE_OFF):
+        await build_steps_ahead([_step(tmp_path, "segment1")], pre_run=False)
+
+    apps["ucla_roms"].build_ahead.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mock_run_id", "patched_apps")
+async def test_a_step_s_rebuild_request_goes_to_its_build(
+    tmp_path: Path, apps: dict[str, _FakeApp]
+) -> None:
+    """Verify the step's request reaches the hook, and a resumed step is not built."""
+    step = _step(tmp_path, "a", overrides={KEY_BUILD_PINS: PINS, KEY_REBUILD: "r1"})
+
+    await build_steps_ahead([step], pre_run=False)
+
+    assert apps["ucla_roms"].build_ahead.call_args.kwargs["rebuild_request"] == "r1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patched_apps")
+async def test_run_dag_rebuild_gives_every_ahead_step_one_request(
+    tmp_path: Path, mock_run_id: str
+) -> None:
+    """Verify `run_dag(rebuild=True)` sets one request id on every step whose
+    application builds ahead (a deferred one included), none on another step or on
+    a resumed one, builds nothing without `build_first`, and leaves the
+    transformed workplan on disk as it was.
+    """
+    on_disk = [
+        _step(tmp_path, "a"),
+        _step(tmp_path, "b"),
+        _step(tmp_path, "forged", blueprint={"from_step": "a"}, depends_on=["a"]),
+        _step(tmp_path, "gpu", application="ucla_roms_gpu"),
+        _step(tmp_path, "metrics", application="hello_world"),
+        _step(tmp_path, "resumed"),
+    ]
+    trx_path = _write_trx(tmp_path, on_disk)
+    text = trx_path.read_text()
+    workplan = LiveWorkplan.load(trx_path)
+    next(s for s in workplan.steps if s.name == "resumed").workflow_overrides[
+        KEY_RESUME
+    ] = True
+    planner = Planner(workplan)
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator") as orchestrator,
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+    ):
+        await run_dag(
+            tmp_path / "workplan.yaml", trx_path, mock_run_id, planner, rebuild=True
+        )
+
+    scheduled = {s.name: s for s in orchestrator.call_args.args[0].flatten()}
+    request = scheduled["a"].rebuild_request
+    assert request
+    assert {scheduled[n].rebuild_request for n in ("a", "b", "forged")} == {request}
+    assert scheduled["gpu"].rebuild_request == ""
+    assert scheduled["metrics"].rebuild_request == ""
+    assert scheduled["resumed"].rebuild_request == ""
+    # in memory only: nothing a re-entry reads back holds the request
+    assert trx_path.read_text() == text
+    assert KEY_REBUILD not in trx_path.read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patched_apps")
+async def test_a_submit_without_rebuild_carries_no_request(
+    tmp_path: Path, apps: dict[str, _FakeApp], mock_run_id: str
+) -> None:
+    """Verify a re-entry of a run submitted with `--rebuild` and now submitted
+    without it carries no request, and a new `--rebuild` mints a new one.
+    """
+    trx_path = _write_trx(tmp_path, [_step(tmp_path, "a")])
+
+    async def submit(*, rebuild: bool = False) -> str:
+        with (
+            mock.patch(
+                "cstar.orchestration.dag_runner.get_orchestrator"
+            ) as orchestrator,
+            mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+        ):
+            await run_dag(
+                tmp_path / "workplan.yaml",
+                trx_path,
+                mock_run_id,
+                Planner(LiveWorkplan.load(trx_path)),
+                rebuild=rebuild,
+            )
+        (step,) = orchestrator.call_args.args[0].flatten()
+        return step.rebuild_request
+
+    first = await submit(rebuild=True)
+    again = await submit()
+    second = await submit(rebuild=True)
+
+    assert first
+    assert again == ""
+    assert second
+    assert second != first

@@ -101,6 +101,10 @@ class RunnerRequest(t.Generic[TBlueprint]):
     build instead of compiling it. Only honoured by applications whose
     `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; ignored by a
     resumed run."""
+    rebuild_request: str = ""
+    """The submit's request for one fresh build (``--rebuild`` on submit): a
+    non-empty id makes the job compile and replace the cached build instead of
+    adopting one. Honoured like `build_pins`."""
 
     def __init__(
         self,
@@ -114,6 +118,7 @@ class RunnerRequest(t.Generic[TBlueprint]):
         clobber: bool = False,
         step: str = "",
         build_pins: Path | None = None,
+        rebuild_request: str = "",
     ) -> None:
         """Initialize the request instance.
 
@@ -144,6 +149,9 @@ class RunnerRequest(t.Generic[TBlueprint]):
             The run's build pin directory. Only meaningful for applications whose
             `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; a
             resumed run ignores it. Not exclusive with `resume`.
+        rebuild_request : str
+            The submit's request for one fresh build; empty when there is none.
+            Honoured like `build_pins`.
         """
         self.blueprint_uri = uri.strip()
         self.bp_type = bp_type
@@ -160,6 +168,7 @@ class RunnerRequest(t.Generic[TBlueprint]):
         self.clobber = clobber
         self.step = step.strip()
         self.build_pins = build_pins
+        self.rebuild_request = rebuild_request
 
     @property
     def application(self) -> str:

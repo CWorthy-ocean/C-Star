@@ -31,6 +31,7 @@ from cstar.roms.build_key import (
     build_provenance,
     kept_build_refusal,
     read_build_record,
+    recorded_key_digest,
     resume_refusal,
     reuse_refusal,
     shell_make_variables,
@@ -75,6 +76,16 @@ def test_digest_is_stable_for_equal_keys():
 
     assert a.digest() == _key().digest() == b.digest()
     assert len(a.digest()) == 64
+
+
+def test_recorded_key_digest_agrees_with_the_key_digest():
+    """The digest of a key as a record holds it is the key's own digest, also after
+    the record went through JSON.
+    """
+    key = _key(make_variables={"MARBL": "yes", "COMPILER": "gnu"})
+
+    assert recorded_key_digest(key.record()) == key.digest()
+    assert recorded_key_digest(json.loads(json.dumps(key.record()))) == key.digest()
 
 
 @pytest.mark.parametrize(

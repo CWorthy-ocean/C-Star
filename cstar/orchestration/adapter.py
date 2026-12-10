@@ -11,6 +11,7 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_STEP,
 )
@@ -93,6 +94,9 @@ class StepToRunRequestAdapter(ConfiguredModelAdapter["LiveStep", "RunRequest"]):
 
         if model.build_pins:
             cmd_array.extend([ARG_BUILD_PINS, model.build_pins])
+
+        if model.rebuild_request:
+            cmd_array.extend([ARG_REBUILD_REQUEST, model.rebuild_request])
 
         if model.directives:
             directives_path = prepare_directive_file(model)

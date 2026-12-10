@@ -449,6 +449,25 @@ def _digest(record: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def recorded_key_digest(recorded: Mapping[str, Any]) -> str:
+    """Return the digest of a build key as a build record holds it.
+
+    Equal to `RomsBuildKey.digest` of the key the record was made from, without
+    rebuilding the key.
+
+    Parameters
+    ----------
+    recorded : Mapping[str, Any]
+        The record's `BUILD_KEY_ENTRY`.
+
+    Returns
+    -------
+    str
+        The hex digest.
+    """
+    return _digest(recorded)
+
+
 _UNSET: Final = object()
 """Stands for an entry a record does not hold, which differs from a `None` value."""
 

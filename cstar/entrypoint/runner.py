@@ -29,6 +29,7 @@ from cstar.entrypoint.utils import (
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
     ARG_PRE_RUN_HELP,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_RESUME_HELP,
     ARG_STEP,
@@ -391,6 +392,12 @@ def create_parser() -> argparse.ArgumentParser:
         ARG_BUILD_PINS,
         type=Path,
         default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        ARG_REBUILD_REQUEST,
+        type=str,
+        default="",
         help=argparse.SUPPRESS,
     )
     parser.add_argument(

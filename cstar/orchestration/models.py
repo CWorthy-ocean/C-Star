@@ -113,6 +113,11 @@ KEY_BUILD_PINS: t.Final[str] = "build_pins"
 step's job adopts its build through (set on submit, in memory, for an application
 that builds ahead). A resumed step attaches to its own build and ignores it."""
 
+KEY_REBUILD: t.Final[str] = "rebuild_request"
+"""The `workflow_overrides` key holding a submit's request for a fresh build (the
+id of ``--rebuild`` on submit, set in memory for an application that builds
+ahead). A resumed step attaches to its own build and ignores it."""
+
 COMPUTE_OVERRIDE_NAMESPACES: t.Final[frozenset[str]] = frozenset({"local", "slurm"})
 """Launcher namespaces recognized as top-level `Step.compute_overrides` keys.
 
@@ -1132,6 +1137,21 @@ class Step(ConfiguredBaseModel):
         if self.resume:
             return ""
         return str(self.workflow_overrides.get(KEY_BUILD_PINS) or "")
+
+    @property
+    def rebuild_request(self) -> str:
+        """Return the submit's request for a fresh build of this step's model.
+
+        Returns
+        -------
+        str
+            The request's id, or an empty string when there is none or the step
+            is resumed: a resumed step attaches to the build in its own working
+            directory.
+        """
+        if self.resume:
+            return ""
+        return str(self.workflow_overrides.get(KEY_REBUILD) or "")
 
     @property
     def is_deferred(self) -> bool:
