@@ -25,6 +25,8 @@ not in use, and generating and validating the namelist) and then exits
 successfully without launching ROMS. It catches missing or malformed
 inputs, compile failures and namelist errors without waiting in a scheduler
 queue, and it moves cloning and compilation out of the eventual allocation.
+A step reuses a matching build from the build cache instead of compiling; see
+:doc:`reusing_builds`.
 Unlike ``cstar workplan check``, it is not free of side effects: it writes
 the full working directory, which can hold many GB of staged inputs.
 
