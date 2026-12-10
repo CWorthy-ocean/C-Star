@@ -16,7 +16,7 @@ from pathlib import Path
 from cstar.applications.core import get_application
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
-from cstar.entrypoint.utils import ARG_CLOBBER, ARG_RESUME
+from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.orchestration.models import KEY_CLOBBER, KEY_RESUME
 from cstar.orchestration.orchestration import Status, Task
 
@@ -72,11 +72,16 @@ def foreign_location(handle: "ProcessHandle", launcher_name: str) -> str:
     str
         `under the <launcher> launcher (job <pid>)` for a foreign handle (see
         `is_foreign_handle`), which `launcher_name` can neither query nor
-        cancel; empty otherwise.
+        cancel; `on <host> under the <launcher> launcher (job <pid>)` when
+        the handle also recorded the host it ran on (a local handle does);
+        empty otherwise.
     """
     if not is_foreign_handle(handle, launcher_name):
         return ""
-    return f"under the {handle.launcher_name} launcher (job {handle.pid})"
+    where = f"under the {handle.launcher_name} launcher (job {handle.pid})"
+    # `host` is a field of the local launcher's handle, so it is only an extra here
+    host = (handle.model_extra or {}).get("host")
+    return f"on {host} {where}" if host else where
 
 
 def prior_of_this_run(
@@ -209,15 +214,34 @@ def resolve_prior_attempt(
     ------
     CstarExpectationFailed
         If the prior attempt is still in progress and this launch cannot
-        track it, unless the step is clobbered. That is the case when
-        `prior_untracked` says where it runs, or when it is a pre-run and this
-        launch is a real run (adopting it would report the step done without
-        the model ever launching).
+        adopt it. Three cases:
+
+        - A pre-run that `prior_untracked` places where this launch can
+          neither track nor stop it (a pre-run is a local process on a login
+          node, and a SLURM launch cannot reach it): always, clobbered or
+          not, since clobbering would queue the step beside it. The pre-run
+          has to be waited for, or followed or started over with a pre-run
+          launch on the host that started it.
+        - A pre-run this launch tracks, when this launch is a real run
+          (adopting it would report the step done without the model ever
+          launching), unless the step is clobbered, which stops it.
+        - Any other attempt `prior_untracked` places out of reach, unless the
+          step is clobbered; that is the only way past a local run recorded on
+          a host no one can reach again.
     """
     reuse: bool
 
-    untrackable_pre_run = prior_pre_run and not step.pre_run
-    if Status.is_in_progress(prior_status) and (prior_untracked or untrackable_pre_run):
+    in_progress = Status.is_in_progress(prior_status)
+    if in_progress and prior_pre_run and prior_untracked:
+        msg = (
+            f"The pre-run of step {step.name!r} is still {prior_status.name} "
+            f"{prior_untracked}. Wait for it to finish, then submit again. To "
+            f"follow it, or to start it over, submit with {ARG_PRE_RUN} (or "
+            f"{ARG_PRE_RUN} {ARG_CLOBBER}) on the host that started it; "
+            f"{ARG_CLOBBER} cannot stop it from here."
+        )
+        raise CstarExpectationFailed(msg)
+    if in_progress and (prior_untracked or (prior_pre_run and not step.pre_run)):
         if not step.clobber:
             if prior_untracked:
                 msg = (
@@ -227,8 +251,10 @@ def resolve_prior_attempt(
                 )
             else:
                 msg = (
-                    f"The pre-run of step {step.name!r} is still {prior_status.name}; "
-                    f"wait for it to finish, or re-run with {ARG_CLOBBER} to start over."
+                    f"The pre-run of step {step.name!r} is still "
+                    f"{prior_status.name}. Wait for it to finish, then submit "
+                    f"again; submitting with {ARG_PRE_RUN} follows it until it "
+                    f"does. {ARG_CLOBBER} stops it and starts the step over."
                 )
             raise CstarExpectationFailed(msg)
         reuse = False
@@ -307,7 +333,8 @@ async def cancel_prior_attempt(
     submitted only once the attempt has ended, so the replacement cannot clear
     the directory under it. An attempt `launcher` cannot cancel (one created by
     another launcher, as a local pid is no SLURM job id and vice versa, or a
-    local process on another host) is named in a warning and left alone.
+    local process on another host; never a pre-run, which `resolve_prior_attempt`
+    refuses) is named in a warning and left alone.
 
     Parameters
     ----------

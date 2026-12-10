@@ -1220,6 +1220,45 @@ async def test_slurmlauncher_launch_refuses_when_the_cancelled_job_does_not_end(
     doubles.adapt_step.assert_not_called()
 
 
+@pytest.mark.parametrize("clobber", [False, True])
+async def test_slurmlauncher_launch_refuses_a_local_pre_run_in_progress(
+    single_step: LiveStep,
+    mock_run_id: str,
+    clobber: bool,
+) -> None:
+    """Verify a pre-run still running as a local process on a login node is
+    refused, clobbered or not: SLURM cannot stop it, and submitting beside it
+    would have two writers in one working directory.
+    """
+    if clobber:
+        single_step.workflow_overrides[KEY_CLOBBER] = True
+    await StateRepository().put_sentinel(
+        SlurmHandle(
+            pid="12345",
+            name=single_step.name,
+            run_id=mock_run_id,
+            launcher_name="local",
+            status=Status.Running,
+            pre_run=True,
+            host="login12",  # type: ignore[call-arg]
+        )
+    )
+    events: list[str] = []
+
+    with (
+        _slurm_doubles([], events, {}) as doubles,
+        pytest.raises(
+            CstarExpectationFailed,
+            match=r"pre-run of step .* on login12 under the local launcher",
+        ),
+    ):
+        await SlurmLauncher.launch(single_step, [], run_uuid="")
+
+    assert events == []
+    doubles.scancel.assert_not_called()
+    doubles.adapt_step.assert_not_called()
+
+
 async def test_slurmlauncher_launch_requeues_a_job_behind_a_replaced_dependency(
     single_step: LiveStep,
     mock_run_id: str,

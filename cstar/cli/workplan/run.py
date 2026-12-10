@@ -68,6 +68,7 @@ from cstar.orchestration.dag_runner import (
     ExecutiveRunSummary,
     ExecutiveStepSummary,
     NoPreparableStepsError,
+    PreRunFailedError,
     apply_clobber_overrides,
     apply_resume_overrides,
     build_and_run_dag,
@@ -121,7 +122,7 @@ COMMAND_SUBMIT: t.Final[str] = "submit"
 """Name under which the workplan launch command is listed."""
 ALIAS = "run"
 """Removed name of the launch command; `cstar workplan` keeps it hidden to refuse it."""
-HELP_SHORT = "Submit a workplan: schedule every step and exit."
+HELP_SHORT = "Submit a workplan: schedule every step and exit (--pre-run waits)."
 HELP_LONG = f"""\
 {HELP_SHORT}
 
@@ -136,7 +137,8 @@ with the workplan path it was started from (the run-id is derived from the
 workplan name exactly as on the first run; the file must be unchanged since).
 
 Pass `--pre-run` to perform every stage before the model launch for each step
-(locally, even on scheduler systems) without launching any model. Submit the
+(locally, even on scheduler systems) without launching any model. The command
+waits for the preparation to finish and exits non-zero if a step fails. Submit the
 workplan again without `--pre-run` to attach to the prepared directories and launch.
 """
 
@@ -972,7 +974,7 @@ def submit_workplan(
         Whether to re-enter the run and resume its failed steps in place.
     pre_run : bool
         Whether to perform every stage before the model launch without
-        launching a model.
+        launching a model; the call waits for the preparation to finish.
     user_vars : Mapping[str, str]
         The user-defined variables the workplan is filled with.
     explicit_run_id : bool
@@ -994,7 +996,7 @@ def submit_workplan(
     typer.BadParameter
         If the inputs are invalid or the run cannot be re-entered.
     typer.Exit
-        If the run could not be scheduled.
+        If the run could not be scheduled, or a pre-run step failed.
     """
     if build_first:
         typer.echo(
@@ -1080,6 +1082,16 @@ def submit_workplan(
     except NoPreparableStepsError as ex:
         console.print(str(ex))
         return
+    except PreRunFailedError as ex:
+        summary = asyncio.run(ExecutiveRunSummary.from_run(ex.run))
+        console.print(get_run_summary_display(summary))
+        console.print(
+            f"{ex}; the log of each step is listed above. Fix the cause and "
+            "prepare it again with "
+            f"`{resubmit(str(summary.source_workplan))} {ARG_RUN_ID} {summary.run_id} "
+            f"{ARG_PRE_RUN}`."
+        )
+        raise typer.Exit(1) from ex
     except CstarExpectationFailed as ex:
         # a refused request (an edited finished step, an attached run, ...):
         # the message says what to do, so the traceback is only for debugging
@@ -1107,13 +1119,15 @@ def submit_workplan(
         print(msg)
         raise typer.Exit(3) from ex
 
-    console.print(f"{summary.workplan_name!r} run scheduling has completed")
-    if pre_run:
-        console.print(
-            "Pre-run scheduled. Submit "
-            f"`{resubmit(str(summary.source_workplan))} {ARG_RUN_ID} {summary.run_id}` "
-            f"without {ARG_PRE_RUN} to attach to the prepared directories and launch."
-        )
+    if not pre_run:
+        console.print(f"{summary.workplan_name!r} run scheduling has completed")
+        return
+
+    console.print(
+        "Pre-run complete. Submit "
+        f"`{resubmit(str(summary.source_workplan))} {ARG_RUN_ID} {summary.run_id}` "
+        f"without {ARG_PRE_RUN} to attach to the prepared directories and launch."
+    )
 
 
 @app.command(name=COMMAND_SUBMIT, help=HELP_LONG, short_help=HELP_SHORT)

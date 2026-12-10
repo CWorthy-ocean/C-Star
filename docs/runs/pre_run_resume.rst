@@ -35,10 +35,17 @@ For a single blueprint on a cluster:
    cstar blueprint submit my_blueprint.yaml --pre-run
    cstar blueprint submit my_blueprint.yaml
 
-The first command prepares the working directory on the login node. The
-second, under the same run ID, attaches to it, reusing the staged inputs,
-compiled executable and partitions, and launches the model in a scheduler
-job.
+The first command prepares the working directory on the login node and
+waits for it to finish; if the preparation fails, it says so and lists the
+step's log. The second,
+under the same run ID, attaches to the prepared directory, reusing the staged
+inputs, compiled executable and partitions, and launches the model in a
+scheduler job.
+
+If you stop the first command early (Ctrl-C, or a dropped connection), the
+preparation carries on in the background. Wait until ``cstar run status
+<run-id>`` shows the step *Done* before you submit again: a submit is refused
+while the preparation is still running.
 
 On a laptop or workstation, or inside an allocation, the same pair is:
 
@@ -65,7 +72,8 @@ those steps, which attach to the prepared directories and launch the model
 inside the scheduler job.
 
 During a pre-run every step runs locally, even on a system with a job
-scheduler, so the command is suitable for a login node. Steps that cannot
+scheduler, so the command is suitable for a login node; it waits until every
+prepared step has finished, as for a single blueprint. Steps that cannot
 be prepared are skipped and reported with the reason:
 
 - the step's application does not support pre-run (for example ``forge`` or

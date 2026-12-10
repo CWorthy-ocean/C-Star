@@ -65,7 +65,8 @@ ARG_PRE_RUN_WORKPLAN_HELP: t.Final[str] = (
     "for a login node. Steps whose application does not support it, or whose "
     "inputs are produced by another step, are skipped and reported. Re-run the "
     "workplan without this flag (same run-id) to attach to the prepared "
-    "directories and launch."
+    "directories and launch. The command waits for the preparation to finish "
+    "and exits non-zero if a step fails."
 )
 ARG_RESUME_BLUEPRINT_SUBMIT_HELP: t.Final[str] = (
     "Re-enter the prior run of this blueprint (see --run-id) and resume its failed "
@@ -78,7 +79,8 @@ ARG_PRE_RUN_BLUEPRINT_SUBMIT_HELP: t.Final[str] = (
     "compile, generate and validate the namelist -- without launching the model. "
     "The step runs locally even on scheduler systems, so this is suitable for a "
     "login node. Submit the blueprint again without this flag (same run-id) to "
-    "attach to the prepared directory and launch."
+    "attach to the prepared directory and launch. The command waits for the "
+    "preparation to finish and exits non-zero if it fails."
 )
 
 ARG_DRY_RUN: t.Final[str] = "--dry-run"

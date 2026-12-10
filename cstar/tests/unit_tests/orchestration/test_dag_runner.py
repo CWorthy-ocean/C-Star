@@ -34,11 +34,13 @@ from cstar.orchestration.dag_runner import (
     DagStatus,
     ExecutiveRunSummary,
     NoPreparableStepsError,
+    PreRunFailedError,
     _carry_inputs,
     _record_attempt,
     apply_clobber_overrides,
     apply_pre_run_overrides,
     apply_resume_overrides,
+    await_pre_run,
     build_and_run_dag,
     build_dag,
     build_planner,
@@ -5235,3 +5237,216 @@ async def test_prepare_template_hosted_dag(
         assert Path(step.blueprint_path) == Path(before.blueprint_path)
         assert step.working_dir.is_relative_to(run_dir)
     assert len({s.working_dir for s in wp.steps}) == len(wp.steps)
+
+
+class _FakeLauncher:
+    """A launcher whose tasks report a scripted sequence of statuses."""
+
+    def __init__(self, script: dict[str, list[Status]]) -> None:
+        self.script = script
+        self.queries: dict[str, int] = {name: 0 for name in script}
+
+    async def query_status(self, task: t.Any) -> Status:
+        statuses = self.script[task.name]
+        i = min(self.queries[task.name], len(statuses) - 1)
+        self.queries[task.name] += 1
+        return statuses[i]
+
+
+def _pre_run_orchestrator(
+    script: dict[str, list[Status]],
+    unlaunched: tuple[str, ...] = (),
+    external: tuple[str, ...] = (),
+) -> mock.Mock:
+    """An orchestrator whose planner holds a task per scripted step.
+
+    An `external` node is a dependency on another run: on the graph with a task,
+    but not a step of the workplan.
+    """
+    nodes = {**{name: mock.Mock() for name in script}, **dict.fromkeys(unlaunched)}
+    for name, task in nodes.items():
+        if task is not None:
+            task.name = name
+    planner = mock.Mock()
+    planner.workplan.steps = [mock.Mock(name=name) for name in nodes]
+    for step, name in zip(planner.workplan.steps, nodes, strict=True):
+        step.name = name
+    nodes.update({name: mock.Mock(name=name) for name in external})
+    planner.graph.nodes = list(nodes)
+    planner.retrieve.side_effect = lambda name, key, default=None: nodes[name]
+    orchestrator = mock.Mock()
+    orchestrator.planner = planner
+    orchestrator.launcher = _FakeLauncher(script)
+    return orchestrator
+
+
+@pytest.fixture
+def no_pre_run_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Poll without sleeping."""
+    monkeypatch.setattr("cstar.orchestration.dag_runner.PRE_RUN_POLL_DELAY", 0)
+
+
+@pytest.mark.usefixtures("no_pre_run_delay")
+async def test_await_pre_run_reports_each_final_status() -> None:
+    """Verify the wait returns once every task has ended, with each status."""
+    orchestrator = _pre_run_orchestrator(
+        {"a": [Status.Done], "b": [Status.Failed]}, unlaunched=("skipped",)
+    )
+
+    final = await await_pre_run(orchestrator, "run")
+
+    assert final == {"a": Status.Done, "b": Status.Failed}
+
+
+@pytest.mark.usefixtures("no_pre_run_delay")
+async def test_await_pre_run_polls_a_running_step_until_it_ends() -> None:
+    """Verify a step that is Running twice is polled until it is Done."""
+    orchestrator = _pre_run_orchestrator(
+        {"a": [Status.Running, Status.Running, Status.Done]}
+    )
+
+    final = await await_pre_run(orchestrator, "run")
+
+    assert final == {"a": Status.Done}
+    assert orchestrator.launcher.queries["a"] == 3
+
+
+@pytest.mark.usefixtures("no_pre_run_delay")
+async def test_await_pre_run_ends_on_a_failed_step_among_running_ones() -> None:
+    """Verify a failed step is recorded while the others are still awaited."""
+    orchestrator = _pre_run_orchestrator(
+        {"a": [Status.Failed], "b": [Status.Running, Status.Done]}
+    )
+
+    final = await await_pre_run(orchestrator, "run")
+
+    assert final == {"a": Status.Failed, "b": Status.Done}
+    assert orchestrator.launcher.queries["a"] == 1
+
+
+@pytest.mark.usefixtures("no_pre_run_delay")
+async def test_await_pre_run_ignores_an_external_dependency() -> None:
+    """Verify another run's task on the graph is not waited for: this pre-run did
+    not launch it, and its status may never change here.
+    """
+    orchestrator = _pre_run_orchestrator(
+        {"a": [Status.Done]}, external=("other-run.simulate",)
+    )
+
+    final = await await_pre_run(orchestrator, "run")
+
+    assert final == {"a": Status.Done}
+    assert "other-run.simulate" not in orchestrator.launcher.queries
+
+
+@pytest.mark.usefixtures("no_pre_run_delay")
+async def test_await_pre_run_names_its_steps(caplog: pytest.LogCaptureFixture) -> None:
+    """Verify the wait names the steps it waits for, in the singular or plural."""
+    with caplog.at_level("INFO"):
+        await await_pre_run(_pre_run_orchestrator({"a": [Status.Done]}), "run")
+        await await_pre_run(
+            _pre_run_orchestrator({"a": [Status.Done], "b": [Status.Done]}), "run"
+        )
+
+    assert "Waiting for the pre-run of step 'a' to finish" in caplog.text
+    assert "Waiting for the pre-run of steps 'a', 'b' to finish" in caplog.text
+
+
+async def test_await_pre_run_with_nothing_launched_returns_at_once() -> None:
+    """Verify a pre-run that launched no step is not waited for."""
+    orchestrator = _pre_run_orchestrator({}, unlaunched=("skipped",))
+
+    assert await await_pre_run(orchestrator, "run") == {}
+
+
+async def test_await_pre_run_cancelled_says_the_pre_run_continues(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify cancelling the wait warns how to check the pre-run and re-raises."""
+    monkeypatch.setattr("cstar.orchestration.dag_runner.PRE_RUN_POLL_DELAY", 0.01)
+    orchestrator = _pre_run_orchestrator({"a": [Status.Running]})
+
+    waiting = asyncio.ensure_future(await_pre_run(orchestrator, "my-run"))
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with caplog.at_level("WARNING"), pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert "continues in the background" in caplog.text
+    assert "cstar run status my-run" in caplog.text
+
+
+@pytest.mark.parametrize("pre_run", [True, False])
+async def test_run_dag_awaits_the_pre_run_only_for_a_pre_run(
+    tmp_path: Path, mock_run_id: str, pre_run: bool
+) -> None:
+    """Verify `run_dag` waits for the launched steps only when the plan is a pre-run."""
+    run_root = tmp_path / "scratch" / "workplan_runs" / mock_run_id
+    run_root.mkdir(parents=True)
+    trx_path = run_root / "workplan_transformed.yaml"
+    step = LiveStep.from_step(_make_step(tmp_path, "hello"))
+    step.workflow_overrides[KEY_PRE_RUN] = pre_run
+    workplan = LiveWorkplan(
+        name="waited",
+        description="A run that may be a pre-run.",
+        steps=[step],
+        root=run_root,
+    )
+    assert serialize(trx_path, workplan)
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator"),
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+        mock.patch(
+            "cstar.orchestration.dag_runner.await_pre_run",
+            mock.AsyncMock(return_value={"hello": Status.Done}),
+        ) as waited,
+    ):
+        await run_dag(
+            tmp_path / "workplan.yaml", trx_path, mock_run_id, Planner(workplan)
+        )
+
+    assert waited.await_count == int(pre_run)
+
+
+async def test_run_dag_raises_for_a_step_the_pre_run_did_not_prepare(
+    tmp_path: Path, mock_run_id: str
+) -> None:
+    """Verify a pre-run whose awaited steps did not all end Done is raised with
+    those steps only, and the run's record, whatever the step records say.
+    """
+    run_root = tmp_path / "scratch" / "workplan_runs" / mock_run_id
+    run_root.mkdir(parents=True)
+    trx_path = run_root / "workplan_transformed.yaml"
+    step = LiveStep.from_step(_make_step(tmp_path, "hello"))
+    step.workflow_overrides[KEY_PRE_RUN] = True
+    workplan = LiveWorkplan(
+        name="waited",
+        description="A pre-run.",
+        steps=[step],
+        root=run_root,
+    )
+    assert serialize(trx_path, workplan)
+    final = {"hello": Status.Done, "built": Status.Failed, "killed": Status.Running}
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator"),
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+        mock.patch(
+            "cstar.orchestration.dag_runner.await_pre_run",
+            mock.AsyncMock(return_value=final),
+        ),
+        pytest.raises(PreRunFailedError) as excinfo,
+    ):
+        await run_dag(
+            tmp_path / "workplan.yaml", trx_path, mock_run_id, Planner(workplan)
+        )
+
+    assert excinfo.value.statuses == {
+        "built": Status.Failed,
+        "killed": Status.Running,
+    }
+    assert excinfo.value.run.run_id == mock_run_id
+    assert str(excinfo.value) == (
+        "The pre-run did not prepare steps 'built' (Failed), 'killed' (Running)"
+    )
