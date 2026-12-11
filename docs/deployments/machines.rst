@@ -51,8 +51,9 @@ queue each step as a PBS job, and a step waits for the steps it depends on
 (``-W depend=afterok``). This has not yet been tried on Derecho. Set
 ``CSTAR_SCHEDULER_ACCOUNT`` to your project code (see
 :doc:`../getting_started/configuration`).
-Jobs in the ``main`` queue are charged for whole nodes, so a single-CPU step costs
-a node for as long as it runs.
+On Derecho, every step runs on whole nodes in the ``main`` queue, so a
+single-process step such as Forge or compress is charged a full node (128
+core-hours per hour).
 
 .. _machines_unlisted:
 
