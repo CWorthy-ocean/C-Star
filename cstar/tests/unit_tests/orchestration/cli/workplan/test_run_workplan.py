@@ -4108,7 +4108,7 @@ def test_workplan_run_missing_path_when_the_run_lookup_fails(
 def test_workplan_run_non_slug_name_names_the_slug(
     tmp_path: Path,
     wp_templates_dir: Path,
-    caplog: pytest.LogCaptureFixture,
+    flatten_cli_output: Callable[[str], str],
 ) -> None:
     """Verify a workplan whose name is not a slug is refused up front, and the
     slug to use is reported.
@@ -4125,7 +4125,7 @@ def test_workplan_run_non_slug_name_names_the_slug(
         result = CliRunner().invoke(app, [wp_path.as_posix()], color=False)
 
     assert result.exit_code == 2
-    assert "'sample-workplan'" in caplog.text
+    assert "use 'sample-workplan'" in flatten_cli_output(result.stderr)
     mock_build_and_run_dag.assert_not_awaited()
 
 
