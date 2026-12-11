@@ -2,7 +2,7 @@
 `cstar.roms.precheck` (Rules H, I and K).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -445,3 +445,111 @@ class TestOutputWrittenInWindow:
             dt=7200.0, ntimes=None, basic_output_settings={"output_period_rst": 1e9}
         )
         check_output_written_in_window(settings, {}, start_date=START)
+
+
+MONTH_START = datetime(2012, 2, 1)
+"""A month start; the tier tests below end their runs a few steps around it."""
+
+
+def _before_month_start(steps: int) -> datetime:
+    """The model time ``steps`` steps of 7200 s before :data:`MONTH_START`."""
+    return MONTH_START - timedelta(seconds=7200.0 * steps)
+
+
+_MONTHLY_RESTARTS = {"monthly_restarts": True, "output_period_rst": 0}
+_MONTHLY_CDR_LITE = {"do_cdr_lite_output": True, "cdr_lite_monthly_averages": True}
+
+
+class TestMonthlyWindowByTier:
+    """Rule K's month test follows the pinned release (ucla-roms #533): from 0.17.0
+    monthly restarts and monthly averages are written at the month start, earlier
+    releases write them up to two steps before it.
+    """
+
+    def _restarts(self, start_steps_before: int, schema) -> None:
+        settings = _settings(
+            dt=7200.0, ntimes=12, basic_output_settings=_MONTHLY_RESTARTS
+        )
+        check_output_written_in_window(
+            settings,
+            MARBL,
+            start_date=_before_month_start(start_steps_before),
+            schema=schema,
+        )
+
+    def _averages(self, start_steps_before: int, schema) -> None:
+        settings = _settings(
+            dt=7200.0,
+            ntimes=12,
+            basic_output_settings={"output_period_rst": 604800.0},
+            cdr_lite_output_settings=_MONTHLY_CDR_LITE,
+        )
+        check_output_written_in_window(
+            settings,
+            {},
+            start_date=_before_month_start(start_steps_before),
+            schema=schema,
+        )
+
+    @pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, None])
+    def test_0_17_restarts_need_the_step_after_the_last_to_start_a_month(self, schema):
+        """The last step's restart trigger compares the months of its end and the
+        next step's end: a run that ends two steps before the month start writes
+        nothing; one that ends a step before writes the restart's first record
+        alone, which Rule K counts as a write.
+        """
+        with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
+            self._restarts(14, schema)
+        self._restarts(13, schema)
+
+    def test_0_16_restarts_look_two_steps_ahead(self):
+        self._restarts(14, RomsNamelistV0_16_0)
+        with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
+            self._restarts(15, RomsNamelistV0_16_0)
+
+    @pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, None])
+    def test_0_17_monthly_average_closes_at_the_month_start(self, schema):
+        with pytest.raises(NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"):
+            self._averages(13, schema)
+        self._averages(12, schema)
+
+    def test_0_16_monthly_average_looks_two_steps_ahead(self):
+        self._averages(14, RomsNamelistV0_16_0)
+        with pytest.raises(NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"):
+            self._averages(15, RomsNamelistV0_16_0)
+
+    def test_live_pre_0_17_namelist_uses_its_own_tier(self):
+        """Without ``schema``, a live namelist's own tier decides."""
+        nml = RomsNamelistV0_15_0.read(V0_15_0_NAMELIST)
+        nml.time_stepping.dt = 7200.0
+        nml.time_stepping.ntimes = 12
+        basic = nml.basic_output_settings
+        basic.wrt_file_rst = True
+        basic.monthly_restarts = True
+        basic.output_period_rst = 0
+        basic.wrt_file_his = False
+        basic.wrt_file_avg = False
+        start = _before_month_start(14)
+        check_output_written_in_window(nml, {}, start_date=start)
+        with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
+            check_output_written_in_window(
+                nml, {}, start_date=start, schema=RomsNamelistV0_17_0
+            )
+
+    def test_0_17_whole_month_run_passes(self):
+        """A month-long 0.17 run from a month start is not refused, whether its
+        monthly restarts or only its monthly averages would write.
+        """
+        settings = _settings(
+            dt=7200.0,
+            ntimes=29 * 12,
+            basic_output_settings=_MONTHLY_RESTARTS,
+            cdr_lite_output_settings=_MONTHLY_CDR_LITE,
+        )
+        check_output_written_in_window(
+            settings, {}, start_date=MONTH_START, schema=RomsNamelistV0_17_0
+        )
+        settings["basic_output_settings"]["wrt_file_rst"] = False
+        check_output_written_in_window(
+            settings, {}, start_date=MONTH_START, schema=RomsNamelistV0_17_0
+        )

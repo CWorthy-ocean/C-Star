@@ -103,7 +103,9 @@ when its period counter elapses, at a month change (monthly restarts and monthly
 averages), at start-up (history, floats, the BGC history streams and the CDR
 gas-exchange bracket record) or, for the CDR gas-exchange and upscaling streams,
 at the end of the run. A run in which none of these happens writes nothing, and
-its compute is lost. Ungated by schema version.
+its compute is lost. The month test follows the pinned release: from ucla-roms
+0.17.0 (PR #533) monthly output is written at the month start; earlier releases
+write it up to two steps before.
 
 All are plain functions, not Pydantic ``model_validator``s -- they must not
 run on every model construction (old blueprints/tests would break), and Rules
@@ -996,6 +998,18 @@ def check_marbl_step_ceiling(
     )
 
 
+def _writes_monthly_at_month_start(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> bool:
+    """True if ROMS writes monthly restarts, and closes monthly CDR averages, at the
+    month start: from ucla-roms 0.17.0 (PR #533). Earlier releases write them up
+    to two steps before the month start.
+    """
+    schema = _effective_schema(settings, schema)
+    return schema is None or namelist_schema_release(schema) >= UCLA_ROMS_0_17_0
+
+
 def _month_changes(start_date: datetime, first: timedelta, last: timedelta) -> bool:
     """Whether the calendar month at ``start_date + first`` differs from the one at
     ``start_date + last``.
@@ -1021,14 +1035,18 @@ def check_output_written_in_window(
     - it writes at start-up or at the end of the run (history, floats, BGC
       history and diagnostic history, CDR gas exchange, upscaling);
     - it averages over calendar months and a month changes during the run, as
-      for monthly restarts;
+      for monthly restarts. From ucla-roms 0.17.0 a monthly average closes at
+      the step that ends at the month start, and a monthly restart writes at
+      the step before it (the restart holds both steps), so the month must
+      change by the end of the last step, or of the step after it for
+      restarts. Earlier releases write up to two steps before the month start,
+      so the month test looks two steps past the end;
     - otherwise, its period elapses within the run, ``ceil(period / dt) <=
       ntimes``. A periodic restart also counts one step early, as an
       ``EXACT_RESTART`` build writes a record the step before the period ends.
 
-    Each rule errs towards "writes": the month test looks two steps past the end
-    (ROMS looks ahead by up to two steps), and with ``cppdefs`` ``None`` (the
-    build is not known yet) every cppdef-gated stream counts as compiled in.
+    Each rule errs towards "writes": with ``cppdefs`` ``None`` (the build is not
+    known yet) every cppdef-gated stream counts as compiled in.
 
     Parameters
     ----------
@@ -1048,8 +1066,18 @@ def check_output_written_in_window(
     dt, ntimes = _time_stepping(settings)
     if dt is None or ntimes is None or ntimes <= 0:
         return
-    month_changes = _month_changes(
-        start_date, timedelta(seconds=dt), timedelta(seconds=dt * (ntimes + 2))
+    # Steps past the last one that the month tests reach: the step whose end
+    # the last step's restart trigger compares with, and the end of the last
+    # step itself for a monthly average (ucla-roms #533).
+    rst_ahead, avg_ahead = (
+        (1, 0) if _writes_monthly_at_month_start(settings, schema) else (2, 2)
+    )
+    first = timedelta(seconds=dt)
+    rst_month_changes = _month_changes(
+        start_date, first, timedelta(seconds=dt * (ntimes + rst_ahead))
+    )
+    avg_month_changes = _month_changes(
+        start_date, first, timedelta(seconds=dt * (ntimes + avg_ahead))
     )
     enabled: list[str] = []
 
@@ -1057,7 +1085,7 @@ def check_output_written_in_window(
     restarts_on = bool(_section(basic_output, "wrt_file_rst"))
     monthly_restarts = restarts_on and bool(_section(basic_output, "monthly_restarts"))
     if monthly_restarts:
-        if month_changes:
+        if rst_month_changes:
             return
         enabled.append("restarts (monthly)")
     elif restarts_on:
@@ -1070,7 +1098,7 @@ def check_output_written_in_window(
         if check.writes_outside_period:
             return
         if _monthly(check, section):
-            if month_changes:
+            if avg_month_changes:
                 return
             enabled.append(f"'{check.label}' (monthly)")
             continue
