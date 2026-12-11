@@ -155,12 +155,11 @@ Then follow it as on the :doc:`previous page <workplan>`:
    cstar run status wio-cdr-tutorial
    cstar run log wio-cdr-tutorial release --monitor
 
-Each ROMS step gets its own build (the two differ, since only one has CDR
-forcing compiled in). A step compiles it in its own directory unless C-Star
-already holds a matching build (:doc:`../runs/reusing_builds`), so expect a
-minute or two of compiling before a step starts stepping the first time, and
-about as long again for the simulation itself. If a step fails, the steps
-after it are not run, and ``cstar run log wio-cdr-tutorial <step>`` has the reason. Fix the
+Each ROMS step fetches and compiles the model in its own directory (the two
+builds differ, since only one has CDR forcing compiled in), so expect a
+minute or two of compiling before each one starts stepping, and about as long
+again for the simulation itself. If a step fails, the steps after it are not
+run, and ``cstar run log wio-cdr-tutorial <step>`` has the reason. Fix the
 cause and submit the workplan again; finished steps are kept and the failed
 one is retried.
 
