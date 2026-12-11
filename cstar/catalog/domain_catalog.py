@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 from urllib.parse import urlsplit
 
 import fsspec
@@ -73,6 +73,25 @@ _SPEC_KINDS: dict[CatalogSpecKind, str] = {
     "OutputSpec": "Output",
     "CdrSpec": "Cdr",
 }
+
+# Bundled specs that were removed, by spec kind then name. A not-found lookup
+# of one appends its message, so a stale reference names the replacement
+# instead of failing bare; a layer that defines the name still wins.
+RETIRED_SPECS: Final[dict[str, dict[str, str]]] = {
+    "OutputSpec": {
+        "standard": (
+            "The bundled 'standard' OutputSpec has been removed; use "
+            "'daily-restarts' instead (daily ocean averages and surface fluxes, "
+            "and output files that roll over at least daily)."
+        ),
+    },
+}
+
+
+def _retired_note(kind: str, name: str) -> str:
+    """Return `` <message>`` when *name* is a retired *kind* spec, else ``""``."""
+    message = RETIRED_SPECS.get(kind, {}).get(name)
+    return f" {message}" if message else ""
 
 
 def spec_entry_name(path: Path) -> str:
@@ -1017,6 +1036,7 @@ class DomainCatalog:
             raise KeyError(
                 f"{kind} '{name}' not found in catalog at {self.catalog_root}. "
                 f"Available: {', '.join(sorted(self._specs[kind])) or '(none)'}"
+                f"{_retired_note(kind, name)}"
             )
         path = self._specs[kind][name]
         with self._fs_open(path) as f:
@@ -1781,6 +1801,7 @@ class LayeredCatalog:
         raise KeyError(
             f"{self._kind_display(kind)} '{name}' not found in any catalog layer. "
             f"Available: {available}"
+            f"{_retired_note(self._kind_display(kind), name)}"
         )
 
     def entry_source(self, kind: str, name: str) -> str:

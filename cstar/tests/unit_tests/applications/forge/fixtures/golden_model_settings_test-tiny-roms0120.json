@@ -2,10 +2,10 @@
   "bgc": {
     "interp_frc": 0,
     "nbgc_flx": 2,
-    "nrpf_avg": 7,
+    "nrpf_avg": 1,
     "nrpf_avg_dia": 1,
-    "nrpf_his": 7,
-    "nrpf_his_dia": 7,
+    "nrpf_his": 1,
+    "nrpf_his_dia": 1,
     "output_period_avg": 86400,
     "output_period_avg_dia": 86400,
     "output_period_his": 86400,
@@ -106,7 +106,7 @@
     "diag_avg": false,
     "diag_trc": false,
     "diag_uv": false,
-    "nrpf": 7,
+    "nrpf": 1,
     "output_period": 86400
   },
   "dic_alk_correction": {
@@ -172,9 +172,9 @@
   "ocean_vars": {
     "monthly_restarts": false,
     "nrpf_avg": 1,
-    "nrpf_his": 7,
+    "nrpf_his": 1,
     "nrpf_rst": 2,
-    "output_period_avg": 604800,
+    "output_period_avg": 86400,
     "output_period_his": 86400,
     "output_period_rst": 86400,
     "wrt_aks": false,
@@ -240,7 +240,7 @@
   },
   "random_output": {
     "do_random": false,
-    "nrpf": 10,
+    "nrpf": 24,
     "output_period": 3600
   },
   "river_frc": {
@@ -278,8 +278,8 @@
     "code_check_mode": false
   },
   "surf_flux": {
-    "nrpf": 10,
-    "output_period": 31536000,
+    "nrpf": 1,
+    "output_period": 86400,
     "sflx_avg": false,
     "sss_tname": "sss_time",
     "sss_vname": "sss",
@@ -314,7 +314,7 @@
   "ubind": 0.1,
   "upscale_output": {
     "do_upscale": false,
-    "nrpf_uscl": 48,
+    "nrpf_uscl": 24,
     "output_period_uscl": 3600
   },
   "v_sponge": {

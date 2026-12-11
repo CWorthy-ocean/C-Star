@@ -93,8 +93,8 @@ def _old_forcing_spec(catalog: DomainCatalog) -> dict[str, t.Any]:
 
 
 def _old_output_spec(catalog: DomainCatalog) -> dict[str, t.Any]:
-    """The bundled standard OutputSpec with the pre-0.9.0 CDR output section name."""
-    data = copy.deepcopy(catalog.output_data("standard"))
+    """The bundled daily-restarts OutputSpec with the pre-0.9.0 CDR output section name."""
+    data = copy.deepcopy(catalog.output_data("daily-restarts"))
     section = data.pop("cdr_lite_output")
     section.pop("do_cdr_lite_output")
     section["do_cdr_tracer_output"] = True
@@ -123,7 +123,7 @@ def _build(catalog: DomainCatalog, **over: t.Any) -> t.Any:
         end_date=datetime(2012, 1, 2),
         dt=7200,
         forcing_inputs=catalog.forcing_data("glorys-era5-unified"),
-        output_settings=catalog.output_data("standard"),
+        output_settings=catalog.output_data("daily-restarts"),
     )
     kw.update(over)
     return build_forge_blueprint(**kw)
@@ -395,7 +395,7 @@ def _first_key_is_version(catalog: DomainCatalog, kind: str, name: str) -> None:
 
 
 def test_writers_stamp_the_current_version(catalog: DomainCatalog) -> None:
-    output = catalog.output_data("standard")
+    output = catalog.output_data("daily-restarts")
     forcing = catalog.forcing_data("glorys-era5-unified")
     forcing.pop("description")
     domain = catalog.domain_data(catalog.domain_names[0])

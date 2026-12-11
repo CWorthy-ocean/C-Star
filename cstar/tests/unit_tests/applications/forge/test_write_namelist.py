@@ -44,7 +44,7 @@ _MODEL_PATH = (
 
 def _base_settings():
     """A complete flat run-time settings dict: the ModelSpec's model_settings
-    (physics/numerics defaults) deep-merged with the bundled 'standard' OutputSpec's
+    (physics/numerics defaults) deep-merged with the bundled 'daily-restarts' OutputSpec's
     output sections, plus the dynamic fields ``generate_inputs()`` /
     ``_init_settings_run_time`` would populate (title/s_coord/grid/initial/
     output_root_name/time_stepping/v_sponge, and a null-placeholder ``forcing``
@@ -56,7 +56,7 @@ def _base_settings():
     # As the resolver does for the oldest tier, so the dict validates against
     # every tier; tests of ucla-roms >= 0.14.0's averages switches set them.
     output = drop_shared_ts_output_keys(
-        default_catalog.output_data("standard"), RunTimeSettings
+        default_catalog.output_data("daily-restarts"), RunTimeSettings
     )
     for k, v in output.items():
         if isinstance(v, dict) and isinstance(rt.get(k), dict):
@@ -289,7 +289,7 @@ def test_pio_settings_ignored_before_0_6_0(tmp_path):
 def test_cdr_lite_gas_exch_output_defaults_when_omitted(tmp_path):
     # &CDR_TRACER_OUTPUT_SETTINGS/&CDR_GAS_EXCH_OUTPUT_SETTINGS are version-gated
     # to ucla-roms >= 0.7.0 (PR #351). Unlike pio_settings (a ModelSpec physics
-    # section), these two live in the shared "standard" OutputSpec that
+    # section), these two live in the shared "daily-restarts" OutputSpec that
     # ``_base_settings()`` merges in -- drop them explicitly here to simulate a
     # settings dict/blueprint saved before OutputSpecs grew these sections. The
     # Cfg defaults must still land in the written namelist, since ucla-roms

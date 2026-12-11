@@ -165,7 +165,7 @@ _MODEL_PATH_ROMS0160 = (
 # ModelSpec no longer embeds a default forcing/output selection -- these tests just
 # need a valid, representative pair from the bundled catalog.
 _FORCING_INPUTS = _CATALOG.forcing_data("glorys-era5-unified")
-_OUTPUT_SETTINGS = _CATALOG.output_data("standard")
+_OUTPUT_SETTINGS = _CATALOG.output_data("daily-restarts")
 # A minimal physics-only forcing selection (no bgc items), mirroring the one in
 # test_forge_blueprint.py -- no catalog ForcingSpec is physics-only today.
 _PHYSICS_ONLY_FORCING = {
@@ -5397,7 +5397,7 @@ class TestGoldenNamelist:
         assert "pio_stride = 1" in pio_settings
 
         # nrpf_cdr_trc/nrpf_cdr_gas = 24 (not the Cfg default of 4) -- the
-        # "standard" OutputSpec sets both to match its cdr_output.nrpf.
+        # "daily-restarts" OutputSpec sets both to match its cdr_output.nrpf.
         assert "&cdr_tracer_output_settings" in normalized
         cdr_trc = normalized.split("&cdr_tracer_output_settings")[1].split("/", 1)[0]
         assert "do_cdr_tracer_output = .false." in cdr_trc

@@ -71,7 +71,7 @@ def _build(**over: Any) -> ForgeBlueprint:
         end_date=datetime(2012, 1, 2),
         dt=7200,
         forcing_inputs=_CATALOG.forcing_data("glorys-era5-unified"),
-        output_settings=_CATALOG.output_data("standard"),
+        output_settings=_CATALOG.output_data("daily-restarts"),
     )
     kwargs.update(over)
     return build_forge_blueprint(**kwargs)

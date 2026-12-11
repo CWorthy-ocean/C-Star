@@ -2,10 +2,9 @@
 # the ucla-roms >= 0.5.0 precheck (check_output_divides_rst): for each enabled
 # output stream, nrpf * output_period must evenly divide output_period_rst
 # (86400 s here), so restart boundaries never truncate a partially-written
-# output file. Derived from 'standard' (kept for back-compat) by tightening
-# file packing to roll at least daily: nrpf 7 -> 1 for the daily-period streams,
-# averages weekly -> daily, and the surf_flux/upscale/random packing aligned to
-# one file per day.
+# output file. File packing rolls at least daily: one record per file for the
+# daily-period streams, daily averages, and the surf_flux/upscale/random packing
+# aligned to one file per day.
 schema_version: 2.0.0
 description: "Daily restarts; all output streams divide the restart period (ucla-roms >= 0.5.0 precheck-safe)"
 

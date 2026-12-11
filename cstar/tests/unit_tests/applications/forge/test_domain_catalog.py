@@ -119,7 +119,7 @@ def isolated_catalog(tmp_path):
 def test_register_output_writes_and_rescans(isolated_catalog):
     from cstar.catalog.domain_catalog import default_catalog as _cat
 
-    out = _cat.output_data("standard")
+    out = _cat.output_data("daily-restarts")
     isolated_catalog.register_output("my-output", out, description="test out")
     assert "my-output" in isolated_catalog.output_names
     assert isolated_catalog.output_data("my-output") == out  # description popped
@@ -128,9 +128,32 @@ def test_register_output_writes_and_rescans(isolated_catalog):
 def test_register_output_refuses_collision(isolated_catalog):
     from cstar.catalog.domain_catalog import default_catalog as _cat
 
-    out = _cat.output_data("standard")
+    out = _cat.output_data("daily-restarts")
     with pytest.raises(FileExistsError):
-        isolated_catalog.register_output("standard", out)
+        isolated_catalog.register_output("daily-restarts", out)
+
+
+def test_retired_output_name_errors_naming_the_replacement(isolated_catalog):
+    for catalog in (isolated_catalog, LayeredCatalog([isolated_catalog])):
+        assert "standard" not in catalog.output_names
+        with pytest.raises(KeyError, match="has been removed.*'daily-restarts'"):
+            catalog.output_data("standard")
+    with pytest.raises(KeyError, match="not found") as plain:
+        isolated_catalog.output_data("no-such-output")
+    assert "removed" not in str(plain.value)
+
+
+def test_user_layer_defining_standard_output_still_loads_it(isolated_catalog, tmp_path):
+    from cstar.catalog.domain_catalog import default_catalog as _cat
+
+    out = _cat.output_data("daily-restarts")
+    user_root = tmp_path / "user-catalog"
+    user_root.mkdir()
+    user = DomainCatalog(catalog_root=user_root, suppress_validation=True)
+    user.register_output("standard", out)
+    layered = LayeredCatalog([user, isolated_catalog])
+    assert "standard" in layered.output_names
+    assert layered.output_data("standard") == out
 
 
 def test_register_forcing_writes_and_rescans(isolated_catalog):

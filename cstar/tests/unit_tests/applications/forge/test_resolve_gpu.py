@@ -64,7 +64,7 @@ def _resolve(
         "dt": 7200,
         "v_sponge": 100.0,
         "forcing_inputs": default_catalog.forcing_data(forcing),
-        "output_settings": default_catalog.output_data("standard"),
+        "output_settings": default_catalog.output_data("daily-restarts"),
     }
     kw.update(over)
     return build_forge_blueprint(**kw)

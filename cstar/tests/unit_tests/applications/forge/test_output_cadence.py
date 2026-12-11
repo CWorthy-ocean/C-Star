@@ -46,7 +46,7 @@ def _build(**over):
         end_date=datetime(2012, 1, 2),
         dt=960,
         forcing_inputs=_CATALOG.forcing_data("glorys-era5-unified"),
-        output_settings=_CATALOG.output_data("standard"),
+        output_settings=_CATALOG.output_data("daily-restarts"),
     )
     kw.update(over)
     return build_forge_blueprint(**kw)
@@ -126,7 +126,7 @@ class TestResolverOutputCadence:
         )
 
     @pytest.mark.parametrize(
-        "output", ["daily-restarts", "monthly-restarts", "standard", "weekly-restarts"]
+        "output", ["daily-restarts", "monthly-restarts", "weekly-restarts"]
     )
     def test_bgc_diagnostic_averages_can_be_turned_on_in_a_bundled_output_spec(
         self, output
@@ -180,7 +180,7 @@ _BUNDLED_DOMAINS = (
     "hvalfjordur-0",
     "wio-toy",
 )
-_BUNDLED_OUTPUTS = ("daily-restarts", "monthly-restarts", "standard", "weekly-restarts")
+_BUNDLED_OUTPUTS = ("daily-restarts", "monthly-restarts", "weekly-restarts")
 _WRITES_NOTHING_IN_A_DAY = {"monthly-restarts", "weekly-restarts"}
 """Bundled OutputSpecs that write nothing in the bundled domains' one-day window."""
 

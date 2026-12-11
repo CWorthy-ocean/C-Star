@@ -163,7 +163,7 @@ _MODEL_PATH = (
 
 def _populated_rt_dict():
     """A complete flat run-time settings dict: the ModelSpec's model_settings
-    (physics/numerics defaults) deep-merged with the bundled 'standard' OutputSpec's
+    (physics/numerics defaults) deep-merged with the bundled 'daily-restarts' OutputSpec's
     output sections, plus the "processing-filled" placeholder sections (title/
     s_coord/grid/forcing/initial/output_root_name) that generate_inputs() populates
     dynamically at generation time. These tests exercise RunTimeSettings/
@@ -175,7 +175,7 @@ def _populated_rt_dict():
     # As the resolver does for the oldest tier, so the dict validates against
     # every tier; tests of ucla-roms >= 0.14.0's averages switches set them.
     output = drop_shared_ts_output_keys(
-        default_catalog.output_data("standard"), RunTimeSettings
+        default_catalog.output_data("daily-restarts"), RunTimeSettings
     )
     for k, v in output.items():
         if isinstance(v, dict) and isinstance(rt.get(k), dict):
@@ -709,7 +709,7 @@ def test_pio_settings_default_stride():
 def test_cdr_lite_gas_exch_output_defaults_when_omitted():
     # &CDR_TRACER_OUTPUT_SETTINGS/&CDR_GAS_EXCH_OUTPUT_SETTINGS are version-gated
     # to ucla-roms >= 0.7.0 (PR #351). Unlike pio_settings (a ModelSpec physics
-    # section), these two live in the shared "standard" OutputSpec that
+    # section), these two live in the shared "daily-restarts" OutputSpec that
     # ``_populated_rt_dict()`` merges in, so simulate a settings dict/blueprint
     # saved before OutputSpecs grew these sections by dropping them explicitly.
     d = _populated_rt_dict()
@@ -1427,7 +1427,7 @@ def test_build_namelist_legacy_keeps_nrpf_rst_and_particles_keys():
 # ---------------------------------------------------------------------------
 def test_validate_run_time_sections_roms050_ignores_stray_nrpf_rst():
     """``ocean_vars`` from a full settings dict carries ``nrpf_rst`` (the shared
-    'standard' OutputSpec always sets it) -- against the >= 0.5.0 schema, that's
+    'daily-restarts' OutputSpec always sets it) -- against the >= 0.5.0 schema, that's
     an unmodeled key silently dropped by ``extra="ignore"``, not an error.
     """
     d = _populated_rt_dict()
@@ -1890,11 +1890,11 @@ _AVG_TS_KEYS = ("wrt_avg_temp", "wrt_avg_salt")
 
 
 def _ts_output(**switches):
-    """The bundled ``standard`` OutputSpec's ``ts_output`` without its averages
+    """The bundled ``daily-restarts`` OutputSpec's ``ts_output`` without its averages
     switches (as the resolver leaves it for a pre-0.14.0 pin), with ``switches``
     set.
     """
-    ts_output = default_catalog.output_data("standard")["ts_output"]
+    ts_output = default_catalog.output_data("daily-restarts")["ts_output"]
     return {
         **{k: v for k, v in ts_output.items() if k not in _AVG_TS_KEYS},
         **switches,
@@ -1967,7 +1967,7 @@ def test_shared_output_spec_avg_ts_keys_dropped_before_0_14_0(settings_cls):
     """The bundled OutputSpec asks for temp/salt in the averages file; for a pin
     that cannot write them they are left out, the rest of the spec untouched.
     """
-    spec = default_catalog.output_data("standard")
+    spec = default_catalog.output_data("daily-restarts")
     assert all(spec["ts_output"][key] is True for key in _AVG_TS_KEYS)
     got = drop_shared_ts_output_keys(spec, settings_cls)
     assert not set(_AVG_TS_KEYS) & set(got["ts_output"])
@@ -1986,7 +1986,7 @@ def test_shared_output_spec_avg_ts_keys_dropped_before_0_14_0(settings_cls):
     _ALL_SETTINGS_TIERS[_ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_14_0) :],
 )
 def test_shared_output_spec_avg_ts_keys_kept_from_0_14_0(settings_cls):
-    spec = default_catalog.output_data("standard")
+    spec = default_catalog.output_data("daily-restarts")
     assert drop_shared_ts_output_keys(spec, settings_cls) is spec
 
 
