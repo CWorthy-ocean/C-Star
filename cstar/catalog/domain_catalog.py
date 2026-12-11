@@ -80,9 +80,9 @@ _SPEC_KINDS: dict[CatalogSpecKind, str] = {
 RETIRED_SPECS: Final[dict[str, dict[str, str]]] = {
     "OutputSpec": {
         "standard": (
-            "The bundled 'standard' OutputSpec was removed in C-Star 0.21; use "
+            "The bundled 'standard' OutputSpec has been removed; use "
             "'daily-restarts' instead (daily ocean averages and surface fluxes, "
-            "one record per file)."
+            "and output files that roll over at least daily)."
         ),
     },
 }

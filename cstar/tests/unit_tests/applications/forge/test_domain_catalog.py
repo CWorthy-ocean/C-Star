@@ -136,7 +136,7 @@ def test_register_output_refuses_collision(isolated_catalog):
 def test_retired_output_name_errors_naming_the_replacement(isolated_catalog):
     for catalog in (isolated_catalog, LayeredCatalog([isolated_catalog])):
         assert "standard" not in catalog.output_names
-        with pytest.raises(KeyError, match="removed in C-Star 0.21.*'daily-restarts'"):
+        with pytest.raises(KeyError, match="has been removed.*'daily-restarts'"):
             catalog.output_data("standard")
     with pytest.raises(KeyError, match="not found") as plain:
         isolated_catalog.output_data("no-such-output")
