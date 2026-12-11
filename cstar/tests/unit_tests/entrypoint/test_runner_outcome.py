@@ -264,6 +264,27 @@ def test_cli_exit_code_is_one_for_a_completion_after_an_error(
     assert _record(tmp_path)[0] == str(ExecutionStatus.FAILED)
 
 
+@pytest.mark.parametrize(
+    "status",
+    [ExecutionStatus.FAILED, ExecutionStatus.CANCELLED, ExecutionStatus.TIMEOUT],
+)
+def test_cli_exit_code_is_one_for_a_status_without_an_error(
+    blueprint_path: Path, tmp_path: Path, status: ExecutionStatus
+) -> None:
+    """A step that ends in a terminal status other than completed exits 1 even
+    when no error was recorded with it, as when the model reports a crash only
+    through its status.
+    """
+
+    class EndsWithoutError(HelloWorldRunner):
+        async def run(self) -> RunnerResult[HelloWorldBlueprint]:
+            self.add_state(status)
+            return self.result
+
+    assert _invoke(blueprint_path, EndsWithoutError) == 1
+    assert _record(tmp_path) == (str(status), [])
+
+
 async def test_signal_path_skips_the_artifact_search(
     make_runner: _Factory, tmp_path: Path
 ) -> None:
