@@ -319,22 +319,23 @@ optional:
     compute_environment:
       launcher: slurm          # "local" | "slurm" | "pbs" | omitted
       system: anvil            # optional, informational
-      scheduler:               # workplan-wide scheduler defaults
+      scheduler:               # what every step's job asks the scheduler for
         account_name: my-allocation
         queue_name: wholenode
         max_walltime: "04:00:00"
 
-``launcher`` selects how steps are executed. Omitted, C-Star picks the
-launcher for the current system's scheduler, SLURM or PBS, or local when it
-has neither. ``system`` names the machine the workplan was written for,
-for the record.
+``launcher`` picks how the steps run: as jobs of the system's scheduler, or as
+processes on the current node. Omitted, C-Star picks the launcher for the
+current system's scheduler, SLURM or PBS, or local when it has neither.
+``scheduler`` holds what each job asks for, such as its account, queue and
+walltime. SLURM and PBS read the same keys, so a workplan carries between
+machines. ``system`` names the machine the workplan was written for, for the
+record.
 
-Per step, ``compute_overrides`` replaces any of the scheduler settings. The
-block is called ``scheduler`` because it names no scheduler, so a workplan
-carries between machines. A workplan older than schema 1.3.0 may still say
-``slurm``, which C-Star reads as ``scheduler``; in a 1.3.0 workplan ``slurm``
-is refused. A common pattern sends Forge steps to a
-general-purpose queue and ROMS steps to an MPI queue:
+Per step, ``compute_overrides`` replaces any of the scheduler settings. A
+workplan older than schema 1.3.0 may still say ``slurm``, which C-Star reads
+as ``scheduler``; in a 1.3.0 workplan ``slurm`` is refused. A common pattern
+sends Forge steps to a general-purpose queue and ROMS steps to an MPI queue:
 
 .. code-block:: yaml
 
