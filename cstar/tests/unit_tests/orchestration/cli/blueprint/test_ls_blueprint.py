@@ -1,5 +1,6 @@
 import json
 import typing as t
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,14 @@ from cstar.cli.blueprint.ls import (
     application_styles,
 )
 from cstar.execution.file_system import StateDirectoryManager
+from cstar.orchestration.manifest import (
+    Attempt,
+    RunManifest,
+    StepEntry,
+    write_run_manifest,
+)
+from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
+from cstar.orchestration.serialization import serialize
 
 if t.TYPE_CHECKING:
     from rich.table import Table
@@ -125,6 +134,10 @@ def test_list_alias_works(emitted: Path) -> None:
             {"producer": "other", "run_id": "r1", "step": "make"},
             "run r1, step make (forge other)",
         ),
+        (
+            {"producer": "wio", "run_id": "r1", "step": "make", "where": "project"},
+            "run r1, step make, project",
+        ),
     ],
 )
 def test_origin_names_the_producer_only_when_it_differs(
@@ -180,3 +193,44 @@ def test_brackets_in_a_name_print_as_written() -> None:
 
     assert result.exit_code == 0, result.output
     assert "[bold]odd" in result.stdout
+
+
+def test_all_lists_an_untracked_project_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--all` finds a Forge step's blueprint in a run only the project area holds."""
+    monkeypatch.setenv("CSTAR_PROJECT_HOME", str(tmp_path / "project"))
+    root = tmp_path / "project" / "cstar" / "runs" / "shared"
+    step = LiveStep(
+        name="make",
+        application="forge",
+        blueprint=(tmp_path / "unused.yaml").as_posix(),
+        working_dir=root / "tasks" / "make",
+    )
+    plan = LiveWorkplan(name="shared", description="A run.", steps=[step], root=root)
+    assert serialize(root / "shared_transformed.yaml", plan)
+    write_run_manifest(
+        root,
+        RunManifest(
+            id="11111111-2222-4333-8444-555555555555",
+            run_id="shared",
+            name="shared",
+            kind="workplan",
+            created_at=datetime(2026, 10, 15, tzinfo=UTC),
+            attempts=[Attempt(start_at=datetime(2026, 10, 15, tzinfo=UTC))],
+            steps=[
+                StepEntry(name="make", application="forge", working_dir="tasks/make")
+            ],
+        ),
+    )
+    emitted = step.fsm.output_dir / "B_wio.yaml"
+    emitted.parent.mkdir(parents=True)
+    emitted.write_text(yaml.safe_dump({"name": "wio", "application": "ucla_roms"}))
+
+    assert not any(r["name"] == "wio" for r in _json([]))
+    [row] = [r for r in _json(["--all"]) if r["name"] == "wio"]
+    assert (row["path"], row["run_id"], row["where"]) == (
+        str(emitted),
+        "shared",
+        "project",
+    )

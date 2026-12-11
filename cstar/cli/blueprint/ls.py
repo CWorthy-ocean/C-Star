@@ -8,6 +8,7 @@ from pydantic import Field
 
 from cstar.cli.common import console, exit_on_failure
 from cstar.entrypoint.utils import (
+    ARG_ALL,
     ARG_APPLICATION_HELP,
     ARG_APPLICATION_LONG,
     ARG_APPLICATION_SHORT,
@@ -41,12 +42,21 @@ from.
 
 Besides the catalog, it looks in the `output/` directory of each standalone run
 in `<data home>/blueprint_runs/forge/`, and in the output of the Forge steps of
-the workplan runs tracked on this machine. It cannot see a Forge blueprint
-outside the catalog that was run with its own `working_dir`, or runs kept only
-in the project area.
+the workplan runs tracked on this machine. With `{ARG_ALL}` it also scans the
+run directories of the data home and the project's runs area for workplan runs
+this machine does not track, such as runs kept only in the project area, and
+says where each is kept. It cannot see a Forge blueprint outside the catalog
+that was run with its own `working_dir`.
 
 Use `{ARG_APPLICATION_SHORT} ucla_roms` to list just the ROMS blueprints.
 """
+
+ARG_ALL_HELP: t.Final[str] = (
+    "Also list the blueprints that the Forge steps of workplan runs not tracked on "
+    "this machine wrote, from the run manifests in the data home and the "
+    "project's runs area. Scans those directories."
+)
+"""The help of `--all`, which `cstar blueprint ls` gives its own meaning."""
 
 FORMATS: t.TypeAlias = t.Literal["table", "json"]
 """Output format options."""
@@ -96,6 +106,10 @@ class BlueprintListing(ConfiguredBaseModel):
     step: str = Field(default="")
     """The workplan step that emitted it; empty for a catalog entry or a standalone run."""
 
+    where: str = Field(default="")
+    """Where the workplan run is kept when this machine does not track it (e.g.
+    `project`); empty otherwise."""
+
     @property
     def origin(self) -> str:
         """Where the blueprint came from, as the table says it.
@@ -108,6 +122,8 @@ class BlueprintListing(ConfiguredBaseModel):
         named = self.producer and self.producer != self.name
         if self.run_id:
             where = f"run {self.run_id}, step {self.step}"
+            if self.where:
+                where = f"{where}, {self.where}"
             return f"{where} (forge {self.producer})" if named else where
         return f"forge run of {self.producer}" if named else "forge run"
 
@@ -228,6 +244,7 @@ def ls_blueprints(
         FORMATS,
         typer.Option(ARG_FORMAT, help=ARG_FORMAT_HELP),
     ] = "table",
+    all_runs: t.Annotated[bool, typer.Option(ARG_ALL, help=ARG_ALL_HELP)] = False,
 ) -> None:
     """List the blueprints in the catalog and those that runs emitted."""
     import asyncio
@@ -235,6 +252,7 @@ def ls_blueprints(
     from cstar.applications.forge.blueprint import DEFAULT_APPLICATION as FORGE
     from cstar.base.application_names import canonical_application
     from cstar.catalog.domain_catalog import default_catalog_stack
+    from cstar.catalog.outputs import find_blueprint_outputs
 
     with exit_on_failure():
         catalog = default_catalog_stack()
@@ -259,8 +277,11 @@ def ls_blueprints(
                 generated_at=o.generated_at,
                 run_id=o.run_id,
                 step=o.step,
+                where=o.where,
             )
-            for o in asyncio.run(catalog.blueprint_outputs(FORGE))
+            for o in asyncio.run(
+                find_blueprint_outputs(catalog, FORGE, untracked=all_runs)
+            )
         )
 
     # styles from every row, so filtering keeps an application's style

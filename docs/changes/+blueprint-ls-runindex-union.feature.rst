@@ -1,0 +1,1 @@
+``cstar blueprint ls --all`` also lists the UCLA-ROMS blueprints that Forge steps wrote in workplan runs this machine does not track, such as runs kept only in the project's runs area, and says where each of those runs is kept.

@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -25,7 +26,18 @@ from cstar.catalog.outputs import (
     OutputStatus,
     find_blueprint_outputs,
 )
-from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
+from cstar.execution.file_system import (
+    DirectoryManager,
+    JobFileSystemManager,
+    StateDirectoryManager,
+)
+from cstar.orchestration.index import WHERE_PROJECT, WHERE_UNTRACKED
+from cstar.orchestration.manifest import (
+    Attempt,
+    RunManifest,
+    StepEntry,
+    write_run_manifest,
+)
 from cstar.orchestration.models import CONTENT_HASH_SCHEME, BlueprintIdentity
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import serialize
@@ -119,6 +131,51 @@ def _run(
     if purged:
         trx_path.unlink()
     return step
+
+
+def _untracked_run(
+    root: Path, run_id: str, entry: Path, *, uuid: str = "", workplan: bool = True
+) -> LiveStep:
+    """Leave a workplan run of one forge step in ``root`` that tracking has no record
+    of: its manifest and, unless ``workplan`` is false, its transformed workplan.
+    """
+    step = LiveStep(
+        name="forge-step",
+        application=FORGE,
+        blueprint=entry.as_posix(),
+        working_dir=root / "tasks" / "forge-step",
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    if workplan:
+        plan = LiveWorkplan(
+            name=run_id, description="A fabricated run.", steps=[step], root=root
+        )
+        assert serialize(root / f"{run_id}_transformed.yaml", plan)
+    write_run_manifest(
+        root,
+        RunManifest(
+            id=uuid or str(uuid4()),
+            run_id=run_id,
+            name=run_id,
+            kind="workplan",
+            created_at=_OLDER,
+            attempts=[Attempt(start_at=_OLDER)],
+            steps=[
+                StepEntry(
+                    name=step.name, application=FORGE, working_dir="tasks/forge-step"
+                )
+            ],
+        ),
+    )
+    return step
+
+
+def _project_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Set a project home and return its runs area."""
+    monkeypatch.setenv("CSTAR_PROJECT_HOME", str(tmp_path / "project"))
+    runs = DirectoryManager.project_runs_home()
+    assert runs is not None
+    return runs
 
 
 def _debug_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -800,3 +857,118 @@ def test_importing_the_catalog_does_not_import_discovery() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "OK" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# workplan runs this machine does not track (``untracked``)
+# ---------------------------------------------------------------------------
+async def test_untracked_run_in_the_project_area_is_found_only_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, producer = _entry(root, "wio", work)
+    step = _untracked_run(
+        _project_runs(tmp_path, monkeypatch) / "shared", "shared", entry
+    )
+    emitted = _emit(
+        step.fsm.output_dir / "B_wio.yaml",
+        name="wio",
+        derived_from=[producer.model_dump()],
+        generated_at=_NEWER,
+    )
+    catalog = _catalog(root)
+
+    assert await find_blueprint_outputs(catalog, FORGE) == []
+    assert await find_blueprint_outputs(catalog, FORGE, untracked=True) == [
+        BlueprintOutput(
+            path=emitted,
+            name="wio",
+            application="ucla_roms",
+            producer=producer,
+            status=OutputStatus.CURRENT,
+            generated_at=_NEWER,
+            run_id="shared",
+            step=step.name,
+            where=WHERE_PROJECT,
+        )
+    ]
+
+
+async def test_untracked_run_in_the_data_home_is_found(tmp_path: Path) -> None:
+    """A run left in the data home after its tracking state was reset."""
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    run_dir = StateDirectoryManager.workplan_runs_dir() / "orphan"
+    step = _untracked_run(run_dir, "orphan", entry)
+    emitted = _emit(step.fsm.output_dir / "B_wio.yaml", name="wio")
+
+    [output] = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert (output.path, output.run_id, output.where) == (
+        emitted,
+        "orphan",
+        WHERE_UNTRACKED,
+    )
+
+
+def test_scan_leaves_out_a_tracked_run_in_its_own_directory(tmp_path: Path) -> None:
+    """The scan finds a tracked run's own directory too; it is not untracked."""
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    mine = StateDirectoryManager.workplan_runs_dir() / "mine"
+    _untracked_run(mine, "mine", entry)
+    _untracked_run(StateDirectoryManager.workplan_runs_dir() / "other", "other", entry)
+
+    records, _, unlocated = discovery._untracked_records(
+        [WorkplanRun(output_path=mine, run_id="mine")]
+    )
+
+    assert ([r.run_id for r in records], unlocated) == (["other"], [])
+
+
+async def test_project_copy_of_a_tracked_run_is_not_listed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run promoted to the project area is the tracked run, by its uuid."""
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    uuid = "11111111-2222-4333-8444-555555555555"
+    run_dir = StateDirectoryManager.workplan_runs_dir() / "promoted"
+    step = _untracked_run(run_dir, "promoted", entry, uuid=uuid)
+    TrackingRepository().put_workplan_run_sync(
+        WorkplanRun(output_path=run_dir, run_id="promoted")
+    )
+    copy = _project_runs(tmp_path, monkeypatch) / "promoted"
+    copy_step = _untracked_run(copy, "promoted", entry, uuid=uuid)
+    _emit(step.fsm.output_dir / "B_wio.yaml", name="wio")
+    _emit(copy_step.fsm.output_dir / "B_wio.yaml", name="wio")
+
+    outputs = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert [(o.path, o.where) for o in outputs] == [
+        (step.fsm.output_dir / "B_wio.yaml", "")
+    ]
+
+
+async def test_untracked_run_without_a_workplan_is_skipped_with_a_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    step = _untracked_run(
+        _project_runs(tmp_path, monkeypatch) / "bare", "bare", entry, workplan=False
+    )
+    _emit(step.fsm.output_dir / "B_wio.yaml", name="wio")
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        outputs = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert outputs == []
+    assert any(
+        r.levelno == logging.WARNING
+        and "untracked runs have no readable workplan" in r.getMessage()
+        and "bare" in r.getMessage()
+        for r in caplog.records
+    )

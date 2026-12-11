@@ -3,11 +3,13 @@
 A producing application's run can publish a blueprint for a downstream
 application (a ``forge`` run publishes the ``ucla_roms`` blueprint
 ``B_<name>.yaml``). :func:`find_blueprint_outputs` finds those blueprints, from
-runs of the catalog's entries and from standalone runs in the data home, and
-:class:`BlueprintOutput` says how each one's recorded producer compares with the
-catalog entry it came from. Reached through
-:meth:`cstar.catalog.domain_catalog.LayeredCatalog.blueprint_outputs`; imported
-there on first use so that ``import cstar.catalog`` stays light.
+runs of the catalog's entries, standalone runs in the data home, workplan runs
+tracked on this machine and, when asked, the other workplan runs the run
+directories hold, and :class:`BlueprintOutput` says how each one's recorded
+producer compares with the catalog entry it came from. Reached through
+:meth:`cstar.catalog.domain_catalog.LayeredCatalog.blueprint_outputs`, which does
+not scan the run directories, and by ``cstar blueprint ls``; imported on first use
+so that ``import cstar.catalog`` stays light.
 """
 
 import asyncio
@@ -33,6 +35,7 @@ from cstar.orchestration.models import (
 
 if t.TYPE_CHECKING:
     from cstar.catalog.domain_catalog import LayeredCatalog
+    from cstar.orchestration.index import ManifestRecord
     from cstar.orchestration.orchestration import LiveWorkplan
     from cstar.orchestration.tracking import WorkplanRun
 
@@ -88,18 +91,32 @@ class BlueprintOutput(ConfiguredBaseModel):
     step: str = Field(default="")
     """The workplan step that emitted it; empty for a standalone run."""
 
+    where: str = Field(default="")
+    """Where the workplan run is kept when this machine does not track it, as
+    `cstar.orchestration.index.where_kept` says (e.g. `project`); empty for a
+    tracked or standalone run."""
+
 
 class _Candidate(t.NamedTuple):
     """A file that may be an emitted blueprint, and where it was found.
 
     `producer_name` names the producer when the file records none: set for a
     standalone run, where the catalog entry says; empty for a workplan step.
+    `where` is set for a workplan run this machine does not track.
     """
 
     path: Path
     run_id: str
     step: str
     producer_name: str
+    where: str = ""
+
+
+class _RunOrigin(t.NamedTuple):
+    """A workplan run whose steps are listed, and where it is kept if untracked."""
+
+    run_id: str
+    where: str = ""
 
 
 def _log_skipped(reason: str, skipped: Sequence[object]) -> None:
@@ -217,7 +234,7 @@ def _default_dir_candidates(application: str) -> list[_Candidate]:
 
 
 def _step_candidates(
-    runs: Sequence["WorkplanRun"],
+    runs: Sequence[_RunOrigin],
     workplans: Sequence["LiveWorkplan | None"],
     application: str,
 ) -> tuple[list[_Candidate], list[str]]:
@@ -244,7 +261,7 @@ def _step_candidates(
             output_dir = step.fsm.output_dir
             files = sorted([*output_dir.glob("*.yaml"), *output_dir.glob("*.yml")])
             candidates.extend(
-                _Candidate(path, run.run_id, step.name, "") for path in files
+                _Candidate(path, run.run_id, step.name, "", run.where) for path in files
             )
     return candidates, unreadable
 
@@ -275,7 +292,10 @@ async def _run_candidates(application: str) -> list[_Candidate]:
 
     # Listing each step's directory blocks, so it runs off the event loop.
     candidates, unreadable = await asyncio.to_thread(
-        _step_candidates, readable, workplans, application
+        _step_candidates,
+        [_RunOrigin(run.run_id) for run in readable],
+        workplans,
+        application,
     )
 
     _log_skipped(
@@ -283,6 +303,92 @@ async def _run_candidates(application: str) -> list[_Candidate]:
         sorted([*unlocated, *unreadable]),
     )
     return candidates
+
+
+def _untracked_records(
+    tracked: Sequence["WorkplanRun"],
+) -> tuple[list["ManifestRecord"], list[Path], list[str]]:
+    """Scan the run directories for the workplan runs this machine does not track.
+
+    Reads one manifest per run directory, as `cstar workplan ls --all` does, and
+    the manifest of each untracked run again to find its transformed workplan.
+
+    Parameters
+    ----------
+    tracked : Sequence[WorkplanRun]
+        Every workplan run tracked on this machine; a found run in the directory
+        of one of them, or with its uuid, is that run.
+
+    Returns
+    -------
+    tuple[list[ManifestRecord], list[Path], list[str]]
+        The untracked runs whose transformed workplan was found, in run-id order;
+        their workplans, in the same order; and the ids of the runs whose
+        directory holds no readable transformed workplan.
+    """
+    from cstar.base.exceptions import CstarError
+    from cstar.orchestration.index import (
+        ManifestRecord,
+        RunIndex,
+        untracked_locations,
+    )
+
+    # a standalone blueprint run has no workplan steps to list
+    found = [loc for loc in RunIndex().locations() if loc.kind == "workplan"]
+    # a run kept in more than one place is one run; the project's copy, found
+    # after the data home's, is the durable one
+    found = list({loc.uuid: loc for loc in found}.values())
+    records = sorted(
+        (ManifestRecord(loc) for loc in untracked_locations(found, tracked)),
+        key=lambda record: record.run_id,
+    )
+    readable: list[ManifestRecord] = []
+    paths: list[Path] = []
+    unlocated: list[str] = []
+    for record in records:
+        try:
+            paths.append(record.trx_workplan_path)
+        except CstarError:
+            unlocated.append(record.run_id)
+        else:
+            readable.append(record)
+    return readable, paths, unlocated
+
+
+async def _untracked_run_candidates(application: str) -> list[_Candidate]:
+    """Find the blueprint files in the output directories of the ``application``
+    steps of every workplan run in the run directories (the data home and the
+    project's runs area) that this machine does not track, in run-id order.
+    """
+    from cstar.base.utils import MAX_CONCURRENCY
+    from cstar.orchestration.index import where_kept
+    from cstar.orchestration.orchestration import LiveWorkplan
+    from cstar.orchestration.tracking import TrackingRepository
+
+    tracked = await TrackingRepository().list_latest_runs()
+    # Scanning the run directories blocks, so it runs off the event loop.
+    records, paths, unlocated = await asyncio.to_thread(_untracked_records, tracked)
+    workplans = await LiveWorkplan.load_all(paths, MAX_CONCURRENCY)
+    candidates, unreadable = await asyncio.to_thread(
+        _step_candidates,
+        [_RunOrigin(r.run_id, where_kept(r.location)) for r in records],
+        workplans,
+        application,
+    )
+
+    # The scan was asked for, so a run it cannot read is said, not hidden.
+    if skipped := sorted([*unlocated, *unreadable]):
+        logger.warning(
+            "%d untracked runs have no readable workplan and were skipped: %s",
+            len(skipped),
+            ", ".join(skipped),
+        )
+    return candidates
+
+
+async def _no_candidates() -> list[_Candidate]:
+    """Stand in for a scan that was not asked for."""
+    return []
 
 
 def _compare(recorded: BlueprintIdentity, current: BlueprintIdentity) -> OutputStatus:
@@ -368,6 +474,7 @@ def _describe(
                 generated_at=provenance.generated_at,
                 run_id=candidate.run_id,
                 step=candidate.step,
+                where=candidate.where,
             )
         )
 
@@ -377,7 +484,7 @@ def _describe(
 
 
 async def find_blueprint_outputs(
-    catalog: "LayeredCatalog", application: str
+    catalog: "LayeredCatalog", application: str, *, untracked: bool = False
 ) -> list[BlueprintOutput]:
     """Find the blueprints emitted by runs of the ``application``.
 
@@ -387,7 +494,9 @@ async def find_blueprint_outputs(
     default run directories by one listing of each run's output directory (its
     producer is uncataloged unless it is a catalog entry); and a workplan run
     through run tracking, in the output directory of each of its ``application``
-    steps. Nothing is written into the catalog.
+    steps. With ``untracked``, the run directories of the data home and the
+    project's runs area are scanned too, one manifest per run, for the workplan
+    runs this machine does not track. Nothing is written into the catalog.
 
     Parameters
     ----------
@@ -396,15 +505,20 @@ async def find_blueprint_outputs(
     application : str
         The producing application, e.g. ``forge``. An earlier name of an
         application is read as its current name.
+    untracked : bool
+        Whether to scan the run directories for workplan runs this machine does
+        not track: runs kept only in the project's runs area, attached elsewhere,
+        or left in the data home after its state was reset. Their outputs carry
+        `BlueprintOutput.where`.
 
     Returns
     -------
     list[BlueprintOutput]
         The emitted blueprints, newest first; those that record no time last.
         Equally recent ones keep the order they were found in: standalone runs
-        of entries, then other standalone runs in the data home, then workplan
-        runs by run id. A file found more than once is listed once,
-        as its first finder describes it.
+        of entries, then other standalone runs in the data home, then tracked
+        workplan runs by run id, then untracked ones by run id. A file found
+        more than once is listed once, as its first finder describes it.
 
     Raises
     ------
@@ -434,13 +548,16 @@ async def find_blueprint_outputs(
         (current, candidates, unloadable),
         default_candidates,
         run_candidates,
+        untracked_candidates,
     ) = await asyncio.gather(
         asyncio.to_thread(_entry_candidates, catalog, application),
         asyncio.to_thread(_default_dir_candidates, application),
         _run_candidates(application),
+        _untracked_run_candidates(application) if untracked else _no_candidates(),
     )
     candidates.extend(default_candidates)
     candidates.extend(run_candidates)
+    candidates.extend(untracked_candidates)
     return await asyncio.to_thread(
         _describe, candidates, application, current, unloadable
     )
