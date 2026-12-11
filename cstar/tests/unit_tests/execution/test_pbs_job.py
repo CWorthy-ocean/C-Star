@@ -316,6 +316,8 @@ class TestPBSJob:
         job._id = forgotten["job_id"]
 
         assert job.status == ExecutionStatus.UNKNOWN
+        assert job.status == ExecutionStatus.UNKNOWN
+        assert mock_subprocess.call_count == 1
 
 
 @pytest.mark.parametrize("scenario", list(LIVE_EXPECTED))

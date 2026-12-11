@@ -1854,8 +1854,8 @@ class PBSJob(SchedulerJob):
 
         This property queries PBS with `qstat -x` (see `get_pbs_jobs_sync`), which
         also reports a finished job while the server keeps its history, and maps
-        its state through `pbs_status_map`. A job that has finished is not asked
-        about again.
+        its state through `pbs_status_map`. A job that has finished, or that the
+        server has forgotten, is not asked about again.
 
         Returns
         -------
@@ -1882,10 +1882,15 @@ class PBSJob(SchedulerJob):
         if self._id is None:
             return ExecutionStatus.UNSUBMITTED
 
-        if self._info is None or not ExecutionStatus.is_terminal(self._info.status):
+        # a finished job's status cannot change, and a job the server has
+        # forgotten does not come back
+        info = self._info
+        if info is None or not (
+            info.forgotten or ExecutionStatus.is_terminal(info.status)
+        ):
             job_id = str(self._id)
-            self._info = get_pbs_jobs_sync([job_id])[job_id]
-        return self._info.status
+            self._info = info = get_pbs_jobs_sync([job_id])[job_id]
+        return info.status
 
     def submit(self) -> str:
         """Submit the job to the PBS scheduler.
@@ -1910,8 +1915,8 @@ class PBSJob(SchedulerJob):
         self.run_path.mkdir(parents=True, exist_ok=True)
 
         deps = ":".join(str(d) for d in self.depends_on)
-        dep_clause = f" -W depend=afterok:{deps}" if deps else ""
-        cmd = f"qsub{dep_clause} {self.script_path}"
+        dep_clause = f" -W {shlex.quote(f'depend=afterok:{deps}')}" if deps else ""
+        cmd = f"qsub{dep_clause} {shlex.quote(str(self.script_path))}"
 
         self.log.debug(f"Submitting job: {cmd}")
         stdout = _run_cmd(
