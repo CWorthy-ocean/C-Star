@@ -2805,7 +2805,7 @@ class TestForgeExecutorBuildAndRun:
         cfg.model_settings["param"]["nt_cdr_dor"] = 0
 
         with pytest.raises(
-            ValueError, match=r'cdr\.mode "upscaled" needs the CDR-lite tracer counts'
+            ValueError, match=r'cdr\.mode "upscaled" needs the CDR-LiTE tracer counts'
         ):
             self._run_configure_build(cfg, host)
 
@@ -6061,7 +6061,7 @@ class TestGoldenNamelist:
             mock_grid, tmp_path, nt_cdr_oae=0, nt_cdr_dor=0
         )
         with pytest.raises(
-            ValueError, match=r"defines no CDR-lite tracers.*tracer_set=cdr_lite"
+            ValueError, match=r"defines no CDR-LiTE tracers.*tracer_set=cdr_lite"
         ):
             self._configure_build_for(cfg, builder)
 

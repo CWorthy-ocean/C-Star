@@ -159,7 +159,7 @@ _ACCORDION_EXCLUDED_FIELDS: dict[str, frozenset[str]] = {
 # (MARBL_ONLY_OUTPUT_FLAGS, and the requires_marbl rows of CDR_OUTPUT_SECTIONS).
 # The rest are wizard-only: the bgc/marbl_bgc/dic_alk_correction groups, NHY/NOX
 # forcing and cdr_lite.cdr_online_carbonate_sensitivity read MARBL state,
-# cdr_lite_output needs CDR-lite tracers, which only MARBL and bgc_mode "cdr_lite"
+# cdr_lite_output needs CDR-LiTE tracers, which only MARBL and bgc_mode "cdr_lite"
 # provide, and cdr_lite.cdr_carbonate_sensitivity_time_interpolation applies only
 # to the file-based sensitivities of bgc_mode "cdr_lite".
 _MARBL_ONLY = frozenset({"marbl"})
@@ -198,7 +198,7 @@ def _applies_in(section: str, field: str | None, bgc_mode: str) -> bool:
 _FORCED_ON_BY_BGC_MODE: dict[str, dict[tuple[str, str], str]] = {
     "cdr_lite": {
         ("cdr_lite_output", "do_cdr_lite_output"): (
-            "Forced on by bgc_mode cdr_lite: this is the only output the CDR-lite "
+            "Forced on by bgc_mode cdr_lite: this is the only output the CDR-LiTE "
             "tracers appear in."
         ),
     },

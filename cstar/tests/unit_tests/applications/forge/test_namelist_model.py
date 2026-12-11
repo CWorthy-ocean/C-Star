@@ -578,7 +578,7 @@ def test_check_cdr_forcing_mode_parameterized_without_marbl_gate_unchanged(bgc_m
 def test_check_upscaled_cdr_lite_tracer_counts_rejects_no_tracers(param):
     with pytest.raises(
         ValueError,
-        match=r"needs the CDR-lite tracer counts.*CDR_OAE_ALK<n>/CDR_OAE_DIC<n> pair",
+        match=r"needs the CDR-LiTE tracer counts.*CDR_OAE_ALK<n>/CDR_OAE_DIC<n> pair",
     ):
         check_upscaled_cdr_lite_tracer_counts(param)
 
@@ -1086,7 +1086,7 @@ def test_validate_run_time_sections_checks_cdr_lite_mode_roms_pin(
     up front (engine/wizard), not first at configure_build.
     """
     errs = validate_run_time_sections({"cppdefs": cppdefs}, roms_ref=roms_ref)
-    pinned_too_old = [e for e in errs if "CDR-lite without MARBL needs" in e]
+    pinned_too_old = [e for e in errs if "CDR-LiTE without MARBL needs" in e]
     assert bool(pinned_too_old) is rejected
 
 

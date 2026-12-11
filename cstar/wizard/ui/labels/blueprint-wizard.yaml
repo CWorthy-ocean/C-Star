@@ -46,7 +46,7 @@ sections:
   # --- model subsections --------------------------------------------------------
   model.carbonate:
     title: Carbonate sensitivities
-    desc: The carbonate sensitivity files a CDR-lite build reads as surface forcing, supplied at run time by default, and whether they are interpolated in time.
+    desc: The carbonate sensitivity files a CDR-LiTE build reads as surface forcing, supplied at run time by default, and whether they are interpolated in time.
     required: false
 
   # --- grid subsections -------------------------------------------------------
@@ -198,10 +198,10 @@ sections:
     title: CDR output
     required: false
   settings.cdr_lite:
-    title: CDR-lite
+    title: CDR-LiTE
     required: false
   settings.cdr_lite_output:
-    title: CDR-lite tracer output
+    title: CDR-LiTE tracer output
     required: false
   settings.cdr_gas_exch_output:
     title: CDR gas-exchange output
@@ -260,7 +260,7 @@ fields:
     required: true
   bgc_dd:
     label: Biogeochemistry
-    hint: MARBL couples biogeochemistry to the physics; “none” runs physics only; “cdr_lite” runs only the CDR-lite tracers, without MARBL.
+    hint: MARBL couples biogeochemistry to the physics; “none” runs physics only; “cdr_lite” runs only the CDR-LiTE tracers, without MARBL.
   cs_source_dd:
     label: Sensitivity source
     hint: By default the carbonate-sensitivity-from workplan directive supplies the files from an earlier UCLA-ROMS step at run time; choose a directory to put them on the blueprint now.
@@ -915,15 +915,15 @@ fields:
   settings.cdr_lite.cdr_online_carbonate_sensitivity:
     label: Compute carbonate sensitivities online
     symbol: cdr_online_carbonate_sensitivity
-    hint: Compute the carbonate sensitivities of the CDR-lite air-sea CO2 flux online from MARBL’s alternative-CO2 state, instead of reading them from forcing files. Needs MARBL.
+    hint: Compute the carbonate sensitivities of the CDR-LiTE air-sea CO2 flux online from MARBL’s alternative-CO2 state, instead of reading them from forcing files. Needs MARBL.
   settings.cdr_lite.cdr_carbonate_sensitivity_time_interpolation:
     label: Interpolate carbonate sensitivities in time
     symbol: cdr_carbonate_sensitivity_time_interpolation
     hint: Interpolate the carbonate sensitivities read from forcing files (ddic_dco2, ddic_dalk) linearly in time between records. Off, each record is held until the next one starts. Applies to the cdr_lite BGC mode only.
   settings.cdr_lite_output.do_cdr_lite_output:
-    label: Write CDR-lite tracer output
+    label: Write CDR-LiTE tracer output
     symbol: do_cdr_lite_output
-    hint: Write the CDR-lite tracers (CDR_OAE_ALK, CDR_OAE_DIC, CDR_DOR_DIC) to their own output files, the only output they appear in. Always on with the cdr_lite BGC mode; not available without MARBL or that mode.
+    hint: Write the CDR-LiTE tracers (CDR_OAE_ALK, CDR_OAE_DIC, CDR_DOR_DIC) to their own output files, the only output they appear in. Always on with the cdr_lite BGC mode; not available without MARBL or that mode.
   settings.cdr_lite_output.do_avg:
     label: Averaging
     symbol: do_avg
@@ -963,7 +963,7 @@ fields:
   settings.cdr_lite_output.wrt_gas_exchange:
     label: Write air-sea CO2 flux
     symbol: wrt_gas_exchange
-    hint: Write the air-sea CO2 flux into each CDR-lite DIC tracer (mmol/m²/s, positive into the ocean). Needs the CDR_LITE build option, which the cdr_lite BGC mode sets (under MARBL, turn on the online carbonate sensitivity). ucla-roms 0.9.0 and later.
+    hint: Write the air-sea CO2 flux into each CDR-LiTE DIC tracer (mmol/m²/s, positive into the ocean). Needs the CDR_LITE build option, which the cdr_lite BGC mode sets (under MARBL, turn on the online carbonate sensitivity). ucla-roms 0.9.0 and later.
   settings.cdr_gas_exch_output.do_cdr_gas_exch_output:
     label: Write CDR gas-exchange output
     symbol: do_cdr_gas_exch_output

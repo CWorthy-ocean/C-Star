@@ -3321,7 +3321,7 @@ class RomsInputGenerator(InputGenerator):
             if bgc_mode == "cdr_lite":
                 raise ValueError(
                     f"{label} has no tracer_name coordinate on its ntracers axis, so "
-                    "the CDR-lite tracer counts cannot be derived from it; "
+                    "the CDR-LiTE tracer counts cannot be derived from it; "
                     "regenerate the CDR forcing with roms-tools >= 5.1."
                 )
             log.debug(
@@ -3350,7 +3350,7 @@ class RomsInputGenerator(InputGenerator):
                 )
             if not axis.has_trcflx:
                 problems.append(
-                    f"{label} has no cdr_trcflx variable: CDR-lite tracers are fed "
+                    f"{label} has no cdr_trcflx variable: CDR-LiTE tracers are fed "
                     "by tracer-perturbation releases, not volume releases."
                 )
         n_axis = len(axis.names)

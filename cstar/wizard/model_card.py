@@ -150,7 +150,7 @@ class ModelCard:
             tooltip=(
                 "Biogeochemistry mode. 'marbl' builds ROMS-MARBL and includes the "
                 "MARBL codebase; 'none' builds physics-only (no MARBL, no BGC forcing). "
-                "'cdr_lite' builds ucla-roms' CDR-lite tracers without MARBL: it needs "
+                "'cdr_lite' builds ucla-roms' CDR-LiTE tracers without MARBL: it needs "
                 "a CDR forcing with cdr_lite releases and carbonate sensitivity files, "
                 "by default supplied at run time by the carbonate-sensitivity-from "
                 "directive."
