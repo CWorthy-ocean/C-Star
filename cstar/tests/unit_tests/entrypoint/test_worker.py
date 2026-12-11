@@ -1220,6 +1220,14 @@ def test_worker_main(tmp_path: Path, sim_runner: UclaRomsRunner) -> None:
     assert mock_execute.call_count == 0
 
 
+async def _complete(
+    self: BlueprintRunner[UclaRomsBlueprint],
+) -> RunnerResult[UclaRomsBlueprint]:
+    """Stand in for `execute`: complete the runner without doing any work."""
+    self.add_state(ExecutionStatus.COMPLETED)
+    return self.result
+
+
 @pytest.mark.usefixtures("offline_remote_files")
 def test_worker_main_exec(
     blueprint_path: Path,
@@ -1229,12 +1237,6 @@ def test_worker_main_exec(
     This test verifies that the main function will run the simulation when called
     with properly formatted arguments.
     """
-    mock_execute = mock.AsyncMock(
-        return_value=RunnerResult(
-            RunnerRequest(blueprint_path.as_posix(), UclaRomsBlueprint),
-            RunnerState(ExecutionStatus.COMPLETED),
-        ),
-    )
     args = [
         "cstar.applications.ucla_roms",
         ARG_URI_LONG,
@@ -1248,8 +1250,9 @@ def test_worker_main_exec(
         mock.patch.object(
             UclaRomsRunner,
             "execute",
-            mock_execute,
-        ),
+            side_effect=_complete,
+            autospec=True,
+        ) as mock_execute,
         mock.patch.object(sys, "argv", args),
     ):
         # This should run the simulation and return a success code
@@ -1269,12 +1272,6 @@ def test_worker_main_exec_passes_resume_flag(
     """Verify `main()` passes `--resume` through to the `RunnerRequest` given
     to `UclaRomsRunner`.
     """
-    mock_execute = mock.AsyncMock(
-        return_value=RunnerResult(
-            RunnerRequest(blueprint_path.as_posix(), UclaRomsBlueprint),
-            RunnerState(ExecutionStatus.COMPLETED),
-        ),
-    )
     args = [
         "cstar.applications.ucla_roms",
         ARG_URI_LONG,
@@ -1283,7 +1280,9 @@ def test_worker_main_exec_passes_resume_flag(
     ]
 
     with (
-        mock.patch.object(UclaRomsRunner, "execute", mock_execute),
+        mock.patch.object(
+            UclaRomsRunner, "execute", side_effect=_complete, autospec=True
+        ),
         mock.patch.object(sys, "argv", args),
         mock.patch(
             "cstar.applications.ucla_roms.app.RunnerRequest",
@@ -1560,20 +1559,26 @@ async def test_run_records_error_on_failed_handler_status(
 
 
 @pytest.mark.usefixtures("offline_remote_files")
+@pytest.mark.parametrize(
+    "status",
+    [ExecutionStatus.FAILED, ExecutionStatus.CANCELLED, ExecutionStatus.TIMEOUT],
+)
 def test_worker_main_returns_nonzero_on_failed_status(
     blueprint_path: Path,
+    status: ExecutionStatus,
 ) -> None:
     """Regression: `main()` returns a non-zero exit code when the runner ends in a
-    FAILED state, even if `result.errors` is empty (e.g. a ROMS/Slurm job that runs to
-    completion but reports failure). Previously the exit code keyed only off
-    `result.errors`, so a FAILED-but-error-less run incorrectly exited 0.
+    terminal state other than COMPLETED, even if `result.errors` is empty (e.g. a
+    ROMS/Slurm job that runs to completion but reports failure). Previously the exit
+    code keyed only off `result.errors`, so a FAILED-but-error-less run incorrectly
+    exited 0, and a CANCELLED or TIMEOUT one still did.
     """
 
     async def fail_runner(
         self: BlueprintRunner[UclaRomsBlueprint],
     ) -> RunnerResult[UclaRomsBlueprint]:
-        # terminal FAILED state with NO errors recorded
-        self.add_state(ExecutionStatus.FAILED)
+        # terminal state with NO errors recorded
+        self.add_state(status)
         return self.result
 
     args = [

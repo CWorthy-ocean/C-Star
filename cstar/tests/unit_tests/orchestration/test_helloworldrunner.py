@@ -886,7 +886,7 @@ async def test_runner_records_failure(hello_world_bp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_runner_records_start_failure(hello_world_bp_path: Path) -> None:
-    """Verify a run that fails to start leaves an `unsubmitted` record."""
+    """Verify a run that fails to start leaves a `failed` record."""
     runner = _hw_runner(hello_world_bp_path)
 
     with mock.patch.object(
@@ -897,7 +897,8 @@ async def test_runner_records_start_failure(hello_world_bp_path: Path) -> None:
 
     record = read_step_record(runner.blueprint.effective_working_dir)
     assert record is not None
-    assert record.outcome == "unsubmitted"
+    assert record.outcome == "failed"
+    assert "no start" in record.errors
 
 
 @pytest.mark.asyncio

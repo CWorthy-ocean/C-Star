@@ -44,6 +44,7 @@ from cstar.entrypoint.utils import (
     ARG_VERBOSE_HELP,
 )
 from cstar.execution.file_system import local_copy
+from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import finalize_standalone_run
 from cstar.orchestration.models import DeferredBlueprintRef
 from cstar.orchestration.serialization import deserialize, validate_serialized_entity
@@ -340,11 +341,9 @@ def run(
     if runner.result and runner.result.errors:
         print(f"Errors occurred: {', '.join(runner.result.errors)}")
 
-    rc = len(runner.result.errors) if runner.result else 0
-
-    if rc:
+    if runner.outcome != ExecutionStatus.COMPLETED:
         print("Blueprint execution failed")
-        raise typer.Exit(code=rc)
+        raise typer.Exit(code=1)
 
     print("Blueprint execution completed")
 

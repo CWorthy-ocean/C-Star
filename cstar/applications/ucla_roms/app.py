@@ -597,7 +597,7 @@ def main() -> int:
     try:
         runner = UclaRomsRunner(request, service_cfg)
         asyncio.run(runner.execute())
-        if runner.state.status == ExecutionStatus.FAILED or runner.result.errors:
+        if runner.outcome != ExecutionStatus.COMPLETED:
             if runner.result.errors:
                 print(f"Errors occurred: {', '.join(runner.result.errors)}")
             return 1
