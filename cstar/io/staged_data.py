@@ -1,5 +1,7 @@
 import os
 import shutil
+import time
+import typing as t
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -70,6 +72,25 @@ class StagedData(ABC):
         """Revert to original staged state if changed_from_source."""
 
 
+_SETTLE_NS: t.Final[int] = 2_000_000_000
+"""How long after its last change a file's checksum match is remembered: past
+the coarsest timestamp granularity (2 s) of the filesystems inputs live on."""
+
+
+def _now_ns() -> int:
+    """The current time in nanoseconds (a seam for tests)."""
+    return time.time_ns()
+
+
+def _file_identity(stat: os.stat_result) -> tuple[int, ...]:
+    """What tells a file apart from a modified one without reading it.
+
+    The change time (`st_ctime_ns`) moves on every write, even one that keeps
+    the size and resets the modification time.
+    """
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
 class StagedFile(StagedData):
     """Class to track a locally staged file.
 
@@ -120,12 +141,16 @@ class StagedFile(StagedData):
 
         self._stat = stat
 
+        self._verified_as: tuple[int, ...] | None = None
+        """The `_file_identity` of the file when its checksum last matched."""
+
     @property
     def changed_from_source(self) -> bool:
         """True if the file has changed since staging.
 
         Checks cached checksum, filesize, and modification time against current
-        values.
+        values. The checksum is computed again only when the file's identity,
+        size, or modification or change time differs from when it last matched.
         """
         resolved_path = self._path.resolve()
         if not resolved_path.exists():
@@ -140,8 +165,25 @@ class StagedFile(StagedData):
             if stat.st_size != r_stat.st_size:
                 return True
 
-        if self._sha256 and self._sha256 != _get_sha256_hash(resolved_path.resolve()):
-            return True
+        if self._sha256:
+            # read the clock before the stat the identity comes from, so a long
+            # hash cannot make a file that was still changing look settled
+            settled = _now_ns() - _SETTLE_NS
+            current = os.stat(resolved_path)
+            identity = _file_identity(current)
+            if identity != self._verified_as:
+                if self._sha256 != _get_sha256_hash(resolved_path):
+                    self._verified_as = None
+                    return True
+                # a file written within the timestamp granularity could change
+                # again without its stat changing, and one rewritten while it
+                # was hashed was not the file that matched: check both again
+                unchanged = _file_identity(os.stat(resolved_path)) == identity
+                if (
+                    unchanged
+                    and max(current.st_mtime_ns, current.st_ctime_ns) < settled
+                ):
+                    self._verified_as = identity
 
         return False
 
@@ -149,6 +191,7 @@ class StagedFile(StagedData):
         """Clear the `stat` and `sha256` attributes for tracking file modification"""
         self._stat = None
         self._sha256 = None
+        self._verified_as = None
 
     def unstage(self) -> None:
         """Remove staged file from the local filesystem (source file is unaffected)"""

@@ -1,5 +1,7 @@
 import os
 import shutil
+import time
+from collections.abc import Generator
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +107,152 @@ class TestStagedFileChangedFromSource:
         testfile, _, sf = self.setup_file(tmp_path)
         testfile.unlink()
         assert sf.changed_from_source is True
+
+
+class TestStagedFileChecksumCache:
+    """The checksum is read once and again only when the file may have changed."""
+
+    @staticmethod
+    def _hashed_file(tmp_path: Path) -> tuple[Path, staged_data.StagedFile]:
+        """A hashed staged file whose last change is old enough to be remembered."""
+        path = tmp_path / "input.nc"
+        path.write_bytes(b"0123456789")
+        sha = staged_data._get_sha256_hash(path)
+        return path, staged_data.StagedFile(source=mock.Mock(), path=path, sha256=sha)
+
+    @pytest.fixture(autouse=True)
+    def _settled(self) -> Generator[None]:
+        """Make every file count as changed long ago."""
+        later = time.time_ns() + 10 * staged_data._SETTLE_NS
+        with mock.patch.object(staged_data, "_now_ns", return_value=later):
+            yield
+
+    def test_repeated_exists_locally_hashes_once(self, tmp_path: Path) -> None:
+        """Asking whether an unmodified hashed input exists reads it only once."""
+        from cstar.tests.unit_tests.fake_abc_subclasses import FakeInputDataset
+
+        path, staged = self._hashed_file(tmp_path)
+        dataset = FakeInputDataset(location=str(path))
+        dataset._working_copy = staged
+
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash",
+            wraps=staged_data._get_sha256_hash,
+        ) as hashed:
+            assert all(dataset.exists_locally for _ in range(5))
+
+        assert hashed.call_count == 1
+
+    def test_detects_a_modification_that_keeps_size_and_mtime(
+        self, tmp_path: Path
+    ) -> None:
+        """Content rewritten in place, at the same size and with the modification
+        time put back, is still caught after a cached match.
+        """
+        path, staged = self._hashed_file(tmp_path)
+        assert staged.changed_from_source is False
+        before = os.stat(path)
+
+        # rewrite until the change time moves: filesystems with coarse
+        # timestamps give two quick writes the same ctime
+        for _ in range(500):
+            path.write_bytes(b"9876543210")
+            if os.stat(path).st_ctime_ns != before.st_ctime_ns:
+                break
+            time.sleep(0.005)
+        else:
+            pytest.skip("change time did not advance")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        assert staged.changed_from_source is True
+
+    def test_rehashes_after_a_change_is_undone(self, tmp_path: Path) -> None:
+        """A mismatch is not cached: once the content matches again, so does the file."""
+        path, staged = self._hashed_file(tmp_path)
+        path.write_bytes(b"changed!!!")
+        assert staged.changed_from_source is True
+
+        path.write_bytes(b"0123456789")
+
+        assert staged.changed_from_source is False
+
+    def test_a_file_changed_just_now_is_hashed_again(self, tmp_path: Path) -> None:
+        """A match on a file changed within the settle time is not remembered."""
+        path, staged = self._hashed_file(tmp_path)
+
+        with (
+            mock.patch.object(staged_data, "_now_ns", return_value=0),
+            mock.patch(
+                "cstar.io.staged_data._get_sha256_hash",
+                wraps=staged_data._get_sha256_hash,
+            ) as hashed,
+        ):
+            assert not staged.changed_from_source
+            assert not staged.changed_from_source
+
+        assert hashed.call_count == 2
+
+    def test_a_write_during_the_hash_is_not_remembered(self, tmp_path: Path) -> None:
+        """A file rewritten while it is hashed is hashed again on the next check."""
+        path, staged = self._hashed_file(tmp_path)
+        real_hash = staged_data._get_sha256_hash
+
+        def hash_then_get_rewritten(p: Path) -> str:
+            digest = real_hash(p)
+            path.write_bytes(b"9876543210")  # same size, new mtime and ctime
+            os.utime(path, ns=(0, 1_000_000_000))
+            return digest
+
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash",
+            side_effect=hash_then_get_rewritten,
+        ):
+            staged.changed_from_source
+
+        assert staged._verified_as is None
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash", wraps=real_hash
+        ) as hashed:
+            assert staged.changed_from_source is True
+        assert hashed.call_count == 1
+
+    def test_a_hash_outlasting_the_settle_time_is_not_remembered(
+        self, tmp_path: Path
+    ) -> None:
+        """A file unsettled when the check began stays unsettled however long the hash."""
+        path, staged = self._hashed_file(tmp_path)
+        mtime = os.stat(path).st_mtime_ns
+        real_hash = staged_data._get_sha256_hash
+        hashes: list[Path] = []
+
+        def slow_hash(p: Path) -> str:
+            hashes.append(p)
+            return real_hash(p)
+
+        # the clock stands at the file's last change until a hash has run, then
+        # reads well past the settle time, as after hashing hundreds of GB
+        def clock() -> int:
+            return mtime + (10 * staged_data._SETTLE_NS if hashes else 0)
+
+        with (
+            mock.patch.object(staged_data, "_now_ns", side_effect=clock),
+            mock.patch("cstar.io.staged_data._get_sha256_hash", side_effect=slow_hash),
+        ):
+            assert not staged.changed_from_source
+            assert staged._verified_as is None
+            hashes.clear()
+            assert not staged.changed_from_source
+
+        assert len(hashes) == 1
+
+    def test_clear_cache_forgets_the_match(self, tmp_path: Path) -> None:
+        """`_clear_cache` drops the remembered match with the checksum."""
+        _, staged = self._hashed_file(tmp_path)
+        assert staged.changed_from_source is False
+
+        staged._clear_cache()
+
+        assert staged._verified_as is None
 
 
 class TestStagedRepository:
