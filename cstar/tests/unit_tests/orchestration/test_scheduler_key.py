@@ -227,9 +227,12 @@ def test_writing_an_older_workplan_stamps_it_current_with_scheduler_keys(
 def test_compute_environment_reads_slurm_as_scheduler_and_keeps_launcher_names() -> (
     None
 ):
-    """Verify `ComputeEnvironment` holds a `slurm` block as `.scheduler` and still refuses `pbs`."""
+    """Verify `ComputeEnvironment` holds a `slurm` block as `.scheduler`, accepts
+    the `pbs` launcher and still refuses a launcher C-Star does not have.
+    """
     env = ComputeEnvironment.model_validate({"slurm": {"num_cpus": 3}})
 
     assert env.scheduler == SchedulerComputeSpec(num_cpus=3)
-    with pytest.raises(ValueError, match="unknown launcher 'pbs'"):
-        ComputeEnvironment.model_validate({"launcher": "pbs"})
+    assert ComputeEnvironment.model_validate({"launcher": "pbs"}).launcher == "pbs"
+    with pytest.raises(ValueError, match="unknown launcher 'lsf'"):
+        ComputeEnvironment.model_validate({"launcher": "lsf"})
