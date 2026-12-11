@@ -42,7 +42,7 @@ from cstar.orchestration.compute_environment import (
 )
 from cstar.orchestration.launch.common import end_attempt, untracked_location
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import SlurmLauncher
+from cstar.orchestration.launch.registry import LAUNCHER_FOR_FAMILY
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
     ATTEMPT_TRANSFORMED_NAME,
@@ -120,7 +120,7 @@ from cstar.orchestration.transforms import (
 )
 from cstar.system.manager import DOCS_MACHINES_URL, get_sysmgr
 from cstar.system.migration import CstarSchemaTooNewError, version_key
-from cstar.system.scheduler import SCHEDULER_SLURM, in_scheduler_job
+from cstar.system.scheduler import SUBMITTABLE_FAMILIES, in_scheduler_job
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -146,6 +146,9 @@ class DagStatus:
         dict[str, Status],
         field(default_factory=dict, init=True, repr=True),
     ]
+
+    handles: dict[str, ProcessHandle] = field(default_factory=dict)
+    """The refreshed handle of each step that has one, by step name."""
 
     @property
     def open_items(self) -> Iterable[str]:
@@ -277,10 +280,10 @@ def get_launcher(
     """Get the appropriate launcher for the workplan and current environment.
 
     A workplan's `compute_environment.launcher` selects the launcher; when
-    unset, the launcher matching the current system is used: SLURM when the
-    system's scheduler is SLURM, otherwise local. C-Star cannot submit to any
-    other scheduler (PBS), so there every step runs as a local process, which
-    belongs inside a job of that scheduler (see `get_orchestrator`).
+    unset, the launcher for the current system's scheduler family is used
+    (`LAUNCHER_FOR_FAMILY`: SLURM or PBS), otherwise local. On a system whose
+    scheduler C-Star has no launcher for, every step runs as a local process,
+    which belongs inside a job of that scheduler (see `get_orchestrator`).
     See: `cstar.system.manager.CStarSystemManager` for more information.
 
     Parameters
@@ -303,8 +306,9 @@ def get_launcher(
     Raises
     ------
     CstarExpectationFailed
-        If the workplan requests the SLURM launcher on a system whose scheduler is
-        not SLURM, or that has none; or, for a launch, if what it needs is missing.
+        If the workplan requests a scheduler launcher on a system whose scheduler
+        is of another family, or that has none; or, for a launch, if what it
+        needs is missing.
     CstarAdaptationError
         If the workplan's `compute_environment` is invalid.
     """
@@ -315,7 +319,7 @@ def get_launcher(
     )
     sysmgr = get_sysmgr()
     family = sysmgr.scheduler.family if sysmgr.scheduler else ""
-    submits_to_slurm = family == SCHEDULER_SLURM
+    native = LAUNCHER_FOR_FAMILY.get(family)
 
     if env.system and env.system.casefold() != sysmgr.name.casefold():
         log.warning(
@@ -324,29 +328,40 @@ def get_launcher(
         )
 
     launcher: Launcher[t.Any]
-    if force_local or env.launcher == LocalLauncher.name:
-        if submits_to_slurm and not force_local:
+    requested = env.launcher
+    if force_local or requested == LocalLauncher.name:
+        if native is not None and not force_local:
             log.warning(
                 f"Workplan requests the local launcher on {sysmgr.name!r}, "
                 "which has a scheduler"
             )
         launcher = LocalLauncher()
-    elif env.launcher == SlurmLauncher.name or (not env.launcher and submits_to_slurm):
+    elif requested:
         if not family:
             msg = (
-                "Workplan requests the slurm launcher but system "
+                f"Workplan requests the {requested} launcher but system "
                 f"{sysmgr.name!r} has no scheduler"
             )
             raise CstarExpectationFailed(msg)
-        if not submits_to_slurm:
+        if native is None:
             msg = (
-                "Workplan requests the slurm launcher but system "
+                f"Workplan requests the {requested} launcher but system "
                 f"{sysmgr.name!r} uses {family}, which C-Star cannot submit to. "
                 "Remove `compute_environment.launcher` from the workplan and run "
                 f"it inside a {family} job."
             )
             raise CstarExpectationFailed(msg)
-        launcher = SlurmLauncher()
+        if requested != native.name:
+            msg = (
+                f"Workplan requests the {requested} launcher but system "
+                f"{sysmgr.name!r} uses {family}. Remove "
+                "`compute_environment.launcher` from the workplan to submit with "
+                f"the {native.name} launcher."
+            )
+            raise CstarExpectationFailed(msg)
+        launcher = native()
+    elif native is not None:
+        launcher = native()
     else:
         launcher = LocalLauncher()
 
@@ -361,9 +376,9 @@ def get_orchestrator(planner: Planner, *, root: Path, run_uuid: str) -> Orchestr
     Each launch persists the step's handle and records the submission in the
     run's manifest (see `on_launched`). On a machine whose scheduler the system
     context cannot submit to (see `SystemSelection.unsupported_scheduler`), or a
-    system whose scheduler C-Star has no launcher for (PBS), a run started outside
-    a job is warned that every step runs on this node; a pre-run runs on this node
-    by design and is not.
+    system whose scheduler C-Star has no launcher for (one outside
+    `SUBMITTABLE_FAMILIES`), a run started outside a job is warned that every step
+    runs on this node; a pre-run runs on this node by design and is not.
 
     Parameters
     ----------
@@ -391,7 +406,7 @@ def get_orchestrator(planner: Planner, *, root: Path, run_uuid: str) -> Orchestr
             f"{unsupported} scheduler. Run the workplan inside an allocation, or "
             f"register the system to submit its steps (see {DOCS_MACHINES_URL})."
         )
-    elif family and family != SCHEDULER_SLURM and outside_job:
+    elif family and family not in SUBMITTABLE_FAMILIES and outside_job:
         log.warning(
             "Every step runs on this node: C-Star cannot submit jobs to "
             f"{sysmgr.name}'s {family} scheduler. Run the workplan inside a {family} "
@@ -412,6 +427,10 @@ async def _refresh_sentinels(
 ) -> list[ProcessHandle]:
     """Load a run's sentinels and bring each status up to date.
 
+    A sentinel with a terminal status is final for its submission: it is not asked
+    about and its step's files are not read. The others go to the launcher in one
+    call.
+
     Parameters
     ----------
     run_id : str
@@ -430,7 +449,8 @@ async def _refresh_sentinels(
     sentinels = await load_sentinels(launcher.handle_klass())
 
     # ensure most recent status is retrieved in case of crash or system failure
-    updates = await asyncio.gather(*map(launcher.update_status, sentinels))
+    in_progress = [h for h in sentinels if not Status.is_terminal(h.status)]
+    updates = await launcher.update_statuses(in_progress)
     changes = [h for (is_updated, h) in updates if is_updated]
 
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
@@ -472,7 +492,7 @@ async def load_run_state(
     closed_set = {s.name: s.status for s in sentinels if Status.is_terminal(s.status)}
     open_set = {s.name: s.status for s in sentinels if s.name not in closed_set}
 
-    return DagStatus({**open_set, **closed_set})
+    return DagStatus({**open_set, **closed_set}, handles={s.name: s for s in sentinels})
 
 
 @dataclass(frozen=True)
@@ -1674,7 +1694,9 @@ def unfinished_dependencies(step: Step, status: DagStatus) -> list[str]:
     ]
 
 
-async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
+async def apply_resume_overrides(
+    wp: Workplan, status: DagStatus, launcher: Launcher[ProcessHandle]
+) -> list[str]:
     """Mark every resumable, failed step of a prior run for resume.
 
     For each step whose status in `status` is a failure, marks it in
@@ -1683,11 +1705,18 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
     not support resume is left untouched and reported instead, so it re-runs
     from scratch on this reload.
 
-    A failed step with an unfinished dependency (see `unfinished_dependencies`)
-    never started: the scheduler cancelled it, or the local proxy failed it,
-    when that dependency failed. It has nothing to resume, so it is left
-    untouched and reported too, and runs from scratch like any failed step
-    that is not resumed (see `resolve_prior_attempt`).
+    A resumable step is resumed when its working directory is staged: the
+    progress marker there, whichever submission wrote it, says `staged` (see
+    `StepReport.staged`). One whose directory was never staged (cancelled while
+    queued, or stopped during setup or build) has nothing to attach to, so it
+    is left untouched and reported too, and runs from scratch like any failed
+    step that is not resumed (see `resolve_prior_attempt`). When the launcher
+    cannot tell (no handle, an old sentinel without the step's directory, an
+    unreadable marker, or a record written by a build with no markers), the
+    step is resumed unless it has an unfinished dependency (see
+    `unfinished_dependencies`), which means it never started: a wrong resume
+    fails at `attach` and can be retried, while a wrong start over deletes
+    output.
 
     Like `apply_clobber_overrides`, this mutates the in-memory workplan only:
     the caller must not persist `resume: true` on the step, or a later plain
@@ -1699,6 +1728,8 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         The workplan whose failed steps should be marked for resume.
     status : DagStatus
         The state of the prior run being re-entered, as loaded by the caller.
+    launcher : Launcher
+        The launcher that executed the prior run.
 
     Returns
     -------
@@ -1709,7 +1740,7 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
 
     resumed: list[str] = []
     unsupported: list[str] = []
-    unstarted: list[str] = []
+    unstaged: list[str] = []
     for name, step_status in status.details.items():
         if not Status.is_failure(step_status) or name not in by_name:
             continue
@@ -1717,11 +1748,26 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         step = by_name[name]
         if not get_application(step.application).resumable:
             unsupported.append(f"{name!r} ({step.application})")
-        elif waiting := unfinished_dependencies(step, status):
-            unstarted.append(f"{name!r} (after {', '.join(map(repr, waiting))})")
+            continue
+
+        handle = status.handles.get(name)
+        report = launcher.step_report(handle) if handle is not None else None
+        if report is None or report.staged is None:
+            # cannot tell whether the directory was staged: resume unless a
+            # dependency never finished, since a wrong resume fails at `attach`
+            # and can be retried, while a wrong start over deletes the output
+            waiting = unfinished_dependencies(step, status)
+            reason = f" (after {', '.join(map(repr, waiting))})" if waiting else ""
+            resume = not waiting
         else:
+            reason = ""
+            resume = report.staged
+
+        if resume:
             step.workflow_overrides[KEY_RESUME] = True
             resumed.append(name)
+        else:
+            unstaged.append(f"{name!r}{reason}")
 
     if unsupported:
         msg = (
@@ -1730,17 +1776,17 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         )
         log.warning(msg)
 
-    if unstarted:
+    if unstaged:
         msg = (
-            f"Failed step(s) {', '.join(unstarted)} never started, because a "
-            "step they depend on did not finish; they will be run from scratch."
+            f"Failed step(s) {', '.join(unstaged)}: each was not staged, so it "
+            "has nothing to resume and starts over."
         )
         log.warning(msg)
 
     if resumed:
         msg = f"Resuming failed step(s): {', '.join(resumed)}"
         log.info(msg)
-    elif not unsupported and not unstarted:
+    elif not unsupported and not unstaged:
         log.info("No failed steps to resume.")
 
     return resumed

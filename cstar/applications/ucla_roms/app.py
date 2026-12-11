@@ -384,6 +384,7 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self.log.info("Resuming simulation from its existing working directory")
             self.simulation.attach()
             self._report_build()
+            self._mark_staged()
         else:
             self.log.trace("Setting up simulation")
             self.simulation.setup(
@@ -395,6 +396,7 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self._report_build()
             self.log.trace("Executing simulation pre-run")
             self.simulation.pre_run()
+            self._mark_staged()
 
             if self.request.pre_run:
                 plan = self.simulation.prepare_launch(job_name=self.request.name)
@@ -692,7 +694,7 @@ def main() -> int:
     try:
         runner = UclaRomsRunner(request, service_cfg)
         asyncio.run(runner.execute())
-        if runner.state.status == ExecutionStatus.FAILED or runner.result.errors:
+        if runner.outcome != ExecutionStatus.COMPLETED:
             if runner.result.errors:
                 print(f"Errors occurred: {', '.join(runner.result.errors)}")
             return 1

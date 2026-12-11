@@ -194,7 +194,7 @@ def test_proxy_script_records_running_only_after_its_sentinel(
         pytest.param({"local": {}}, id="empty local overrides"),
         pytest.param({}, id="no overrides"),
         pytest.param(
-            {"slurm": {"num_cpus": 4}},
+            {"scheduler": {"num_cpus": 4}},
             id="foreign launcher overrides ignored",
         ),
     ],
@@ -396,7 +396,9 @@ def test_check_preconditions_ignores_malformed_local_overrides() -> None:
     ("overrides_by_step", "available"),
     [
         pytest.param({"a": WALLTIME}, {"gtimeout": "/brew/gtimeout"}, id="resolves"),
-        pytest.param({"a": {}, "b": {"slurm": {"num_cpus": 4}}}, {}, id="no walltime"),
+        pytest.param(
+            {"a": {}, "b": {"scheduler": {"num_cpus": 4}}}, {}, id="no walltime"
+        ),
     ],
 )
 def test_check_preconditions_passes(
@@ -603,6 +605,7 @@ async def test_locallauncher_submit_records_pre_run_on_handle(
 
     assert handle.pre_run is pre_run
     assert handle.launcher_name == LocalLauncher.name
+    assert handle.step_dir == live_step.working_dir.as_posix()
     assert (ARG_PRE_RUN in live_step.script_path.read_text()) is pre_run
 
     await StateRepository().put_sentinel(handle)
@@ -610,6 +613,7 @@ async def test_locallauncher_submit_records_pre_run_on_handle(
     assert reloaded is not None
     assert reloaded.pre_run is pre_run
     assert reloaded.launcher_name == LocalLauncher.name
+    assert reloaded.step_dir == handle.step_dir
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")

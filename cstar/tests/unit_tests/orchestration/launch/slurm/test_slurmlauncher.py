@@ -18,25 +18,26 @@ from cstar.base.exceptions import (
 from cstar.base.utils import utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.handler import ExecutionStatus
+from cstar.execution.scheduler_job import SlurmBatch, SlurmStep
 from cstar.orchestration.adapter import StepToRunRequestAdapter
-from cstar.orchestration.compute_environment import ComputeEnvironment
-from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import (
-    SlurmComputeSpec,
-    SlurmHandle,
-    SlurmLauncher,
+from cstar.orchestration.compute_environment import (
+    ComputeEnvironment,
+    SchedulerComputeSpec,
 )
+from cstar.orchestration.launch.common import end_attempt
+from cstar.orchestration.launch.local import LocalLauncher
+from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.models import KEY_CLOBBER, KEY_PRE_RUN, ComputeNeeds, Step
 from cstar.orchestration.orchestration import LiveStep, Status, Workplan
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.transforms import _inject_compute, _inject_compute_defaults
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.environment import EnvSettingsBase
 from cstar.system.manager import registered_context
@@ -121,11 +122,11 @@ def test_slurmlauncher_adapt_step_unset_queue_on_elja(
     tmp_path: Path,
     wp_templates_dir: Path,
 ) -> None:
-    """On Elja, where the queue is optional, a step with `CSTAR_SLURM_QUEUE` and
-    `CSTAR_SLURM_ACCOUNT` unset is submitted to the primary `any_cpu` partition.
+    """On Elja, where the queue is optional, a step with `CSTAR_SCHEDULER_QUEUE` and
+    `CSTAR_SCHEDULER_ACCOUNT` unset is submitted to the primary `any_cpu` partition.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
     wp_path = wp_templates_dir / "single_step.yaml"
     workplan = deserialize(wp_path, Workplan)
     live_step = LiveStep.from_step(workplan.steps[0])
@@ -161,7 +162,9 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
     workplan = deserialize(wp_path, Workplan)
     live_step = LiveStep.from_step(
         workplan.steps[0],
-        update={"compute_overrides": {"slurm": {"num_cpus": 300, "single_node": True}}},
+        update={
+            "compute_overrides": {"scheduler": {"num_cpus": 300, "single_node": True}}
+        },
     )
 
     mock_mgr = mock.Mock()
@@ -204,7 +207,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
     ),
     [
         pytest.param(
-            {"slurm": {"queue_name": "alt-q"}},
+            {"scheduler": {"queue_name": "alt-q"}},
             "default-account",
             "alt-q",
             "42:00:00",
@@ -214,7 +217,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="queue-name",
         ),
         pytest.param(
-            {"slurm": {"num_cpus": "42"}},
+            {"scheduler": {"num_cpus": "42"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -224,7 +227,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="num-cpus",
         ),
         pytest.param(
-            {"slurm": {"num_nodes": "99"}},
+            {"scheduler": {"num_nodes": "99"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -234,7 +237,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="num-nodes",
         ),
         pytest.param(
-            {"slurm": {"max_walltime": "01:00:00"}},
+            {"scheduler": {"max_walltime": "01:00:00"}},
             "default-account",
             "default-q",
             "01:00:00",
@@ -244,7 +247,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="walltime",
         ),
         pytest.param(
-            {"slurm": {"cpus_per_node": "32"}},
+            {"scheduler": {"cpus_per_node": "32"}},
             "default-account",
             "default-q",
             "42:00:00",
@@ -254,7 +257,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
             id="cpus-per-node",
         ),
         pytest.param(
-            {"slurm": {"account_name": "alt-account"}},
+            {"scheduler": {"account_name": "alt-account"}},
             "alt-account",
             "default-q",
             "42:00:00",
@@ -265,7 +268,7 @@ def test_slurmlauncher_adapt_step_single_node_clamps_cpus(
         ),
         pytest.param(
             {
-                "slurm": {
+                "scheduler": {
                     "account_name": "alt-account",
                     "queue_name": "alt-q",
                     "num_cpus": 10,
@@ -301,7 +304,7 @@ def test_slurmlauncher_adapt_step_with_overrides(
     NOTE: the launcher no longer reads the blueprint to determine `num_cpus`;
     the default compute spec's `num_cpus` is a literal floor of 1. The
     workplan transformer is responsible for injecting the real cpu
-    requirement into `compute_overrides["slurm"]["num_cpus"]` at schedule
+    requirement into `compute_overrides["scheduler"]["num_cpus"]` at schedule
     time, so cases below that do not declare `num_cpus` in their overrides
     fall back to that floor of 1.
     """
@@ -329,9 +332,9 @@ def test_slurmlauncher_adapt_step_with_overrides(
         mock.patch.dict(
             os.environ,
             {
-                ENV_CSTAR_SLURM_ACCOUNT: "default-account",
-                ENV_CSTAR_SLURM_MAX_WALLTIME: "42:00:00",
-                ENV_CSTAR_SLURM_QUEUE: "default-q",
+                ENV_CSTAR_SCHEDULER_ACCOUNT: "default-account",
+                ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "42:00:00",
+                ENV_CSTAR_SCHEDULER_QUEUE: "default-q",
             },
         ),
         mock.patch("cstar.execution.scheduler_job.get_sysmgr", mock_getsysmgr),
@@ -358,13 +361,13 @@ def test_slurmlauncher_adapt_step_with_overrides(
 
     # confirm slurm-specific env vars are captured in the command
     if exp_queue != minimum_spec.queue_name:
-        assert f"{ENV_CSTAR_SLURM_QUEUE}={exp_queue!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_QUEUE}={exp_queue!r}" in job.commands
 
     if exp_account != minimum_spec.account_name:
-        assert f"{ENV_CSTAR_SLURM_ACCOUNT}={exp_account!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}={exp_account!r}" in job.commands
 
     if exp_walltime != minimum_spec.max_walltime:
-        assert f"{ENV_CSTAR_SLURM_MAX_WALLTIME}={exp_walltime!r}" in job.commands
+        assert f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME}={exp_walltime!r}" in job.commands
 
 
 @pytest.fixture
@@ -423,7 +426,7 @@ def test_compute_spec_invalid_overrides_fail_loudly(
     """
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"max_walltime": "not-a-walltime"}}},
+        update={"compute_overrides": {"scheduler": {"max_walltime": "not-a-walltime"}}},
     )
 
     with pytest.raises(CstarError):
@@ -435,10 +438,10 @@ def test_compute_spec_invalid_overrides_fail_loudly(
     [
         pytest.param({}, "", "cpu-account", id="gpu-settings-unset"),
         pytest.param(
-            {ENV_CSTAR_SLURM_GPU_QUEUE: "gpu-q"}, "gpu-q", "cpu-account", id="queue"
+            {ENV_CSTAR_SCHEDULER_GPU_QUEUE: "gpu-q"}, "gpu-q", "cpu-account", id="queue"
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_GPU_ACCOUNT: "gpu-account"},
+            {ENV_CSTAR_SCHEDULER_GPU_ACCOUNT: "gpu-account"},
             "",
             "gpu-account",
             id="account",
@@ -456,16 +459,16 @@ def test_compute_spec_gpu_step_takes_gpu_defaults(
     queue; the account falls back to the CPU one, and an unset queue stays empty
     so the job takes the system's GPU queue.
     """
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "cpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_MAX_WALLTIME, "04:00:00")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "cpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "04:00:00")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8, "num_gpus": 2}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8, "num_gpus": 2}}},
     )
 
     spec = SlurmLauncher._get_compute_spec(step)  # type: ignore
@@ -481,13 +484,13 @@ def test_compute_spec_gpu_step_override_beats_gpu_defaults(
     monkeypatch: pytest.MonkeyPatch, deferred_live_step: LiveStep
 ) -> None:
     """A queue or account in the step's own overrides wins over the GPU settings."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_QUEUE, "gpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, "gpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, "gpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, "gpu-account")
     step = LiveStep.from_step(
         deferred_live_step,
         update={
             "compute_overrides": {
-                "slurm": {
+                "scheduler": {
                     "num_cpus": 2,
                     "num_gpus": 2,
                     "queue_name": "debug-q",
@@ -507,13 +510,13 @@ def test_compute_spec_cpu_step_ignores_gpu_settings(
     monkeypatch: pytest.MonkeyPatch, deferred_live_step: LiveStep
 ) -> None:
     """A CPU step, with or without overrides, keeps the CPU queue and account."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "cpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_QUEUE, "gpu-q")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, "gpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "cpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, "gpu-q")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, "gpu-account")
     with_overrides = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8}}},
     )
 
     for step in (deferred_live_step, with_overrides):
@@ -530,7 +533,7 @@ def test_compute_spec_unknown_override_key_fails_loudly(
     """A misspelt override aborts submission rather than running a CPU job."""
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_gpu": 2}}},
+        update={"compute_overrides": {"scheduler": {"num_gpu": 2}}},
     )
 
     with pytest.raises(CstarError):
@@ -560,14 +563,14 @@ def test_slurmlauncher_adapt_step_gpu_job(
     wp_templates_dir: Path,
 ) -> None:
     """A step asking for GPUs becomes a job on the system's GPU nodes."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
     workplan = deserialize(wp_templates_dir / "single_step.yaml", Workplan)
     live_step = LiveStep.from_step(
         workplan.steps[0],
-        update={"compute_overrides": {"slurm": {"num_cpus": 6, "num_gpus": 6}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 6, "num_gpus": 6}}},
     )
 
     mock_mgr = _gpu_system_manager(tmp_path)
@@ -592,10 +595,10 @@ def test_slurmlauncher_adapt_step_gpu_job(
 @pytest.fixture
 def gpu_account(monkeypatch: pytest.MonkeyPatch) -> None:
     """Settings for a GPU job: an account, and no queue so the system's applies."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "cpu-account")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_GPU_QUEUE, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "cpu-account")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, raising=False)
 
 
 def _scheduled_step(workplan_step: Step, needs: ComputeNeeds) -> LiveStep:
@@ -603,7 +606,7 @@ def _scheduled_step(workplan_step: Step, needs: ComputeNeeds) -> LiveStep:
     then the workplan-wide defaults, which set `num_nodes: 5`.
     """
     env = ComputeEnvironment(
-        slurm=SlurmComputeSpec(num_nodes=5, max_walltime="01:00:00")
+        scheduler=SchedulerComputeSpec(num_nodes=5, max_walltime="01:00:00")
     )
     return _inject_compute_defaults(
         _inject_compute(LiveStep.from_step(workplan_step), needs), env
@@ -628,7 +631,7 @@ def test_slurmlauncher_adapt_step_passes_blueprint_node_count(
     live_step = _scheduled_step(workplan.steps[0], needs)
 
     with mock.patch(
-        "cstar.orchestration.launch.slurm.create_scheduler_job"
+        "cstar.orchestration.launch.common.create_scheduler_job"
     ) as create_job:
         SlurmLauncher.adapt_step(live_step, [])
 
@@ -674,11 +677,13 @@ def test_compute_spec_single_node_rejects_multiple_nodes() -> None:
     and is rejected by the spec itself, before any job is built.
     """
     with pytest.raises(ValidationError, match="single_node is set but num_nodes=2"):
-        SlurmComputeSpec(num_cpus=64, num_nodes=2, single_node=True)
+        SchedulerComputeSpec(num_cpus=64, num_nodes=2, single_node=True)
 
     # one node, or an unset node count, is consistent
-    assert SlurmComputeSpec(num_cpus=64, num_nodes=1, single_node=True).num_nodes == 1
-    assert SlurmComputeSpec(num_cpus=64, single_node=True).num_nodes is None
+    assert (
+        SchedulerComputeSpec(num_cpus=64, num_nodes=1, single_node=True).num_nodes == 1
+    )
+    assert SchedulerComputeSpec(num_cpus=64, single_node=True).num_nodes is None
 
 
 def test_compute_spec_single_node_multiple_nodes_fails_loudly(
@@ -691,7 +696,7 @@ def test_compute_spec_single_node_multiple_nodes_fails_loudly(
         deferred_live_step,
         update={
             "compute_overrides": {
-                "slurm": {"num_cpus": 64, "num_nodes": 2, "single_node": True}
+                "scheduler": {"num_cpus": 64, "num_nodes": 2, "single_node": True}
             }
         },
     )
@@ -710,7 +715,7 @@ def test_compute_spec_deferred_with_overrides(deferred_live_step: LiveStep) -> N
     """
     step = LiveStep.from_step(
         deferred_live_step,
-        update={"compute_overrides": {"slurm": {"num_cpus": 8}}},
+        update={"compute_overrides": {"scheduler": {"num_cpus": 8}}},
     )
 
     spec = SlurmLauncher._get_compute_spec(step)  # type: ignore
@@ -759,12 +764,14 @@ async def test_slurmlauncher_submit_records_pre_run_on_handle(
 
     assert handle.pre_run is pre_run
     assert handle.launcher_name == SlurmLauncher.name
+    assert handle.step_dir == live_step.working_dir.as_posix()
     assert (ARG_PRE_RUN in captured["command"]) is pre_run
 
     await StateRepository().put_sentinel(handle)
     reloaded = await StateRepository().get_sentinel(live_step.name, SlurmHandle)
     assert reloaded is not None
     assert reloaded.launcher_name == SlurmLauncher.name
+    assert reloaded.step_dir == handle.step_dir
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
@@ -789,7 +796,7 @@ async def test_slurmlauncher_submit_stamps_the_submission_before_the_delay(
     with (
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0.5),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job({})),
-        mock.patch("cstar.orchestration.launch.slurm.asyncio.sleep", sleep),
+        mock.patch("cstar.orchestration.launch.common.asyncio.sleep", sleep),
     ):
         handle = await SlurmLauncher._submit(live_step, [])
 
@@ -835,11 +842,11 @@ async def test_slurmlauncher_launch_adopts_the_submission_of_a_prior_handle(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=running),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": running}),
         ),
         mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
-        mock.patch("cstar.orchestration.launch.slurm.utc_now") as now,
+        mock.patch("cstar.orchestration.launch.common.utc_now") as now,
     ):
         task = await SlurmLauncher.launch(live_step, [], run_uuid="")
 
@@ -890,8 +897,8 @@ async def test_slurmlauncher_launch_ignores_the_sentinel_of_another_run(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=completed),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": completed}),
         ),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
@@ -931,8 +938,8 @@ async def test_slurmlauncher_launch_attaches_to_done_pre_run(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=unrelated),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": unrelated}),
         ) as mock_batch,
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
@@ -952,8 +959,8 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
     mock_run_id: str,
 ) -> None:
     """Verify a sentinel written before launcher names were recorded is treated
-    as the SLURM launcher's own: SLURM is queried and its verdict (failed)
-    overrides the persisted status.
+    as the SLURM launcher's own: a pre-run saved as running is queried, and
+    SLURM's verdict (failed) overrides the persisted status.
     """
     workplan = deserialize(wp_templates_dir / "single_step.yaml", Workplan)
     live_step = LiveStep.from_step(workplan.steps[0])
@@ -962,7 +969,7 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
         pid="12345",
         name=live_step.name,
         run_id=mock_run_id,
-        status=Status.Done,
+        status=Status.Running,
         pre_run=True,
     )
     assert prior_handle.launcher_name == ""
@@ -973,15 +980,15 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=failed),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": failed}),
         ) as mock_batch,
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
     ):
         await SlurmLauncher.launch(live_step, [], run_uuid="")
 
-    mock_batch.assert_awaited_once_with("12345")
+    mock_batch.assert_awaited_once_with(["12345"])
     assert ARG_CLOBBER in captured["command"]
     assert ARG_RESUME not in captured["command"]
 
@@ -1044,7 +1051,7 @@ def test_slurmlauncher_adapt_step_waits_on_foreign_job(
     )
 
     with mock.patch(
-        "cstar.orchestration.launch.slurm.create_scheduler_job"
+        "cstar.orchestration.launch.common.create_scheduler_job"
     ) as create_job:
         SlurmLauncher.adapt_step(live_step, [foreign])
 
@@ -1074,9 +1081,10 @@ def _slurm_doubles(
     *,
     scancel_error: Exception | None = None,
 ) -> t.Iterator[_Doubles]:
-    """Stand in for SLURM: its status answers (a query beyond them fails), its
-    `scancel`, and a submission that is job 4242. `events` lists, in order, the
-    `scancel` and the submission that happened.
+    """Stand in for SLURM: its status answers for the prior job 12345 (a query
+    beyond them fails), the jobs it does not list, its `scancel`, and a
+    submission that is job 4242. `events` lists, in order, the `scancel` and the
+    submission that happened.
     """
 
     def scancel(*args: t.Any, **kwargs: t.Any) -> None:
@@ -1084,18 +1092,23 @@ def _slurm_doubles(
         if scancel_error:
             raise scancel_error
 
+    answers = iter(statuses)
+
+    def sacct(job_ids: t.Iterable[str]) -> dict[str, t.Any]:
+        return {
+            job_id: mock.Mock(status=next(answers))
+            for job_id in job_ids
+            if job_id == "12345"
+        }
+
     doubles = _Doubles(
-        batch=mock.AsyncMock(side_effect=[mock.Mock(status=s) for s in statuses]),
+        batch=mock.AsyncMock(side_effect=sacct),
         scancel=mock.Mock(side_effect=scancel),
         adapt_step=mock.Mock(side_effect=_capture_command_job(captured, events)),
     )
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_slurm_batch", doubles.batch),
-        mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batches",
-            mock.AsyncMock(return_value={}),
-        ),
-        mock.patch("cstar.orchestration.launch.slurm._run_cmd", doubles.scancel),
+        mock.patch("cstar.orchestration.launch.slurm.get_slurm_batches", doubles.batch),
+        mock.patch("cstar.orchestration.launch.common._run_cmd", doubles.scancel),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", doubles.adapt_step),
     ):
@@ -1156,7 +1169,7 @@ async def test_slurmlauncher_launch_cancels_the_prior_job_of_a_clobbered_step(
     with (
         _slurm_doubles([in_progress, ExecutionStatus.CANCELLED], events, {}) as doubles,
         mock.patch(
-            "cstar.orchestration.launch.slurm.warn_of_clobbered_output"
+            "cstar.orchestration.launch.common.warn_of_clobbered_output"
         ) as mock_warn,
     ):
         task = await SlurmLauncher.launch(single_step, [], run_uuid="")
@@ -1376,9 +1389,9 @@ def test_slurmlauncher_refuses_a_gpu_step_where_no_gpu_toolchain_is_registered(
     )
 
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_sysmgr", return_value=sysmgr),
+        mock.patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
         mock.patch(
-            "cstar.orchestration.launch.slurm.create_scheduler_job"
+            "cstar.orchestration.launch.common.create_scheduler_job"
         ) as create_job,
         pytest.raises(CstarError, match=r"ucla_roms_gpu.*no GPU toolchain"),
     ):
@@ -1396,9 +1409,9 @@ def test_slurmlauncher_submits_a_gpu_step_where_the_toolchain_exists(
     sysmgr = mock.Mock()
 
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_sysmgr", return_value=sysmgr),
+        mock.patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
         mock.patch(
-            "cstar.orchestration.launch.slurm.create_scheduler_job"
+            "cstar.orchestration.launch.common.create_scheduler_job"
         ) as create_job,
     ):
         SlurmLauncher.adapt_step(live_step, [])
@@ -1459,3 +1472,173 @@ async def test_prune_completed_dependencies_without_dependencies() -> None:
 
     assert remaining == []
     get_batches.assert_not_awaited()
+
+
+SLURM = "cstar.orchestration.launch.slurm"
+"""The module the launcher looks `get_slurm_batches` up in."""
+
+JOB = "12345"
+"""The job the status tests ask about."""
+
+
+def _sacct(job_id: str, state: str) -> SlurmBatch:
+    """Build the batch `sacct` reports for a job in `state`, from its output."""
+    output = (
+        f"{job_id}  step 2026-03-05T14:43:39 2026-03-05T14:44:05 "
+        f"2026-03-05T14:44:07 {state}\n"
+        f"{job_id}.batch  batch 2026-03-05T14:44:05 2026-03-05T14:44:05 "
+        f"2026-03-05T14:44:07 {state}\n"
+    )
+    return SlurmBatch(SlurmStep.many_from_sacct(output))
+
+
+def _job(
+    pid: str = JOB, *, status: Status = Status.Running, name: str = "step"
+) -> SlurmHandle:
+    """Build the handle of a SLURM job."""
+    return SlurmHandle(
+        pid=pid,
+        name=name,
+        run_id="r",
+        launcher_name=SlurmLauncher.name,
+        status=status,
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param("COMPLETED", Status.Done, id="completed"),
+        pytest.param("CANCELLED by 1000", Status.Cancelled, id="cancelled"),
+        pytest.param("FAILED", Status.Failed, id="failed"),
+        pytest.param("TIMEOUT", Status.Cancelled, id="timeout"),
+        pytest.param("DEADLINE", Status.Cancelled, id="deadline"),
+    ],
+)
+async def test_slurmlauncher_update_status_maps_how_a_job_ended(
+    state: str, expected: Status
+) -> None:
+    """Verify `update_status` saves the C-Star status of how SLURM says a job
+    ended; a job ended for its walltime is Cancelled.
+    """
+    handle = _job()
+
+    with mock.patch(
+        f"{SLURM}.get_slurm_batches",
+        mock.AsyncMock(return_value={JOB: _sacct(JOB, state)}),
+    ):
+        changed, updated = await SlurmLauncher.update_status(handle)
+
+    assert changed
+    assert updated.status is expected
+
+
+async def test_slurmlauncher_keeps_the_saved_status_for_a_state_it_does_not_know(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a state missing from `sacct_status_map` keeps the saved status, with
+    a warning, instead of failing the whole refresh.
+    """
+    handle = _job(status=Status.Running)
+
+    with (
+        caplog.at_level(logging.WARNING, logger=SLURM),
+        mock.patch(
+            f"{SLURM}.get_slurm_batches",
+            mock.AsyncMock(return_value={JOB: _sacct(JOB, "REVOKED")}),
+        ),
+    ):
+        changed, updated = await SlurmLauncher.update_status(handle)
+
+    assert not changed
+    assert updated.status is Status.Running
+    assert "does not know" in caplog.text
+
+
+async def test_slurmlauncher_update_statuses_makes_one_sacct_call() -> None:
+    """Verify k jobs are asked about in one `sacct`, each handle gets its own answer,
+    and a handle another launcher made keeps its saved status unasked.
+    """
+    handles = [_job(str(n), name=f"s{n}", status=Status.Submitted) for n in (1, 2)]
+    foreign = _job("9", name="other", status=Status.Running)
+    foreign.launcher_name = "local"
+    batches = {"1": _sacct("1", "COMPLETED"), "2": _sacct("2", "RUNNING")}
+    get_batches = mock.AsyncMock(return_value=batches)
+
+    with mock.patch(f"{SLURM}.get_slurm_batches", get_batches):
+        updates = await SlurmLauncher.update_statuses([*handles, foreign])
+
+    get_batches.assert_awaited_once_with(["1", "2"])
+    assert [(c, h.status) for c, h in updates] == [
+        (True, Status.Done),
+        (True, Status.Running),
+        (False, Status.Running),
+    ]
+
+
+async def test_slurmlauncher_update_statuses_of_nothing_asks_nothing() -> None:
+    """Verify no handle, no `sacct`."""
+    get_batches = mock.AsyncMock(return_value={})
+
+    with mock.patch(f"{SLURM}.get_slurm_batches", get_batches):
+        assert await SlurmLauncher.update_statuses([]) == []
+
+    get_batches.assert_not_awaited()
+
+
+async def test_slurmlauncher_query_status_asks_about_a_cancelled_job_until_it_ends(
+    single_step: LiveStep,
+) -> None:
+    """Verify `query_status` asks SLURM about a handle saved as terminal: after an
+    accepted `scancel` the handle reads `Cancelled` while the job is still exiting,
+    and `end_attempt` polls until it has ended. A shortcut here would end that wait
+    at once and let a `--clobber` clear the directory under the job.
+    """
+    handle = _job(status=Status.Cancelled)
+    states = iter(["RUNNING", "RUNNING", "CANCELLED"])
+
+    async def sacct(job_ids: t.Iterable[str]) -> dict[str, SlurmBatch]:
+        return {JOB: _sacct(JOB, next(states))}
+
+    batches = mock.AsyncMock(side_effect=sacct)
+
+    with (
+        mock.patch(f"{SLURM}.get_slurm_batches", batches),
+        mock.patch("cstar.orchestration.launch.common._run_cmd"),
+        mock.patch("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0),
+    ):
+        final = await end_attempt(SlurmLauncher, single_step, handle)
+
+    assert batches.await_count == 3
+    assert final is Status.Cancelled
+
+
+async def test_slurmlauncher_launch_does_not_submit_again_a_done_step_that_left_accounting(
+    single_step: LiveStep, mock_run_id: str
+) -> None:
+    """Verify re-entering a run adopts a step saved as Done whose job `sacct` no
+    longer lists: the sentinel is final, so nothing is asked and nothing is
+    submitted (it used to be written back as Unsubmitted and submitted again).
+    """
+    await StateRepository().put_sentinel(
+        SlurmHandle(
+            pid=JOB,
+            name=single_step.name,
+            run_id=mock_run_id,
+            launcher_name=SlurmLauncher.name,
+            status=Status.Done,
+        )
+    )
+    # a purged job: sacct lists nothing
+    sacct = mock.AsyncMock(return_value={})
+
+    with (
+        mock.patch(f"{SLURM}.get_slurm_batches", sacct),
+        mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
+    ):
+        task = await SlurmLauncher.launch(single_step, [], run_uuid="")
+
+    adapt_step.assert_not_called()
+    sacct.assert_not_awaited()
+    assert task.handle.pid == JOB
+    assert task.handle.status is Status.Done

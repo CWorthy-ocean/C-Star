@@ -36,6 +36,7 @@ from cstar.base.env import (
     parse_user_config,
     render_user_config,
     split_catalog,
+    with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarUserConfigError
 from cstar.base.skills import (
@@ -66,13 +67,13 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.file_system import DirectoryManager, write_bytes_atomic
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
-from cstar.system.environment import SlurmSettingsBase
+from cstar.system.environment import SchedulerSettingsBase
 from cstar.system.layers import SystemFileConflict, install_system_file
 from cstar.system.manager import (
     DOCS_DESCRIBE_CLUSTER_URL,
@@ -88,7 +89,12 @@ from cstar.system.manager import (
     reload_system_files,
     select_system,
 )
-from cstar.system.scheduler import PBSScheduler, SlurmScheduler
+from cstar.system.scheduler import (
+    SCHEDULER_PBS,
+    SCHEDULER_SLURM,
+    PBSScheduler,
+    SlurmScheduler,
+)
 from cstar.system.spec import (
     SYSTEMS_DIR_NAME,
     SystemFile,
@@ -329,10 +335,10 @@ def slurm_hints(scheduler: "Scheduler | None" = None) -> None:
         echo(f"Partitions on this system: {names}")
 
 
-def required_slurm_settings(context: "SystemContext") -> set[str]:
-    """The SLURM settings the system's settings class refuses to run without."""
+def required_scheduler_settings(context: "SystemContext") -> set[str]:
+    """The scheduler settings the system's settings class refuses to run without."""
     klass = context.settings_klass()
-    if klass is None or not issubclass(klass, SlurmSettingsBase):
+    if klass is None or not issubclass(klass, SchedulerSettingsBase):
         return set()
     return klass.required_settings()
 
@@ -458,22 +464,32 @@ def scheduler_section(
     yes: bool,
     scheduler: "Scheduler | None" = None,
 ) -> list[Decision]:
-    """Prompt for the SLURM account, queue and walltime.
+    """Prompt for the scheduler account, queue and walltime.
 
-    On a system whose `scheduler` registers GPU nodes, also offers the optional
-    GPU account and queue.
+    The wording is SLURM's, or PBS's when `scheduler` is a PBS one. On a system
+    whose `scheduler` registers GPU nodes, also offers the optional GPU account
+    and queue.
     """
-    header("Scheduler (SLURM)")
+    pbs = scheduler is not None and scheduler.family == SCHEDULER_PBS
+    family = SCHEDULER_PBS if pbs else SCHEDULER_SLURM
+    header(f"Scheduler ({family})")
     echo("A workplan run on this system submits jobs with these settings; a")
     echo("workplan can override them per step.")
-    slurm_hints(scheduler)
+    if scheduler is not None and pbs:
+        echo(f"Queues on this system: {', '.join(scheduler.queue_names)}")
+    else:
+        slurm_hints(scheduler)
     if not yes:
         echo(PROMPT_HINT)
-    required = required_slurm_settings(context)
+    required = required_scheduler_settings(context)
+    account_label = (
+        f"{SCHEDULER_PBS} project code (account)" if pbs else "SLURM account"
+    )
+    queue_label = "PBS queue" if pbs else "SLURM queue or partition"
     prompts = (
-        (ENV_CSTAR_SLURM_ACCOUNT, "SLURM account"),
-        (ENV_CSTAR_SLURM_QUEUE, "SLURM queue or partition"),
-        (ENV_CSTAR_SLURM_MAX_WALLTIME, "Default walltime limit per job (HH:MM:SS)"),
+        (ENV_CSTAR_SCHEDULER_ACCOUNT, account_label),
+        (ENV_CSTAR_SCHEDULER_QUEUE, queue_label),
+        (ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "Default walltime limit per job (HH:MM:SS)"),
     )
     decisions: list[Decision] = []
     for name, label in prompts:
@@ -486,11 +502,12 @@ def scheduler_section(
         )
         gpu_prompts = (
             (
-                ENV_CSTAR_SLURM_GPU_ACCOUNT,
-                "SLURM account for GPU jobs (optional; defaults to the SLURM account)",
+                ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+                f"{family} account for GPU jobs "
+                f"(optional; defaults to the {family} account)",
             ),
             (
-                ENV_CSTAR_SLURM_GPU_QUEUE,
+                ENV_CSTAR_SCHEDULER_GPU_QUEUE,
                 f"Queue for GPU jobs (optional; defaults to {gpu.queue})",
             ),
         )
@@ -507,13 +524,6 @@ def scheduler_section(
                 "unless the workplan supplies it."
             )
     return decisions
-
-
-def pbs_section() -> None:
-    """Say that a PBS system's jobs are not submitted by C-Star."""
-    header("Scheduler (PBS)")
-    echo("Job submission through PBS is not supported yet. Run C-Star inside a PBS")
-    echo("job (`qsub -I`, or your own batch script).")
 
 
 def locations_section(
@@ -696,7 +706,9 @@ def carried_settings(
     unexpanded so a ``~`` or ``$VAR`` keeps meaning what it meant. So do the
     lines `parse_user_config` skips (a removed setting, a name from a newer
     version, a setting written without ``=``, a value the setting does not
-    accept), which the rewrite keeps apart under the loader's reason.
+    accept), which the rewrite keeps apart under the loader's reason. A setting
+    the file spells with an old name (`RENAMED_SETTINGS`) comes out under its
+    new name, and the old line is dropped.
 
     Returns
     -------
@@ -714,7 +726,7 @@ def carried_settings(
     if not path.is_file():
         return {}, {}
     try:
-        entries = dotenv_values(path, interpolate=False)
+        entries = with_renamed_settings(dotenv_values(path, interpolate=False))
         skipped = parse_user_config(path)[1]
     except (OSError, UnicodeDecodeError, CstarUserConfigError) as ex:
         typer.echo(f"Error: cannot read {path}: {ex}", err=True)
@@ -979,10 +991,8 @@ def init(
             echo(
                 "C-Star does not recognise this system; scheduler settings are skipped."
             )
-    if context is not None and isinstance(scheduler, SlurmScheduler):
+    if context is not None and isinstance(scheduler, SlurmScheduler | PBSScheduler):
         decisions += scheduler_section(context, config, yes, scheduler)
-    elif isinstance(scheduler, PBSScheduler):
-        pbs_section()
     cluster = scheduler is not None or bool(
         selection and selection.unsupported_scheduler(os.environ)
     )

@@ -83,8 +83,11 @@ from cstar.orchestration.serialization import (
 )
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.tracking import TrackingRepository, WorkplanRun
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE
-from cstar.system.environment import EnvSettingsBase, SlurmSettingsBase
+from cstar.orchestration.utils import (
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_QUEUE,
+)
+from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.migration import CstarSchemaTooNewError
 from cstar.system.scheduler import SCHEDULER_SLURM
 from cstar.tests.unit_tests.orchestration.manifest_runs import write_identity
@@ -685,33 +688,33 @@ def test_orch_ctx_runtime_vars_none_available() -> None:
     [
         pytest.param(
             {
-                ENV_CSTAR_SLURM_QUEUE: "xxx",
-                ENV_CSTAR_SLURM_ACCOUNT: "",
+                ENV_CSTAR_SCHEDULER_QUEUE: "xxx",
+                ENV_CSTAR_SCHEDULER_ACCOUNT: "",
             },
-            SlurmSettingsBase,
-            ENV_CSTAR_SLURM_ACCOUNT,
-            id=f"{ENV_CSTAR_SLURM_ACCOUNT}::empty",
+            SchedulerSettingsBase,
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
+            id=f"{ENV_CSTAR_SCHEDULER_ACCOUNT}::empty",
         ),
         pytest.param(
             {
-                ENV_CSTAR_SLURM_QUEUE: "",
-                ENV_CSTAR_SLURM_ACCOUNT: "xxx",
+                ENV_CSTAR_SCHEDULER_QUEUE: "",
+                ENV_CSTAR_SCHEDULER_ACCOUNT: "xxx",
             },
-            SlurmSettingsBase,
-            ENV_CSTAR_SLURM_QUEUE,
-            id=f"{ENV_CSTAR_SLURM_QUEUE}::empty",
+            SchedulerSettingsBase,
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            id=f"{ENV_CSTAR_SCHEDULER_QUEUE}::empty",
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_QUEUE: "xxx"},
-            SlurmSettingsBase,
-            ENV_CSTAR_SLURM_ACCOUNT,
-            id=f"{ENV_CSTAR_SLURM_ACCOUNT}::not-provided",
+            {ENV_CSTAR_SCHEDULER_QUEUE: "xxx"},
+            SchedulerSettingsBase,
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
+            id=f"{ENV_CSTAR_SCHEDULER_ACCOUNT}::not-provided",
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_ACCOUNT: "xxx"},
-            SlurmSettingsBase,
-            ENV_CSTAR_SLURM_QUEUE,
-            id=f"{ENV_CSTAR_SLURM_QUEUE}::not-provided",
+            {ENV_CSTAR_SCHEDULER_ACCOUNT: "xxx"},
+            SchedulerSettingsBase,
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            id=f"{ENV_CSTAR_SCHEDULER_QUEUE}::not-provided",
         ),
     ],
 )
@@ -773,42 +776,42 @@ def _slurm_workplan(
     ("compute_environment", "step_overrides", "exp_missing"),
     [
         pytest.param(
-            {"slurm": {"account_name": "acct", "queue_name": "q"}},
+            {"scheduler": {"account_name": "acct", "queue_name": "q"}},
             [],
             "",
             id="workplan-wide account and queue",
         ),
         pytest.param(
-            {"slurm": {"account_name": "acct"}},
+            {"scheduler": {"account_name": "acct"}},
             [],
-            f"system: {ENV_CSTAR_SLURM_QUEUE}$",
+            f"system: {ENV_CSTAR_SCHEDULER_QUEUE}$",
             id="workplan-wide account only",
         ),
         pytest.param(
             {},
-            [{"slurm": {"account_name": "a", "queue_name": "q"}}] * 2,
+            [{"scheduler": {"account_name": "a", "queue_name": "q"}}] * 2,
             "",
             id="every step supplies both",
         ),
         pytest.param(
             {},
             [
-                {"slurm": {"account_name": "a", "queue_name": "q"}},
-                {"slurm": {"queue_name": "q"}},
+                {"scheduler": {"account_name": "a", "queue_name": "q"}},
+                {"scheduler": {"queue_name": "q"}},
             ],
-            f"system: {ENV_CSTAR_SLURM_ACCOUNT}$",
+            f"system: {ENV_CSTAR_SCHEDULER_ACCOUNT}$",
             id="one step lacks the account",
         ),
         pytest.param(
-            {"slurm": {"account_name": "acct"}},
-            [{"slurm": {"queue_name": "q"}}],
+            {"scheduler": {"account_name": "acct"}},
+            [{"scheduler": {"queue_name": "q"}}],
             "",
             id="workplan account plus per-step queue",
         ),
         pytest.param(
             {"launcher": "slurm"},
             [],
-            f"{ENV_CSTAR_SLURM_ACCOUNT}, {ENV_CSTAR_SLURM_QUEUE}",
+            f"{ENV_CSTAR_SCHEDULER_ACCOUNT}, {ENV_CSTAR_SCHEDULER_QUEUE}",
             id="nothing supplied names both",
         ),
     ],
@@ -832,7 +835,7 @@ def test_launcher_preconditions_satisfied_by_workplan(
         ),
         mock.patch(
             "cstar.system.environment.CStarEnvironment.settings_klass",
-            SlurmSettingsBase,
+            SchedulerSettingsBase,
         ),
     ):
         if exp_missing:
@@ -846,12 +849,12 @@ def test_launcher_preconditions_ignore_invalid_overrides_when_env_is_set(
     tmp_path: Path,
 ) -> None:
     """A step whose SLURM overrides are invalid is scheduling's problem, not the env check's."""
-    wp = _slurm_workplan(tmp_path, {}, {"slurm": {"max_walltime": "1h"}})
+    wp = _slurm_workplan(tmp_path, {}, {"scheduler": {"max_walltime": "1h"}})
 
     with (
         mock.patch.dict(
             os.environ,
-            {ENV_CSTAR_SLURM_ACCOUNT: "a", ENV_CSTAR_SLURM_QUEUE: "q"},
+            {ENV_CSTAR_SCHEDULER_ACCOUNT: "a", ENV_CSTAR_SCHEDULER_QUEUE: "q"},
             clear=True,
         ),
         mock.patch(
@@ -860,13 +863,13 @@ def test_launcher_preconditions_ignore_invalid_overrides_when_env_is_set(
         ),
         mock.patch(
             "cstar.system.environment.CStarEnvironment.settings_klass",
-            SlurmSettingsBase,
+            SchedulerSettingsBase,
         ),
     ):
         assert isinstance(get_launcher(wp), SlurmLauncher)
         with mock.patch.dict(os.environ, {}, clear=True):
             with pytest.raises(
-                CstarExpectationFailed, match=f"{ENV_CSTAR_SLURM_QUEUE}$"
+                CstarExpectationFailed, match=f"{ENV_CSTAR_SCHEDULER_QUEUE}$"
             ):
                 get_launcher(wp)
 
@@ -875,24 +878,24 @@ def test_launcher_preconditions_ignore_invalid_overrides_when_env_is_set(
     ("mock_env", "missing_value"),
     [
         pytest.param(
-            {ENV_CSTAR_SLURM_QUEUE: "xxx", ENV_CSTAR_SLURM_ACCOUNT: ""},
-            ENV_CSTAR_SLURM_ACCOUNT,
-            id=f"{ENV_CSTAR_SLURM_ACCOUNT}::empty",
+            {ENV_CSTAR_SCHEDULER_QUEUE: "xxx", ENV_CSTAR_SCHEDULER_ACCOUNT: ""},
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
+            id=f"{ENV_CSTAR_SCHEDULER_ACCOUNT}::empty",
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_QUEUE: "", ENV_CSTAR_SLURM_ACCOUNT: "xxx"},
-            ENV_CSTAR_SLURM_QUEUE,
-            id=f"{ENV_CSTAR_SLURM_QUEUE}::empty",
+            {ENV_CSTAR_SCHEDULER_QUEUE: "", ENV_CSTAR_SCHEDULER_ACCOUNT: "xxx"},
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            id=f"{ENV_CSTAR_SCHEDULER_QUEUE}::empty",
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_QUEUE: "xxx"},
-            ENV_CSTAR_SLURM_ACCOUNT,
-            id=f"{ENV_CSTAR_SLURM_ACCOUNT}::not-provided",
+            {ENV_CSTAR_SCHEDULER_QUEUE: "xxx"},
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
+            id=f"{ENV_CSTAR_SCHEDULER_ACCOUNT}::not-provided",
         ),
         pytest.param(
-            {ENV_CSTAR_SLURM_ACCOUNT: "xxx"},
-            ENV_CSTAR_SLURM_QUEUE,
-            id=f"{ENV_CSTAR_SLURM_QUEUE}::not-provided",
+            {ENV_CSTAR_SCHEDULER_ACCOUNT: "xxx"},
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            id=f"{ENV_CSTAR_SCHEDULER_QUEUE}::not-provided",
         ),
     ],
 )
@@ -1181,7 +1184,7 @@ def test_workplan_run_refuses_a_newer_workplan(
     content = (wp_templates_dir / "single_step.yaml").read_text()
     wp_path = tmp_path / "workplan.yaml"
     wp_path.write_text(
-        content.replace("schema_version: '1.2.0'", "schema_version: '2.0.0'")
+        content.replace("schema_version: '1.3.0'", "schema_version: '2.0.0'")
     )
 
     with mock.patch("cstar.cli.workplan.run.build_and_run_dag") as mock_build:
@@ -1212,9 +1215,9 @@ def test_workplan_run_reload_refuses_a_newer_transformed_workplan(
     trx_path = tmp_path / f"{wp_path.stem}_transformed.yaml"
     assert serialize(trx_path, lwp), "serializing live workplan failed in test"
     content = trx_path.read_text()
-    assert "schema_version: 1.2.0" in content
+    assert "schema_version: 1.3.0" in content
     trx_path.write_text(
-        content.replace("schema_version: 1.2.0", "schema_version: 1.3.0")
+        content.replace("schema_version: 1.3.0", "schema_version: 1.4.0")
         + "future_field: true\n"
     )
 
@@ -1230,7 +1233,7 @@ def test_workplan_run_reload_refuses_a_newer_transformed_workplan(
     assert result.exit_code == 2, result.output
     message = flatten_cli_output(result.output)
     assert (
-        f"Run {run_id!r} cannot be continued: workplan schema 1.3.0 is newer" in message
+        f"Run {run_id!r} cannot be continued: workplan schema 1.4.0 is newer" in message
     )
     assert "sets future_field" in message
     assert "Upgrade cstar-ocean" in message
@@ -1978,8 +1981,9 @@ def test_workplan_run_reload_prior_run(
     # RC would be 1 if submit was called for any task due to side_effect
     assert result.exit_code == 0
 
-    # confirm the attempt to load the old record was made
-    assert mock_query_status.call_count == 4  # always query status for each step
+    # a step saved as Done is final: only the others are asked about
+    expected_queries = 0 if status is Status.Done else 4
+    assert mock_query_status.call_count == expected_queries
     assert not mock_submit.called
 
     # confirm the status-change handler fires to update the persisted record
@@ -4338,17 +4342,56 @@ def test_reload_re_exports_a_setting_the_config_file_supplied(
     """Verify a run that captured a setting from the configuration file gets it
     back on a reload into a shell that lacks it.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    isolate_user_config.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    isolate_user_config.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
     load_user_config()
     _record_run_with_environment(tmp_path, mock_run_id, capture_environment())
 
     with mock.patch.dict(os.environ):
-        os.environ.pop(ENV_CSTAR_SLURM_ACCOUNT)
+        os.environ.pop(ENV_CSTAR_SCHEDULER_ACCOUNT)
 
         asyncio.run(handle_run_reloading(mock_run_id))
 
-        assert os.environ[ENV_CSTAR_SLURM_ACCOUNT] == "m1234"
+        assert os.environ[ENV_CSTAR_SCHEDULER_ACCOUNT] == "m1234"
+
+
+def test_reload_re_exports_renamed_settings_under_their_new_names(
+    tmp_path: Path, mock_run_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a run recorded with the old setting names re-exports them under the
+    new names over the shell's values, a recorded new name beats a recorded old
+    one, and no old name is re-exported.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "shell-acct")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "shell-queue")
+    monkeypatch.setenv("CSTAR_SCHEDULER_GPU_QUEUE", "shell-gpu")
+    _record_run_with_environment(
+        tmp_path,
+        mock_run_id,
+        {
+            "CSTAR_SLURM_ACCOUNT": "recorded-acct",
+            "CSTAR_SLURM_QUEUE": "recorded-queue",
+            "CSTAR_SLURM_GPU_QUEUE": "old-gpu",
+            "CSTAR_SCHEDULER_GPU_QUEUE": "new-gpu",
+        },
+    )
+
+    with mock.patch.dict(os.environ):
+        for old in (
+            "CSTAR_SLURM_ACCOUNT",
+            "CSTAR_SLURM_QUEUE",
+            "CSTAR_SLURM_GPU_QUEUE",
+        ):
+            os.environ.pop(old, None)
+
+        asyncio.run(handle_run_reloading(mock_run_id))
+
+        assert os.environ[ENV_CSTAR_SCHEDULER_ACCOUNT] == "recorded-acct"
+        assert os.environ[ENV_CSTAR_SCHEDULER_QUEUE] == "recorded-queue"
+        assert os.environ["CSTAR_SCHEDULER_GPU_QUEUE"] == "new-gpu"
+        assert "CSTAR_SLURM_ACCOUNT" not in os.environ
+        assert "CSTAR_SLURM_QUEUE" not in os.environ
+        assert "CSTAR_SLURM_GPU_QUEUE" not in os.environ
 
 
 def test_reload_warns_once_about_settings_that_differ(

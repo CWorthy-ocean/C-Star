@@ -113,7 +113,7 @@ class TestTiling:
         needs = bp.compute_needs
 
         assert (needs.tasks, needs.gpu_tasks, needs.nodes) == (10, 8, 2)
-        assert needs.slurm_overrides() == {
+        assert needs.scheduler_overrides() == {
             "num_cpus": 10,
             "num_gpus": 8,
             "num_nodes": 2,

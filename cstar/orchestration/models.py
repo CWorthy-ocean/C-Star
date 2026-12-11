@@ -45,7 +45,12 @@ from cstar.base.provenance import HASH_RECIPE_VERSION, canonical_hash
 from cstar.base.utils import generate_schema_ref, lazy_import, slugify
 from cstar.execution.file_system import StateDirectoryManager
 from cstar.orchestration.serialization import register_representer, strenum_representer
-from cstar.system.migration import VersionedDocument
+from cstar.system.migration import (
+    KEY_SV,
+    VersionedDocument,
+    schema_version_of,
+    version_key,
+)
 
 RequiredString: t.TypeAlias = t.Annotated[
     str,
@@ -118,12 +123,78 @@ KEY_REBUILD: t.Final[str] = "rebuild_request"
 id of ``--rebuild`` on submit, set in memory for an application that builds
 ahead). A resumed step attaches to its own build and ignores it."""
 
-COMPUTE_OVERRIDE_NAMESPACES: t.Final[frozenset[str]] = frozenset({"local", "slurm"})
-"""Launcher namespaces recognized as top-level `Step.compute_overrides` keys.
+KEY_SCHEDULER: t.Final[str] = "scheduler"
+"""The compute key every scheduler launcher reads its resources from:
+`compute_overrides["scheduler"]` per step and `compute_environment.scheduler`
+workplan-wide."""
 
-Compute overrides are nested under the launcher that consumes them, e.g.
-`{"slurm": {"num_cpus": 16}}`; a top-level key outside this set would be
-silently ignored at submission and is rejected as a misconfiguration."""
+KEY_LEGACY_SLURM: t.Final[str] = "slurm"
+"""The key that held scheduler resources in workplans older than schema
+`SCHEDULER_KEY_SINCE`. Older documents are read with it renamed to
+`KEY_SCHEDULER`; a newer one that uses it is refused."""
+
+SCHEDULER_KEY_SINCE: t.Final[str] = "1.3.0"
+"""The first workplan schema that reads scheduler resources only from
+`KEY_SCHEDULER`."""
+
+SCHEDULER_LAUNCHER_NAMES: t.Final[frozenset[str]] = frozenset({"slurm", "pbs"})
+"""The names of the launchers that submit each step as a batch job to a scheduler.
+
+The launchers themselves are listed in `cstar.orchestration.launch.registry`, which
+this module cannot import; a test keeps the two in step."""
+
+LAUNCHER_NAMES: t.Final[frozenset[str]] = (
+    frozenset({"local"}) | SCHEDULER_LAUNCHER_NAMES
+)
+"""The names `compute_environment.launcher` accepts."""
+
+COMPUTE_OVERRIDE_KEYS: t.Final[frozenset[str]] = frozenset({KEY_SCHEDULER, "local"})
+"""The top-level keys of `Step.compute_overrides`.
+
+`scheduler` holds the resources for whichever scheduler launcher submits the
+step; each other key is a launcher's name and holds options only that launcher
+understands (today `local`). A top-level key outside this set would be silently
+ignored at submission and is rejected as a misconfiguration."""
+
+
+def rename_legacy_scheduler_key(block: t.Any, where: str) -> t.Any:
+    """Return `block` with the legacy `slurm` key renamed to `scheduler`.
+
+    The rename ignores the document's schema version: `scheduler` is accepted
+    at every version. The input is never changed, because the same data is
+    validated more than once and callers keep their raw mappings.
+
+    Parameters
+    ----------
+    block : t.Any
+        A `compute_environment` or a step's `compute_overrides`.
+    where : str
+        Where `block` sits in the document, for the error message.
+
+    Returns
+    -------
+    t.Any
+        `block` itself when it is not a mapping or has no `slurm` key,
+        otherwise a new dict with the key renamed.
+
+    Raises
+    ------
+    ValueError
+        If `block` holds both `slurm` and `scheduler`.
+    """
+    if not isinstance(block, Mapping) or KEY_LEGACY_SLURM not in block:
+        return block
+    if KEY_SCHEDULER in block:
+        msg = (
+            f"{where} sets both {KEY_LEGACY_SLURM!r} and {KEY_SCHEDULER!r}; "
+            f"keep only {KEY_SCHEDULER!r}"
+        )
+        raise ValueError(msg)
+    return {
+        (KEY_SCHEDULER if key == KEY_LEGACY_SLURM else key): value
+        for key, value in block.items()
+    }
+
 
 TargetDirectoryPath = t.Annotated[
     Path,
@@ -457,8 +528,8 @@ class ComputeNeeds(ConfiguredBaseModel):
             raise ValueError(msg)
         return self
 
-    def slurm_overrides(self) -> dict[str, int | bool]:
-        """Return these needs as the step's ``compute_overrides["slurm"]`` entries.
+    def scheduler_overrides(self) -> dict[str, int | bool]:
+        """Return these needs as the step's ``compute_overrides["scheduler"]`` entries.
 
         This is the one place that shape is derived from a blueprint's needs.
         Flags that are off are omitted, so an explicitly declared value is never
@@ -1065,16 +1136,24 @@ class Step(ConfiguredBaseModel):
             )
         return value
 
+    @field_validator("compute_overrides", mode="before")
+    @classmethod
+    def _rename_legacy_scheduler_key(cls, value: t.Any, info: ValidationInfo) -> t.Any:
+        """Read a legacy `slurm` block as `scheduler`."""
+        return rename_legacy_scheduler_key(
+            value, f"step {info.data.get('name')!r} compute_overrides"
+        )
+
     @field_validator("compute_overrides", mode="after")
     @classmethod
     def _known_compute_namespaces(cls, value: KeyValueStore) -> KeyValueStore:
         """Reject compute overrides that no launcher would consume."""
-        if unknown := sorted(set(value) - COMPUTE_OVERRIDE_NAMESPACES):
+        if unknown := sorted(set(value) - COMPUTE_OVERRIDE_KEYS):
             raise ValueError(
                 f"unknown compute_overrides key(s) {unknown}: compute overrides "
-                "must be nested under a launcher namespace "
-                f"({', '.join(sorted(COMPUTE_OVERRIDE_NAMESPACES))}), "
-                'e.g. {"slurm": {"num_cpus": 16}}'
+                "must be nested under one of "
+                f"({', '.join(sorted(COMPUTE_OVERRIDE_KEYS))}), "
+                'e.g. {"scheduler": {"num_cpus": 16}}'
             )
         return value
 
@@ -1188,7 +1267,7 @@ class Workplan(ConfiguredBaseModel, VersionedDocument):
 
     SCHEMA_LABEL: t.ClassVar[str] = "workplan"
 
-    schema_version: str = Field(default="1.2.0")
+    schema_version: str = Field(default="1.3.0")
     """The version of the workplan schema the document was written with. A
     document without one predates versioning and reads as 1.0.0; a newer one
     than this build's loads only when it holds nothing this build does not know
@@ -1258,6 +1337,64 @@ class Workplan(ConfiguredBaseModel, VersionedDocument):
             )
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_legacy_scheduler_key(cls, data: t.Any) -> t.Any:
+        """Refuse `slurm` resources in a document at schema 1.3.0 or newer.
+
+        Older documents pass through; the field validators rename their keys.
+
+        Raises
+        ------
+        ValueError
+            If the document's schema reads resources from `scheduler` and it
+            uses `slurm` anywhere; the message names every place.
+        """
+        if not isinstance(data, Mapping):
+            return data
+        steps = data.get("steps")
+        blocks = [("compute_environment", data.get("compute_environment"))] + [
+            (
+                f"step {step.get('name')!r} compute_overrides",
+                step.get("compute_overrides"),
+            )
+            for step in (steps if isinstance(steps, Sequence) else [])
+            if isinstance(step, Mapping)
+        ]
+        legacy = [
+            where
+            for where, block in blocks
+            if isinstance(block, Mapping) and KEY_LEGACY_SLURM in block
+        ]
+        if not legacy:
+            return data
+        for where, block in blocks:
+            # a block setting both keys is refused at every version, naming both
+            rename_legacy_scheduler_key(block, where)
+
+        try:
+            found = version_key(schema_version_of(data.get(KEY_SV)))
+        except ValueError:
+            return data
+        if found < version_key(SCHEDULER_KEY_SINCE):
+            return data
+        msg = (
+            f"workplan schema {SCHEDULER_KEY_SINCE} and later read compute "
+            f"resources from {KEY_SCHEDULER!r}; rename {KEY_LEGACY_SLURM!r} to "
+            f"{KEY_SCHEDULER!r} in {'; '.join(legacy)}"
+        )
+        raise ValueError(msg)
+
+    @field_validator("compute_environment", mode="before")
+    @classmethod
+    def _rename_legacy_scheduler_key(cls, value: t.Any) -> t.Any:
+        """Store a legacy `slurm` block as `scheduler`.
+
+        The raw mapping is what launchers and transforms read, so the rename
+        has to reach it and not only a validated copy.
+        """
+        return rename_legacy_scheduler_key(value, "compute_environment")
 
     @field_validator("steps", mode="before")
     @classmethod

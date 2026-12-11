@@ -65,7 +65,6 @@ def setup(
     cancel = mock.AsyncMock(return_value=[])
     load = mock.AsyncMock(return_value=DagStatus({}))
     refresh = mock.Mock()
-    resumable = mock.Mock(resumable=True)
     with (
         mock.patch(LOOKUP, mock.AsyncMock(return_value=run)),
         mock.patch.object(
@@ -80,7 +79,6 @@ def setup(
         mock.patch(f"{CLI}.require_writable"),
         mock.patch(f"{CLI}.LiveWorkplan.load", return_value=_workplan(tmp_path)),
         mock.patch(f"{CLI}.get_launcher", return_value=mock.Mock()),
-        mock.patch(f"{CLI}.get_application", return_value=resumable),
         mock.patch(f"{CLI}.cancel_run_steps", cancel),
         mock.patch(f"{CLI}.load_run_state", load),
         mock.patch(f"{CLI}.refresh_run_manifest", refresh),
@@ -297,26 +295,3 @@ def test_the_resume_hint_follows_a_stopped_running_step(
 
     paused = _invoke("pause", RUN_ID)
     assert "--resume" not in paused.output
-
-
-def test_resume_warns_of_a_step_that_never_started(
-    setup: tuple[_Setup, WorkplanRun],
-) -> None:
-    """Verify a step cancelled while queued with its dependencies Done is named,
-    and one still waiting on a cancelled dependency is not.
-    """
-    mocks, _ = setup
-    mocks.cancel_run_steps.return_value = [
-        _outcome("a", Status.Running),
-        _outcome("b", Status.Submitted),
-        _outcome("c", Status.Submitted),
-    ]
-    # `b` waits on `a`, which was cancelled; `c` has no dependency to wait on
-    mocks.load_run_state.return_value = DagStatus(
-        {"a": Status.Cancelled, "b": Status.Cancelled, "c": Status.Cancelled}
-    )
-
-    result = _invoke("cancel", RUN_ID, "--yes")
-
-    assert "Warning: --resume would also try to resume 'c'," in result.output
-    assert "'b'" not in result.output.split("Warning:")[1]

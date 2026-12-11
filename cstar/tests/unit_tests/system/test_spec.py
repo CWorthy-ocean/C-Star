@@ -11,7 +11,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from cstar.system.environment import EnvSettingsBase, SlurmSettingsBase
+from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.manager import context_from_file
 from cstar.system.migration import CstarSchemaTooNewError
 from cstar.system.scheduler import (
@@ -471,15 +471,15 @@ def test_pbs_queries_max_cpus_per_node_once() -> None:
         pytest.param(MINIMAL, None, id="no-scheduler"),
         pytest.param(_slurm(), set(), id="nothing-required"),
         pytest.param(
-            _slurm(require=["account"]), {"CSTAR_SLURM_ACCOUNT"}, id="account"
+            _slurm(require=["account"]), {"CSTAR_SCHEDULER_ACCOUNT"}, id="account"
         ),
-        pytest.param(_slurm(require=["queue"]), {"CSTAR_SLURM_QUEUE"}, id="queue"),
+        pytest.param(_slurm(require=["queue"]), {"CSTAR_SCHEDULER_QUEUE"}, id="queue"),
         pytest.param(
             _slurm(require=["account", "queue"]),
-            {"CSTAR_SLURM_ACCOUNT", "CSTAR_SLURM_QUEUE"},
+            {"CSTAR_SCHEDULER_ACCOUNT", "CSTAR_SCHEDULER_QUEUE"},
             id="both",
         ),
-        pytest.param(_pbs(require=["account"]), {"CSTAR_SLURM_ACCOUNT"}, id="pbs"),
+        pytest.param(_pbs(require=["account"]), {"CSTAR_SCHEDULER_ACCOUNT"}, id="pbs"),
     ],
 )
 def test_settings_class_requires_what_require_lists(
@@ -491,7 +491,7 @@ def test_settings_class_requires_what_require_lists(
     if exp_required is None:
         assert klass is EnvSettingsBase
         return
-    assert issubclass(klass, SlurmSettingsBase)
+    assert issubclass(klass, SchedulerSettingsBase)
     assert klass.required_settings() == exp_required
 
 

@@ -32,6 +32,7 @@ from cstar.orchestration.launch.common import (
     cancel_prior_attempt,
     is_foreign_handle,
     prior_of_this_run,
+    prior_status,
     resolve_prior_attempt,
     untracked_location,
     waits_on_replaced_dependency,
@@ -534,6 +535,7 @@ class LocalLauncher(Launcher[LocalHandle]):
                     status=Status.Submitted,
                     pre_run=step.pre_run,
                     submitted_at=submitted_at,
+                    step_dir=step.working_dir.as_posix(),
                 )
 
                 handle.process = local_process
@@ -843,7 +845,7 @@ class LocalLauncher(Launcher[LocalHandle]):
         reuse_prior: bool = False
 
         if prior_handle:
-            last_status = await LocalLauncher.query_status(prior_handle)
+            last_status = await prior_status(cls, prior_handle)
             # an attempt under another launcher, or a process on another host,
             # can be neither checked nor stopped from here
             untracked = untracked_location(prior_handle, cls.name)

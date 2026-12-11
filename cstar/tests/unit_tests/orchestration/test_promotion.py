@@ -17,6 +17,7 @@ from cstar.orchestration import promotion
 from cstar.orchestration.manifest import (
     ATTEMPTS_DIR_NAME,
     RUN_MANIFEST_NAME,
+    STEP_PROGRESS_NAME,
     STEP_RECORD_NAME,
     Product,
     RunManifest,
@@ -126,6 +127,7 @@ def planned(build_run: Callable[..., BuiltRun], tmp_path: Path) -> Planned:
     write(first / "work/a.ovrd.yaml")
     write(first / "work/notes.txt")
     write(first / "input/data.nc")
+    write(first / STEP_PROGRESS_NAME)
     write(second / "output/c.nc", "c" * 3)
     record_products(first, FIRST, ["output/a.nc", "output/b.nc", "output/gone.nc"])
     record_products(second, SECOND, ["output/c.nc"])
@@ -163,10 +165,13 @@ def test_artifacts_hold_the_small_files_that_describe_the_run(
         f"{RUN_ID}_original.bak",
         f"{ATTEMPTS_DIR_NAME}/20261015T120000/workplan.yaml",
         f"{first}/{STEP_RECORD_NAME}",
+        f"{first}/{STEP_PROGRESS_NAME}",
         f"{first}/logs/x.out",
         f"{first}/work/a.ovrd.yaml",
         f"{second}/{STEP_RECORD_NAME}",
     } <= artifacts
+    # a step without a marker (a run of an earlier release) has none to copy
+    assert f"{second}/{STEP_PROGRESS_NAME}" not in artifacts
     assert not [a for a in artifacts if "/output/" in a or "/input/" in a]
     assert f"{first}/work/notes.txt" not in artifacts
 

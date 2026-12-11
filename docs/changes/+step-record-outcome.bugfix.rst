@@ -1,0 +1,2 @@
+A step's record (``cstar-step.yaml``) now says how the step ended: a cancelled step's record no longer says ``failed`` or ``running``, and a failed setup or post-run is recorded as ``failed``, not ``completed``.
+- ``cstar blueprint run`` exits 0 only when the step completed and 1 otherwise; it exited with the number of errors, so a completed step with an earlier error recorded ``completed`` but exited non-zero.

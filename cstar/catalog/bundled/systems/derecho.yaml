@@ -31,3 +31,6 @@ scheduler:
     - {name: main, max_walltime: "12:00:00"}
     - {name: preempt, max_walltime: "24:00:00"}
     - {name: develop, max_walltime: "6:00:00"}
+  # CPU nodes have 128 cores; without this C-Star asks `pbsnodes -a` about every
+  # node. https://ncar-hpc-docs.readthedocs.io/en/latest/pbs/charging/
+  max_cpus_per_node: 128

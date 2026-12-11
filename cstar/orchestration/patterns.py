@@ -27,6 +27,7 @@ from cstar.applications.ucla_roms.transforms import (
 from cstar.base.utils import WALLTIME_RE, deep_merge
 from cstar.orchestration.models import (
     BLUEPRINT_METADATA_FIELDS,
+    KEY_SCHEDULER,
     ConfiguredBaseModel,
     DeferredBlueprintRef,
     InlineBlueprintRef,
@@ -314,7 +315,7 @@ def _chain(
                     "the SLURM walltime format (e.g. 03:00:00 or 1-12:00:00)"
                 )
                 raise ValueError(msg)
-            compute = deep_merge(compute, {"slurm": {"max_walltime": wt}})
+            compute = deep_merge(compute, {KEY_SCHEDULER: {"max_walltime": wt}})
 
         directives = copy.deepcopy(base.directives)
         if chain_directive:
@@ -476,7 +477,7 @@ def forge_then_run(
         blueprint=DeferredBlueprintRef(from_step=forge_name, filename=emitted.filename),
         # a deferred blueprint cannot be inspected at submit time; size the step
         # from the emitted blueprint's partitioning
-        compute_overrides={"slurm": emitted.compute_needs.slurm_overrides()},
+        compute_overrides={KEY_SCHEDULER: emitted.compute_needs.scheduler_overrides()},
     )
     return Generated(steps=[forge_step, run_step], runs={})
 

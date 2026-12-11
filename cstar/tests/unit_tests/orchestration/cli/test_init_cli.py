@@ -34,11 +34,11 @@ from cstar.cli.environment import register_kernel, shell_init
 from cstar.cli.environment.register_kernel import RegisterKernelError
 from cstar.cli.environment.shell_init import Shell
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_ACCOUNT,
-    ENV_CSTAR_SLURM_GPU_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.environment import EnvSettingsBase
 from cstar.system.manager import (
@@ -69,9 +69,9 @@ REAL_SELECT_SYSTEM = init_module.select_system
 """The system choice as written, captured before the autouse fixture stubs it."""
 SCRATCH_VARIABLES = ("SCRATCH", "SCRATCH_DIR", "LOCAL_SCRATCH")
 CLEARED_VARIABLES = (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_QUEUE,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_QUEUE,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
     ENV_CSTAR_PROJECT_HOME,
     ENV_CSTAR_CATALOG,
     "PROJECT",
@@ -428,8 +428,8 @@ def test_yes_on_slurm_keeps_exported_scheduler_settings(
     slurm: None,
 ) -> None:
     """Exported account and queue move into the file; the walltime default is not pinned."""
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "m1234")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "regular")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "m1234")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "regular")
 
     def query(args: t.Sequence[str]) -> list[str]:
         return ["m1234|regular", "m5678|"] if args[0] == "sacctmgr" else ["regular*"]
@@ -444,10 +444,10 @@ def test_yes_on_slurm_keeps_exported_scheduler_settings(
     assert "Press Enter to keep" not in output
     assert "SLURM account (required" not in output
     config = read_user_config(isolate_user_config)
-    assert config[ENV_CSTAR_SLURM_ACCOUNT] == "m1234"
-    assert config[ENV_CSTAR_SLURM_QUEUE] == "regular"
-    assert ENV_CSTAR_SLURM_MAX_WALLTIME not in config
-    assert f"# {ENV_CSTAR_SLURM_MAX_WALLTIME}=" in isolate_user_config.read_text()
+    assert config[ENV_CSTAR_SCHEDULER_ACCOUNT] == "m1234"
+    assert config[ENV_CSTAR_SCHEDULER_QUEUE] == "regular"
+    assert ENV_CSTAR_SCHEDULER_MAX_WALLTIME not in config
+    assert f"# {ENV_CSTAR_SCHEDULER_MAX_WALLTIME}=" in isolate_user_config.read_text()
     assert "remove the export line" in output
 
 
@@ -461,9 +461,9 @@ def test_yes_on_slurm_warns_about_unset_required_settings(
     output = flatten_cli_output(result.output)
 
     assert result.exit_code == 0, result.output
-    assert f"{ENV_CSTAR_SLURM_ACCOUNT} is not set; a workplan run" in output
-    assert f"{ENV_CSTAR_SLURM_QUEUE} is not set; a workplan run" in output
-    assert f"{ENV_CSTAR_SLURM_MAX_WALLTIME} is not set" not in output
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT} is not set; a workplan run" in output
+    assert f"{ENV_CSTAR_SCHEDULER_QUEUE} is not set; a workplan run" in output
+    assert f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME} is not set" not in output
 
 
 def test_interactive_slurm_run_sets_only_what_is_answered(
@@ -480,7 +480,9 @@ def test_interactive_slurm_run_sets_only_what_is_answered(
     assert result.exit_code == 0, result.output
     assert "SLURM account (required on this system)" in output
     assert "[48:00:00]" in output
-    assert read_user_config(isolate_user_config) == {ENV_CSTAR_SLURM_ACCOUNT: "m1234"}
+    assert read_user_config(isolate_user_config) == {
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "m1234"
+    }
 
 
 def test_plain_slurm_system_offers_no_gpu_settings(
@@ -494,7 +496,7 @@ def test_plain_slurm_system_offers_no_gpu_settings(
 
     assert result.exit_code == 0, result.output
     assert "GPU" not in output
-    assert ENV_CSTAR_SLURM_GPU_ACCOUNT not in output
+    assert ENV_CSTAR_SCHEDULER_GPU_ACCOUNT not in output
 
 
 def test_gpu_slurm_system_offers_optional_gpu_settings(
@@ -517,8 +519,8 @@ def test_gpu_slurm_system_offers_optional_gpu_settings(
     )
     assert "Queue for GPU jobs (optional; defaults to gpuq)" in output
     assert read_user_config(isolate_user_config) == {
-        ENV_CSTAR_SLURM_ACCOUNT: "m1234",
-        ENV_CSTAR_SLURM_GPU_ACCOUNT: "m1234_g",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "m1234",
+        ENV_CSTAR_SCHEDULER_GPU_ACCOUNT: "m1234_g",
     }
 
 
@@ -533,8 +535,8 @@ def test_yes_on_gpu_slurm_system_never_warns_about_unset_gpu_settings(
 
     assert result.exit_code == 0, result.output
     assert "GPU jobs go to the `gpuq` queue" in output
-    assert f"{ENV_CSTAR_SLURM_GPU_ACCOUNT} is not set" not in output
-    assert f"{ENV_CSTAR_SLURM_GPU_QUEUE} is not set" not in output
+    assert f"{ENV_CSTAR_SCHEDULER_GPU_ACCOUNT} is not set" not in output
+    assert f"{ENV_CSTAR_SCHEDULER_GPU_QUEUE} is not set" not in output
 
 
 def test_rerun_prefills_from_the_file_and_carries_other_settings(
@@ -546,7 +548,9 @@ def test_rerun_prefills_from_the_file_and_carries_other_settings(
 ) -> None:
     """A re-run offers the file's values and keeps settings it does not prompt for."""
     path = isolate_user_config
-    path.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n{ENV_CSTAR_LOG_LEVEL}=DEBUG\n")
+    path.write_text(
+        f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n{ENV_CSTAR_LOG_LEVEL}=DEBUG\n"
+    )
 
     result = run_init(input="\n\n\nn\n\n\n\nn\nn\n")
     output = flatten_cli_output(result.output)
@@ -555,10 +559,10 @@ def test_rerun_prefills_from_the_file_and_carries_other_settings(
     assert "exists; this run reviews and updates it" in output
     assert "[m1234]" in output
     assert read_user_config(path) == {
-        ENV_CSTAR_SLURM_ACCOUNT: "m1234",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "m1234",
         ENV_CSTAR_LOG_LEVEL: "DEBUG",
     }
-    assert f"# {ENV_CSTAR_SLURM_QUEUE}=" in path.read_text().splitlines()
+    assert f"# {ENV_CSTAR_SCHEDULER_QUEUE}=" in path.read_text().splitlines()
 
 
 def test_rerun_with_all_defaults_rewrites_the_file_identically(
@@ -617,13 +621,13 @@ def test_dash_unsets_a_value_the_file_set(
 ) -> None:
     """Answering `-` removes a setting the file previously held."""
     path = isolate_user_config
-    path.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    path.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
 
     result = run_init(input="-\n\n\nn\n\n\n\nn\nn\n")
 
     assert result.exit_code == 0, result.output
     assert read_user_config(path) == {}
-    assert f"# {ENV_CSTAR_SLURM_ACCOUNT}=" in path.read_text().splitlines()
+    assert f"# {ENV_CSTAR_SCHEDULER_ACCOUNT}=" in path.read_text().splitlines()
 
 
 def test_undetected_shell_reports_the_manual_command(
@@ -889,7 +893,7 @@ def test_fallback_answered_with_a_slurm_system_continues_with_its_prompts(
     assert "SLURM account (required on this system)" in output
     assert read_user_config(isolate_user_config) == {
         ENV_CSTAR_SYSTEM: "fakeslurm",
-        ENV_CSTAR_SLURM_ACCOUNT: "m1234",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "m1234",
     }
 
 
@@ -1219,7 +1223,7 @@ def test_rewrite_keeps_lines_it_does_not_apply(
         f"{ENV_FF_DEVELOPER_MODE}=1\n"
         f"{ENV_CSTAR_RUNID}=abc\n"
         "SLURM_ACCOUNT=m1234\n"
-        f"{ENV_CSTAR_SLURM_ACCOUNT}\n"
+        f"{ENV_CSTAR_SCHEDULER_ACCOUNT}\n"
     )
 
     result = run_init("--yes")
@@ -1234,7 +1238,7 @@ def test_rewrite_keeps_lines_it_does_not_apply(
     assert f"# {ENV_FF_DEVELOPER_MODE}=1" in lines
     assert f"# {ENV_CSTAR_RUNID}=abc" in lines
     assert "# SLURM_ACCOUNT=m1234" in lines
-    assert f"# {ENV_CSTAR_SLURM_ACCOUNT}" in lines
+    assert f"# {ENV_CSTAR_SCHEDULER_ACCOUNT}" in lines
     assert read_user_config(path) == {ENV_CSTAR_LOG_LEVEL: "DEBUG"}
 
 
@@ -1248,7 +1252,9 @@ def test_rewrite_sets_apart_a_value_the_loader_skips(
     active, as another version may accept the value, and a rerun keeps it as is.
     """
     path = isolate_user_config
-    path.write_text(f"{ENV_CSTAR_LOG_LEVEL}=loud\n{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    path.write_text(
+        f"{ENV_CSTAR_LOG_LEVEL}=loud\n{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n"
+    )
 
     result = run_init("--yes")
 
@@ -1262,7 +1268,7 @@ def test_rewrite_sets_apart_a_value_the_loader_skips(
     )
     assert f"{ENV_CSTAR_LOG_LEVEL}=loud" not in result.output
     assert "(1 setting(s) set)" in result.output
-    assert read_user_config(path) == {ENV_CSTAR_SLURM_ACCOUNT: "m1234"}
+    assert read_user_config(path) == {ENV_CSTAR_SCHEDULER_ACCOUNT: "m1234"}
     assert run_init("--yes").exit_code == 0
     assert path.read_text() == text
 
@@ -1688,43 +1694,59 @@ def test_a_slurm_file_drives_the_scheduler_prompts(
     assert "SLURM account (required on this system)" in output
     assert "SLURM queue or partition (required on this system)" in output
     assert "Queue for GPU jobs (optional; defaults to gpu)" in output
-    assert read_user_config(isolate_user_config)[ENV_CSTAR_SLURM_ACCOUNT] == "m1234"
+    assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_ACCOUNT] == "m1234"
 
 
-def test_a_pbs_file_says_jobs_are_not_submitted(
+def test_a_pbs_file_drives_the_pbs_scheduler_prompts(
     run_init: Callable[..., Result],
     flatten_cli_output: Callable[[str], str],
     isolate_user_config: Path,
     user_catalog: Path,
     tmp_path: Path,
 ) -> None:
+    """A PBS system gets the account, queue and walltime prompts in PBS words, the
+    queues its scheduler lists, and none of SLURM's hints.
+    """
     path = write_system_file(tmp_path / "downloads", bundled="derecho")
 
-    result = run_init("--yes", "--system-file", str(path))
+    result = run_init(
+        "--system-file",
+        str(path),
+        input="UABC0001\nmain\n\n\n\n\n\n" + SHELL_AND_KERNEL,
+    )
     output = flatten_cli_output(result.output)
 
     assert result.exit_code == 0, result.output
     assert "scheduler: PBS" in output
     assert "Scheduler (PBS)" in output
-    assert "Job submission through PBS is not supported yet" in output
-    assert "qsub -I" in output
-    assert "SLURM account" not in output
+    assert "Queues on this system: main, preempt, develop" in output
+    assert "PBS project code (account)" in output
+    assert "PBS queue" in output
+    assert "Default walltime limit per job (HH:MM:SS)" in output
+    assert "not supported" not in output
+    assert "SLURM" not in output
+    assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_ACCOUNT] == (
+        "UABC0001"
+    )
+    assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_QUEUE] == "main"
 
 
-def test_a_pbs_system_without_a_file_says_it_too(
+def test_a_pbs_system_without_a_file_gets_the_pbs_section(
     run_init: Callable[..., Result],
     flatten_cli_output: Callable[[str], str],
     isolate_user_config: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`--yes` shows the PBS section without asking anything."""
     use_context(monkeypatch, registered_context("derecho"))
 
     result = run_init("--yes")
+    output = flatten_cli_output(result.output)
 
     assert result.exit_code == 0, result.output
-    assert "Job submission through PBS is not supported yet" in (
-        flatten_cli_output(result.output)
-    )
+    assert "Scheduler (PBS)" in output
+    assert "Queues on this system:" in output
+    assert "not supported" not in output
 
 
 @pytest.mark.parametrize("kind", ["bad", "url", "missing"])
@@ -1962,3 +1984,24 @@ def test_fallback_system_section_points_at_the_system_skill(
 
     assert result.exit_code == 0, result.output
     assert flatten_cli_output(SYSTEM_SKILL_HINT) in flatten_cli_output(result.output)
+
+
+def test_rewrite_renames_an_old_setting_name(
+    run_init: Callable[..., Result],
+    isolate_user_config: Path,
+    laptop_data_home: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a file holding an old setting name is rewritten under the new name
+    with its value, and the old line is gone.
+    """
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    path = isolate_user_config
+    path.write_text("CSTAR_SLURM_ACCOUNT=abc\n")
+
+    result = run_init("--yes")
+
+    assert result.exit_code == 0, result.output
+    lines = path.read_text().splitlines()
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=abc" in lines
+    assert not [line for line in lines if "CSTAR_SLURM_ACCOUNT=" in line]

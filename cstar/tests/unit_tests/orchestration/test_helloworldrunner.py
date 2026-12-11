@@ -20,23 +20,25 @@ from cstar.applications.hello_world import (
 from cstar.base.env import ENV_CSTAR_RUNID
 from cstar.cli.blueprint.run import app as app_run_blueprint
 from cstar.cli.workplan.run import app as app_run_workplan
+from cstar.cli.workplan.run import get_step_summary_display
 from cstar.entrypoint.config import get_service_config
 from cstar.entrypoint.runner import execution_facts
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.adapter import StepToPlaceholderAdapter
+from cstar.orchestration.dag_runner import ExecutiveStepSummary
 from cstar.orchestration.manifest import (
     STEP_RECORD_NAME,
     ExecutionFacts,
     read_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity, Workplan, WorkplanState
-from cstar.orchestration.orchestration import LiveWorkplan
+from cstar.orchestration.orchestration import LiveWorkplan, ProcessHandle
 from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.tracking import TrackingRepository
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.manager import registered_context
 from cstar.system.scheduler import SlurmQOS, SlurmScheduler
@@ -125,7 +127,7 @@ def heterogeneous_workplan_path(
         name="heterogeneous-workplan",
         description="This is a test workplan containing steps triggering different applications",
         state=WorkplanState.Draft,
-        compute_environment={"slurm": {"max_walltime": "00:10:00"}},
+        compute_environment={"scheduler": {"max_walltime": "00:10:00"}},
         runtime_vars=["var1", "var2"],
         steps=[
             hw_single_step_wp.steps[0],
@@ -272,8 +274,8 @@ def test_hello_world_workplan_scheduling(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
 
     run_id = str(uuid.uuid4())
@@ -318,8 +320,8 @@ def test_workplan_run_unknown_clobber_step_fails_fast(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
 
     with (
@@ -362,9 +364,9 @@ def test_heterogeneous_workplan(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_ACCOUNT: "abc123",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "abc123",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     run_id = str(uuid.uuid4())
     with (
@@ -408,8 +410,8 @@ def test_hw_runner_bp_only(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env: dict[str, str] = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     with (
         mock.patch.dict(os.environ, custom_env),
@@ -450,8 +452,8 @@ def test_hello_world_blueprint_runs_without_slurm_settings(
     monkeypatch : pytest.MonkeyPatch
         Fixture used to unset the SLURM settings.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
     scheduler = SlurmScheduler(
         queues=[SlurmQOS(name="wholenode", query_name="wholenode")],
         primary_queue_name="wholenode",
@@ -524,8 +526,8 @@ def test_hello_world_workplan_relative_blueprint_path(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     run_id = str(uuid.uuid4())
     with (
@@ -683,6 +685,108 @@ def test_execution_facts_leave_unreported_values_empty() -> None:
     )
 
 
+def _nodefile(tmp_path: Path, hosts: dict[str, int]) -> Path:
+    """Write a PBS node file listing each host once per rank."""
+    path = tmp_path / "nodes"
+    path.write_text("".join(f"{host}\n" * n for host, n in hosts.items()))
+    return path
+
+
+def test_execution_facts_in_a_pbs_job(tmp_path: Path) -> None:
+    """Verify a PBS job's facts: a host line per rank, so tasks count the lines
+    and nodes the distinct hosts.
+    """
+    environ = {
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(_nodefile(tmp_path, {"node1": 4, "node2": 4})),
+        "NCPUS": "128",
+        "PBS_QUEUE": "main",
+        "PBS_ACCOUNT": "UABC0001",
+    }
+
+    assert execution_facts(environ) == ExecutionFacts(
+        scheduler="pbs",
+        job_id="123.desched1",
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        nodes=2,
+        tasks=8,
+        cpus=128,
+        partition="main",
+        account="UABC0001",
+    )
+
+
+def test_execution_facts_in_a_pbs_job_with_a_missing_nodefile(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an unreadable node file leaves the counts at zero and fails nothing."""
+    environ = {
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(tmp_path / "absent"),
+    }
+
+    with caplog.at_level(logging.DEBUG, logger="cstar.entrypoint.runner"):
+        facts = execution_facts(environ)
+
+    assert (facts.scheduler, facts.job_id) == ("pbs", "123.desched1")
+    assert (facts.nodes, facts.tasks, facts.cpus) == (0, 0, 0)
+    assert (facts.partition, facts.account) == ("", "")
+    assert any("PBS_NODEFILE" in r.getMessage() for r in caplog.records)
+
+
+def test_execution_facts_in_a_pbs_job_without_a_nodefile_variable() -> None:
+    """Verify a PBS job that names no node file records no counts."""
+    facts = execution_facts({"PBS_JOBID": "123.desched1"})
+
+    assert (facts.scheduler, facts.nodes, facts.tasks) == ("pbs", 0, 0)
+
+
+def test_execution_facts_prefer_slurm_when_both_are_set(tmp_path: Path) -> None:
+    """Verify a SLURM job id wins over a PBS one."""
+    environ = {
+        "SLURM_JOB_ID": "77",
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(_nodefile(tmp_path, {"node1": 2})),
+    }
+
+    facts = execution_facts(environ)
+
+    assert (facts.scheduler, facts.job_id, facts.tasks) == ("slurm", "77", 0)
+
+
+@pytest.mark.parametrize(
+    ("launcher_name", "label"),
+    [("slurm", "SLURM Job ID"), ("pbs", "PBS Job ID"), ("local", "Process ID")],
+)
+def test_step_summary_labels_the_job_id_by_scheduler(
+    tmp_path: Path, launcher_name: str, label: str
+) -> None:
+    """Verify the job-id label names the scheduler of the launcher that made the
+    handle, and a local process keeps the generic label.
+    """
+    sentinel = tmp_path / "sentinel.json"
+    handle = ProcessHandle(
+        pid="123.desched1", name="step", run_id="r", launcher_name=launcher_name
+    )
+    with mock.patch("cstar.cli.workplan.run.try_deserialize", return_value=handle):
+        text = get_step_summary_display(
+            ExecutiveStepSummary(
+                name="step",
+                log_path="log",
+                script_path="script",
+                working_dir="wd",
+                blueprint_path="bp",
+                launcher=launcher_name,
+                task_id="123.desched1",
+                sentinel_path=sentinel,
+            )
+        )
+
+    assert f"- {label}:" in text
+    assert "123.desched1" in text
+
+
 @pytest.mark.parametrize("value", ["abc", "2(x3)", "1.5"])
 def test_execution_facts_count_an_unparseable_value_as_zero(
     value: str, caplog: pytest.LogCaptureFixture
@@ -782,7 +886,7 @@ async def test_runner_records_failure(hello_world_bp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_runner_records_start_failure(hello_world_bp_path: Path) -> None:
-    """Verify a run that fails to start leaves an `unsubmitted` record."""
+    """Verify a run that fails to start leaves a `failed` record."""
     runner = _hw_runner(hello_world_bp_path)
 
     with mock.patch.object(
@@ -793,7 +897,8 @@ async def test_runner_records_start_failure(hello_world_bp_path: Path) -> None:
 
     record = read_step_record(runner.blueprint.effective_working_dir)
     assert record is not None
-    assert record.outcome == "unsubmitted"
+    assert record.outcome == "failed"
+    assert "no start" in record.errors
 
 
 @pytest.mark.asyncio

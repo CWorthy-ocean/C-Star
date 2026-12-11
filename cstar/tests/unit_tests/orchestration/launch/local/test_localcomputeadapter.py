@@ -29,7 +29,7 @@ def test_localcomputeadapter_adapt_null(
     "compute_overrides",
     [
         pytest.param(
-            {"slurm": {"max_walltime": "00:10:00"}}, id="no applicable overrides"
+            {"scheduler": {"max_walltime": "00:10:00"}}, id="no applicable overrides"
         ),
         pytest.param({"local": None}, id="null overrides"),
         pytest.param({"local": {}}, id="empty local overrides"),
@@ -57,7 +57,7 @@ def test_localcomputeadapter_adapt_happy_path() -> None:
     # provide SLURM and local to verify the adapter uses the local overrides
     model: KeyValueStore = {
         "local": {"max_walltime": exp_walltime, "force_kill_timeout": exp_fk_timeout},
-        "slurm": {"max_walltime": "00:10:00", "force_kill_timeout": "45s"},
+        "scheduler": {"max_walltime": "00:10:00", "force_kill_timeout": "45s"},
     }
     adapter = LocalComputeAdapter()
 

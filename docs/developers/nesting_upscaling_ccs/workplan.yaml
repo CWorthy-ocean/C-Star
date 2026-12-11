@@ -42,7 +42,7 @@
 #
 # Where it runs: `compute_environment` names no launcher, so C-Star picks the one for the
 # machine: SLURM where there is a scheduler, local processes otherwise (a workstation).
-# Every step therefore carries both a `local` and a `slurm` entry in `compute_overrides`.
+# Every step therefore carries both a `local` and a `scheduler` entry in `compute_overrides`.
 # The `local` time limits are generous upper bounds, not estimates. A workstation run
 # starts the same number of MPI ranks as the tiling gives (np_x * np_y of each roms step:
 # up to 50 for full.vars), so it needs that many cores or a smaller tiling.
@@ -55,7 +55,7 @@
 # memory a job gets scales with its CPUs (forge peaks near 20 GB and was killed for memory
 # at 8 CPUs on one).
 #
-# The SLURM time limits (`slurm.max_walltime`) are sized for full.vars: a 365-day parent
+# The SLURM time limits (`scheduler.max_walltime`) are sized for full.vars: a 365-day parent
 # and a 184-day child and parent_up, about 3 times the estimated time, rounded up. The
 # estimate is rough, from rates measured per simulated day on one cluster: forge about 19 s
 # (forge_child 15 s) plus 1 min fixed; ROMS 35 s for parent, 53 s for child and 51 s for
@@ -114,7 +114,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "12:00:00"
-      slurm:
+      scheduler:
         num_cpus: 32
         max_walltime: "06:00:00"  # full.vars estimate about 2 h
 
@@ -148,7 +148,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "04:00:00"
-      slurm:
+      scheduler:
         num_cpus: 32
         max_walltime: "02:30:00"  # full.vars estimate about 0.8 h
 
@@ -172,7 +172,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "08:00:00"
-      slurm:
+      scheduler:
         num_cpus: 32
         max_walltime: "03:00:00"  # full.vars estimate about 1 h
 
@@ -189,7 +189,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "24:00:00"
-      slurm:
+      scheduler:
         num_cpus: 16
         max_walltime: "11:00:00"  # full.vars estimate about 3.6 h
 
@@ -209,7 +209,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "01:00:00"
-      slurm:
+      scheduler:
         num_cpus: 4
         max_walltime: "00:30:00"
 
@@ -232,7 +232,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "24:00:00"
-      slurm:
+      scheduler:
         num_cpus: 50
         max_walltime: "08:30:00"  # full.vars estimate about 2.7 h
 
@@ -248,7 +248,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "01:00:00"
-      slurm:
+      scheduler:
         num_cpus: 4
         max_walltime: "00:30:00"
 
@@ -273,7 +273,7 @@ steps:
     compute_overrides:
       local:
         max_walltime: "24:00:00"
-      slurm:
+      scheduler:
         num_cpus: 16
         max_walltime: "08:00:00"  # full.vars estimate about 2.6 h
 
@@ -303,6 +303,6 @@ steps:
     compute_overrides:
       local:
         max_walltime: "04:00:00"
-      slurm:
+      scheduler:
         num_cpus: 8
         max_walltime: "02:00:00"

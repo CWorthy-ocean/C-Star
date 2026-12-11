@@ -52,6 +52,7 @@ from cstar.execution.file_system import (
     write_text_atomic,
 )
 from cstar.orchestration.models import (
+    SCHEDULER_LAUNCHER_NAMES,
     BlueprintIdentity,
     CatalogSpecRef,
     ConfiguredBaseModel,
@@ -89,6 +90,9 @@ RUN_MANIFEST_NAME: t.Final[str] = "cstar-run.yaml"
 
 STEP_RECORD_NAME: t.Final[str] = "cstar-step.yaml"
 """The file name of the step record, in the step's working directory."""
+
+STEP_PROGRESS_NAME: t.Final[str] = "cstar-step-progress.yaml"
+"""The file name of the step's progress marker, beside the step record."""
 
 MANIFEST_LOCK_NAME: t.Final[str] = "manifest.lock"
 """The name of the lock file serializing run-manifest writers, in the run's state directory."""
@@ -385,33 +389,35 @@ class ExecutionFacts(ConfiguredBaseModel):
     """
 
     scheduler: str = Field(default="")
-    """`slurm` when the step ran inside a SLURM job, else `local`; empty in a
-    record written before schema 1.2.0."""
+    """`slurm` or `pbs` when the step ran inside a job of that scheduler, else
+    `local`; empty in a record written before schema 1.2.0."""
 
     job_id: str = Field(default="")
-    """The id of the SLURM job the step ran in; empty outside SLURM."""
+    """The id of the SLURM or PBS job the step ran in; empty outside a job."""
 
     host: str = Field(default="")
-    """The host the step process ran on; under SLURM, the batch node."""
+    """The host the step process ran on; in a job, its first node."""
 
     pid: int = Field(default=0)
     """The id of the step process."""
 
     nodes: int = Field(default=0)
-    """The nodes granted to the job; zero outside SLURM or when not reported."""
+    """The nodes granted to the job; zero outside a job or when not reported."""
 
     tasks: int = Field(default=0)
-    """The tasks granted to the job; zero outside SLURM or when not reported."""
+    """The tasks granted to the job; zero outside a job or when not reported."""
 
     cpus: int = Field(default=0)
     """The CPUs granted per node, on the node the step process ran on; zero outside
-    SLURM or when not reported."""
+    a job or when not reported."""
 
     partition: str = Field(default="")
-    """The partition the job ran in; empty outside SLURM or when not reported."""
+    """The partition (SLURM) or queue (PBS) the job ran in; empty outside a job or
+    when not reported."""
 
     account: str = Field(default="")
-    """The account the job was charged to; empty outside SLURM or when not reported."""
+    """The account the job was charged to; empty outside a job or when not
+    reported."""
 
 
 class StepRecord(ConfiguredBaseModel, VersionedDocument):
@@ -464,6 +470,40 @@ class StepRecord(ConfiguredBaseModel, VersionedDocument):
 
     errors: list[str] = Field(default_factory=list)
     """The errors the step reported."""
+
+
+class StepProgress(ConfiguredBaseModel, VersionedDocument):
+    """How far a step process got: that it started, and whether it staged.
+
+    Written by the step process into its working directory before the step's
+    record exists, so that a step still running, or ended without a record, can
+    be told from one that never started, and a staged step can be resumed. It
+    never holds how the step ended; only the step's record does.
+    """
+
+    SCHEMA_LABEL: t.ClassVar[str] = "step progress marker"
+
+    schema_version: str = Field(default="1.0.0")
+    """The schema version for the document."""
+
+    run_id: str
+    """The run the step belongs to; empty for a standalone `cstar blueprint run`."""
+
+    step: str
+    """The name of the step."""
+
+    execution: ExecutionFacts
+    """What runs the step; the same facts the step's record repeats."""
+
+    started_at: Moment
+    """When the step process started."""
+
+    phase: t.Literal["started", "staged"]
+    """How far the step got: `started` once the process runs, `staged` once its
+    working directory is ready to resume from."""
+
+    staged_at: Moment | None = Field(default=None)
+    """When the step reached `staged`; `None` until it does."""
 
 
 class WorkplanIdentity(ConfiguredBaseModel):
@@ -921,6 +961,93 @@ def read_step_record(step_root: Path, *, tolerant: bool = False) -> StepRecord |
     )
 
 
+def read_step_progress(
+    step_root: Path, *, tolerant: bool = False
+) -> StepProgress | None:
+    """Read a step's progress marker.
+
+    Parameters
+    ----------
+    step_root : Path
+        The step's working directory.
+    tolerant : bool
+        Read a marker newer than this build, within its major, with the keys
+        this build does not know ignored; for readers that never write it.
+
+    Returns
+    -------
+    StepProgress | None
+        The marker, or `None` when the step has not written one.
+
+    Raises
+    ------
+    CstarSchemaTooNewError
+        If the marker's schema is newer than this build reads (see `VersionedDocument`).
+    CstarError
+        If the marker cannot be read or is invalid.
+    """
+    return _read(
+        step_root / STEP_PROGRESS_NAME,
+        StepProgress,
+        "step progress marker",
+        tolerant=tolerant,
+    )
+
+
+def record_is_of_submission(
+    start_at: datetime | None,
+    recorded_job_id: str,
+    *,
+    launcher: str,
+    job_id: str,
+    submitted_at: datetime | None,
+) -> bool:
+    """Tell whether a step's marker or record was written by a given submission.
+
+    A step's working directory keeps the marker and the record of the step's
+    last run, which can be an earlier one than the submission at hand: one that
+    started before the submission, or, for a scheduler launcher, one that names
+    another job. For a scheduler launcher only the job ids are compared, on
+    their sequence numbers (`1234567` of `1234567.desched1`), since a PBS id's
+    server part can be written in more than one way. For the local launcher the
+    times are compared, both read on the same host; a submission with no
+    recorded time cannot be told apart, and what the directory holds is taken
+    as its own.
+
+    A scheduler launcher's step process writes the marker inside the job, so a
+    file with no job id was written outside one, such as by a
+    `cstar blueprint run` on a login node in the same directory, and is not the
+    submission's.
+
+    Parameters
+    ----------
+    start_at : datetime or None
+        When the step process that wrote the file started (`StepRecord.start_at`
+        or `StepProgress.started_at`); `None` when it never started.
+    recorded_job_id : str
+        The job id the file records (`ExecutionFacts.job_id`); empty outside a job.
+    launcher : str
+        The name of the launcher that made the submission.
+    job_id : str
+        The submission's job id or process id (`ProcessHandle.pid`).
+    submitted_at : datetime or None
+        When the submission was made.
+
+    Returns
+    -------
+    bool
+    """
+    if launcher in SCHEDULER_LAUNCHER_NAMES:
+        # the job id settles it: `start_at` is read from a compute node's clock and
+        # `submitted_at` from the login node's, which can disagree by seconds
+        if not recorded_job_id:
+            return False
+        return recorded_job_id.split(".", 1)[0] == job_id.split(".", 1)[0]
+    if submitted_at is None:
+        return True
+    return start_at is None or start_at >= submitted_at
+
+
 def product_paths(step_root: Path, kind: ArtifactKind, *, role: str = "") -> list[Path]:
     """List the files a step's record says it produced, of one kind.
 
@@ -1053,16 +1180,16 @@ def require_recorded_files(step_root: Path, paths: "Sequence[Path]") -> None:
         raise CstarError(msg)
 
 
-def _write(path: Path, document: "RunManifest | StepRecord") -> Path:
+def _write(path: Path, document: "RunManifest | StepRecord | StepProgress") -> Path:
     """Write a document atomically, at the schema version `for_writing` gives.
 
     Parameters
     ----------
     path : Path
         The file to write.
-    document : RunManifest | StepRecord
-        The manifest or record; its `schema_version` is updated in place to the
-        version written.
+    document : RunManifest | StepRecord | StepProgress
+        The manifest, record or marker; its `schema_version` is updated in place
+        to the version written.
 
     Returns
     -------
@@ -1115,6 +1242,27 @@ def write_step_record(step_root: Path, record: StepRecord) -> Path:
         The file written.
     """
     return _write(step_root / STEP_RECORD_NAME, record)
+
+
+def write_step_progress(step_root: Path, progress: StepProgress) -> Path:
+    """Write a step's progress marker, replacing any previous one atomically.
+
+    The write is synced to disk like the record's: the marker decides whether
+    `--resume` keeps a step's output or deletes it, so a crash must not lose it.
+
+    Parameters
+    ----------
+    step_root : Path
+        The step's working directory.
+    progress : StepProgress
+        The marker to write.
+
+    Returns
+    -------
+    Path
+        The file written.
+    """
+    return _write(step_root / STEP_PROGRESS_NAME, progress)
 
 
 @contextmanager

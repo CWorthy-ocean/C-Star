@@ -116,7 +116,7 @@ SCHEDULER_SLURM: Final = "SLURM"
 """The name of the SLURM scheduler family."""
 SCHEDULER_PBS: Final = "PBS"
 """The name of the PBS scheduler family."""
-SUBMITTABLE_FAMILIES: Final = frozenset({SCHEDULER_SLURM})
+SUBMITTABLE_FAMILIES: Final = frozenset({SCHEDULER_SLURM, SCHEDULER_PBS})
 """The scheduler families C-Star has a launcher for, and so can submit jobs to."""
 
 VISIBLE_SCHEDULERS: Final = (

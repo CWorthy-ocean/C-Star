@@ -16,6 +16,7 @@ from cstar.base.env import (
     ENV_CSTAR_RUNID,
     ENV_CSTAR_STATE_HOME,
     REMOVED_SETTINGS,
+    with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.feature import is_flag_enabled
@@ -89,7 +90,7 @@ from cstar.orchestration.dag_runner import (
     refresh_run_manifest,
     run_dag,
 )
-from cstar.orchestration.launch.slurm import SlurmLauncher
+from cstar.orchestration.launch.registry import SCHEDULER_LAUNCHERS
 from cstar.orchestration.models import BlueprintCore, Step, Workplan
 from cstar.orchestration.orchestration import (
     LiveWorkplan,
@@ -195,8 +196,12 @@ def get_step_summary_display(summary: ExecutiveStepSummary) -> str:
         pid = "N/A"
     else:
         pid = handle.pid if handle else "N/A"
-        if handle.launcher_name == SlurmLauncher.name:
-            task_prompt = "SLURM Job ID"
+        family = next(
+            (x.family for x in SCHEDULER_LAUNCHERS if x.name == handle.launcher_name),
+            "",
+        )
+        if family:
+            task_prompt = f"{family} Job ID"
 
     return textwrap.dedent(f"""\
         {step_header}
@@ -797,10 +802,11 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
         raise typer.BadParameter(msg) from ex
 
     # ensure the environment matches the prior run; a setting this build no
-    # longer reads is left out rather than re-exported to every step
+    # longer reads is left out rather than re-exported to every step, and a
+    # renamed one is re-exported under its new name
     recorded = {
         name: value
-        for name, value in wp_run.environment.items()
+        for name, value in with_renamed_settings(wp_run.environment).items()
         if name not in RELOCATABLE_HOMES and name not in REMOVED_SETTINGS
     }
     differing = {
@@ -1048,7 +1054,7 @@ def submit_workplan(
                     launcher = get_launcher(wp)
                     status = asyncio.run(load_run_state(run_id, launcher))
                     refresh_run_manifest(wp_run.output_path, run_id, status)
-                    asyncio.run(apply_resume_overrides(wp, status))
+                    asyncio.run(apply_resume_overrides(wp, status, launcher))
                 external = asyncio.run(
                     load_external_runs(wp, get_launcher(wp, force_local=pre_run))
                 )

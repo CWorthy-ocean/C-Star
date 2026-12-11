@@ -73,9 +73,11 @@ def test_single_node_rejects_more_nodes() -> None:
         ),
     ],
 )
-def test_slurm_overrides(needs: ComputeNeeds, expected: dict[str, int | bool]) -> None:
+def test_scheduler_overrides(
+    needs: ComputeNeeds, expected: dict[str, int | bool]
+) -> None:
     """Only the needs a run actually has appear in the slurm overrides."""
-    assert needs.slurm_overrides() == expected
+    assert needs.scheduler_overrides() == expected
 
 
 def test_is_frozen() -> None:

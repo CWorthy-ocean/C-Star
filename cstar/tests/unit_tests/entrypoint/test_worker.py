@@ -40,7 +40,11 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
 from cstar.io.build_cache import BuildReuse
-from cstar.orchestration.manifest import STEP_RECORD_NAME
+from cstar.orchestration.manifest import (
+    STEP_PROGRESS_NAME,
+    STEP_RECORD_NAME,
+    read_step_progress,
+)
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import deserialize
 from cstar.roms.build_key import recorded_key_digest
@@ -1021,6 +1025,118 @@ async def test_runner_on_start_without_pre_run_launches(
     mock_simulation.prepare_launch.assert_not_called()
 
 
+def _phase(runner: UclaRomsRunner) -> str | None:
+    """Read the phase of the progress marker in the runner's working directory."""
+    start = read_step_progress(runner.blueprint.effective_working_dir)
+    return start.phase if start else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resume", "pre_run"),
+    [(False, False), (False, True), (True, False)],
+    ids=["fresh", "pre-run", "resume"],
+)
+async def test_runner_marks_started_before_setup_and_staged_when_ready(
+    sim_runner: UclaRomsRunner, resume: bool, pre_run: bool
+) -> None:
+    """The marker says `started` while the application sets up, and `staged`
+    once the working directory is ready for `attach` (after `pre_run`, or after
+    `attach` on a resumed attempt, and in pre-run mode before the runner
+    returns).
+    """
+    seen: dict[str, str | None] = {}
+    mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
+    mock_simulation = mock.Mock(
+        run=mock.Mock(return_value=mock_handler), initial_conditions=None
+    )
+    mock_simulation.prepare_launch.return_value = mock.Mock(command="x", run_path="y")
+    for name in ("setup", "attach"):
+        getattr(mock_simulation, name).side_effect = lambda *a, _n=name, **k: (
+            seen.__setitem__(_n, _phase(sim_runner))
+        )
+    mock_simulation.pre_run.side_effect = lambda: seen.__setitem__(
+        "pre_run", _phase(sim_runner)
+    )
+    sim_runner.request.resume = resume
+    sim_runner.request.pre_run = pre_run
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+    ):
+        await sim_runner.execute()
+
+    assert set(seen.values()) == {"started"}
+    assert _phase(sim_runner) == "staged"
+    start = read_step_progress(sim_runner.blueprint.effective_working_dir)
+    assert start is not None
+    assert start.staged_at is not None
+    assert start.staged_at >= start.started_at
+
+
+@pytest.mark.asyncio
+async def test_runner_that_fails_in_setup_stays_started(
+    sim_runner: UclaRomsRunner,
+) -> None:
+    """A step that dies during setup leaves a marker that says `started`."""
+    mock_simulation = mock.Mock(initial_conditions=None)
+    mock_simulation.setup.side_effect = RuntimeError("no disk")
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+        pytest.raises(RuntimeError, match="no disk"),
+    ):
+        await sim_runner.execute()
+
+    assert _phase(sim_runner) == "started"
+
+
+@pytest.mark.asyncio
+async def test_a_failing_marker_write_only_warns(
+    sim_runner: UclaRomsRunner, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A marker that cannot be written is a warning: the run goes on, stages and
+    finishes as it would have.
+    """
+    mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
+    mock_simulation = mock.Mock(
+        run=mock.Mock(return_value=mock_handler), initial_conditions=None
+    )
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+        mock.patch(
+            "cstar.entrypoint.runner.write_step_progress",
+            side_effect=OSError("disk full"),
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        await sim_runner.execute()
+
+    assert "Unable to write the step progress marker" in caplog.text
+    mock_simulation.run.assert_called_once()
+
+
+@pytest.mark.usefixtures("login_node")
+def test_a_launch_refused_in_init_writes_no_marker(
+    blueprint_path: Path, working_dir: Path
+) -> None:
+    """A launch refused while the runner is built never reaches `_on_start`, so it
+    leaves no marker and reads as never started.
+    """
+    request, service_config = _runner_request(blueprint_path)
+
+    with pytest.raises(CstarError, match="Refusing to launch ROMS"):
+        UclaRomsRunner(request, service_config)
+
+    assert not (working_dir / STEP_PROGRESS_NAME).exists()
+
+
 def _runner_request(
     blueprint_path: Path, *, resume: bool = False, pre_run: bool = False
 ) -> tuple[RunnerRequest[UclaRomsBlueprint], ServiceConfiguration]:
@@ -1371,6 +1487,14 @@ def test_worker_main(tmp_path: Path, sim_runner: UclaRomsRunner) -> None:
     assert mock_execute.call_count == 0
 
 
+async def _complete(
+    self: BlueprintRunner[UclaRomsBlueprint],
+) -> RunnerResult[UclaRomsBlueprint]:
+    """Stand in for `execute`: complete the runner without doing any work."""
+    self.add_state(ExecutionStatus.COMPLETED)
+    return self.result
+
+
 @pytest.mark.usefixtures("offline_remote_files")
 def test_worker_main_exec(
     blueprint_path: Path,
@@ -1380,12 +1504,6 @@ def test_worker_main_exec(
     This test verifies that the main function will run the simulation when called
     with properly formatted arguments.
     """
-    mock_execute = mock.AsyncMock(
-        return_value=RunnerResult(
-            RunnerRequest(blueprint_path.as_posix(), UclaRomsBlueprint),
-            RunnerState(ExecutionStatus.COMPLETED),
-        ),
-    )
     args = [
         "cstar.applications.ucla_roms",
         ARG_URI_LONG,
@@ -1399,8 +1517,9 @@ def test_worker_main_exec(
         mock.patch.object(
             UclaRomsRunner,
             "execute",
-            mock_execute,
-        ),
+            side_effect=_complete,
+            autospec=True,
+        ) as mock_execute,
         mock.patch.object(sys, "argv", args),
     ):
         # This should run the simulation and return a success code
@@ -1420,12 +1539,6 @@ def test_worker_main_exec_passes_resume_flag(
     """Verify `main()` passes `--resume` through to the `RunnerRequest` given
     to `UclaRomsRunner`.
     """
-    mock_execute = mock.AsyncMock(
-        return_value=RunnerResult(
-            RunnerRequest(blueprint_path.as_posix(), UclaRomsBlueprint),
-            RunnerState(ExecutionStatus.COMPLETED),
-        ),
-    )
     args = [
         "cstar.applications.ucla_roms",
         ARG_URI_LONG,
@@ -1434,7 +1547,9 @@ def test_worker_main_exec_passes_resume_flag(
     ]
 
     with (
-        mock.patch.object(UclaRomsRunner, "execute", mock_execute),
+        mock.patch.object(
+            UclaRomsRunner, "execute", side_effect=_complete, autospec=True
+        ),
         mock.patch.object(sys, "argv", args),
         mock.patch(
             "cstar.applications.ucla_roms.app.RunnerRequest",
@@ -1711,20 +1826,26 @@ async def test_run_records_error_on_failed_handler_status(
 
 
 @pytest.mark.usefixtures("offline_remote_files")
+@pytest.mark.parametrize(
+    "status",
+    [ExecutionStatus.FAILED, ExecutionStatus.CANCELLED, ExecutionStatus.TIMEOUT],
+)
 def test_worker_main_returns_nonzero_on_failed_status(
     blueprint_path: Path,
+    status: ExecutionStatus,
 ) -> None:
     """Regression: `main()` returns a non-zero exit code when the runner ends in a
-    FAILED state, even if `result.errors` is empty (e.g. a ROMS/Slurm job that runs to
-    completion but reports failure). Previously the exit code keyed only off
-    `result.errors`, so a FAILED-but-error-less run incorrectly exited 0.
+    terminal state other than COMPLETED, even if `result.errors` is empty (e.g. a
+    ROMS/Slurm job that runs to completion but reports failure). Previously the exit
+    code keyed only off `result.errors`, so a FAILED-but-error-less run incorrectly
+    exited 0, and a CANCELLED or TIMEOUT one still did.
     """
 
     async def fail_runner(
         self: BlueprintRunner[UclaRomsBlueprint],
     ) -> RunnerResult[UclaRomsBlueprint]:
-        # terminal FAILED state with NO errors recorded
-        self.add_state(ExecutionStatus.FAILED)
+        # terminal state with NO errors recorded
+        self.add_state(status)
         return self.result
 
     args = [

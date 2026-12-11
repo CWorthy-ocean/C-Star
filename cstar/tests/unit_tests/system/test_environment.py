@@ -25,14 +25,14 @@ from cstar.base.env import (
 )
 from cstar.base.feature import is_flag_enabled
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.environment import (
     CStarEnvironment,
     LmodEnvSettings,
-    SlurmSettingsBase,
+    SchedulerSettingsBase,
 )
 from cstar.system.manager import registered_context
 
@@ -1026,12 +1026,12 @@ def test_slurm_settings_max_walltime_default(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch : pytest.MonkeyPatch
         Fixture used to configure the environment.
     """
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, "an-account")
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "a-queue")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_MAX_WALLTIME, raising=False)
-    item = get_env_item(ENV_CSTAR_SLURM_MAX_WALLTIME)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "an-account")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "a-queue")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, raising=False)
+    item = get_env_item(ENV_CSTAR_SCHEDULER_MAX_WALLTIME)
     monkeypatch.setattr(item, "default", "12:34:56")
 
-    settings = SlurmSettingsBase()
+    settings = SchedulerSettingsBase()
 
-    assert settings.SLURM_MAX_WALLTIME == "12:34:56"
+    assert settings.SCHEDULER_MAX_WALLTIME == "12:34:56"

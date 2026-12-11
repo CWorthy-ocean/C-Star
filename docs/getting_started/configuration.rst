@@ -12,7 +12,7 @@ covers both cases:
    cstar init
 
 It asks for the scheduler settings (listing your SLURM associations and
-partitions when it can), shows where run output, the shared source-data
+partitions when it can, or a PBS system's queues), shows where run output, the shared source-data
 cache and your catalog will go, writes the answers to a configuration file,
 and offers to install the shell function behind ``cstar run cd``, to
 register a Jupyter kernel for the environment, and to install C-Star's skills
@@ -56,10 +56,13 @@ value that contains spaces needs quotes:
 .. code-block:: bash
 
    # Scheduler settings for this cluster
-   CSTAR_SLURM_ACCOUNT=my-allocation
-   CSTAR_SLURM_QUEUE=mpi
+   CSTAR_SCHEDULER_ACCOUNT=my-allocation
+   CSTAR_SCHEDULER_QUEUE=mpi
 
-The names are the ``CSTAR_*`` variables in the table above. Every ``cstar``
+The names are the ``CSTAR_*`` variables in the table above. The older
+``CSTAR_SLURM_ACCOUNT``, ``CSTAR_SLURM_QUEUE``, ``CSTAR_SLURM_MAX_WALLTIME``,
+``CSTAR_SLURM_GPU_ACCOUNT`` and ``CSTAR_SLURM_GPU_QUEUE`` still work until
+0.23.0, and ``cstar init`` rewrites them under the new names. Every ``cstar``
 command reads the file before it runs, and so does C-Star when you use it
 from Python or a notebook.
 
@@ -68,9 +71,9 @@ hand, or let C-Star change one setting:
 
 .. code-block:: console
 
-   cstar env set CSTAR_SLURM_ACCOUNT my-allocation   # add or update a line
-   cstar env unset CSTAR_SLURM_ACCOUNT               # comment the line out
-   cstar env show                                    # the file's path and every value in effect
+   cstar env set CSTAR_SCHEDULER_ACCOUNT my-allocation   # add or update a line
+   cstar env unset CSTAR_SCHEDULER_ACCOUNT               # comment the line out
+   cstar env show                                        # the file's path and every value in effect
 
 ``cstar env set`` creates the file the first time you use it. ``cstar env
 show`` marks each value with where it came from: ``[env]`` for an exported
@@ -101,18 +104,18 @@ precedence, a later one replaces an earlier one:
 5. A command-line option, where the command has one (``--log-level``, for
    example).
 
-The SLURM settings (``CSTAR_SLURM_ACCOUNT``, ``CSTAR_SLURM_QUEUE``,
-``CSTAR_SLURM_MAX_WALLTIME``) have no command-line option but two more layers
-above the environment: the workplan's ``compute_environment.slurm`` block,
-then each step's ``compute_overrides.slurm``. The value that results for
+The scheduler settings (``CSTAR_SCHEDULER_ACCOUNT``, ``CSTAR_SCHEDULER_QUEUE``,
+``CSTAR_SCHEDULER_MAX_WALLTIME``) have no command-line option but two more layers
+above the environment: the workplan's ``compute_environment.scheduler`` block,
+then each step's ``compute_overrides.scheduler``. The value that results for
 each step is recorded in the transformed workplan in the run directory. See
 :ref:`workplan_compute_environment`.
 
 A GPU step does not take the workplan's ``account_name`` or ``queue_name``,
 which describe CPU nodes. Its account and queue come from
-``CSTAR_SLURM_GPU_ACCOUNT`` and ``CSTAR_SLURM_GPU_QUEUE`` (the account falls
-back to ``CSTAR_SLURM_ACCOUNT``, the queue to the system's GPU queue), or from
-the step's own ``compute_overrides.slurm``.
+``CSTAR_SCHEDULER_GPU_ACCOUNT`` and ``CSTAR_SCHEDULER_GPU_QUEUE`` (the account falls
+back to ``CSTAR_SCHEDULER_ACCOUNT``, the queue to the system's GPU queue), or from
+the step's own ``compute_overrides.scheduler``.
 
 Two things to know when running workplans:
 

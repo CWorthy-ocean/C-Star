@@ -336,7 +336,7 @@ def _can_submit() -> bool:
     """Whether C-Star can submit jobs to this host's scheduler.
 
     A host it does not recognize has none, and C-Star has no launcher for some
-    schedulers (PBS): a hint about submitting must not fail a run that has
+    schedulers (LSF, say): a hint about submitting must not fail a run that has
     finished.
     """
     try:

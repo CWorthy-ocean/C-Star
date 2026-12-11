@@ -64,6 +64,12 @@ from cstar.orchestration.dag_runner import (
     unfinished_dependencies,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
+from cstar.orchestration.launch.pbs import PBSLauncher
+from cstar.orchestration.launch.registry import (
+    LAUNCHER_FOR_FAMILY,
+    LAUNCHERS,
+    SCHEDULER_LAUNCHERS,
+)
 from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
@@ -74,11 +80,14 @@ from cstar.orchestration.manifest import (
     ATTEMPTS_DIR_NAME,
     DEFINITION_HASH_SCHEME,
     RUN_MANIFEST_NAME,
+    STEP_PROGRESS_NAME,
     Attempt,
     AttemptStatus,
+    ExecutionFacts,
     RunManifest,
     StepEntry,
     StepFacts,
+    StepProgress,
     StepRecord,
     carried_digest,
     describe_steps,
@@ -86,12 +95,15 @@ from cstar.orchestration.manifest import (
     read_run_manifest,
     transformed_workplans,
     write_run_manifest,
+    write_step_progress,
     write_step_record,
 )
 from cstar.orchestration.models import (
     KEY_CLOBBER,
     KEY_PRE_RUN,
     KEY_RESUME,
+    LAUNCHER_NAMES,
+    SCHEDULER_LAUNCHER_NAMES,
     Application,
     BlueprintIdentity,
     BlueprintState,
@@ -107,6 +119,7 @@ from cstar.orchestration.orchestration import (
     Planner,
     ProcessHandle,
     Status,
+    StepReport,
     Task,
     check_environment,
     configure_environment,
@@ -120,19 +133,24 @@ from cstar.orchestration.serialization import (
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.tracking import KEY_RUN_UUID, TrackingRepository, WorkplanRun
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
     get_run_id,
 )
-from cstar.system.environment import EnvSettingsBase, SlurmSettingsBase
+from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.manager import (
     SystemContext,
     SystemSelection,
     SystemSource,
     registered_context,
 )
-from cstar.system.scheduler import SCHEDULER_SLURM, PBSQueue, PBSScheduler
+from cstar.system.scheduler import (
+    SCHEDULER_SLURM,
+    SUBMITTABLE_FAMILIES,
+    PBSQueue,
+    PBSScheduler,
+)
 from cstar.tests.unit_tests.orchestration.conftest import (
     EXTERNAL_TOKEN,
     ExternalTaskFactory,
@@ -692,7 +710,7 @@ async def test_apply_resume_overrides_marks_resumable_failed_steps(
         ),
         caplog.at_level("WARNING"),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
@@ -720,7 +738,7 @@ async def test_apply_resume_overrides_no_failed_steps_logs_info(
     status = DagStatus({step_done.name: Status.Done})
 
     with caplog.at_level("INFO"):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     assert resumed == []
     assert step_done.workflow_overrides == {}
@@ -759,7 +777,7 @@ async def test_apply_resume_overrides_skips_steps_that_never_started(
         ),
         caplog.at_level("WARNING"),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
@@ -768,7 +786,7 @@ async def test_apply_resume_overrides_skips_steps_that_never_started(
     assert KEY_RESUME not in by_name[step_two.name].workflow_overrides
     assert KEY_RESUME not in by_name[step_three.name].workflow_overrides
 
-    assert "never started" in caplog.text
+    assert "was not staged" in caplog.text
     assert f"{step_two.name!r} (after {step_one.name!r})" in caplog.text
     assert f"{step_three.name!r} (after {step_two.name!r})" in caplog.text
 
@@ -792,13 +810,202 @@ async def test_apply_resume_overrides_resumes_cancelled_step_after_done_dependen
         "cstar.orchestration.dag_runner.get_application",
         return_value=mock.Mock(resumable=True),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
     assert resumed == [step_two.name]
     assert by_name[step_two.name].workflow_overrides[KEY_RESUME] is True
     assert by_name[step_one.name].workflow_overrides == {}
+
+
+def _launcher_reporting(
+    tmp_path: Path, staged: bool | None
+) -> tuple[mock.Mock, DagStatus]:
+    """Build a launcher whose report of the cancelled step `Seg` says `staged`."""
+    handle = ProcessHandle(
+        pid="1", name="Seg", run_id="r", step_dir=tmp_path.as_posix()
+    )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = StepReport(None, None, staged)
+    return launcher, DagStatus({"Seg": Status.Cancelled}, handles={"Seg": handle})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("staged", "resumed"),
+    [(True, True), (False, False), (None, True)],
+    ids=["staged", "not-staged", "cannot-tell"],
+)
+async def test_apply_resume_overrides_follows_the_staged_state_of_the_directory(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    staged: bool | None,
+    resumed: bool,
+) -> None:
+    """Verify a failed step is resumed when its directory is staged, starts over
+    with a warning when it is not, and takes the old rule (resume, as no
+    dependency is unfinished) when the launcher cannot tell.
+    """
+    step = _make_step(tmp_path, "Seg")
+    wp = _make_workplan([step])
+    launcher, status = _launcher_reporting(tmp_path, staged)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_application",
+            return_value=mock.Mock(resumable=True),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        result = await apply_resume_overrides(wp, status, launcher)
+
+    assert result == (["Seg"] if resumed else [])
+    assert wp.steps[0].workflow_overrides.get(KEY_RESUME, False) is resumed
+    assert ("was not staged" in caplog.text) is not resumed
+    launcher.step_report.assert_called_once_with(status.handles["Seg"])
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_cannot_tell_keeps_the_dependency_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a step whose directory cannot be read and whose dependency never
+    finished starts over, naming the dependency.
+    """
+    one = _make_step(tmp_path, "Seg One")
+    two = _make_step(tmp_path, "Seg Two", depends_on=[one.name])
+    wp = _make_workplan([one, two])
+    handles = {
+        n: ProcessHandle(pid="1", name=n, run_id="r", step_dir=tmp_path.as_posix())
+        for n in (one.name, two.name)
+    }
+    status = DagStatus(
+        {one.name: Status.Failed, two.name: Status.Cancelled}, handles=handles
+    )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = StepReport(None, None, None)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_application",
+            return_value=mock.Mock(resumable=True),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        resumed = await apply_resume_overrides(wp, status, launcher)
+
+    assert resumed == [one.name]
+    assert f"{two.name!r} (after {one.name!r})" in caplog.text
+
+
+_T0 = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
+
+
+def _on_disk(tmp_path: Path, scenario: str) -> None:
+    """Leave in `tmp_path` what a failed attempt 1 (job 100) left, by scenario."""
+    execution = ExecutionFacts(scheduler="pbs", job_id="100")
+    if scenario in ("staged", "started"):
+        write_step_progress(
+            tmp_path,
+            StepProgress(
+                run_id="r",
+                step="Seg",
+                execution=execution,
+                started_at=_T0,
+                phase="staged" if scenario == "staged" else "started",
+                staged_at=_T0 if scenario == "staged" else None,
+            ),
+        )
+    elif scenario == "record-only":
+        write_step_record(
+            tmp_path,
+            StepRecord(
+                step="Seg",
+                application="hello_world",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="hello_world", name="bp"
+                ),
+                outcome="failed",
+                start_at=_T0,
+                finished_at=_T0,
+                execution=execution,
+            ),
+        )
+    elif scenario == "unreadable":
+        (tmp_path / STEP_PROGRESS_NAME).write_text("{not: [valid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "resumed"),
+    [
+        pytest.param("staged", True, id="staged-by-an-earlier-attempt"),
+        pytest.param("record-only", True, id="a-build-without-markers"),
+        pytest.param("unreadable", True, id="unreadable-marker"),
+        pytest.param("started", False, id="started-only"),
+        pytest.param("nothing", False, id="never-ran"),
+    ],
+)
+async def test_apply_resume_overrides_asks_the_directory_not_the_submission(
+    tmp_path: Path, scenario: str, resumed: bool
+) -> None:
+    """Verify, on real files, that attempt 2 (job 200, cancelled while queued, so
+    it wrote no marker) resumes a directory attempt 1 (job 100) staged, and that
+    every case that cannot be told resumes too, since a wrong start over deletes
+    the output while a wrong resume fails at `attach`.
+    """
+    _on_disk(tmp_path, scenario)
+    step = _make_step(tmp_path, "Seg")
+    wp = _make_workplan([step])
+    handle = ProcessHandle(
+        pid="200",
+        name="Seg",
+        run_id="r",
+        launcher_name=PBSLauncher.name,
+        submitted_at=_T0 + timedelta(hours=1),
+        step_dir=tmp_path.as_posix(),
+    )
+    status = DagStatus({"Seg": Status.Cancelled}, handles={"Seg": handle})
+
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        result = await apply_resume_overrides(
+            wp, status, t.cast("Launcher[ProcessHandle]", PBSLauncher)
+        )
+
+    assert result == (["Seg"] if resumed else [])
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_without_a_report_keeps_the_dependency_rule(
+    tmp_path: Path,
+) -> None:
+    """Verify a step the launcher cannot report on (an old sentinel without its
+    directory) is resumed unless a dependency is unfinished.
+    """
+    one = _make_step(tmp_path, "Seg One")
+    two = _make_step(tmp_path, "Seg Two", depends_on=[one.name])
+    wp = _make_workplan([one, two])
+    handles = {
+        n: ProcessHandle(pid="1", name=n, run_id="r") for n in (one.name, two.name)
+    }
+    status = DagStatus(
+        {one.name: Status.Failed, two.name: Status.Cancelled}, handles=handles
+    )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = None
+
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        resumed = await apply_resume_overrides(wp, status, launcher)
+
+    assert resumed == [one.name]
+    assert KEY_RESUME not in two.workflow_overrides
 
 
 @pytest.mark.parametrize(
@@ -2735,7 +2942,9 @@ async def test_resume_after_cancelling_a_clobbered_job_does_not_clobber(
         "cstar.orchestration.dag_runner.get_application",
         return_value=mock.Mock(resumable=True),
     ):
-        resumed = await apply_resume_overrides(wp, DagStatus({"B": Status.Cancelled}))
+        resumed = await apply_resume_overrides(
+            wp, DagStatus({"B": Status.Cancelled}), mock.Mock()
+        )
 
     step = next(step for step in wp.steps if step.name == "B")
     assert resumed == ["B"]
@@ -4452,61 +4661,132 @@ def _pbs_scheduler() -> PBSScheduler:
     )
 
 
+def _on_scheduler(scheduler: t.Any) -> t.ContextManager[t.Any]:
+    """Make the system in use have `scheduler` (`None` for no scheduler)."""
+    return mock.patch(
+        "cstar.system.manager.CStarSystemManager.scheduler",
+        mock.PropertyMock(return_value=scheduler),
+    )
+
+
 @pytest.mark.parametrize(
-    "launcher", [pytest.param("", id="auto"), pytest.param("local", id="local")]
+    ("scheduler", "exp_klass"),
+    [
+        pytest.param(_pbs_scheduler, PBSLauncher, id="pbs"),
+        pytest.param(
+            lambda: mock.MagicMock(family=SCHEDULER_SLURM), SlurmLauncher, id="slurm"
+        ),
+        pytest.param(lambda: None, LocalLauncher, id="none"),
+    ],
 )
-def test_get_launcher_on_pbs_is_local(
-    tmp_path: Path, launcher: str, caplog: pytest.LogCaptureFixture
+def test_get_launcher_follows_the_scheduler_family(
+    tmp_path: Path,
+    scheduler: t.Callable[[], t.Any],
+    exp_klass: type[LocalLauncher | SlurmLauncher | PBSLauncher],
 ) -> None:
-    """A system whose scheduler is PBS gets the local launcher, never the SLURM one,
-    and asking for local there is not called out as bypassing a scheduler.
+    """With no `compute_environment.launcher`, the launcher is the one that submits
+    to the system's scheduler family, and local where there is no scheduler.
     """
-    wp = _env_workplan(tmp_path, {"launcher": launcher} if launcher else {})
+    wp = _env_workplan(tmp_path, {})
 
     with (
-        caplog.at_level("WARNING"),
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
+        _on_scheduler(scheduler()),
+        mock.patch.object(exp_klass, "check_preconditions"),
     ):
-        assert type(get_launcher(wp)) is LocalLauncher
-
-    assert "local launcher" not in caplog.text
+        assert type(get_launcher(wp)) is exp_klass
 
 
-def test_get_launcher_slurm_on_pbs_fails(tmp_path: Path) -> None:
-    """Verify a workplan requesting slurm on a PBS system is refused."""
-    wp = _env_workplan(tmp_path, {"launcher": "slurm"})
+@pytest.mark.parametrize(
+    ("scheduler", "requested", "named"),
+    [
+        pytest.param(_pbs_scheduler, "slurm", "PBS", id="slurm-on-pbs"),
+        pytest.param(
+            lambda: mock.MagicMock(family=SCHEDULER_SLURM),
+            "pbs",
+            SCHEDULER_SLURM,
+            id="pbs-on-slurm",
+        ),
+    ],
+)
+def test_get_launcher_refuses_the_launcher_of_another_scheduler(
+    tmp_path: Path,
+    scheduler: t.Callable[[], t.Any],
+    requested: str,
+    named: str,
+) -> None:
+    """Verify a workplan naming the launcher of another scheduler family than the
+    system's is refused, naming the system's scheduler and the setting to remove.
+    """
+    wp = _env_workplan(tmp_path, {"launcher": requested})
 
     with (
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
-        pytest.raises(CstarExpectationFailed, match="uses PBS, which C-Star cannot"),
+        _on_scheduler(scheduler()),
+        pytest.raises(CstarExpectationFailed) as exc,
+    ):
+        get_launcher(wp)
+
+    message = str(exc.value)
+    assert f"requests the {requested} launcher" in message
+    assert f"uses {named}" in message
+    assert "Remove `compute_environment.launcher`" in message
+
+
+def test_get_launcher_pbs_without_scheduler_fails(tmp_path: Path) -> None:
+    """Verify a workplan requesting pbs on a scheduler-less system is refused."""
+    wp = _env_workplan(tmp_path, {"launcher": "pbs"})
+
+    with (
+        _on_scheduler(None),
+        pytest.raises(CstarExpectationFailed, match="no scheduler"),
     ):
         get_launcher(wp)
 
 
 @pytest.mark.parametrize(
-    ("job_id", "pre_run", "warns"),
+    "launcher", [pytest.param("", id="forced"), pytest.param("local", id="requested")]
+)
+def test_get_launcher_local_on_pbs(
+    tmp_path: Path, launcher: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pre-run (`force_local`) gets the local launcher on a PBS system without a
+    word; asking for local there is allowed, and called out as bypassing PBS.
+    """
+    wp = _env_workplan(tmp_path, {"launcher": launcher} if launcher else {})
+
+    with caplog.at_level("WARNING"), _on_scheduler(_pbs_scheduler()):
+        assert type(get_launcher(wp, force_local=not launcher)) is LocalLauncher
+
+    assert ("local launcher" in caplog.text) is bool(launcher)
+
+
+def test_get_launcher_tables_agree_with_the_name_and_family_constants() -> None:
+    """Verify the launcher tables hold what `models` and `scheduler` name, which
+    cannot import the launchers.
+    """
+    assert set(LAUNCHERS) == LAUNCHER_NAMES
+    assert {launcher.name for launcher in SCHEDULER_LAUNCHERS} == (
+        SCHEDULER_LAUNCHER_NAMES
+    )
+    assert set(LAUNCHER_FOR_FAMILY) == SUBMITTABLE_FAMILIES
+
+
+@pytest.mark.parametrize(
+    ("job_id", "pre_run"),
     [
-        pytest.param("", False, True, id="outside-job"),
-        pytest.param("1234.desched1", False, False, id="inside-job"),
-        pytest.param("", True, False, id="pre-run"),
+        pytest.param("", False, id="outside-job"),
+        pytest.param("1234.desched1", False, id="inside-job"),
+        pytest.param("", True, id="pre-run"),
     ],
 )
-def test_get_orchestrator_on_pbs_warns_outside_a_job(
+def test_get_orchestrator_on_pbs_does_not_warn_that_every_step_runs_here(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     job_id: str,
     pre_run: bool,
-    warns: bool,
 ) -> None:
-    """A run on a PBS system started outside a PBS job is told every step runs on
-    this node and to run inside a PBS job; inside one, or for a pre-run, it is not.
+    """A PBS system submits, so a run on it started outside a PBS job is not told
+    every step runs on this node; a pre-run still runs locally.
     """
     for name in ("SLURM_JOB_ID", "SLURM_JOBID", "PBS_JOBID"):
         monkeypatch.delenv(name, raising=False)
@@ -4518,15 +4798,14 @@ def test_get_orchestrator_on_pbs_warns_outside_a_job(
 
     with (
         caplog.at_level("WARNING"),
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
+        _on_scheduler(_pbs_scheduler()),
+        mock.patch.object(PBSLauncher, "check_preconditions"),
     ):
         orchestrator = get_orchestrator(Planner(wp), root=tmp_path, run_uuid="")
 
-    assert type(orchestrator.launcher) is LocalLauncher
-    assert ("inside a PBS job" in caplog.text) is warns
+    assert type(orchestrator.launcher) is (LocalLauncher if pre_run else PBSLauncher)
+    assert "Every step runs on this node" not in caplog.text
+    assert "inside a PBS job" not in caplog.text
 
 
 def _unsupported_scheduler_machine(
@@ -5107,14 +5386,18 @@ async def test_prepare_workplan_anchors_relative_blueprint_path(
 @pytest.mark.parametrize(
     ("drop_var", "key", "settings_klass"),
     [
-        (ENV_CSTAR_SLURM_ACCOUNT, "ACCOUNT", SlurmSettingsBase),
-        (ENV_CSTAR_SLURM_QUEUE, "QUEUE", SlurmSettingsBase),
+        (ENV_CSTAR_SCHEDULER_ACCOUNT, "ACCOUNT", SchedulerSettingsBase),
+        (ENV_CSTAR_SCHEDULER_QUEUE, "QUEUE", SchedulerSettingsBase),
         (
-            ENV_CSTAR_SLURM_ACCOUNT,
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
             "ACCOUNT",
             registered_context("anvil").settings_klass(),
         ),
-        (ENV_CSTAR_SLURM_QUEUE, "QUEUE", registered_context("anvil").settings_klass()),
+        (
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            "QUEUE",
+            registered_context("anvil").settings_klass(),
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -5159,9 +5442,9 @@ async def test_build_and_run_dag_env(
 
     mock_env = {
         ENV_CSTAR_STATE_HOME: working_dir_override.as_posix(),
-        ENV_CSTAR_SLURM_ACCOUNT: "xyz",
-        ENV_CSTAR_SLURM_QUEUE: "wholenode",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:5:00",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "xyz",
+        ENV_CSTAR_SCHEDULER_QUEUE: "wholenode",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:5:00",
         ENV_CSTAR_RUNID: run_id,
     }
 
@@ -5213,9 +5496,9 @@ async def test_prepare_template_hosted_dag(
     run_id = "my-run"
 
     mock_env = {
-        ENV_CSTAR_SLURM_ACCOUNT: "xyz",
-        ENV_CSTAR_SLURM_QUEUE: "wholenode",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:5:00",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "xyz",
+        ENV_CSTAR_SCHEDULER_QUEUE: "wholenode",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:5:00",
     }
 
     with mock.patch.dict(os.environ, mock_env):

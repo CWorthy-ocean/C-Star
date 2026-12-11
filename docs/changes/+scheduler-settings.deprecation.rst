@@ -1,0 +1,1 @@
+Deprecated: the settings ``CSTAR_SLURM_ACCOUNT``, ``CSTAR_SLURM_QUEUE``, ``CSTAR_SLURM_MAX_WALLTIME``, ``CSTAR_SLURM_GPU_ACCOUNT`` and ``CSTAR_SLURM_GPU_QUEUE``, removed in 0.23.0; use the matching ``CSTAR_SCHEDULER_*`` names (``cstar init`` rewrites your configuration file).

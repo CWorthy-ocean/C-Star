@@ -64,7 +64,7 @@ Compute
    leaves the choice to the machine it is submitted on. A SLURM target names
    the machine, its queue, the account and a default walltime, written to the
    workplan's ``compute_environment``. On a supported machine the page
-   preselects it, and blank fields fall back to your ``CSTAR_SLURM_*``
+   preselects it, and blank fields fall back to your ``CSTAR_SCHEDULER_*``
    settings, shown in grey.
 
 Recipes

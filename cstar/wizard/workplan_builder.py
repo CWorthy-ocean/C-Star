@@ -52,13 +52,15 @@ from cstar.entrypoint.utils import ARG_PRE_RUN, ARG_RUN_ID, ARG_VAR_LONG
 from cstar.orchestration.check import deep_check
 from cstar.orchestration.compute_environment import (
     ComputeEnvironment,
+    SchedulerComputeSpec,
     resolve_compute_environment,
 )
 from cstar.orchestration.dag_runner import get_launcher, prune_unpreparable_steps
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import SlurmComputeSpec, SlurmLauncher
+from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.models import (
     BLUEPRINT_METADATA_FIELDS,
+    KEY_SCHEDULER,
     RUN_ALIAS_SEPARATOR,
     ComputeNeeds,
     DeferredBlueprintRef,
@@ -526,7 +528,7 @@ def slurm_machines() -> dict[str, Scheduler]:
 
 @functools.lru_cache(maxsize=1)
 def unsupported_machines() -> list[str]:
-    """The registered systems with a scheduler but no workplan launcher."""
+    """The registered systems with a scheduler this builder does not offer (PBS)."""
     return sorted(
         name
         for name, sched in _registered_schedulers().items()
@@ -1272,7 +1274,7 @@ class _StepPane:
                     self.application.value = emitted.application
         elif facts := self.facts():
             needs = facts.compute_needs
-        overrides = needs.slurm_overrides() if needs else {}
+        overrides = needs.scheduler_overrides() if needs else {}
         # write the new prediction, or clear a stale one when the new source
         # predicts nothing; a user-typed value never reaches this point
         prefilled = {key: int(overrides.get(key, 0)) for key in widgets}
@@ -1762,7 +1764,7 @@ class _StepPane:
     def _gather_compute(self) -> dict[str, Any]:
         """The ``compute_overrides``; blanks are omitted, unmodelled keys kept."""
         modelled: dict[str, Any] = {}
-        slurm = {
+        scheduler = {
             key: value
             for key, value in (
                 *((key, w.value or None) for key, w in self._sizing_widgets.items()),
@@ -1773,8 +1775,8 @@ class _StepPane:
             )
             if value
         }
-        if slurm:
-            modelled["slurm"] = slurm
+        if scheduler:
+            modelled[KEY_SCHEDULER] = scheduler
         if local := self.local_walltime.value.strip():
             modelled["local"] = {"max_walltime": local}
         return deep_merge(copy.deepcopy(self._passthrough_compute), modelled)
@@ -1994,19 +1996,19 @@ class _StepPane:
             *self._sizing_widgets.items(),
             ("cpus_per_node", self.cpus_per_node),
         ):
-            value = _pop_path(rest, "slurm", key)
+            value = _pop_path(rest, KEY_SCHEDULER, key)
             widget.value = value if isinstance(value, int) and value >= 0 else 0
             if value is not None and widget.value != value:
-                rest.setdefault("slurm", {})[key] = value
+                rest.setdefault(KEY_SCHEDULER, {})[key] = value
         for key, widget in (
             ("max_walltime", self.max_walltime),
             ("queue_name", self.queue_name),
             ("account_name", self.account_name),
         ):
-            value = _pop_path(rest, "slurm", key)
+            value = _pop_path(rest, KEY_SCHEDULER, key)
             widget.value = value if isinstance(value, str) else ""
             if value is not None and not isinstance(value, str):
-                rest.setdefault("slurm", {})[key] = value
+                rest.setdefault(KEY_SCHEDULER, {})[key] = value
         local = _pop_path(rest, "local", "max_walltime")
         self.local_walltime.value = local if isinstance(local, str) else ""
         self._passthrough_compute = rest
@@ -2255,7 +2257,7 @@ class _BaseChooser:
             )
         facts = blueprint_facts(path)
         compute = (
-            {"slurm": facts.compute_needs.slurm_overrides()}
+            {KEY_SCHEDULER: facts.compute_needs.scheduler_overrides()}
             if facts is not None and facts.compute_needs
             else {}
         )
@@ -2453,7 +2455,7 @@ class WorkplanBuilderPage:
         self._compute_kept: dict[str, Any] = {}
         self._compute_extra: dict[str, Any] = {}
         self._loaded_system = ""
-        self._local_slurm: dict[str, Any] = {}
+        self._local_scheduler: dict[str, Any] = {}
         self._confirm_timer: Any = None
         self._awaiting_confirm = False
         self._pre_run_offered = False
@@ -2981,7 +2983,7 @@ class WorkplanBuilderPage:
         self.machine_note = W.HTML(
             "<span class='forge-hint'>"
             + ", ".join(_esc(m) for m in unsupported_machines())
-            + " submit through PBS, which the workplan launcher does not support."
+            + " submit through PBS, which this builder does not offer yet."
             "</span>"
             if unsupported_machines()
             else ""
@@ -3049,8 +3051,8 @@ class WorkplanBuilderPage:
             notes.append(
                 f"System kept as written: <code>{_esc(self._custom_system())}</code>."
             )
-        if target == TARGET_LOCAL and self._local_slurm:
-            notes.append("The file's SLURM defaults are kept as written.")
+        if target == TARGET_LOCAL and self._local_scheduler:
+            notes.append("The file's scheduler defaults are kept as written.")
         self.compute_note.value = (
             f"<span class='forge-hint'>{' '.join(notes)}</span>" if notes else ""
         )
@@ -3058,7 +3060,7 @@ class WorkplanBuilderPage:
     def _populate_compute(self, raw: Mapping[str, Any]) -> None:
         """Show a workplan's ``compute_environment`` in the compute widgets."""
         self._compute_kept, self._compute_extra = {}, {}
-        self._loaded_system, self._local_slurm = "", {}
+        self._loaded_system, self._local_scheduler = "", {}
         for widget in (self.account, self.walltime, self.queue_text):
             widget.value = ""
         self.cpus_per_node.value = 0
@@ -3069,13 +3071,13 @@ class WorkplanBuilderPage:
             self._compute_kept = dict(raw)
         self._loaded_system = env.system
         spec = (
-            env.slurm.model_dump(exclude_defaults=True, exclude_none=True)
-            if env.slurm is not None
+            env.scheduler.model_dump(exclude_defaults=True, exclude_none=True)
+            if env.scheduler is not None
             else {}
         )
         if env.launcher == LocalLauncher.name:
             self.compute_target.value = TARGET_LOCAL
-            self._local_slurm = spec  # not editable here, but not dropped either
+            self._local_scheduler = spec  # not editable here, but not dropped either
         elif env.launcher == SlurmLauncher.name:
             self.compute_target.value = TARGET_SLURM
             # a system no SLURM context names (PBS, or unknown) is a custom
@@ -3118,8 +3120,8 @@ class WorkplanBuilderPage:
             env = ComputeEnvironment(
                 launcher=LocalLauncher.name,
                 system=self._loaded_system,
-                slurm=SlurmComputeSpec.model_validate(self._local_slurm)
-                if self._local_slurm
+                scheduler=SchedulerComputeSpec.model_validate(self._local_scheduler)
+                if self._local_scheduler
                 else None,
             )
         else:
@@ -3141,7 +3143,7 @@ class WorkplanBuilderPage:
             env = ComputeEnvironment(
                 launcher=SlurmLauncher.name,
                 system=self._custom_system() if custom else self.machine.value,
-                slurm=SlurmComputeSpec.model_validate(spec) if spec else None,
+                scheduler=SchedulerComputeSpec.model_validate(spec) if spec else None,
             )
         data = env.model_dump(exclude_defaults=True, exclude_none=True)
         resolve_compute_environment(data)
@@ -3798,7 +3800,7 @@ class WorkplanBuilderPage:
             emitted = self.emitted_for_token(pane.producer.value)
             if emitted is None:
                 continue
-            predicted = emitted.compute_needs.slurm_overrides()
+            predicted = emitted.compute_needs.scheduler_overrides()
             who = f"step {pane.name.value.strip()!r}"
             for key, widget in pane._sizing_widgets.items():
                 want = int(predicted.get(key, 0))

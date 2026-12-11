@@ -348,7 +348,7 @@ def test_workplan_check_refuses_a_newer_workplan(
     content = (wp_templates_dir / "workplan.yaml").read_text()
     wp_path = tmp_path / "workplan.yaml"
     wp_path.write_text(
-        content.replace("schema_version: '1.2.0'", "schema_version: '1.3.0'")
+        content.replace("schema_version: '1.3.0'", "schema_version: '1.4.0'")
         + "a_key_from_the_future: true\n"
     )
 
@@ -356,7 +356,7 @@ def test_workplan_check_refuses_a_newer_workplan(
 
     assert result.exit_code == 2
     message = " ".join(result.stderr.replace("│", " ").split())
-    assert "workplan schema 1.3.0 is newer than this build" in message
+    assert "workplan schema 1.4.0 is newer than this build" in message
     assert "Upgrade cstar-ocean" in message
     assert "Traceback" not in result.output
 
@@ -681,14 +681,22 @@ def test_deep_check_tutorial_workplan(
     check is run with that directory as the working directory, matching how
     a user would invoke it there.
 
+    The tutorial enables ParallelIO, whose check needs NETCDFHOME and
+    PNETCDFHOME. They are set here rather than taken from the system manager,
+    which is cached for the whole process: what an earlier test left there
+    must not decide this one.
+
     Parameters
     ----------
     package_path : Path
         Absolute path to the c-star package on disk
     monkeypatch : pytest.MonkeyPatch
-        Fixture used to change the working directory for the invocation.
+        Fixture used to change the working directory and set the library
+        locations for the invocation.
     """
     monkeypatch.chdir(package_path / "docs" / "tutorials")
+    for name in ("NETCDFHOME", "PNETCDFHOME"):
+        monkeypatch.setenv(name, str(package_path))
 
     runner = CliRunner()
     result = runner.invoke(app, ["workplan_laptop_example.yaml"], color=False)
