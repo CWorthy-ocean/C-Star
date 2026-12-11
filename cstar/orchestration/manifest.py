@@ -1173,9 +1173,7 @@ def require_recorded_files(step_root: Path, paths: "Sequence[Path]") -> None:
         raise CstarError(msg)
 
 
-def _write(
-    path: Path, document: "RunManifest | StepRecord | StepStart", *, sync: bool = True
-) -> Path:
+def _write(path: Path, document: "RunManifest | StepRecord | StepStart") -> Path:
     """Write a document atomically, at the schema version `for_writing` gives.
 
     Parameters
@@ -1185,8 +1183,6 @@ def _write(
     document : RunManifest | StepRecord | StepStart
         The manifest, record or marker; its `schema_version` is updated in place
         to the version written.
-    sync : bool
-        Whether to fsync before the rename; see `write_bytes_atomic`.
 
     Returns
     -------
@@ -1200,7 +1196,7 @@ def _write(
         build does not know ignored.
     """
     written = for_writing(document)
-    write_text_atomic(path, dump_yaml(written), sync=sync)
+    write_text_atomic(path, dump_yaml(written))
     document.schema_version = written.schema_version
     return path
 
@@ -1244,8 +1240,8 @@ def write_step_record(step_root: Path, record: StepRecord) -> Path:
 def write_step_start(step_root: Path, start: StepStart) -> Path:
     """Write a step's start marker, replacing any previous one atomically.
 
-    The write is not synced to disk: a marker lost in a crash reads as a step
-    that never started, and the step writes it at most twice per attempt.
+    The write is synced to disk like the record's: the marker decides whether
+    `--resume` keeps a step's output or deletes it, so a crash must not lose it.
 
     Parameters
     ----------
@@ -1259,7 +1255,7 @@ def write_step_start(step_root: Path, start: StepStart) -> Path:
     Path
         The file written.
     """
-    return _write(step_root / STEP_START_NAME, start, sync=False)
+    return _write(step_root / STEP_START_NAME, start)
 
 
 @contextmanager

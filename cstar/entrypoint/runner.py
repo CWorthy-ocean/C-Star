@@ -40,11 +40,13 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import (
+    DOCUMENT_READ_ERRORS,
     ExecutionFacts,
     StepRecord,
     StepStart,
     expand_artifacts,
     merge_products,
+    read_step_start,
     write_step_record,
     write_step_start,
 )
@@ -376,6 +378,12 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         load, the directory is unwritable) is logged and skipped, and never
         changes the outcome of the run.
 
+        A resumed attempt that finds the directory already marked `staged` keeps
+        it `staged` (and its `staged_at`) under its own execution facts: its
+        working directory is still ready to resume from, and a marker that went
+        back to `started` would send the next `--resume` to a start over that
+        deletes the output if this attempt died before `attach`.
+
         Parameters
         ----------
         phase : {"started", "staged"}
@@ -383,6 +391,14 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         """
         try:
             bp = t.cast("Blueprint", self.blueprint)
+            staged_at = utc_now() if phase == "staged" else None
+            if phase == "started" and self.request.resume:
+                try:
+                    prior = read_step_start(bp.effective_working_dir, tolerant=True)
+                except DOCUMENT_READ_ERRORS:
+                    prior = None
+                if prior is not None and prior.phase == "staged":
+                    phase, staged_at = "staged", prior.staged_at
             # only the execution facts are needed, so a failure to read the others
             # (the system, the package versions) does not cost the marker
             execution = (
@@ -399,7 +415,7 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
                     execution=execution,
                     started_at=started_at,
                     phase=phase,
-                    staged_at=utc_now() if phase == "staged" else None,
+                    staged_at=staged_at,
                 ),
             )
         except Exception as ex:

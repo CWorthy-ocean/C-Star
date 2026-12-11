@@ -915,8 +915,8 @@ class Planner(LoggingMixin):
 class StepReport:
     """What a step's working directory holds of one submission of the step.
 
-    A part is `None` when the directory has no such file, when it cannot be read,
-    or when an earlier submission of the step wrote it.
+    `start` and `record` are `None` when the directory has no such file, when it
+    cannot be read, or when an earlier submission of the step wrote it.
     """
 
     start: "StepStart | None"
@@ -924,6 +924,13 @@ class StepReport:
 
     record: "StepRecord | None"
     """The step's record."""
+
+    staged: bool | None = None
+    """Whether the step's directory is ready to resume from, whichever submission
+    wrote its marker. `True` when the marker says `staged`; `False` when it says
+    `started`, or when the directory holds neither marker nor record (the step
+    never ran there); `None` when that cannot be told: the marker cannot be read,
+    or a record exists with no marker (a build that wrote none ran the step)."""
 
 
 class Launcher(t.Protocol, t.Generic[_THandle]):
@@ -1042,11 +1049,14 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
 
     @classmethod
     def step_report(cls, handle: _THandle) -> StepReport | None:
-        """Read what a step wrote in its working directory for this submission.
+        """Read what a step wrote in its working directory.
 
         This is the one place that builds a path into a step's directory to learn
-        its status. A file that an earlier submission of the step left, or that
-        cannot be read, counts as absent.
+        its status. `start` and `record` are evidence about this submission: a
+        file that an earlier submission of the step left, or that cannot be read,
+        counts as absent. `staged` describes the directory, whichever submission
+        wrote the marker, because a directory staged by an earlier attempt can
+        still be resumed.
 
         Parameters
         ----------
@@ -1072,6 +1082,14 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
             return None
         step_root = Path(handle.step_dir)
 
+        def _read(reader: t.Callable[..., t.Any], what: str) -> tuple[t.Any, bool]:
+            """Read a file tolerantly; the flag is whether it exists but cannot be read."""
+            try:
+                return reader(step_root, tolerant=True), False
+            except DOCUMENT_READ_ERRORS as ex:
+                log.debug("Cannot read the %s of step %r: %s", what, handle.name, ex)
+                return None, True
+
         def _of_submission(start_at: datetime | None, job_id: str) -> bool:
             return record_is_of_submission(
                 start_at,
@@ -1081,25 +1099,31 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
                 submitted_at=handle.submitted_at,
             )
 
-        start = record = None
-        try:
-            start = read_step_start(step_root, tolerant=True)
-        except DOCUMENT_READ_ERRORS as ex:
-            log.debug("Cannot read the start marker of step %r: %s", handle.name, ex)
-        try:
-            record = read_step_record(step_root, tolerant=True)
-        except DOCUMENT_READ_ERRORS as ex:
-            log.debug("Cannot read the record of step %r: %s", handle.name, ex)
+        marker, marker_unreadable = _read(read_step_start, "start marker")
+        record, record_unreadable = _read(read_step_record, "record")
 
-        if start is not None and not _of_submission(
-            start.started_at, start.execution.job_id
-        ):
-            start = None
-        if record is not None and not _of_submission(
-            record.start_at, record.execution.job_id
-        ):
-            record = None
-        return StepReport(start, record)
+        staged: bool | None
+        if marker_unreadable:
+            staged = None
+        elif marker is not None:
+            staged = marker.phase == "staged"
+        elif record is not None or record_unreadable:
+            # a build that wrote no markers ran the step here
+            staged = None
+        else:
+            staged = False
+
+        start = (
+            marker
+            if marker and _of_submission(marker.started_at, marker.execution.job_id)
+            else None
+        )
+        record = (
+            record
+            if record and _of_submission(record.start_at, record.execution.job_id)
+            else None
+        )
+        return StepReport(start, record, staged)
 
     @classmethod
     async def update_status(

@@ -65,7 +65,7 @@ def test_a_handle_without_a_step_dir_cannot_be_reported_on() -> None:
 
 def test_a_directory_with_no_files_holds_nothing(tmp_path: Path) -> None:
     """Verify looking and finding nothing is a report, not `None`."""
-    assert PBSLauncher.step_report(_handle(tmp_path)) == StepReport(None, None)
+    assert PBSLauncher.step_report(_handle(tmp_path)) == StepReport(None, None, False)
 
 
 def test_the_marker_and_the_record_of_the_submission_are_kept(tmp_path: Path) -> None:
@@ -100,7 +100,7 @@ def test_a_marker_that_names_another_job_is_dropped(tmp_path: Path) -> None:
     """Verify a marker of a later-started other job (or none) is not this job's."""
     write_step_start(tmp_path, _start(SUBMITTED + timedelta(minutes=1), "5.desched1"))
 
-    assert PBSLauncher.step_report(_handle(tmp_path)) == StepReport(None, None)
+    assert PBSLauncher.step_report(_handle(tmp_path)) == StepReport(None, None, False)
 
 
 def test_a_local_step_is_matched_on_time_alone(tmp_path: Path) -> None:
@@ -118,7 +118,7 @@ def test_a_local_step_is_matched_on_time_alone(tmp_path: Path) -> None:
 
     report = LocalLauncher.step_report(_handle(tmp_path, launcher=LocalLauncher.name))
 
-    assert report == StepReport(start, None)
+    assert report == StepReport(start, None, True)
 
 
 @pytest.mark.parametrize("name", [STEP_START_NAME, STEP_RECORD_NAME])
@@ -134,3 +134,57 @@ def test_an_unreadable_file_counts_as_absent(tmp_path: Path, name: str) -> None:
     assert report is not None
     assert (report.start is None) is (name == STEP_START_NAME)
     assert (report.record is None) is (name == STEP_RECORD_NAME)
+
+
+def _staged(tmp_path: Path, scenario: str) -> bool | None:
+    """The `staged` of a report on a directory in `scenario`, read for a job that
+    did not write its marker (job `JOB`; the files are of job `4.desched1`).
+    """
+    earlier = SUBMITTED - timedelta(hours=1)
+    if scenario in ("staged", "started"):
+        start = _start(earlier, "4.desched1")
+        start.phase = "staged" if scenario == "staged" else "started"
+        write_step_start(tmp_path, start)
+    elif scenario == "record-only":
+        write_step_record(tmp_path, _record(earlier, "4.desched1"))
+    elif scenario == "unreadable":
+        (tmp_path / STEP_START_NAME).write_text("{not: [valid")
+    report = PBSLauncher.step_report(_handle(tmp_path))
+    assert report is not None
+    return report.staged
+
+
+@pytest.mark.parametrize(
+    ("scenario", "staged"),
+    [
+        ("staged", True),
+        ("started", False),
+        ("nothing", False),
+        ("record-only", None),
+        ("unreadable", None),
+    ],
+)
+def test_staged_describes_the_directory_whoever_wrote_the_marker(
+    tmp_path: Path, scenario: str, staged: bool | None
+) -> None:
+    """Verify `staged` reads the marker of an earlier submission, and is `None`
+    when it cannot be told.
+    """
+    assert _staged(tmp_path, scenario) is staged
+
+
+def test_an_earlier_marker_is_not_evidence_but_still_stages_the_directory(
+    tmp_path: Path,
+) -> None:
+    """Verify the marker of an earlier job is dropped from `start`, while
+    `staged` still says the directory is staged.
+    """
+    start = _start(SUBMITTED - timedelta(hours=1), "4.desched1")
+    start.phase = "staged"
+    write_step_start(tmp_path, start)
+
+    report = PBSLauncher.step_report(_handle(tmp_path))
+
+    assert report is not None
+    assert report.start is None
+    assert report.staged is True

@@ -240,23 +240,6 @@ class TestRoundTrip:
     def test_step_start_is_none_when_absent(self, tmp_path: Path) -> None:
         assert read_step_start(tmp_path) is None
 
-    def test_step_start_is_written_without_a_sync(self, tmp_path: Path) -> None:
-        """The marker is written at most twice per attempt and a lost one reads as
-        a step that never started, so its write skips the fsync a record takes.
-        """
-        start = StepStart(
-            run_id="",
-            step="one",
-            execution=ExecutionFacts(),
-            started_at=NOW,
-            phase="started",
-        )
-        with mock.patch.object(manifest_module, "write_text_atomic") as write_text:
-            write_step_start(tmp_path, start)
-            write_step_record(tmp_path, _record())
-
-        assert [c.kwargs["sync"] for c in write_text.call_args_list] == [False, True]
-
     def test_default_execution_facts_are_not_written(self, tmp_path: Path) -> None:
         """A record that says nothing of what ran it writes no `execution` key, and
         reads back with the defaults.

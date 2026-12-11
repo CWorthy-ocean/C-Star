@@ -80,6 +80,7 @@ from cstar.orchestration.manifest import (
     ATTEMPTS_DIR_NAME,
     DEFINITION_HASH_SCHEME,
     RUN_MANIFEST_NAME,
+    STEP_START_NAME,
     Attempt,
     AttemptStatus,
     ExecutionFacts,
@@ -95,6 +96,7 @@ from cstar.orchestration.manifest import (
     transformed_workplans,
     write_run_manifest,
     write_step_record,
+    write_step_start,
 )
 from cstar.orchestration.models import (
     KEY_CLOBBER,
@@ -817,47 +819,37 @@ async def test_apply_resume_overrides_resumes_cancelled_step_after_done_dependen
     assert by_name[step_one.name].workflow_overrides == {}
 
 
-def _staged_launcher(
-    tmp_path: Path, phase: t.Literal["started", "staged"] | None
+def _launcher_reporting(
+    tmp_path: Path, staged: bool | None
 ) -> tuple[mock.Mock, DagStatus]:
-    """Build a launcher and the status of a failed step `Seg` whose report holds a
-    marker in `phase` (none when `None`).
-    """
+    """Build a launcher whose report of the cancelled step `Seg` says `staged`."""
     handle = ProcessHandle(
         pid="1", name="Seg", run_id="r", step_dir=tmp_path.as_posix()
     )
-    start = None
-    if phase is not None:
-        start = StepStart(
-            run_id="r",
-            step="Seg",
-            execution=ExecutionFacts(),
-            started_at=datetime(2026, 10, 15, 12, 0, tzinfo=UTC),
-            phase=phase,
-        )
     launcher = mock.Mock()
-    launcher.step_report.return_value = StepReport(start=start, record=None)
+    launcher.step_report.return_value = StepReport(None, None, staged)
     return launcher, DagStatus({"Seg": Status.Cancelled}, handles={"Seg": handle})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("phase", "resumed"),
-    [("staged", True), ("started", False), (None, False)],
-    ids=["staged", "started", "no-marker"],
+    ("staged", "resumed"),
+    [(True, True), (False, False), (None, True)],
+    ids=["staged", "not-staged", "cannot-tell"],
 )
-async def test_apply_resume_overrides_resumes_only_a_staged_step(
+async def test_apply_resume_overrides_follows_the_staged_state_of_the_directory(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
-    phase: t.Literal["started", "staged"] | None,
+    staged: bool | None,
     resumed: bool,
 ) -> None:
-    """Verify a failed step is resumed only when its start marker says `staged`;
-    any other step starts over, with a warning that it was not staged.
+    """Verify a failed step is resumed when its directory is staged, starts over
+    with a warning when it is not, and takes the old rule (resume, as no
+    dependency is unfinished) when the launcher cannot tell.
     """
     step = _make_step(tmp_path, "Seg")
     wp = _make_workplan([step])
-    launcher, status = _staged_launcher(tmp_path, phase)
+    launcher, status = _launcher_reporting(tmp_path, staged)
 
     with (
         mock.patch(
@@ -872,6 +864,119 @@ async def test_apply_resume_overrides_resumes_only_a_staged_step(
     assert wp.steps[0].workflow_overrides.get(KEY_RESUME, False) is resumed
     assert ("was not staged" in caplog.text) is not resumed
     launcher.step_report.assert_called_once_with(status.handles["Seg"])
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_cannot_tell_keeps_the_dependency_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a step whose directory cannot be read and whose dependency never
+    finished starts over, naming the dependency.
+    """
+    one = _make_step(tmp_path, "Seg One")
+    two = _make_step(tmp_path, "Seg Two", depends_on=[one.name])
+    wp = _make_workplan([one, two])
+    handles = {
+        n: ProcessHandle(pid="1", name=n, run_id="r", step_dir=tmp_path.as_posix())
+        for n in (one.name, two.name)
+    }
+    status = DagStatus(
+        {one.name: Status.Failed, two.name: Status.Cancelled}, handles=handles
+    )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = StepReport(None, None, None)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_application",
+            return_value=mock.Mock(resumable=True),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        resumed = await apply_resume_overrides(wp, status, launcher)
+
+    assert resumed == [one.name]
+    assert f"{two.name!r} (after {one.name!r})" in caplog.text
+
+
+_T0 = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
+
+
+def _on_disk(tmp_path: Path, scenario: str) -> None:
+    """Leave in `tmp_path` what a failed attempt 1 (job 100) left, by scenario."""
+    execution = ExecutionFacts(scheduler="pbs", job_id="100")
+    if scenario in ("staged", "started"):
+        write_step_start(
+            tmp_path,
+            StepStart(
+                run_id="r",
+                step="Seg",
+                execution=execution,
+                started_at=_T0,
+                phase="staged" if scenario == "staged" else "started",
+                staged_at=_T0 if scenario == "staged" else None,
+            ),
+        )
+    elif scenario == "record-only":
+        write_step_record(
+            tmp_path,
+            StepRecord(
+                step="Seg",
+                application="hello_world",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="hello_world", name="bp"
+                ),
+                outcome="failed",
+                start_at=_T0,
+                finished_at=_T0,
+                execution=execution,
+            ),
+        )
+    elif scenario == "unreadable":
+        (tmp_path / STEP_START_NAME).write_text("{not: [valid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "resumed"),
+    [
+        pytest.param("staged", True, id="staged-by-an-earlier-attempt"),
+        pytest.param("record-only", True, id="a-build-without-markers"),
+        pytest.param("unreadable", True, id="unreadable-marker"),
+        pytest.param("started", False, id="started-only"),
+        pytest.param("nothing", False, id="never-ran"),
+    ],
+)
+async def test_apply_resume_overrides_asks_the_directory_not_the_submission(
+    tmp_path: Path, scenario: str, resumed: bool
+) -> None:
+    """Verify, on real files, that attempt 2 (job 200, cancelled while queued, so
+    it wrote no marker) resumes a directory attempt 1 (job 100) staged, and that
+    every case that cannot be told resumes too, since a wrong start over deletes
+    the output while a wrong resume fails at `attach`.
+    """
+    _on_disk(tmp_path, scenario)
+    step = _make_step(tmp_path, "Seg")
+    wp = _make_workplan([step])
+    handle = ProcessHandle(
+        pid="200",
+        name="Seg",
+        run_id="r",
+        launcher_name=PBSLauncher.name,
+        submitted_at=_T0 + timedelta(hours=1),
+        step_dir=tmp_path.as_posix(),
+    )
+    status = DagStatus({"Seg": Status.Cancelled}, handles={"Seg": handle})
+
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        result = await apply_resume_overrides(
+            wp, status, t.cast("Launcher[ProcessHandle]", PBSLauncher)
+        )
+
+    assert result == (["Seg"] if resumed else [])
 
 
 @pytest.mark.asyncio

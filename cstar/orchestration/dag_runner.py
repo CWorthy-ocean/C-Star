@@ -1695,15 +1695,18 @@ async def apply_resume_overrides(
     not support resume is left untouched and reported instead, so it re-runs
     from scratch on this reload.
 
-    A resumable step is resumed only when its working directory was staged: the
-    start marker of its failed submission says `staged` (see
-    `Launcher.step_report`). One that was cancelled while queued, or stopped
-    during setup or build, has nothing to attach to, so it is left untouched
-    and reported too, and runs from scratch like any failed step that is not
-    resumed (see `resolve_prior_attempt`). When the launcher cannot say what
-    the step wrote (its handle is missing, or an old sentinel without the
-    step's directory), the step is resumed unless it has an unfinished
-    dependency (see `unfinished_dependencies`), which means it never started.
+    A resumable step is resumed when its working directory is staged: the
+    start marker there, whichever submission wrote it, says `staged` (see
+    `StepReport.staged`). One whose directory was never staged (cancelled while
+    queued, or stopped during setup or build) has nothing to attach to, so it
+    is left untouched and reported too, and runs from scratch like any failed
+    step that is not resumed (see `resolve_prior_attempt`). When the launcher
+    cannot tell (no handle, an old sentinel without the step's directory, an
+    unreadable marker, or a record written by a build with no markers), the
+    step is resumed unless it has an unfinished dependency (see
+    `unfinished_dependencies`), which means it never started: a wrong resume
+    fails at `attach` and can be retried, while a wrong start over deletes
+    output.
 
     Like `apply_clobber_overrides`, this mutates the in-memory workplan only:
     the caller must not persist `resume: true` on the step, or a later plain
@@ -1739,17 +1742,22 @@ async def apply_resume_overrides(
 
         handle = status.handles.get(name)
         report = launcher.step_report(handle) if handle is not None else None
-        if report is None:
-            if waiting := unfinished_dependencies(step, status):
-                unstaged.append(f"{name!r} (after {', '.join(map(repr, waiting))})")
-            else:
-                step.workflow_overrides[KEY_RESUME] = True
-                resumed.append(name)
-        elif report.start is not None and report.start.phase == "staged":
+        if report is None or report.staged is None:
+            # cannot tell whether the directory was staged: resume unless a
+            # dependency never finished, since a wrong resume fails at `attach`
+            # and can be retried, while a wrong start over deletes the output
+            waiting = unfinished_dependencies(step, status)
+            reason = f" (after {', '.join(map(repr, waiting))})" if waiting else ""
+            resume = not waiting
+        else:
+            reason = ""
+            resume = report.staged
+
+        if resume:
             step.workflow_overrides[KEY_RESUME] = True
             resumed.append(name)
         else:
-            unstaged.append(repr(name))
+            unstaged.append(f"{name!r}{reason}")
 
     if unsupported:
         msg = (
