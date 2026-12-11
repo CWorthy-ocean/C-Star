@@ -54,6 +54,7 @@ from cstar.roms.namelist import (
     UCLA_ROMS_0_13_0,
     UCLA_ROMS_0_14_0,
     UCLA_ROMS_0_16_0,
+    UCLA_ROMS_0_17_0,
     FsMode,
     PioDirectRead,
     RomsNamelist,
@@ -2296,11 +2297,21 @@ MARBL_ONLY_OUTPUT_FLAGS: tuple[tuple[str, str, str], ...] = (
 
 
 def check_marbl_only_outputs(
-    run_time_settings: Mapping[str, Any], *, bgc_mode_is_marbl: bool
+    run_time_settings: Mapping[str, Any],
+    *,
+    bgc_mode_is_marbl: bool,
+    bgc_mode_is_cdr_lite: bool = False,
+    roms_ref: str | None = None,
 ) -> None:
     """Reject the output streams ucla-roms compiles only under MARBL
     (:data:`MARBL_ONLY_OUTPUT_FLAGS`) when MARBL is off, naming every one that
     is set. ROMS would otherwise ignore them silently or abort at startup.
+
+    From ucla-roms 0.17.0 the upscaling output needs MARBL *or* CDR_LITE tracers
+    (``read_nml_upscale``) and no longer depends on MARBL_DIAGS, so
+    ``upscale_output.do_upscale`` passes there with ``bgc_mode_is_cdr_lite`` and is
+    refused, with that tier's reason, otherwise. A ``roms_ref`` that is not a
+    release tag (or ``None``) keeps the pre-0.17 rule.
 
     Called by the resolver (authoring time), :func:`validate_run_time_sections`
     (stored and loaded blueprints) and the executor's ``configure_build`` (the
@@ -2311,11 +2322,20 @@ def check_marbl_only_outputs(
     """
     if bgc_mode_is_marbl:
         return
-    on = [
-        (f"{section}.{flag}=True", reason)
-        for section, flag, reason in MARBL_ONLY_OUTPUT_FLAGS
-        if (run_time_settings.get(section) or {}).get(flag)
-    ]
+    version = roms_version_from_ref(roms_ref)
+    cdr_lite_tier = version is not None and version >= UCLA_ROMS_0_17_0
+    on = []
+    for section, flag, reason in MARBL_ONLY_OUTPUT_FLAGS:
+        if not (run_time_settings.get(section) or {}).get(flag):
+            continue
+        if section == "upscale_output" and cdr_lite_tier:
+            if bgc_mode_is_cdr_lite:
+                continue
+            reason = (
+                "upscale_output.F90 in every build, but read_nml_upscale stops "
+                "without MARBL or CDR_LITE tracers (ucla-roms >= 0.17.0)"
+            )
+        on.append((f"{section}.{flag}=True", reason))
     if on:
         flags = ", ".join(flag for flag, _ in on)
         reasons = " and ".join(reason for _, reason in on)
@@ -3971,7 +3991,12 @@ def validate_run_time_sections(
         except ValueError as exc:
             errors.append(str(exc))
         try:
-            check_marbl_only_outputs(settings, bgc_mode_is_marbl=marbl)
+            check_marbl_only_outputs(
+                settings,
+                bgc_mode_is_marbl=marbl,
+                bgc_mode_is_cdr_lite=bgc_mode_from_cppdefs(cppdefs) == "cdr_lite",
+                roms_ref=roms_ref,
+            )
         except ValueError as exc:
             errors.append(str(exc))
         # And the CDR-lite sections vs MARBL/CDR tracer counts (param vs cppdefs),

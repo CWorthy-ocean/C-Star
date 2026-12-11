@@ -827,7 +827,6 @@ class TestBgcModeSettings:
         assert wiz.config is not None, wiz.review_card.derived.value
         settings = copy.deepcopy(wiz.config.model_settings)
         settings["cdr_output"]["do_cdr_output"] = True
-        settings["upscale_output"]["do_upscale"] = True
         settings["cppdefs"]["sponge_tune"] = True
         edited = wiz.config.model_copy(update={"model_settings": settings})
 
@@ -835,12 +834,10 @@ class TestBgcModeSettings:
         problems = wiz2._populate_from(edited)
 
         assert any("cdr_output.do_cdr_output=True" in p for p in problems)
-        assert any("upscale_output.do_upscale=True" in p for p in problems)
         # the time-interpolation hold is the file's own value, carried as authored
         assert set(wiz2._active_overrides) == {("cppdefs", "sponge_tune"), _INTERP_KEY}
         assert wiz2.config is not None, wiz2.review_card.derived.value
         assert wiz2.config.model_settings["cdr_output"]["do_cdr_output"] is False
-        assert wiz2.config.model_settings["upscale_output"]["do_upscale"] is False
         assert wiz2.config.composition.overrides == {
             "cppdefs": {"sponge_tune": True},
             **_INTERP_HOLD,

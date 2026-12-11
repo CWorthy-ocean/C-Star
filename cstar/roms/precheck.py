@@ -13,9 +13,10 @@ divide ``output_period_rst`` -- writing a restart mid-file would otherwise
 leave a partial output file. The whole check is gated on
 ``basic_output_settings.wrt_file_rst`` (and, from ucla-roms 0.17.0, skipped with
 ``monthly_restarts``); six of the per-stream groups are
-further gated on a ucla-roms compile-time cppdef (``DIAGNOSTICS``, and the
-five MARBL/BGC-diagnostics groups: ``cdr``, the 0.7/0.8-only ``cdrtrc``,
-``cdrgas``, ``upscale``, and ``bgc``). ucla-roms >= 0.9.0 compiles its
+further gated on a ucla-roms build or run-time condition (``DIAGNOSTICS``, and
+the five MARBL/BGC-diagnostics groups: ``cdr``, the 0.7/0.8-only ``cdrtrc``,
+``cdrgas``, ``upscale``, and ``bgc``; ``upscale`` needs MARBL, MARBL_DIAGS and
+UPSCALING before 0.17.0 and MARBL or CDR_LITE tracers from 0.17.0). ucla-roms >= 0.9.0 compiles its
 replacement for ``cdrtrc`` (``&CDR_LITE_OUTPUT_SETTINGS``) unconditionally, so
 it has a second, unguarded ``cdrtrc`` row. ucla-roms >= 0.13.0 writes, and so
 checks, the surface-flux file for any of its four switches, not only
@@ -714,8 +715,9 @@ def check_output_streams_divide_rst(
         Mapping of cppdef name -> whether it is active in this build (e.g.
         ``{"marbl": True, "cdr_forcing": True}``). Governs the six
         cppdef-gated groups (``diagnostics``; the five MARBL/BGC-diagnostics
-        groups: ``cdr``, the 0.7/0.8 ``cdrtrc``, ``cdrgas``, ``upscale``, and
-        the four ``bgc_*`` streams, gated on ``MARBL || BIOLOGY_BEC2``).
+        groups: ``cdr``, the 0.7/0.8 ``cdrtrc``, ``cdrgas``, ``upscale`` (MARBL
+        or CDR_LITE from 0.17.0), and the four ``bgc_*`` streams, gated on
+        ``MARBL || BIOLOGY_BEC2``).
         ucla-roms >= 0.9.0's ``cdrtrc`` (``cdr_lite_output_settings``) is
         unguarded. ``None``/absent names are treated as
         inactive, so a caller that doesn't build MARBL/BIOLOGY_BEC2 at all can

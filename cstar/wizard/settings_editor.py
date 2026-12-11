@@ -165,7 +165,11 @@ _ACCORDION_EXCLUDED_FIELDS: dict[str, frozenset[str]] = {
 _MARBL_ONLY = frozenset({"marbl"})
 _BGC_MODE_SETTINGS: dict[str | tuple[str, str], frozenset[str]] = {
     **dict.fromkeys(
-        [section for section, _flag, _why in MARBL_ONLY_OUTPUT_FLAGS]
+        [
+            section
+            for section, _flag, _why in MARBL_ONLY_OUTPUT_FLAGS
+            if section != "upscale_output"
+        ]
         + [row[0] for row in CDR_OUTPUT_SECTIONS if row[3]],
         _MARBL_ONLY,
     ),
@@ -173,6 +177,9 @@ _BGC_MODE_SETTINGS: dict[str | tuple[str, str], frozenset[str]] = {
     "marbl_bgc": _MARBL_ONLY,
     "dic_alk_correction": _MARBL_ONLY,
     "cdr_lite_output": frozenset({"marbl", "cdr_lite"}),
+    # ucla-roms >= 0.17.0 also writes it for CDR_LITE tracers; the wizard doesn't
+    # know the tier, so Forge's check refuses it on older ones.
+    "upscale_output": frozenset({"marbl", "cdr_lite"}),
     ("cppdefs", "nhy_forcing"): _MARBL_ONLY,
     ("cppdefs", "nox_forcing"): _MARBL_ONLY,
     ("cdr_lite", "cdr_online_carbonate_sensitivity"): _MARBL_ONLY,
