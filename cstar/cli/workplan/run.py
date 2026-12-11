@@ -190,9 +190,12 @@ def get_step_summary_display(summary: ExecutiveStepSummary) -> str:
         pid = "N/A"
     else:
         pid = handle.pid if handle else "N/A"
-        for launcher in SCHEDULER_LAUNCHERS:
-            if handle.launcher_name == launcher.name:
-                task_prompt = f"{launcher.family} Job ID"
+        family = next(
+            (x.family for x in SCHEDULER_LAUNCHERS if x.name == handle.launcher_name),
+            "",
+        )
+        if family:
+            task_prompt = f"{family} Job ID"
 
     return textwrap.dedent(f"""\
         {step_header}

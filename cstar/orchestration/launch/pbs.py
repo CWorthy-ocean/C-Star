@@ -68,13 +68,12 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         return handle
 
     @staticmethod
-    def _map_status(status: ExecutionStatus) -> Status:
+    def _map_status(status: ExecutionStatus) -> Status | None:
         """Map a PBS job's execution status to its C-Star status.
 
         A held job has not started: on PBS a job waiting on its `afterok`
         dependencies is held, so it is `Submitted`, as a SLURM job waiting on its
-        dependencies is. `UNKNOWN` (the server did not say) never reaches this
-        mapping; see `_status_of`.
+        dependencies is.
 
         Parameters
         ----------
@@ -83,8 +82,10 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
 
         Returns
         -------
-        Status
-            The C-Star status.
+        Status or None
+            The C-Star status; `None` for `UNKNOWN` (the server did not say) or a
+            status this mapping does not know, which `_status_of` never reads as
+            unsubmitted.
         """
         match status:
             case ExecutionStatus.PENDING | ExecutionStatus.HELD:
@@ -97,8 +98,10 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
                 return Status.Cancelled
             case ExecutionStatus.FAILED:
                 return Status.Failed
-            case _:
+            case ExecutionStatus.UNSUBMITTED:
                 return Status.Unsubmitted
+            case _:
+                return None
 
     @classmethod
     def _status_of_forgotten(cls, handle: PBSHandle) -> Status:
@@ -138,7 +141,8 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         ):
             outcome = ExecutionStatus.__members__.get(record.outcome.upper())
             if outcome is not None and ExecutionStatus.is_terminal(outcome):
-                return cls._map_status(outcome)
+                if (status := cls._map_status(outcome)) is not None:
+                    return status
 
         log.warning(
             "PBS no longer reports job %s of step %r, which has ended, and the step "
@@ -165,7 +169,7 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         """
         if info.forgotten:
             return cls._status_of_forgotten(handle)
-        if info.status is ExecutionStatus.UNKNOWN:
+        if (status := cls._map_status(info.status)) is None:
             # a state missing from `pbs_status_map`: never read as unsubmitted,
             # which would submit a step that may still run
             log.warning(
@@ -177,7 +181,7 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
                 handle.status.name,
             )
             return handle.status
-        return cls._map_status(info.status)
+        return status
 
     @classmethod
     async def _query_job(cls, handle: PBSHandle) -> Status:

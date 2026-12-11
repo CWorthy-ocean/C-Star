@@ -142,6 +142,12 @@ def test_pbslauncher_map_status(status: ExecutionStatus, expected: Status) -> No
     assert PBSLauncher._map_status(status) is expected
 
 
+def test_pbslauncher_map_status_does_not_map_unknown_to_unsubmitted() -> None:
+    """Verify UNKNOWN maps to nothing, so it can never read as unsubmitted."""
+    assert PBSLauncher._map_status(ExecutionStatus.UNKNOWN) is None
+    assert PBSLauncher._map_status(ExecutionStatus.UNSUBMITTED) is Status.Unsubmitted
+
+
 def test_pbslauncher_names_itself() -> None:
     """Verify the launcher records itself as `pbs` and submits to PBS."""
     assert PBSLauncher.name == "pbs"
@@ -189,7 +195,7 @@ async def test_pbslauncher_submit_returns_a_handle_with_the_step_dir(
     """Verify `_submit` returns a `PBSHandle` that names the launcher, holds the
     full job id and the step's working directory, and stamps the submission.
     """
-    job_id = "4012360.desched1"
+    job_id = JOB
     before = utc_now()
 
     with (
@@ -479,12 +485,12 @@ async def test_pbslauncher_prune_without_dependencies_asks_nothing() -> None:
 
 async def test_pbslauncher_cancel_runs_qdel(single_step: LiveStep) -> None:
     """Verify `cancel` runs `qdel` on the full job id and marks the task Cancelled."""
-    task: Task[PBSHandle] = Task(step=single_step, handle=_handle("4012360.desched1"))
+    task: Task[PBSHandle] = Task(step=single_step, handle=_handle(JOB))
 
     with mock.patch("cstar.orchestration.launch.common._run_cmd") as run_cmd:
         cancelled = await PBSLauncher.cancel(task)
 
-    assert run_cmd.call_args.args[0] == "qdel 4012360.desched1"
+    assert run_cmd.call_args.args[0] == f"qdel {JOB}"
     assert cancelled.status is Status.Cancelled
 
 
@@ -493,7 +499,7 @@ async def test_pbslauncher_cancel_failure_warns_and_leaves_the_status(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Verify a failing `qdel` is logged and does not change the task's status."""
-    task: Task[PBSHandle] = Task(step=single_step, handle=_handle("4012360.desched1"))
+    task: Task[PBSHandle] = Task(step=single_step, handle=_handle(JOB))
     before = task.status
 
     with (
@@ -506,7 +512,7 @@ async def test_pbslauncher_cancel_failure_warns_and_leaves_the_status(
         await PBSLauncher.cancel(task)
 
     assert task.status is before
-    assert "Unable to cancel job 4012360.desched1" in caplog.text
+    assert f"Unable to cancel job {JOB}" in caplog.text
 
 
 async def test_pbslauncher_does_not_query_the_job_of_another_launcher() -> None:
