@@ -108,7 +108,7 @@ because reusing one attaches to the earlier run. Follow a run with
 
 The workplan names no launcher, so C-Star picks one for the machine: SLURM
 where there is a scheduler, local processes otherwise. Every step carries a
-``local`` and a ``slurm`` entry in ``compute_overrides``. Under SLURM,
+``local`` and a ``scheduler`` entry in ``compute_overrides``. Under SLURM,
 ``cstar workplan submit`` submits all nine jobs, chained with SLURM dependencies,
 and returns. The account and queue come from your environment, as described on
 the :doc:`HPC page <../deployments/hpc>`.
@@ -207,7 +207,7 @@ seconds) and the number of records per file of the CDR output; their product
 must divide the 86400 s restart period. Hourly CDR output on the parent grid
 is 5.9 GB per simulated day, so keep daily output (86400 and 1) for long runs.
 
-Lower the SLURM time limits as well. The ``slurm.max_walltime`` values in the
+Lower the SLURM time limits as well. The ``scheduler.max_walltime`` values in the
 workplan are sized for the full run, at about three times the estimated time.
 Shorter limits also let the scheduler start a job sooner, but a job that hits
 its limit is killed, and so is everything after it. SLURM lets you lower a

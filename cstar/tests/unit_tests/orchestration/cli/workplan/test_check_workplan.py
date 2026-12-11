@@ -348,7 +348,7 @@ def test_workplan_check_refuses_a_newer_workplan(
     content = (wp_templates_dir / "workplan.yaml").read_text()
     wp_path = tmp_path / "workplan.yaml"
     wp_path.write_text(
-        content.replace("schema_version: '1.2.0'", "schema_version: '1.3.0'")
+        content.replace("schema_version: '1.3.0'", "schema_version: '1.4.0'")
         + "a_key_from_the_future: true\n"
     )
 
@@ -356,7 +356,7 @@ def test_workplan_check_refuses_a_newer_workplan(
 
     assert result.exit_code == 2
     message = " ".join(result.stderr.replace("│", " ").split())
-    assert "workplan schema 1.3.0 is newer than this build" in message
+    assert "workplan schema 1.4.0 is newer than this build" in message
     assert "Upgrade cstar-ocean" in message
     assert "Traceback" not in result.output
 

@@ -589,7 +589,7 @@ def test_deferred_step_is_prefilled_from_the_forge_hook(page):
     assert step.is_deferred
     assert step.blueprint_path.filename == f"B_{_FORGE_BP}.yaml"
     assert step.depends_on == ["forge"]
-    assert step.compute_overrides == {"slurm": {"num_cpus": 10}}
+    assert step.compute_overrides == {"scheduler": {"num_cpus": 10}}
 
 
 def test_deferred_step_without_cpus_is_flagged(page):
@@ -735,7 +735,7 @@ def test_compute_target_writes_the_block_and_omits_it_when_unspecified(page, rom
     assert page.draft.compute_environment == {
         "launcher": "slurm",
         "system": "anvil",
-        "slurm": {
+        "scheduler": {
             "max_walltime": "04:00:00",
             "queue_name": "wholenode",
             "account_name": "x-abc",
@@ -768,7 +768,7 @@ def test_custom_machine_takes_free_text_and_cpus_per_node(page, roms_bp):
     page.cpus_per_node.value = 64
     assert page.draft.compute_environment == {
         "launcher": "slurm",
-        "slurm": {"queue_name": "batch", "cpus_per_node": 64},
+        "scheduler": {"queue_name": "batch", "cpus_per_node": 64},
     }
 
 
@@ -1235,7 +1235,9 @@ def legacy_file(roms_bp, tmp_path) -> Path:
                                 "bry_path": "/data/run/joined_output",
                             }
                         },
-                        "compute_overrides": {"slurm": {"num_cpus": 8, "num_nodes": 1}},
+                        "compute_overrides": {
+                            "scheduler": {"num_cpus": 8, "num_nodes": 1}
+                        },
                         "workflow_overrides": {"clobber": True},
                     },
                 ],
@@ -1378,7 +1380,7 @@ def test_unmodelled_keys_survive_populate_and_gather(page, roms_bp, tmp_path):
                 "compute_environment": {
                     "launcher": "slurm",
                     "system": "anvil",
-                    "slurm": {"account_name": "x", "num_nodes": 2},
+                    "scheduler": {"account_name": "x", "num_nodes": 2},
                 },
                 "runs": {"r": {"run_id": "run-a"}},
                 "steps": [
@@ -1391,7 +1393,7 @@ def test_unmodelled_keys_survive_populate_and_gather(page, roms_bp, tmp_path):
                             "namelist_overrides": {"nonsense": {"x": 1}},
                         },
                         "compute_overrides": {
-                            "slurm": {"single_node": True},
+                            "scheduler": {"single_node": True},
                             "local": {"force_kill_timeout": 5},
                         },
                         "directives": {"continue-from": {"step": "x@r", "extra": 1}},
@@ -1505,7 +1507,7 @@ def test_chunk_recipe_adds_chained_panes(page, roms_bp, tmp_path):
     assert overrides["namelist_overrides"]["basic_output_settings"] == (
         wb.FREQUENT_RESTARTS
     )
-    assert chunks["run-02"].compute_overrides["slurm"]["max_walltime"] == "06:00:00"
+    assert chunks["run-02"].compute_overrides["scheduler"]["max_walltime"] == "06:00:00"
     # the generated panes are ordinary, editable panes
     assert page.panes[2].end_date.value == "2020-03-01 00:00:00"
     assert page.panes[2].cont_kind.value == "step"
@@ -1518,7 +1520,7 @@ def test_chunk_recipe_walltime_scales_with_the_window(page, roms_bp):
     page.chunk_hours_per_day.value = 0.5
     page.chunk_btn.click()
     walltimes = [
-        s.compute_overrides["slurm"]["max_walltime"] for s in page.draft.steps[1:]
+        s.compute_overrides["scheduler"]["max_walltime"] for s in page.draft.steps[1:]
     ]
     assert walltimes == ["15:30:00", "14:30:00"]  # 31 and 29 days at 30 min/day
     page.chunk_walltime.value = "01:00:00"
@@ -1608,7 +1610,7 @@ def test_forge_then_run_recipe_adds_forge_and_deferred_steps(page, tmp_path):
     assert forge.application == "forge"
     assert run.is_deferred and run.blueprint_path.filename == f"B_{_FORGE_BP}.yaml"
     assert run.depends_on == ["forge"]
-    assert run.compute_overrides == {"slurm": {"num_cpus": 10}}
+    assert run.compute_overrides == {"scheduler": {"num_cpus": 10}}
     # a second addition picks fresh names
     page.forge_btn.click()
     assert [p.name.value for p in page.panes][2:] == ["forge-2", "ucla_roms-2"]
@@ -1639,7 +1641,7 @@ def test_forge_then_run_workplan_is_named_after_the_blueprint(page, tmp_path):
     assert run.is_deferred and run.blueprint_path.from_step == "forge"
     assert run.blueprint_path.filename == f"B_{_FORGE_BP}.yaml"
     assert run.depends_on == ["forge"]
-    assert run.compute_overrides == {"slurm": {"num_cpus": 10}}
+    assert run.compute_overrides == {"scheduler": {"num_cpus": 10}}
     target = tmp_path / "wp.yaml"
     target.write_text(wb.yaml_text(workplan))
     assert deserialize(target, Workplan) == workplan
@@ -2090,14 +2092,14 @@ def test_current_config_is_not_saved_when_the_derivation_leaves_it_invalid(
 @pytest.mark.parametrize(
     "block",
     [
-        {"launcher": "slurm", "system": "derecho", "slurm": {"cpus_per_node": 128}},
-        {"launcher": "local", "slurm": {"max_walltime": "01:00:00"}},
+        {"launcher": "slurm", "system": "derecho", "scheduler": {"cpus_per_node": 128}},
+        {"launcher": "local", "scheduler": {"max_walltime": "01:00:00"}},
         {
             "launcher": "slurm",
             "system": "anvil",
-            "slurm": {"cpus_per_node": 64, "queue_name": "shared", "num_nodes": 2},
+            "scheduler": {"cpus_per_node": 64, "queue_name": "shared", "num_nodes": 2},
         },
-        {"launcher": "slurm", "slurm": {"account_name": "x"}},
+        {"launcher": "slurm", "scheduler": {"account_name": "x"}},
     ],
 )
 def test_compute_environment_round_trips(page, roms_bp, tmp_path, block):
@@ -2163,7 +2165,7 @@ def test_renaming_a_step_remaps_placeholders_everywhere(page):
     b._form["parent_rst"][0].value = "/x/rst.nc"
     b._form["child_grid"][0].value = "{{ input_dir : a }}/child.nc"
     b._passthrough_directives = {"other": {"path": "{{output_dir: a}}"}}
-    b._passthrough_compute = {"slurm": {"queue_name": "{{output_dir: a}}"}}
+    b._passthrough_compute = {"scheduler": {"queue_name": "{{output_dir: a}}"}}
     b.raw_overrides.value = "extra: '{{output_dir: a}}'"
     assert {s.name: s for s in page.draft.steps}["user"].depends_on == ["a"]
 
@@ -2175,7 +2177,7 @@ def test_renaming_a_step_remaps_placeholders_everywhere(page):
     assert overrides["child_grid"] == "{{input_dir: b2}}/child.nc"
     assert overrides["extra"] == "{{output_dir: b2}}"
     assert step.directives == {"other": {"path": "{{output_dir: b2}}"}}
-    assert step.compute_overrides == {"slurm": {"queue_name": "{{output_dir: b2}}"}}
+    assert step.compute_overrides == {"scheduler": {"queue_name": "{{output_dir: b2}}"}}
     assert step.depends_on == ["b2"]
 
 
@@ -2256,7 +2258,7 @@ def test_chunk_recipe_from_a_catalog_roms_blueprint(tmp_path, roms_bp):
     assert names == ["my.bp-01", "my.bp-02"]  # the base is synthesized, not added
     first, second = page.draft.steps
     assert first.blueprint_path == str(tmp_path / "ucla_roms" / "my.bp.yaml")
-    assert first.compute_overrides == {"slurm": {"num_cpus": 128}}
+    assert first.compute_overrides == {"scheduler": {"num_cpus": 128}}
     assert second.directives["continue-from"] == {"step": "my.bp-01"}
 
 
@@ -2304,7 +2306,7 @@ def test_chunk_recipe_from_a_forge_blueprint_adds_forge_then_deferred_chunks(
     for name in (f"{_FORGE_BP}-01", f"{_FORGE_BP}-02", f"{_FORGE_BP}-03"):
         assert steps[name].is_deferred
         assert "forge" in steps[name].depends_on  # every chunk waits for the producer
-        assert steps[name].compute_overrides == {"slurm": {"num_cpus": 10}}
+        assert steps[name].compute_overrides == {"scheduler": {"num_cpus": 10}}
 
 
 def test_chunk_recipe_rejects_a_non_roms_blueprint(page, hello_bp):
@@ -2895,7 +2897,7 @@ def test_gpu_path_step_prefills_and_gathers_gpu_sizing(page, gpu_bp):
     _path_step(pane, "run", gpu_bp)
     assert pane.application.value == "ucla_roms_gpu"
     assert (pane.num_cpus.value, pane.num_gpus.value, pane.num_nodes.value) == (5, 4, 1)
-    assert page.draft.steps[0].compute_overrides == {"slurm": _GPU_SLURM}
+    assert page.draft.steps[0].compute_overrides == {"scheduler": _GPU_SLURM}
 
 
 def test_a_typed_gpu_count_survives_a_source_change(page, gpu_bp, roms_bp):
@@ -2932,7 +2934,7 @@ def test_gpu_sizing_round_trips_through_load_and_gather(page, gpu_bp, tmp_path):
                         "application": "ucla_roms_gpu",
                         "blueprint": str(gpu_bp),
                         "compute_overrides": {
-                            "slurm": {"num_cpus": 6, "num_gpus": 4, "num_nodes": 2}
+                            "scheduler": {"num_cpus": 6, "num_gpus": 4, "num_nodes": 2}
                         },
                     }
                 ],
@@ -2943,7 +2945,7 @@ def test_gpu_sizing_round_trips_through_load_and_gather(page, gpu_bp, tmp_path):
     pane = page.panes[0]
     assert (pane.num_cpus.value, pane.num_gpus.value, pane.num_nodes.value) == (6, 4, 2)
     assert pane.gather().compute_overrides == {
-        "slurm": {"num_cpus": 6, "num_gpus": 4, "num_nodes": 2}
+        "scheduler": {"num_cpus": 6, "num_gpus": 4, "num_nodes": 2}
     }
 
 
@@ -2972,7 +2974,7 @@ def test_deferred_step_predicting_gpus_is_prefilled_and_checked(page, monkeypatc
     run.producer.value = "forge"
     assert run.application.value == "ucla_roms_gpu"
     assert (run.num_cpus.value, run.num_gpus.value, run.num_nodes.value) == (5, 4, 1)
-    assert page.draft.steps[1].compute_overrides == {"slurm": _GPU_SLURM}
+    assert page.draft.steps[1].compute_overrides == {"scheduler": _GPU_SLURM}
     assert page._drift_problems() == []
 
     run.num_gpus.value = 0
@@ -2997,4 +2999,4 @@ def test_chunk_recipe_from_a_gpu_blueprint_carries_gpu_overrides(
     steps = page.draft.steps
     assert steps
     assert all(s.application == "ucla_roms_gpu" for s in steps)
-    assert steps[0].compute_overrides == {"slurm": _GPU_SLURM}
+    assert steps[0].compute_overrides == {"scheduler": _GPU_SLURM}

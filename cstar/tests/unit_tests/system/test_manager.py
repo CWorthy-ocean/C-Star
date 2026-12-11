@@ -7,14 +7,14 @@ import pytest
 from pydantic import ValidationError
 
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.environment import (
     CStarEnvironment,
     LmodEnvSettings,
-    SlurmSettingsBase,
+    SchedulerSettingsBase,
     get_envfield_alias,
 )
 from cstar.system.manager import (
@@ -140,22 +140,22 @@ class TestSchedulerProperty:
     [
         pytest.param(
             registered_context("anvil"),
-            {ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE},
+            {ENV_CSTAR_SCHEDULER_ACCOUNT, ENV_CSTAR_SCHEDULER_QUEUE},
             id="anvil",
         ),
         pytest.param(
             registered_context("bouchet"),
-            {ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_SLURM_QUEUE},
+            {ENV_CSTAR_SCHEDULER_ACCOUNT, ENV_CSTAR_SCHEDULER_QUEUE},
             id="bouchet",
         ),
         pytest.param(registered_context("elja"), set(), id="elja"),
         pytest.param(
-            registered_context("expanse"), {ENV_CSTAR_SLURM_ACCOUNT}, id="expanse"
+            registered_context("expanse"), {ENV_CSTAR_SCHEDULER_ACCOUNT}, id="expanse"
         ),
         pytest.param(registered_context("oscar"), set(), id="oscar"),
         pytest.param(registered_context("perlmutter"), set(), id="perlmutter"),
         pytest.param(
-            registered_context("stampede3"), {ENV_CSTAR_SLURM_QUEUE}, id="stampede3"
+            registered_context("stampede3"), {ENV_CSTAR_SCHEDULER_QUEUE}, id="stampede3"
         ),
     ],
 )
@@ -168,14 +168,14 @@ def test_slurm_system_required_settings(
     settings with none set refuses exactly those (the run-start precondition).
     """
     for name in (
-        ENV_CSTAR_SLURM_ACCOUNT,
-        ENV_CSTAR_SLURM_MAX_WALLTIME,
-        ENV_CSTAR_SLURM_QUEUE,
+        ENV_CSTAR_SCHEDULER_ACCOUNT,
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+        ENV_CSTAR_SCHEDULER_QUEUE,
     ):
         monkeypatch.delenv(name, raising=False)
     klass = system_ctx.settings_klass()
     assert klass is not None
-    assert issubclass(klass, SlurmSettingsBase)
+    assert issubclass(klass, SchedulerSettingsBase)
 
     assert klass.required_settings() == required
 

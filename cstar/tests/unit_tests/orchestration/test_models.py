@@ -384,9 +384,9 @@ def test_step_blueprint_overrides(
     "overrides",
     [
         {},
-        {"slurm": {"num_cpus": 16}},
+        {"scheduler": {"num_cpus": 16}},
         {"local": {"max_walltime": "00:10:00"}},
-        {"slurm": {"num_cpus": 16}, "local": {"max_walltime": "00:10:00"}},
+        {"scheduler": {"num_cpus": 16}, "local": {"max_walltime": "00:10:00"}},
     ],
 )
 def test_step_compute_overrides(
@@ -418,7 +418,7 @@ def test_step_compute_overrides(
         pytest.param({"cpus": 10}, "['cpus']", id="unnested key"),
         pytest.param({"walltime": "00:10:00"}, "['walltime']", id="stale flat key"),
         pytest.param(
-            {"slurm": {"num_cpus": 16}, "cpus": 10, "sluurm": {}},
+            {"scheduler": {"num_cpus": 16}, "cpus": 10, "sluurm": {}},
             "['cpus', 'sluurm']",
             id="all bad keys reported",
         ),
@@ -455,7 +455,7 @@ def test_step_compute_overrides_set(
         A path to a file that meets minimum expectations (it exists).
 
     """
-    overrides: KeyValueStore = {"slurm": {"a": 1, "b": 2, "c": "xyz"}}
+    overrides: KeyValueStore = {"scheduler": {"a": 1, "b": 2, "c": "xyz"}}
 
     step_name = f"test-step-{uuid.uuid4()}"
     app_name = f"test-app-{uuid.uuid4()}"
@@ -562,7 +562,7 @@ def test_step_all_overrides_copy(
     """
     # compute_overrides only permits launcher-namespace keys
     overrides: dict[str, t.Any] = (
-        {"slurm": {"a": 1, "b": 2, "c": "xyz"}}
+        {"scheduler": {"a": 1, "b": 2, "c": "xyz"}}
         if dict_prop == "compute_overrides"
         else {"a": 1, "b": 2, "c": "xyz"}
     )
@@ -701,10 +701,11 @@ def test_workplan_defaults(
 @pytest.mark.parametrize(
     ("version", "expected"),
     [
-        (None, "1.2.0"),
+        (None, "1.3.0"),
         ("1.0.0", "1.0.0"),
         ("1.1.0", "1.1.0"),
         ("1.2.0", "1.2.0"),
+        ("1.3.0", "1.3.0"),
     ],
 )
 def test_workplan_reads_its_version_and_older_ones(
@@ -744,7 +745,7 @@ def _workplan_data(
 
 
 @pytest.mark.parametrize("klass", [Workplan, LiveWorkplan])
-@pytest.mark.parametrize("version", ["1.2.1", "1.3.0", "1.12.0"])
+@pytest.mark.parametrize("version", ["1.3.1", "1.4.0", "1.12.0"])
 def test_workplan_reads_a_newer_version_without_new_keys(
     gen_fake_steps: Callable[[int], Generator[Step, None, None]],
     klass: type[Workplan],
@@ -771,7 +772,7 @@ def test_a_newer_workplan_and_blueprint_rebuild_through_their_constructors(
     as the transformer and the override transform do: under `__init__`, the
     validator must return the instance pydantic builds.
     """
-    plan = Workplan.model_validate(_workplan_data(list(gen_fake_steps(1)), "1.3.0"))
+    plan = Workplan.model_validate(_workplan_data(list(gen_fake_steps(1)), "1.4.0"))
     current = HelloWorldBlueprint.model_fields["schema_version"].default
     major, minor, _ = current.split(".")
     blueprint = HelloWorldBlueprint.model_validate(
@@ -791,7 +792,7 @@ def test_a_newer_workplan_and_blueprint_rebuild_through_their_constructors(
 
 
 @pytest.mark.parametrize("klass", [Workplan, LiveWorkplan])
-@pytest.mark.parametrize("version", ["1.2.1", "1.3.0"])
+@pytest.mark.parametrize("version", ["1.3.1", "1.4.0"])
 def test_workplan_refuses_a_newer_version_with_a_new_key(
     gen_fake_steps: Callable[[int], Generator[Step, None, None]],
     klass: type[Workplan],
@@ -819,7 +820,7 @@ def test_workplan_refuses_a_newer_version_with_a_new_step_key(
     """Verify the refusal reaches the steps: a key this build does not know in a
     step is named by its location.
     """
-    data = _workplan_data(list(gen_fake_steps(1)), "1.3.0")
+    data = _workplan_data(list(gen_fake_steps(1)), "1.4.0")
     data["steps"][0]["a_step_key_from_the_future"] = 1
 
     with pytest.raises(CstarSchemaTooNewError) as caught:
@@ -856,11 +857,11 @@ def test_workplan_tolerates_unknown_keys_when_asked(
     """Verify a tolerant reader loads a newer workplan whose only problems are
     unknown keys, names them, and that the workplan then refuses to be written.
     """
-    data = _workplan_data(list(gen_fake_steps(1)), "1.3.0", a_key_from_the_future=True)
+    data = _workplan_data(list(gen_fake_steps(1)), "1.4.0", a_key_from_the_future=True)
 
     plan = klass.model_validate(data, context={TOLERATE_UNKNOWN: True})
 
-    assert plan.schema_version == "1.3.0"
+    assert plan.schema_version == "1.4.0"
     assert plan.unknown_keys == ("a_key_from_the_future",)
     assert _unwritable(plan)
     with pytest.raises(CstarSchemaTooNewError, match="to write this file"):
@@ -873,7 +874,7 @@ def test_workplan_tolerance_does_not_cover_other_problems(
     """Verify a tolerant reader still refuses a newer workplan that is invalid
     for a reason besides unknown keys.
     """
-    data = _workplan_data(list(gen_fake_steps(1)), "1.3.0", a_key_from_the_future=True)
+    data = _workplan_data(list(gen_fake_steps(1)), "1.4.0", a_key_from_the_future=True)
     del data["name"]
 
     with pytest.raises(CstarSchemaTooNewError, match="name"):
@@ -1290,11 +1291,11 @@ def test_workplan_steps_uniqueness_validation(
         {},
         {"launcher": "local"},
         {"launcher": "slurm", "system": "anvil"},
-        {"slurm": {"account_name": "x-ees250129", "max_walltime": "04:00:00"}},
+        {"scheduler": {"account_name": "x-ees250129", "max_walltime": "04:00:00"}},
         {
             "launcher": "slurm",
             "system": "anvil",
-            "slurm": {"queue_name": "wholenode", "num_nodes": 2},
+            "scheduler": {"queue_name": "wholenode", "num_nodes": 2},
         },
     ],
 )
@@ -1327,7 +1328,7 @@ def test_workplan_compute_environment(
     [
         ({"key1": "value1"}, "key1"),
         ({"launcher": "pbs"}, "pbs"),
-        ({"slurm": {"max_walltime": "soon"}}, "max_walltime"),
+        ({"scheduler": {"max_walltime": "soon"}}, "max_walltime"),
         ({"launcher": "pbs", "bogus": 1}, "bogus"),
     ],
 )

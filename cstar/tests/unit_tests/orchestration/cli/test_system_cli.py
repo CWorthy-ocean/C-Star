@@ -734,7 +734,7 @@ def test_a_queue_with_no_walltime_limit_passes_and_says_so(
     assert results["queue main"] == CheckResult(
         "queue main",
         STATUS_PASS,
-        "sinfo reports no walltime limit; a job asks for CSTAR_SLURM_MAX_WALLTIME",
+        "sinfo reports no walltime limit; a job asks for CSTAR_SCHEDULER_MAX_WALLTIME",
     )
 
 

@@ -383,7 +383,7 @@ def test_workplan_status_asks_for_none_of_what_a_launch_needs(
     run, _ = _tracked_run(tmp_path, hello_world_bp_path, mock_run_id)
     unset = CstarExpectationFailed(
         "Unable to load environment variables required by the system: "
-        "CSTAR_SLURM_ACCOUNT"
+        "CSTAR_SCHEDULER_ACCOUNT"
     )
 
     with (

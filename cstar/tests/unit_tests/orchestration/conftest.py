@@ -77,7 +77,7 @@ def complete_workplan_template_input() -> dict[str, t.Any]:
         "description": "This is the description of my test workplan",
         "state": "draft",
         "compute_environment": {
-            "slurm": {"max_walltime": "00:10:00"},
+            "scheduler": {"max_walltime": "00:10:00"},
         },
         "runtime_vars": ["var1", "var2"],
         "steps": [],
@@ -210,7 +210,7 @@ def fill_workplan_template(
                   workflow_overrides:
                       segment_length: 16
                   compute_overrides:
-                      slurm:
+                      scheduler:
                           max_walltime: 00:10:00
                           num_nodes: 4
                 - name: Test Another Step
@@ -221,7 +221,7 @@ def fill_workplan_template(
                   workflow_overrides:
                       segment_length: 16
                   compute_overrides:
-                      slurm:
+                      scheduler:
                           max_walltime: 00:05:00
                           num_nodes: 2
             """,

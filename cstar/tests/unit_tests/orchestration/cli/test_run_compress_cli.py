@@ -103,7 +103,7 @@ def launcher_says(status: Status) -> t.Iterator[None]:
     """
     unset = CstarExpectationFailed(
         "Unable to load environment variables required by the system: "
-        "CSTAR_SLURM_ACCOUNT"
+        "CSTAR_SCHEDULER_ACCOUNT"
     )
     with (
         mock.patch.object(LocalLauncher, "check_preconditions", side_effect=unset),

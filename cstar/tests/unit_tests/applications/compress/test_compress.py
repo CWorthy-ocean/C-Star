@@ -692,7 +692,7 @@ class TestCli:
     def test_submit_writes_a_workplan_with_slurm_resources(
         self, run_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("CSTAR_SLURM_QUEUE", "shared")
+        monkeypatch.setenv("CSTAR_SCHEDULER_QUEUE", "shared")
         result = invoke(str(run_root), "--yes", "--submit", "--dry-run")
 
         assert result.exit_code == 0, result.output
@@ -700,8 +700,8 @@ class TestCli:
         (wp_path,) = (run_root / "compress").glob("W_*.yaml")
         step = yaml.safe_load(wp_path.read_text())["steps"][0]
         assert step["application"] == "compress"
-        assert step["compute_overrides"]["slurm"]["queue_name"] == "shared"
-        assert step["compute_overrides"]["slurm"]["num_cpus"] == 8
+        assert step["compute_overrides"]["scheduler"]["queue_name"] == "shared"
+        assert step["compute_overrides"]["scheduler"]["num_cpus"] == 8
 
     def test_a_run_id_resolves_through_tracking(self, run_root: Path) -> None:
         record = WorkplanRun(output_path=run_root, run_id="r1", attached=True)
@@ -1197,7 +1197,7 @@ class TestCliWorkers:
         assert result.exit_code == 0, result.output
         (wp_path,) = (run_root / "compress").glob("W_*.yaml")
         step = yaml.safe_load(wp_path.read_text())["steps"][0]
-        assert step["compute_overrides"]["slurm"]["num_cpus"] == 4
+        assert step["compute_overrides"]["scheduler"]["num_cpus"] == 4
 
     def test_workers_override_a_saved_blueprint(self, run_root: Path) -> None:
         invoke(str(run_root), "--yes", "--now", "--workers", "8", "--dry-run")

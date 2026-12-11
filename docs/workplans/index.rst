@@ -203,7 +203,7 @@ Examples
           blueprint:
             from_step: make_blueprint
           compute_overrides:
-            slurm:
+            scheduler:
               num_cpus: 64
           blueprint_overrides:
             runtime_params:
@@ -319,7 +319,7 @@ optional:
     compute_environment:
       launcher: slurm          # "local" | "slurm" | omitted
       system: anvil            # optional, informational
-      slurm:                   # workplan-wide SLURM defaults
+      scheduler:               # workplan-wide scheduler defaults
         account_name: my-allocation
         queue_name: wholenode
         max_walltime: "04:00:00"
@@ -329,8 +329,11 @@ launcher for the current system: SLURM when the system has a scheduler,
 otherwise local. ``system`` names the machine the workplan was written for,
 for the record.
 
-Per step, ``compute_overrides`` replaces any of the scheduler settings under
-a key naming the launcher. A common pattern sends Forge steps to a
+Per step, ``compute_overrides`` replaces any of the scheduler settings. The
+block is called ``scheduler`` because it names no scheduler, so a workplan
+carries between machines. A workplan older than schema 1.3.0 may still say
+``slurm``, which C-Star reads as ``scheduler``; in a 1.3.0 workplan ``slurm``
+is refused. A common pattern sends Forge steps to a
 general-purpose queue and ROMS steps to an MPI queue:
 
 .. code-block:: yaml
@@ -340,7 +343,7 @@ general-purpose queue and ROMS steps to an MPI queue:
       application: forge
       blueprint: forge_blueprint.yaml
       compute_overrides:
-        slurm:
+        scheduler:
           queue_name: day          # a general-purpose queue for data processing
           max_walltime: "04:00:00"
           num_cpus: 8
@@ -350,12 +353,12 @@ general-purpose queue and ROMS steps to an MPI queue:
         from_step: make_inputs
       depends_on: [make_inputs]
       compute_overrides:
-        slurm:
+        scheduler:
           queue_name: mpi
           account_name: my-allocation
           num_cpus: 128
 
-The ``slurm`` keys are ``account_name``, ``queue_name``, ``max_walltime``
+The ``scheduler`` keys are ``account_name``, ``queue_name``, ``max_walltime``
 (``HH:MM:SS`` or SLURM's ``D-HH:MM:SS``), ``num_cpus``, ``num_nodes``,
 ``cpus_per_node``, ``single_node``, ``num_gpus`` and ``gpus_per_node``. The
 ``local`` launcher accepts ``max_walltime`` and ``force_kill_timeout``,
@@ -372,23 +375,23 @@ To run a step on GPUs, give it ``num_gpus`` and a task for each GPU
       application: hello_world
       blueprint: hello.yaml
       compute_overrides:
-        slurm:
+        scheduler:
           num_cpus: 4        # total tasks
           num_gpus: 4        # tasks that each need one GPU
 
 C-Star requests as many nodes as the GPUs need, from the GPUs per node the
 system registers (``gpus_per_node`` overrides it), submits to the system's GPU
-queue with its GPU directives, and charges ``CSTAR_SLURM_GPU_ACCOUNT`` when it
+queue with its GPU directives, and charges ``CSTAR_SCHEDULER_GPU_ACCOUNT`` when it
 is set. A GPU step does not take the workplan's ``queue_name``,
 ``account_name``, ``num_nodes`` or ``cpus_per_node``, which describe CPU nodes.
 See :doc:`../deployments/hpc` for the settings.
 
-The SLURM settings layer, lowest to highest precedence: the
-``CSTAR_SLURM_*`` settings from your :doc:`configuration <../getting_started/configuration>`,
-then ``compute_environment.slurm``, then the step's ``compute_overrides``.
+The scheduler settings layer, lowest to highest precedence: the
+``CSTAR_SCHEDULER_*`` settings from your :doc:`configuration <../getting_started/configuration>`,
+then ``compute_environment.scheduler``, then the step's ``compute_overrides``.
 The merged result is recorded on each step of the transformed workplan in the
 run directory. On systems that require a SLURM account and queue (Anvil and
 Bouchet, for example), values the workplan supplies stand in for
-``CSTAR_SLURM_ACCOUNT`` and ``CSTAR_SLURM_QUEUE``; only the ones it leaves
+``CSTAR_SCHEDULER_ACCOUNT`` and ``CSTAR_SCHEDULER_QUEUE``; only the ones it leaves
 out must be set in your environment. See :doc:`../deployments/hpc`.
 

@@ -19,9 +19,9 @@ from cstar.base.env import (
 from cstar.cli.environment.show import app, effective_value
 from cstar.execution.file_system import DirectoryManager
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.manager import SystemSelection, SystemSource, registered_context
 
@@ -118,10 +118,10 @@ def test_cli_env_show_marks_each_value_with_its_source(
     flatten_cli_output : Callable[[str], str]
         Fixture that joins the output lines that rich wrapped.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_MAX_WALLTIME, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, raising=False)
     monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "DEBUG")
-    isolate_user_config.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    isolate_user_config.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
 
     result = CliRunner().invoke(app, [], color=False)
 
@@ -129,9 +129,9 @@ def test_cli_env_show_marks_each_value_with_its_source(
     assert "Configuration file:" in output
     assert str(isolate_user_config) in output.replace(" ", "")
     assert "(not found)" not in output
-    assert f"{ENV_CSTAR_SLURM_ACCOUNT}: m1234 [config]" in output
+    assert f"{ENV_CSTAR_SCHEDULER_ACCOUNT}: m1234 [config]" in output
     assert f"{ENV_CSTAR_LOG_LEVEL}: DEBUG [env]" in output
-    assert f"{ENV_CSTAR_SLURM_MAX_WALLTIME}: 48:00:00 [default]" in output
+    assert f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME}: 48:00:00 [default]" in output
     assert not result.stderr
 
 
@@ -173,9 +173,9 @@ def test_cli_env_show_export_has_no_source_markers(
     monkeypatch : pytest.MonkeyPatch
         Fixture to modify the environment.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
     monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "DEBUG")
-    isolate_user_config.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    isolate_user_config.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
 
     result = CliRunner().invoke(app, ["--display", "export"], color=False)
 
@@ -359,7 +359,7 @@ def test_cli_env_show_export_is_a_shell_script(
         Fixture to modify the environment.
     """
     monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "DEBUG")
-    isolate_user_config.write_text(f'{ENV_CSTAR_SLURM_ACCOUNT}="my account"\n')
+    isolate_user_config.write_text(f'{ENV_CSTAR_SCHEDULER_ACCOUNT}="my account"\n')
 
     output = export_output()
 
@@ -367,7 +367,7 @@ def test_cli_env_show_export_is_a_shell_script(
     for line in lines:
         assert line.startswith("#") or (line.startswith("export ") and "=" in line)
     parsed = parse_exports(output)
-    assert parsed[ENV_CSTAR_SLURM_ACCOUNT] == (True, "my account")
+    assert parsed[ENV_CSTAR_SCHEDULER_ACCOUNT] == (True, "my account")
     assert len(parsed) == sum(len(items) for items in env_var_groups().values())
 
 
@@ -385,17 +385,17 @@ def test_cli_env_show_export_comments_out_what_the_user_did_not_set(
         Fixture to modify the environment.
     """
     monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "DEBUG")
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_MAX_WALLTIME, raising=False)
-    isolate_user_config.write_text(f"{ENV_CSTAR_SLURM_ACCOUNT}=m1234\n")
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, raising=False)
+    isolate_user_config.write_text(f"{ENV_CSTAR_SCHEDULER_ACCOUNT}=m1234\n")
 
     output = export_output()
 
     parsed = parse_exports(output)
     assert f"\nexport {ENV_CSTAR_LOG_LEVEL}=DEBUG\n" in output
     assert parsed[ENV_CSTAR_LOG_LEVEL] == (True, "DEBUG")
-    assert parsed[ENV_CSTAR_SLURM_ACCOUNT] == (True, "m1234")
-    assert parsed[ENV_CSTAR_SLURM_MAX_WALLTIME] == (False, "48:00:00")
+    assert parsed[ENV_CSTAR_SCHEDULER_ACCOUNT] == (True, "m1234")
+    assert parsed[ENV_CSTAR_SCHEDULER_MAX_WALLTIME] == (False, "48:00:00")
 
 
 def test_cli_env_show_export_never_exports_an_empty_value(
@@ -409,11 +409,11 @@ def test_cli_env_show_export_never_exports_an_empty_value(
     monkeypatch : pytest.MonkeyPatch
         Fixture to modify the environment.
     """
-    monkeypatch.setenv(ENV_CSTAR_SLURM_QUEUE, "")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "")
 
     parsed = parse_exports(export_output())
 
-    assert parsed[ENV_CSTAR_SLURM_QUEUE] == (False, "")
+    assert parsed[ENV_CSTAR_SCHEDULER_QUEUE] == (False, "")
     assert not [
         name for name, (active, value) in parsed.items() if active and not value
     ]
@@ -487,7 +487,7 @@ def test_cli_env_show_export_matches_what_c_star_uses(
         Fixture to modify the environment.
     """
     monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "DEBUG")
-    isolate_user_config.write_text(f'{ENV_CSTAR_SLURM_ACCOUNT}="my account"\n')
+    isolate_user_config.write_text(f'{ENV_CSTAR_SCHEDULER_ACCOUNT}="my account"\n')
     items = {item.name: item for group in env_var_groups().values() for item in group}
 
     active = {
@@ -496,9 +496,11 @@ def test_cli_env_show_export_matches_what_c_star_uses(
         if is_active
     }
 
-    assert {ENV_CSTAR_LOG_LEVEL, ENV_CSTAR_SLURM_ACCOUNT, ENV_CSTAR_DATA_HOME} <= set(
-        active
-    )
+    assert {
+        ENV_CSTAR_LOG_LEVEL,
+        ENV_CSTAR_SCHEDULER_ACCOUNT,
+        ENV_CSTAR_DATA_HOME,
+    } <= set(active)
     for name, value in active.items():
         assert value == os.environ[name] == effective_value(items[name])
     assert active[ENV_CSTAR_DATA_HOME] == str(DirectoryManager.data_home())
@@ -540,11 +542,12 @@ def test_cli_env_show_export_writes_each_statement_verbatim(
     monkeypatch : pytest.MonkeyPatch
         Fixture to modify the environment.
     """
-    monkeypatch.setenv(ENV_CSTAR_SLURM_ACCOUNT, value)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, value)
 
     output = export_output()
 
     assert (
-        f"export {ENV_CSTAR_SLURM_ACCOUNT}={shlex.quote(value)}" in output.splitlines()
+        f"export {ENV_CSTAR_SCHEDULER_ACCOUNT}={shlex.quote(value)}"
+        in output.splitlines()
     )
-    assert parse_exports(output)[ENV_CSTAR_SLURM_ACCOUNT] == (True, value)
+    assert parse_exports(output)[ENV_CSTAR_SCHEDULER_ACCOUNT] == (True, value)

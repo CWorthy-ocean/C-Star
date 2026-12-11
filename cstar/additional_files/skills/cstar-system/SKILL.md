@@ -267,7 +267,7 @@ The ROMS build reads these variables, each an install prefix holding `lib/`:
   `cstar system check` reports each queue's walltime. It fails a queue
   whose partition or QOS the scheduler does not list: the queue's `name` or
   `query_name` is wrong. It passes a queue with no limit and says so; a job
-  there asks for `CSTAR_SLURM_MAX_WALLTIME` (48 hours unless the user sets
+  there asks for `CSTAR_SCHEDULER_MAX_WALLTIME` (48 hours unless the user sets
   it). If such a queue's jobs are capped by a QOS after all, ask that QOS, as
   above.
 - `directives`: only what every CPU job must carry, such as a constraint the
@@ -402,12 +402,12 @@ interactive allocation instead. When it succeeds, add a dated comment:
 
 **Level 3, a job.** Ask first: it submits a job that runs the model on 10 MPI
 ranks for a few minutes, charged to the account `cstar init` recorded
-(`CSTAR_SLURM_ACCOUNT`). Name a short queue, and the walltime the job asks
+(`CSTAR_SCHEDULER_ACCOUNT`). Name a short queue, and the walltime the job asks
 for:
 
 ```
 <activate>
-CSTAR_SLURM_QUEUE=<debug queue> CSTAR_SLURM_MAX_WALLTIME=00:30:00 cstar blueprint submit wio_toy_blueprint.yaml --run-id <name>-check
+CSTAR_SCHEDULER_QUEUE=<debug queue> CSTAR_SCHEDULER_MAX_WALLTIME=00:30:00 cstar blueprint submit wio_toy_blueprint.yaml --run-id <name>-check
 cstar run status <name>-check
 ```
 

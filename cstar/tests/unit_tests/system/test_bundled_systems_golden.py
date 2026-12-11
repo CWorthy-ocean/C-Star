@@ -23,7 +23,7 @@ import pytest
 
 from cstar.base.env import ENV_CSTAR_SYSTEM
 from cstar.base.exceptions import CstarError
-from cstar.system.environment import CStarEnvironment, SlurmSettingsBase
+from cstar.system.environment import CStarEnvironment, SchedulerSettingsBase
 from cstar.system.manager import (
     CStarSystemManager,
     registered_context,
@@ -183,7 +183,7 @@ def _environments(name: str, profiles: list[str]) -> dict[str, Any]:
 def _required_settings(name: str) -> list[str]:
     """The settings a job on the system must name."""
     klass = registered_context(name).settings_klass()
-    if klass is None or not issubclass(klass, SlurmSettingsBase):
+    if klass is None or not issubclass(klass, SchedulerSettingsBase):
         return []
     return sorted(klass.required_settings())
 

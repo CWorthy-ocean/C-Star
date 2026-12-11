@@ -34,9 +34,9 @@ from cstar.orchestration.orchestration import LiveWorkplan
 from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.tracking import TrackingRepository
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.manager import registered_context
 from cstar.system.scheduler import SlurmQOS, SlurmScheduler
@@ -125,7 +125,7 @@ def heterogeneous_workplan_path(
         name="heterogeneous-workplan",
         description="This is a test workplan containing steps triggering different applications",
         state=WorkplanState.Draft,
-        compute_environment={"slurm": {"max_walltime": "00:10:00"}},
+        compute_environment={"scheduler": {"max_walltime": "00:10:00"}},
         runtime_vars=["var1", "var2"],
         steps=[
             hw_single_step_wp.steps[0],
@@ -272,8 +272,8 @@ def test_hello_world_workplan_scheduling(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
 
     run_id = str(uuid.uuid4())
@@ -318,8 +318,8 @@ def test_workplan_run_unknown_clobber_step_fails_fast(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
 
     with (
@@ -362,9 +362,9 @@ def test_heterogeneous_workplan(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_ACCOUNT: "abc123",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "abc123",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     run_id = str(uuid.uuid4())
     with (
@@ -408,8 +408,8 @@ def test_hw_runner_bp_only(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env: dict[str, str] = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     with (
         mock.patch.dict(os.environ, custom_env),
@@ -450,8 +450,8 @@ def test_hello_world_blueprint_runs_without_slurm_settings(
     monkeypatch : pytest.MonkeyPatch
         Fixture used to unset the SLURM settings.
     """
-    monkeypatch.delenv(ENV_CSTAR_SLURM_ACCOUNT, raising=False)
-    monkeypatch.delenv(ENV_CSTAR_SLURM_QUEUE, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_ACCOUNT, raising=False)
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_QUEUE, raising=False)
     scheduler = SlurmScheduler(
         queues=[SlurmQOS(name="wholenode", query_name="wholenode")],
         primary_queue_name="wholenode",
@@ -524,8 +524,8 @@ def test_hello_world_workplan_relative_blueprint_path(
     monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.01,))
     runner = CliRunner()
     custom_env = {
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:02:00",
-        ENV_CSTAR_SLURM_QUEUE: "debug",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:02:00",
+        ENV_CSTAR_SCHEDULER_QUEUE: "debug",
     }
     run_id = str(uuid.uuid4())
     with (

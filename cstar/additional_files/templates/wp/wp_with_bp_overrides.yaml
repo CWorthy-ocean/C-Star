@@ -1,10 +1,10 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/wp/workplan_schema.1.2.0.json
-schema_version: '1.2.0'
+# yaml-language-server: $schema=https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/wp/workplan_schema.1.3.0.json
+schema_version: '1.3.0'
 name: overriding-workplan
 description: A workplan containing a step that overrides attributes of the original blueprint.
 state: draft
 compute_environment:
-  slurm:
+  scheduler:
     max_walltime: 00:10:00
 
 runtime_vars: [var1, var2]

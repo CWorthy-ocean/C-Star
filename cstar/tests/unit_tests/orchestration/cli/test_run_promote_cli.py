@@ -571,7 +571,7 @@ def test_move_of_a_live_run_refreshes_without_the_settings_a_launch_needs(
     TrackingRepository().update_workplan_run_sync(built.run_id, go_live)
     unset = CstarExpectationFailed(
         "Unable to load environment variables required by the system: "
-        "CSTAR_SLURM_ACCOUNT"
+        "CSTAR_SCHEDULER_ACCOUNT"
     )
 
     with mock.patch.object(LocalLauncher, "check_preconditions", side_effect=unset):

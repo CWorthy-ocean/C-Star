@@ -11,7 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from cstar.base.env import get_env_item
 from cstar.base.utils import _run_cmd
-from cstar.orchestration.utils import ENV_CSTAR_SLURM_MAX_WALLTIME
+from cstar.orchestration.utils import ENV_CSTAR_SCHEDULER_MAX_WALLTIME
 
 
 class EnvSettingsBase(BaseSettings):
@@ -59,18 +59,18 @@ class LmodEnvSettings(BaseSettings):
     """Configuration altering global model behaviors."""
 
 
-class SlurmSettingsBase(EnvSettingsBase):
-    """Base class configuring C-Star standard configuration management options."""
+class SchedulerSettingsBase(EnvSettingsBase):
+    """Base class for the settings a job on a system with a batch scheduler needs."""
 
-    SLURM_ACCOUNT: str = Field(default="", frozen=True, min_length=1)
-    """The SLURM account name."""
-    SLURM_QUEUE: str = Field(default="", frozen=True, min_length=1)
-    """The SLURM queue name."""
-    SLURM_MAX_WALLTIME: str = Field(
-        default_factory=lambda: get_env_item(ENV_CSTAR_SLURM_MAX_WALLTIME).default,
+    SCHEDULER_ACCOUNT: str = Field(default="", frozen=True, min_length=1)
+    """The account charged for submitted jobs."""
+    SCHEDULER_QUEUE: str = Field(default="", frozen=True, min_length=1)
+    """The queue (partition or QOS) jobs are submitted to."""
+    SCHEDULER_MAX_WALLTIME: str = Field(
+        default_factory=lambda: get_env_item(ENV_CSTAR_SCHEDULER_MAX_WALLTIME).default,
         frozen=True,
     )
-    """The maximum walltime of a SLURM job."""
+    """The walltime each submitted job asks for."""
 
     @classmethod
     def required_settings(cls) -> set[str]:

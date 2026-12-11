@@ -120,12 +120,12 @@ from cstar.orchestration.serialization import (
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.tracking import KEY_RUN_UUID, TrackingRepository, WorkplanRun
 from cstar.orchestration.utils import (
-    ENV_CSTAR_SLURM_ACCOUNT,
-    ENV_CSTAR_SLURM_MAX_WALLTIME,
-    ENV_CSTAR_SLURM_QUEUE,
+    ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+    ENV_CSTAR_SCHEDULER_QUEUE,
     get_run_id,
 )
-from cstar.system.environment import EnvSettingsBase, SlurmSettingsBase
+from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.manager import (
     SystemContext,
     SystemSelection,
@@ -5107,14 +5107,18 @@ async def test_prepare_workplan_anchors_relative_blueprint_path(
 @pytest.mark.parametrize(
     ("drop_var", "key", "settings_klass"),
     [
-        (ENV_CSTAR_SLURM_ACCOUNT, "ACCOUNT", SlurmSettingsBase),
-        (ENV_CSTAR_SLURM_QUEUE, "QUEUE", SlurmSettingsBase),
+        (ENV_CSTAR_SCHEDULER_ACCOUNT, "ACCOUNT", SchedulerSettingsBase),
+        (ENV_CSTAR_SCHEDULER_QUEUE, "QUEUE", SchedulerSettingsBase),
         (
-            ENV_CSTAR_SLURM_ACCOUNT,
+            ENV_CSTAR_SCHEDULER_ACCOUNT,
             "ACCOUNT",
             registered_context("anvil").settings_klass(),
         ),
-        (ENV_CSTAR_SLURM_QUEUE, "QUEUE", registered_context("anvil").settings_klass()),
+        (
+            ENV_CSTAR_SCHEDULER_QUEUE,
+            "QUEUE",
+            registered_context("anvil").settings_klass(),
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -5159,9 +5163,9 @@ async def test_build_and_run_dag_env(
 
     mock_env = {
         ENV_CSTAR_STATE_HOME: working_dir_override.as_posix(),
-        ENV_CSTAR_SLURM_ACCOUNT: "xyz",
-        ENV_CSTAR_SLURM_QUEUE: "wholenode",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:5:00",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "xyz",
+        ENV_CSTAR_SCHEDULER_QUEUE: "wholenode",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:5:00",
         ENV_CSTAR_RUNID: run_id,
     }
 
@@ -5213,9 +5217,9 @@ async def test_prepare_template_hosted_dag(
     run_id = "my-run"
 
     mock_env = {
-        ENV_CSTAR_SLURM_ACCOUNT: "xyz",
-        ENV_CSTAR_SLURM_QUEUE: "wholenode",
-        ENV_CSTAR_SLURM_MAX_WALLTIME: "00:5:00",
+        ENV_CSTAR_SCHEDULER_ACCOUNT: "xyz",
+        ENV_CSTAR_SCHEDULER_QUEUE: "wholenode",
+        ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "00:5:00",
     }
 
     with mock.patch.dict(os.environ, mock_env):

@@ -15,6 +15,7 @@ from cstar.base.env import (
     ENV_CSTAR_RUNID,
     ENV_CSTAR_STATE_HOME,
     REMOVED_SETTINGS,
+    with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import get_logger
@@ -791,10 +792,11 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
         raise typer.BadParameter(msg) from ex
 
     # ensure the environment matches the prior run; a setting this build no
-    # longer reads is left out rather than re-exported to every step
+    # longer reads is left out rather than re-exported to every step, and a
+    # renamed one is re-exported under its new name
     recorded = {
         name: value
-        for name, value in wp_run.environment.items()
+        for name, value in with_renamed_settings(wp_run.environment).items()
         if name not in RELOCATABLE_HOMES and name not in REMOVED_SETTINGS
     }
     differing = {

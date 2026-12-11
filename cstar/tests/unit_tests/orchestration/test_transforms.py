@@ -33,11 +33,13 @@ from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
 from cstar.orchestration.adapter import DIRECTIVES_FILENAME, prepare_directive_file
 from cstar.orchestration.check import deep_check
-from cstar.orchestration.compute_environment import ComputeEnvironment
+from cstar.orchestration.compute_environment import (
+    ComputeEnvironment,
+    SchedulerComputeSpec,
+)
 from cstar.orchestration.dag_runner import build_dag, prepare_workplan, run_dag
 from cstar.orchestration.index import RunIndex
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
-from cstar.orchestration.launch.slurm import SlurmComputeSpec
 from cstar.orchestration.manifest import (
     STEP_RECORD_NAME,
     Attempt,
@@ -5973,9 +5975,9 @@ def test_preflight_overrides_injects_cpus_needed(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"]["num_cpus"] == expected_cpus
+    assert compute_overrides["scheduler"]["num_cpus"] == expected_cpus
     # a blueprint that does not confine itself to one node records nothing
-    assert "single_node" not in compute_overrides["slurm"]
+    assert "single_node" not in compute_overrides["scheduler"]
 
 
 def test_preflight_overrides_records_single_node(
@@ -6014,8 +6016,8 @@ def test_preflight_overrides_records_single_node(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"]["single_node"] is True
-    assert compute_overrides["slurm"]["num_cpus"] == 1
+    assert compute_overrides["scheduler"]["single_node"] is True
+    assert compute_overrides["scheduler"]["num_cpus"] == 1
 
 
 def test_preflight_overrides_respects_declared_cpus(
@@ -6033,7 +6035,7 @@ def test_preflight_overrides_respects_declared_cpus(
         name="producer",
         application="hello_world",
         blueprint=hello_world_bp_path.as_posix(),
-        compute_overrides={"slurm": {"num_cpus": 7}},
+        compute_overrides={"scheduler": {"num_cpus": 7}},
     )
     wp = Workplan(
         name="cpus-declared-workplan",
@@ -6047,7 +6049,7 @@ def test_preflight_overrides_respects_declared_cpus(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"]["num_cpus"] == 7
+    assert compute_overrides["scheduler"]["num_cpus"] == 7
 
 
 def test_preflight_overrides_records_gpu_needs(
@@ -6085,7 +6087,7 @@ def test_preflight_overrides_records_gpu_needs(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"] == {"num_cpus": 10, "num_gpus": 8}
+    assert compute_overrides["scheduler"] == {"num_cpus": 10, "num_gpus": 8}
 
 
 def test_preflight_overrides_respects_declared_gpus(
@@ -6103,7 +6105,7 @@ def test_preflight_overrides_respects_declared_gpus(
         name="producer",
         application="hello_world",
         blueprint=hello_world_bp_path.as_posix(),
-        compute_overrides={"slurm": {"num_gpus": 2}},
+        compute_overrides={"scheduler": {"num_gpus": 2}},
     )
     wp = Workplan(
         name="gpus-declared-workplan",
@@ -6124,8 +6126,8 @@ def test_preflight_overrides_respects_declared_gpus(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"]["num_gpus"] == 2
-    assert compute_overrides["slurm"]["num_cpus"] == 10
+    assert compute_overrides["scheduler"]["num_gpus"] == 2
+    assert compute_overrides["scheduler"]["num_cpus"] == 10
 
 
 def test_preflight_overrides_rejects_gpus_without_tasks(
@@ -6143,7 +6145,7 @@ def test_preflight_overrides_rejects_gpus_without_tasks(
         name="producer",
         application="hello_world",
         blueprint=hello_world_bp_path.as_posix(),
-        compute_overrides={"slurm": {"num_gpus": 4}},
+        compute_overrides={"scheduler": {"num_gpus": 4}},
     )
     wp = Workplan(
         name="gpus-without-tasks-workplan",
@@ -6169,7 +6171,7 @@ def test_preflight_overrides_accepts_gpus_with_tasks(
         name="producer",
         application="hello_world",
         blueprint=hello_world_bp_path.as_posix(),
-        compute_overrides={"slurm": {"num_cpus": 4, "num_gpus": 4}},
+        compute_overrides={"scheduler": {"num_cpus": 4, "num_gpus": 4}},
     )
     wp = Workplan(
         name="gpus-with-tasks-workplan",
@@ -6183,8 +6185,8 @@ def test_preflight_overrides_accepts_gpus_with_tasks(
     compute_overrides = t.cast(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
-    assert compute_overrides["slurm"]["num_cpus"] == 4
-    assert compute_overrides["slurm"]["num_gpus"] == 4
+    assert compute_overrides["scheduler"]["num_cpus"] == 4
+    assert compute_overrides["scheduler"]["num_gpus"] == 4
 
 
 def test_preflight_overrides_deferred_step_skips_cpu_injection(
@@ -6207,13 +6209,13 @@ def test_preflight_overrides_deferred_step_skips_cpu_injection(
     )
 
     assert consumer.is_deferred
-    assert "slurm" not in consumer.compute_overrides
+    assert "scheduler" not in consumer.compute_overrides
 
 
 def test_preflight_overrides_rejects_non_mapping_slurm(
     hello_world_bp_path: Path,
 ) -> None:
-    """Verify a non-mapping `slurm` compute override fails loudly at
+    """Verify a non-mapping `scheduler` compute override fails loudly at
     transform time rather than crashing with an opaque internal error.
 
     Parameters
@@ -6225,11 +6227,11 @@ def test_preflight_overrides_rejects_non_mapping_slurm(
         name="producer",
         application="hello_world",
         blueprint=hello_world_bp_path.as_posix(),
-        compute_overrides={"slurm": "oops"},
+        compute_overrides={"scheduler": "oops"},
     )
     wp = Workplan(
         name="bad-compute-overrides",
-        description="A workplan whose step declares a non-mapping slurm override.",
+        description="A workplan whose step declares a non-mapping scheduler override.",
         steps=[step],
     )
 
@@ -7003,7 +7005,7 @@ def test_workplan_transformer_inline_step(inline_workplan: Workplan) -> None:
     compute_overrides = t.cast(
         "dict[str, dict[str, t.Any]]", consumer.compute_overrides
     )
-    assert compute_overrides["slurm"]["num_cpus"] == 1
+    assert compute_overrides["scheduler"]["num_cpus"] == 1
 
     # a schedule-time check must not write the blueprint
     assert not (consumer.fsm.run_dir / "blueprint.yaml").exists()
@@ -8884,23 +8886,23 @@ def test_inject_compute_defaults_step_value_wins() -> None:
         name="only",
         application="hello_world",
         blueprint="bp.yaml",
-        compute_overrides={"slurm": {"max_walltime": "01:00:00", "num_cpus": 4}},
+        compute_overrides={"scheduler": {"max_walltime": "01:00:00", "num_cpus": 4}},
     )
     env = ComputeEnvironment(
-        slurm=SlurmComputeSpec(
+        scheduler=SchedulerComputeSpec(
             account_name="x-acct", queue_name="wholenode", max_walltime="04:00:00"
         )
     )
 
     result = _inject_compute_defaults(step, env)
 
-    assert result.compute_overrides["slurm"] == {
+    assert result.compute_overrides["scheduler"] == {
         "account_name": "x-acct",
         "queue_name": "wholenode",
         "max_walltime": "01:00:00",
         "num_cpus": 4,
     }
-    assert step.compute_overrides["slurm"] == {
+    assert step.compute_overrides["scheduler"] == {
         "max_walltime": "01:00:00",
         "num_cpus": 4,
     }
@@ -8918,10 +8920,12 @@ def _live_step_for_defaults(compute_overrides: dict[str, t.Any]) -> LiveStep:
 
 def test_inject_compute_defaults_skips_num_nodes_for_single_node_steps() -> None:
     """A workplan-wide node count is dropped for a step pinned to one node."""
-    step = _live_step_for_defaults({"slurm": {"single_node": True, "num_cpus": 4}})
-    env = ComputeEnvironment(slurm=SlurmComputeSpec(num_nodes=2, queue_name="q"))
+    step = _live_step_for_defaults({"scheduler": {"single_node": True, "num_cpus": 4}})
+    env = ComputeEnvironment(
+        scheduler=SchedulerComputeSpec(num_nodes=2, queue_name="q")
+    )
     result = _inject_compute_defaults(step, env)
-    assert result.compute_overrides["slurm"] == {
+    assert result.compute_overrides["scheduler"] == {
         "single_node": True,
         "num_cpus": 4,
         "queue_name": "q",
@@ -8933,7 +8937,7 @@ def test_inject_compute_defaults_withholds_cpu_defaults_from_gpu_steps() -> None
     its walltime does, and a CPU step in the same workplan gets all of them.
     """
     env = ComputeEnvironment(
-        slurm=SlurmComputeSpec(
+        scheduler=SchedulerComputeSpec(
             queue_name="wholenode",
             account_name="acct",
             max_walltime="01:00:00",
@@ -8941,11 +8945,11 @@ def test_inject_compute_defaults_withholds_cpu_defaults_from_gpu_steps() -> None
             cpus_per_node=128,
         )
     )
-    gpu_step = _live_step_for_defaults({"slurm": {"num_cpus": 4, "num_gpus": 4}})
-    cpu_step = _live_step_for_defaults({"slurm": {"num_cpus": 4}})
+    gpu_step = _live_step_for_defaults({"scheduler": {"num_cpus": 4, "num_gpus": 4}})
+    cpu_step = _live_step_for_defaults({"scheduler": {"num_cpus": 4}})
 
-    gpu = _inject_compute_defaults(gpu_step, env).compute_overrides["slurm"]
-    cpu = _inject_compute_defaults(cpu_step, env).compute_overrides["slurm"]
+    gpu = _inject_compute_defaults(gpu_step, env).compute_overrides["scheduler"]
+    cpu = _inject_compute_defaults(cpu_step, env).compute_overrides["scheduler"]
 
     assert gpu == {"num_cpus": 4, "num_gpus": 4, "max_walltime": "01:00:00"}
     assert cpu == {
@@ -8987,38 +8991,38 @@ def test_blueprint_node_count_survives_workplan_defaults(
     """
     step = _inject_compute(_live_step_for_defaults({}), needs)
     env = ComputeEnvironment(
-        slurm=SlurmComputeSpec(num_nodes=5, max_walltime="01:00:00")
+        scheduler=SchedulerComputeSpec(num_nodes=5, max_walltime="01:00:00")
     )
 
-    slurm = _inject_compute_defaults(step, env).compute_overrides["slurm"]
+    scheduler_block = _inject_compute_defaults(step, env).compute_overrides["scheduler"]
 
-    assert slurm == {**expected, "max_walltime": "01:00:00"}
+    assert scheduler_block == {**expected, "max_walltime": "01:00:00"}
 
 
 def test_declared_node_count_beats_the_blueprints() -> None:
     """A step that declares `num_nodes` keeps it over the blueprint's own."""
     step = _inject_compute(
-        _live_step_for_defaults({"slurm": {"num_nodes": 4}}),
+        _live_step_for_defaults({"scheduler": {"num_nodes": 4}}),
         ComputeNeeds(tasks=8, gpu_tasks=8, nodes=2),
     )
 
-    slurm = step.compute_overrides["slurm"]
+    scheduler_block = step.compute_overrides["scheduler"]
 
-    assert slurm == {"num_cpus": 8, "num_gpus": 8, "num_nodes": 4}
+    assert scheduler_block == {"num_cpus": 8, "num_gpus": 8, "num_nodes": 4}
 
 
 def test_inject_compute_rejects_a_node_count_the_spec_refuses() -> None:
     """A step pinned to one node cannot take a blueprint that spans two."""
-    step = _live_step_for_defaults({"slurm": {"single_node": True}})
+    step = _live_step_for_defaults({"scheduler": {"single_node": True}})
 
     with pytest.raises(ValueError, match=r"'only'.*single_node"):
         _inject_compute(step, ComputeNeeds(tasks=8, nodes=2))
 
 
 def test_inject_compute_names_every_unknown_slurm_key() -> None:
-    """A misspelled `slurm` key is refused by name, with every other bad key."""
+    """A misspelled `scheduler` key is refused by name, with every other bad key."""
     step = _live_step_for_defaults(
-        {"slurm": {"num_cpus": 4, "num_gpu": 4, "queue": "debug"}}
+        {"scheduler": {"num_cpus": 4, "num_gpu": 4, "queue": "debug"}}
     )
 
     with pytest.raises(ValueError) as raised:
@@ -9032,8 +9036,8 @@ def test_inject_compute_names_every_unknown_slurm_key() -> None:
 
 
 def test_inject_compute_defaults_names_the_unknown_key() -> None:
-    step = _live_step_for_defaults({"slurm": {"num_gpu": 4}})
-    env = ComputeEnvironment(slurm=SlurmComputeSpec(queue_name="q"))
+    step = _live_step_for_defaults({"scheduler": {"num_gpu": 4}})
+    env = ComputeEnvironment(scheduler=SchedulerComputeSpec(queue_name="q"))
 
     with pytest.raises(ValueError, match="num_gpu"):
         _inject_compute_defaults(step, env)
@@ -9053,7 +9057,7 @@ def test_workplan_transformer_records_blueprint_node_count(
     wp = Workplan(
         name="gpu-nodes-workplan",
         description="A workplan whose blueprint fixes its node count.",
-        compute_environment={"slurm": {"num_nodes": 5, "max_walltime": "01:00:00"}},
+        compute_environment={"scheduler": {"num_nodes": 5, "max_walltime": "01:00:00"}},
         steps=[
             Step(
                 name="producer",
@@ -9076,7 +9080,7 @@ def test_workplan_transformer_records_blueprint_node_count(
         "dict[str, dict[str, t.Any]]", trx_step.compute_overrides
     )
 
-    assert compute_overrides["slurm"] == {
+    assert compute_overrides["scheduler"] == {
         "num_cpus": 10,
         "num_gpus": 8,
         "num_nodes": 2,
@@ -9086,8 +9090,8 @@ def test_workplan_transformer_records_blueprint_node_count(
 
 def test_inject_compute_defaults_conflict_is_loud() -> None:
     """A merge the SLURM spec rejects fails at schedule time, naming the step."""
-    step = _live_step_for_defaults({"slurm": {"max_walltime": "not-a-walltime"}})
-    env = ComputeEnvironment(slurm=SlurmComputeSpec(queue_name="q"))
+    step = _live_step_for_defaults({"scheduler": {"max_walltime": "not-a-walltime"}})
+    env = ComputeEnvironment(scheduler=SchedulerComputeSpec(queue_name="q"))
     with pytest.raises(ValueError, match=step.name):
         _inject_compute_defaults(step, env)
 
@@ -9117,7 +9121,7 @@ async def test_prepare_workplan_injects_compute_defaults(
         name="defaults",
         description="Workplan-wide SLURM defaults.",
         compute_environment={
-            "slurm": {"account_name": "x-acct", "max_walltime": "04:00:00"},
+            "scheduler": {"account_name": "x-acct", "max_walltime": "04:00:00"},
         },
         steps=[
             Step(
@@ -9129,7 +9133,7 @@ async def test_prepare_workplan_injects_compute_defaults(
                 name="declared",
                 application="hello_world",
                 blueprint=hello_world_bp_path.as_posix(),
-                compute_overrides={"slurm": {"max_walltime": "00:30:00"}},
+                compute_overrides={"scheduler": {"max_walltime": "00:30:00"}},
             ),
         ],
     )
@@ -9140,14 +9144,14 @@ async def test_prepare_workplan_injects_compute_defaults(
 
     _, trx_path, _, _ = await prepare_workplan(wp_path, output_dir, {})
 
-    slurm = {
-        s.name: t.cast("dict[str, t.Any]", s.compute_overrides["slurm"])
+    scheduler_block = {
+        s.name: t.cast("dict[str, t.Any]", s.compute_overrides["scheduler"])
         for s in deserialize(trx_path, LiveWorkplan).steps
     }
-    assert slurm["plain"]["account_name"] == "x-acct"
-    assert slurm["plain"]["max_walltime"] == "04:00:00"
-    assert slurm["declared"]["account_name"] == "x-acct"
-    assert slurm["declared"]["max_walltime"] == "00:30:00"
+    assert scheduler_block["plain"]["account_name"] == "x-acct"
+    assert scheduler_block["plain"]["max_walltime"] == "04:00:00"
+    assert scheduler_block["declared"]["account_name"] == "x-acct"
+    assert scheduler_block["declared"]["max_walltime"] == "00:30:00"
 
 
 async def test_prepare_workplan_without_external_refs_skips_launcher(

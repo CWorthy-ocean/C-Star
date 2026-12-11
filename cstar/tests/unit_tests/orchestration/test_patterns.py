@@ -173,7 +173,7 @@ class TestChunkSteps:
             blueprint="/path/B.yaml",
             depends_on=["prep"],
             blueprint_overrides={"runtime_params": {"start_date": "x"}, "a": 1},
-            compute_overrides={"slurm": {"num_cpus": 8}},
+            compute_overrides={"scheduler": {"num_cpus": 8}},
             directives={"continue-from": {"path": "/old"}, "nest-from": {"step": "p"}},
         )
         # `prep` and `p` need not exist: only the generated steps are inspected
@@ -192,7 +192,7 @@ class TestChunkSteps:
         assert first.directives["nest-from"] == {"step": "p"}
         assert second.directives["continue-from"] == {"step": "seg-01"}
         assert first.compute_overrides == {
-            "slurm": {"num_cpus": 8, "max_walltime": "12:00:00"}
+            "scheduler": {"num_cpus": 8, "max_walltime": "12:00:00"}
         }
         assert first.blueprint_overrides["a"] == 1
         assert dig(first.blueprint_overrides, "runtime_params", "start_date") == "x"
@@ -204,7 +204,7 @@ class TestChunkSteps:
             "runtime_params": {"start_date": "x"},
             "a": 1,
         }
-        assert base.compute_overrides == {"slurm": {"num_cpus": 8}}
+        assert base.compute_overrides == {"scheduler": {"num_cpus": 8}}
 
     def test_local_first_source_is_a_dependency(self) -> None:
         generated = chunk_steps(
@@ -314,7 +314,7 @@ class TestSpinupRamp:
         assert main.steps[0].depends_on == ["spin-03"]
         assert main.steps[0].directives == {"continue-from": {"step": "spin-03"}}
         assert [
-            dig(s.compute_overrides, "slurm", "max_walltime") for s in main.steps
+            dig(s.compute_overrides, "scheduler", "max_walltime") for s in main.steps
         ] == [f"{(b - a).days:02d}:00:00" for a, b in windows]
         assert_golden("pac_ramp_then_months", generated)
 
@@ -348,7 +348,7 @@ def test_forge_then_run_matches_wizard_export() -> None:
     assert run.blueprint_path == DeferredBlueprintRef(
         from_step="forge", filename="B_x.yaml"
     )
-    assert run.compute_overrides == {"slurm": {"num_cpus": 32}}
+    assert run.compute_overrides == {"scheduler": {"num_cpus": 32}}
 
     renamed = forge_then_run(Path("/data/forge.yaml"), emitted, names=("f", "r"))
     assert [s.name for s in renamed.steps] == ["f", "r"]
@@ -385,7 +385,7 @@ def test_forge_then_run_records_compute_needs(
 
     _, run = forge_then_run(Path("/data/forge.yaml"), emitted).steps
 
-    assert run.compute_overrides == {"slurm": expected}
+    assert run.compute_overrides == {"scheduler": expected}
 
 
 class TestUpscaleChain:

@@ -623,6 +623,89 @@ named in the configuration file (which skips it).
 """
 
 
+RENAMED_SETTINGS: t.Final[dict[str, str]] = {
+    "CSTAR_SLURM_ACCOUNT": "CSTAR_SCHEDULER_ACCOUNT",
+    "CSTAR_SLURM_QUEUE": "CSTAR_SCHEDULER_QUEUE",
+    "CSTAR_SLURM_MAX_WALLTIME": "CSTAR_SCHEDULER_MAX_WALLTIME",
+    "CSTAR_SLURM_GPU_ACCOUNT": "CSTAR_SCHEDULER_GPU_ACCOUNT",
+    "CSTAR_SLURM_GPU_QUEUE": "CSTAR_SCHEDULER_GPU_QUEUE",
+}
+"""Settings that were renamed, mapping each old name to its new one.
+
+`load_user_config` reads an old name, exported or in the configuration file,
+as the new name when the new name is not set, and warns. `--resume` translates
+the old names a recorded run holds (`with_renamed_settings`), which stays after
+the old names stop being read. The new names are literals here because
+`cstar.orchestration.utils`, which defines them, imports this module.
+"""
+
+_V = t.TypeVar("_V")
+
+
+def with_renamed_settings(environment: Mapping[str, _V]) -> dict[str, _V]:
+    """Return a copy of `environment` with each old setting name renamed.
+
+    An old name from `RENAMED_SETTINGS` becomes its new name; when both are
+    present the new name's value is kept, unless it is `None` (a line written
+    without ``=``). Other entries are copied unchanged.
+
+    Parameters
+    ----------
+    environment : Mapping[str, _V]
+        Settings by name, e.g. the environment a run recorded.
+
+    Returns
+    -------
+    dict[str, _V]
+        The renamed settings, with no old name left.
+    """
+    renamed = {
+        RENAMED_SETTINGS[name]: value
+        for name, value in environment.items()
+        if name in RENAMED_SETTINGS
+    }
+    kept = {
+        name: value
+        for name, value in environment.items()
+        if name not in RENAMED_SETTINGS and (value is not None or name not in renamed)
+    }
+    return {**renamed, **kept}
+
+
+def _warn_renamed_setting(old: str) -> None:
+    """Warn that the setting `old` was renamed and will stop being read."""
+    # imported lazily: cstar.base.deprecation imports cstar.base.log, which
+    # imports this module
+    from cstar.base.deprecation import deprecated
+
+    new = RENAMED_SETTINGS[old]
+    # When the removal lands, move the old names to REMOVED_SETTINGS. Keep
+    # with_renamed_settings: a run recorded before the rename still holds them,
+    # and --resume must keep translating those.
+    deprecated(
+        what=f"The setting {old}",
+        replacement=f"{new} (`cstar init` rewrites it in the configuration file)",
+        removal="0.23.0",
+    )
+
+
+def _adopt_exported_old_names() -> None:
+    """Export the new name of every old name the shell exports.
+
+    The new name wins when both are exported with different values; the same
+    value on both is a step subprocess inheriting this process's copy, and says
+    nothing.
+    """
+    for old, new in RENAMED_SETTINGS.items():
+        if (value := os.environ.get(old)) is None:
+            continue
+        if new not in os.environ:
+            os.environ[new] = value
+        elif os.environ[new] == value:
+            continue
+        _warn_renamed_setting(old)
+
+
 @lru_cache
 def discover_env_vars() -> dict[str, EnvItem]:
     """Return a mapping from env-var constant to the associated metadata."""
@@ -702,7 +785,11 @@ def user_config_problems(names: Iterable[str]) -> list[str]:
     registry = discover_env_vars()
     problems: list[str] = []
     for name in names:
-        if name in REMOVED_SETTINGS:
+        if name in RENAMED_SETTINGS:
+            problems.append(
+                f"{name} was renamed {RENAMED_SETTINGS[name]}; use that name"
+            )
+        elif name in REMOVED_SETTINGS:
             problems.append(f"{name} has no effect; {REMOVED_SETTINGS[name].guidance}")
         elif (item := registry.get(name)) is None:
             if name.startswith(ENVVAR_PREFIX):
@@ -768,9 +855,11 @@ def parse_user_config(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     name this one removed or does not know yet. Values have ``~`` and ``$VAR``
     references expanded against the process environment, then go through
     `canonical_user_config_value`; a value it rejects is skipped like a bad
-    name. A key written without a value (``CSTAR_X=``) yields an empty string,
-    as an exported empty variable would; a name with no ``=`` is skipped too,
-    rather than guessed at.
+    name. A name in `RENAMED_SETTINGS` is read as its new name, unless the file
+    also sets the new name, which then wins and the old line is skipped. A key
+    written without a value (``CSTAR_X=``) yields an empty string, as an
+    exported empty variable would; a name with no ``=`` is skipped too, rather
+    than guessed at.
 
     Parameters
     ----------
@@ -788,8 +877,24 @@ def parse_user_config(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     CstarUserConfigError
         Naming the file and why it cannot be read.
     """
+    values, skipped, _ = _parse_user_config(path)
+    return values, skipped
+
+
+def _parse_user_config(
+    path: Path,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """`parse_user_config`, and the old name each renamed setting was read from.
+
+    Returns
+    -------
+    tuple[dict[str, str], dict[str, str], dict[str, str]]
+        The settings to apply, the keys skipped with the reason, and the old
+        name in `RENAMED_SETTINGS` that supplied each of the settings (by new
+        name).
+    """
     if not path.is_file():
-        return {}, {}
+        return {}, {}, {}
 
     try:
         entries = dotenv_values(path)
@@ -799,7 +904,16 @@ def parse_user_config(path: Path) -> tuple[dict[str, str], dict[str, str]]:
 
     values: dict[str, str] = {}
     skipped: dict[str, str] = {}
-    for name, value in entries.items():
+    renamed_from: dict[str, str] = {}
+    for file_name, value in entries.items():
+        name = RENAMED_SETTINGS.get(file_name, file_name)
+        if name != file_name:
+            if entries.get(name) is not None:
+                skipped[file_name] = (
+                    f"{file_name} was renamed {name}, which this file also sets"
+                )
+                continue
+            renamed_from[name] = file_name
         if problems := user_config_problems([name]):
             skipped[name] = problems[0]
         elif value is None:
@@ -810,7 +924,7 @@ def parse_user_config(path: Path) -> tuple[dict[str, str], dict[str, str]]:
                 values[name] = canonical_user_config_value(name, expanded)
             except ValueError as ex:
                 skipped[name] = str(ex)
-    return values, skipped
+    return values, skipped, renamed_from
 
 
 def read_user_config(path: Path) -> dict[str, str]:
@@ -843,7 +957,9 @@ class UserConfig:
 def load_user_config() -> UserConfig:
     """Export the user's configuration file into the environment, once per process.
 
-    Each entry is applied with ``os.environ.setdefault``, so an exported variable
+    An old name in `RENAMED_SETTINGS` is first read as its new name, whether the
+    shell exported it or the file holds it, with a deprecation warning. Each
+    entry is applied with ``os.environ.setdefault``, so an exported variable
     always wins over the file, and the file over the defaults every reader of the
     environment falls back to (`EnvItem.value`, ``os.getenv``, pydantic settings,
     typer ``envvar`` bindings). Loading into the environment also means step
@@ -866,8 +982,9 @@ def load_user_config() -> UserConfig:
     CstarUserConfigError
         Naming the file and why it cannot be read.
     """
+    _adopt_exported_old_names()
     path = user_config_path()
-    values, skipped = parse_user_config(path)
+    values, skipped, renamed_from = _parse_user_config(path)
     if skipped and os.environ.get(ENV_CSTAR_CONFIG_REPORTED) != str(path):
         for problem in skipped.values():
             print(f"Ignoring a line in {path}: {problem}", file=sys.stderr)
@@ -876,6 +993,8 @@ def load_user_config() -> UserConfig:
     applied = {name: value for name, value in values.items() if name not in os.environ}
     for name, value in applied.items():
         os.environ.setdefault(name, value)
+        if name in renamed_from:
+            _warn_renamed_setting(renamed_from[name])
     return UserConfig(path=path, applied=applied, skipped=skipped)
 
 

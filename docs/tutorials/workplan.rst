@@ -262,7 +262,7 @@ runs on 10 MPI ranks, so ask for 10 CPUs with ``compute_overrides``:
      depends_on:
        - make_inputs
      compute_overrides:
-       slurm:
+       scheduler:
          num_cpus: 10
 
 ``compute_overrides`` is also where a step asks for its own queue and
