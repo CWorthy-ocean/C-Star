@@ -1,10 +1,13 @@
 import logging
+import sys
+import typing as t
 from collections import Counter
 from importlib.metadata import entry_points
 
 import typer
 
 from cstar.applications import *  # noqa: F403
+from cstar.base.log import reserve_stdout
 from cstar.cli.admin import app as app_admin
 from cstar.cli.blueprint import ALIAS as ALIAS_BLUEPRINT
 from cstar.cli.blueprint import app as app_blueprint
@@ -30,7 +33,40 @@ CLI_PLUGIN_GROUP = "cstar.cli"
 COMMAND_WIZARD = "wizard"
 """Name of the root command that launches the wizard (reserved against plugins)."""
 
+MACHINE_FORMATS: t.Final[frozenset[str]] = frozenset({"json", "csv", "yaml"})
+"""`--format` values a program reads from stdout: the log lines C-Star would
+print there go to stderr when one is asked for."""
+
 logger = logging.getLogger(__name__)
+
+
+def asks_for_machine_format(argv: t.Sequence[str]) -> bool:
+    """Whether a command line asks for output in one of `MACHINE_FORMATS`.
+
+    Read from the raw arguments, before any command parses them, so that every
+    command with a ``--format`` option keeps its stdout clean.
+
+    Parameters
+    ----------
+    argv : Sequence[str]
+        The arguments after the program name.
+
+    Returns
+    -------
+    bool
+    """
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            return False
+        if arg.startswith("--format="):
+            value = arg.partition("=")[2]
+        elif arg == "--format" and i + 1 < len(argv):
+            value = argv[i + 1]
+        else:
+            continue
+        if value.lower() in MACHINE_FORMATS:
+            return True
+    return False
 
 
 def wizard(
@@ -135,6 +171,8 @@ attach_subcommands(app)
 
 def main() -> None:
     """Main entrypoint for the complete C-Star CLI."""
+    if asks_for_machine_format(sys.argv[1:]):
+        reserve_stdout()
     app()
 
 

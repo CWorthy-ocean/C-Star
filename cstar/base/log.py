@@ -141,8 +141,33 @@ def register_file_handler(
     return existing_fh
 
 
+_stdout_reserved: bool = False
+"""Whether stdout carries only a command's output, set by `reserve_stdout`: the
+records C-Star would print there go to stderr instead."""
+
+
+def reserve_stdout() -> None:
+    """Keep stdout for a command's output from now on.
+
+    The records below WARNING that C-Star prints on stdout go to stderr
+    instead, so that output a program reads (e.g. ``--format json``) is not
+    interleaved with log lines. Lasts for the rest of the process.
+    """
+    global _stdout_reserved
+    _stdout_reserved = True
+
+
 class _StdoutHandler(logging.StreamHandler[t.TextIO]):
-    """The STDOUT handler `get_logger` installs for records below WARNING."""
+    """The STDOUT handler `get_logger` installs for records below WARNING.
+
+    Once `reserve_stdout` is called it writes to stderr instead.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write the record, to stderr if stdout is reserved for output."""
+        if _stdout_reserved and self.stream is not sys.stderr:
+            self.setStream(sys.stderr)
+        super().emit(record)
 
 
 def _reaches_stdout_handler(logger: logging.Logger) -> bool:
