@@ -8,7 +8,7 @@ import shlex
 import shutil
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -60,21 +60,14 @@ from cstar.execution.file_system import (
     remove_files,
     rotate_file,
     symlink_relative,
-    write_text_atomic,
 )
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.local_process import LocalProcess
 from cstar.io.build_cache import (
     BuildReuse,
-    builds_root,
-    create_pin,
     entry_locked,
     new_staging_dir,
-    pin_locked,
-    pin_path,
     publish_build,
-    read_pin,
-    replace_pin,
 )
 from cstar.io.constants import SourceClassification
 from cstar.io.source_data import SourceData
@@ -82,6 +75,12 @@ from cstar.io.stager import CACHE_LOCK_TIMEOUT
 from cstar.marbl.external_codebase import MARBLExternalCodeBase
 from cstar.orchestration.serialization import load_blueprint
 from cstar.pio.external_codebase import PIOExternalCodeBase
+from cstar.roms.build_entry import (
+    BuildCopy,
+    RomsBuildEntry,
+    adopted_build_problems,
+    entry_path,
+)
 from cstar.roms.build_key import (
     BUILD_IDENTITY_ENTRY,
     BUILD_KEY_ENTRY,
@@ -95,7 +94,6 @@ from cstar.roms.build_key import (
     MAKE_VARIABLE_PIO,
     MAKE_VARIABLE_USER_LDFLAGS,
     MAKEDEFS_USER_OPTIONS,
-    PIN_DRIFT_FIELDS,
     PIN_DRIFT_MAKE_VARIABLES,
     BuildOrigin,
     RomsBuildIdentity,
@@ -109,6 +107,7 @@ from cstar.roms.build_key import (
     reuse_refusal,
     shell_make_variables,
 )
+from cstar.roms.build_pins import RunPin, pin_key_refusal
 from cstar.roms.build_verification import (
     assert_single_toolchain_stack,
     compiler_version,
@@ -120,8 +119,6 @@ from cstar.roms.build_verification import (
 from cstar.roms.discretization import ROMSDiscretization
 from cstar.roms.external_codebase import (
     ADOPTED_TOOLS_DIR_NAME,
-    RUNTIME_TOOLS,
-    TOOLS_ROMS_DIR_NAME,
     ROMSExternalCodeBase,
     put_tools_on_path,
 )
@@ -707,8 +704,8 @@ class ROMSSimulation(Simulation):
         self._namelist_schema: type[RomsNamelistBase] | None = None
         # how `setup()` was asked to use the shared build cache; `None` is not at all
         self._build_reuse: BuildReuse | None = None
-        # the run's pin this step found it could not use, so it moves the pin
-        self._rejected_pin: RomsBuildPin | None = None
+        # the run's pin of this step's build identity, once `setup()` found one
+        self._run_pin: RunPin | None = None
 
         self._execution_handler: ExecutionHandler | None = None
 
@@ -2347,7 +2344,7 @@ class ROMSSimulation(Simulation):
             `build()` compiles when there is none (only for a ucla-roms release
             without `cppdefs.opt`). With a pin directory (`BuildReuse.pins_dir`, a
             workflow run's) the step first adopts the build the run pinned, and
-            otherwise pins the one it adopts or publishes (`_settle_pin`).
+            otherwise pins the one it adopts or publishes (`RunPin.settle`).
             `None` (the default) neither looks up, publishes nor pins. The lookup
             is best effort: when it fails the codebases are staged and compiled as
             usual.
@@ -2420,7 +2417,7 @@ class ROMSSimulation(Simulation):
         (`_adopt_run_pin`). Otherwise the codebases are cloned without configuring
         them, and `_adopt_entry` takes the executable and the runtime tools from
         the cache entry the key names (`_cached_entry`), then the run's pin is
-        settled (`_settle_pin`). A step that adopted a build holds no codebase: the
+        settled (`RunPin.settle`). A step that adopted a build holds no codebase: the
         checkouts are removed and the environment put back. When there is no entry,
         or it is refused (a warning names why), the staged codebases are configured
         and compiled as usual.
@@ -2437,6 +2434,7 @@ class ROMSSimulation(Simulation):
             none (see `_refuse_missing_compile_time_code`).
         """
         self._build_reuse = build_reuse
+        self._run_pin = None
         if build_reuse is None:
             self._setup_codebases()
 
@@ -2449,6 +2447,9 @@ class ROMSSimulation(Simulation):
 
         # the build key and the identity hash the staged compile-time code
         self._stage_compile_time_code()
+        self._run_pin = RunPin.locate(
+            build_reuse, self._build_identity, step=self.name or "", log=self.log
+        )
         if self._adopt_run_pin():
             put_tools_on_path(self._adopted_tools_dir())
             return
@@ -2487,7 +2488,11 @@ class ROMSSimulation(Simulation):
         # a step that keeps an adopted build finds the join programs here
         put_tools_on_path(self._adopted_tools_dir())
         assert entry is not None
-        self._settle_pin(entry)
+        if self._run_pin is not None:
+            self._run_pin.settle(
+                self._build_entry(entry),
+                follow=lambda pin: self._adopt_pinned(pin, swap=True),
+            )
 
     def _cached_entry(self, key: RomsBuildKey) -> Path | None:
         """Find the build cache entry the build key names.
@@ -2502,7 +2507,7 @@ class ROMSSimulation(Simulation):
         Path or None
             ``<cache home>/builds/ucla_roms/<digest>`` when it exists, else `None`.
         """
-        entry = builds_root(APP_NAME) / key.digest()
+        entry = entry_path(key.digest())
         return entry if entry.is_dir() else None
 
     def _remove_staged_codebases(self) -> None:
@@ -2572,13 +2577,32 @@ class ROMSSimulation(Simulation):
             Why the entry was refused (logged as a warning that names the entry,
             unless `pin` is given); `None` when it was adopted.
         """
-        copied_files: list[Path] = []
-        copied_dirs: list[Path] = []
+        copied: BuildCopy | None = None
+        reason: str | None
         try:
             with entry_locked(entry):
-                reason = self._copy_entry_build(
-                    entry, key, origin, copied_files, copied_dirs, pin
-                )
+                if not entry.is_dir():
+                    reason = "it does not exist"
+                elif (reason := self._cache_entry_refusal(entry, key, pin)) is None:
+                    build_dir = self._build_dir
+                    assert build_dir is not None, "_build_entry refuses an unstaged one"
+                    outcome = self._build_entry(entry).copy_into(
+                        build_dir,
+                        self._adopted_tools_dir(),
+                        self.codebase.key,
+                        {
+                            BUILD_ORIGIN_ENTRY: str(origin),
+                            BUILD_IDENTITY_ENTRY: self._build_identity().digest(),
+                            CACHE_DIGEST_ENTRY: entry.name,
+                        },
+                    )
+                    if isinstance(outcome, str):
+                        reason = outcome
+                    else:
+                        copied = outcome
+                        self._attach_namelist_schema(build_dir)
+                        self.exe_path = copied.executable
+                        self._exe_hash = copied.exe_sha256
         except LockTimeoutError:
             reason = f"its lock stayed held for {CACHE_LOCK_TIMEOUT:.0f} s"
         except Exception as e:
@@ -2590,100 +2614,14 @@ class ROMSSimulation(Simulation):
         self.exe_path = None
         self._exe_hash = None
         self._namelist_schema = None
-        for file in copied_files:
-            file.unlink(missing_ok=True)
-        for directory in reversed(copied_dirs):
-            with suppress(OSError):
-                directory.rmdir()
+        if copied is not None:
+            copied.undo()
         if pin is None:
             self.log.warning(
                 f"Not using the ROMS build at {entry}: {reason}. "
                 "Building it in this job instead."
             )
         return reason
-
-    def _copy_entry_build(
-        self,
-        entry: Path,
-        key: RomsBuildKey,
-        origin: BuildOrigin,
-        copied_files: list[Path],
-        copied_dirs: list[Path],
-        pin: RomsBuildPin | None = None,
-    ) -> str | None:
-        """Do the work of `_adopt_entry`, recording what it creates.
-
-        Parameters
-        ----------
-        entry : Path
-            The build cache entry, locked by the caller.
-        key : RomsBuildKey
-            The key of this simulation's build.
-        origin : BuildOrigin
-            Recorded as the origin of the step's build.
-        copied_files : list[Path]
-            Receives each file created in the step.
-        copied_dirs : list[Path]
-            Receives each directory created in the step.
-        pin : RomsBuildPin, optional
-            The pin the entry is adopted for.
-
-        Returns
-        -------
-        str or None
-            Why the entry cannot be adopted; `None` when it was copied.
-        """
-        if not entry.is_dir():
-            return "it does not exist"
-        if (refusal := self._cache_entry_refusal(entry, key, pin)) is not None:
-            return refusal
-
-        entry_build_dir = self._entry_build_dir(entry)
-        build_dir = self._build_dir
-        assert build_dir is not None, "_entry_build_dir refuses an unstaged one"
-        record = read_build_record(entry_build_dir / BUILD_RECORD_NAME)
-        assert record is not None, "_cache_entry_refusal refuses a missing record"
-
-        build_dir.mkdir(parents=True, exist_ok=True)
-        exe = build_dir / self._executable_name
-        if not exe.exists():
-            copied_files.append(exe)
-        shutil.copy2(entry_build_dir / self._executable_name, exe)
-        if _get_sha256_hash(exe) != record[EXE_SHA256_ENTRY]:
-            return "its executable was changed while it was copied"
-
-        tools_dir = self._adopted_tools_dir()
-        if not tools_dir.exists():
-            copied_dirs.append(tools_dir)
-        tools_dir.mkdir(exist_ok=True)
-        entry_tools = (
-            RomsFileSystemManager(entry).codebase_subdir(self.codebase.key)
-            / TOOLS_ROMS_DIR_NAME
-        )
-        for name in RUNTIME_TOOLS:
-            # a tool a step already holds (an adopted build swapped for the run's)
-            # stays if the copy is undone
-            if not (tools_dir / name).exists():
-                copied_files.append(tools_dir / name)
-            shutil.copy2(entry_tools / name, tools_dir / name)
-
-        # the step's own copy of the record says where its executable came from
-        record.update(
-            {
-                BUILD_ORIGIN_ENTRY: str(origin),
-                BUILD_IDENTITY_ENTRY: self._build_identity().digest(),
-                CACHE_DIGEST_ENTRY: entry.name,
-            }
-        )
-        record_path = build_dir / BUILD_RECORD_NAME
-        if not record_path.exists():
-            copied_files.append(record_path)
-        write_text_atomic(record_path, json.dumps(record, indent=2) + "\n")
-
-        self._attach_namelist_schema(build_dir)
-        self.exe_path = exe
-        self._exe_hash = record[EXE_SHA256_ENTRY]
-        return None
 
     def _setup_codebases(self, *, configure: bool = True) -> None:
         """Stage each codebase into its subdirectory and set its root variable.
@@ -2919,7 +2857,10 @@ class ROMSSimulation(Simulation):
         if adopted:
             # a step that adopted its build holds no checkouts, by design
             assert build_dir is not None and record is not None
-            problems += self._adopted_build_problems(build_dir, record)
+            problems += adopted_build_problems(
+                build_dir, record, lambda: self._build_identity().digest()
+            )
+            put_tools_on_path(build_dir / ADOPTED_TOOLS_DIR_NAME)
         else:
             for codebase in (x for x in self.codebases if x is not None):
                 codebase_dir = self.fs_manager.codebase_subdir(codebase.key)
@@ -3042,48 +2983,6 @@ class ROMSSimulation(Simulation):
             msg += f"; newly staged: {', '.join(staged)}"
         self.log.info(msg)
 
-    def _adopted_build_problems(
-        self, build_dir: Path, record: "Mapping[str, Any]"
-    ) -> list[str]:
-        """Check what a step that adopted its build holds in place of codebases.
-
-        Called by `attach()` after the compile-time code is attached. The build
-        must have been made for the code and build settings the blueprint names
-        now (`RomsBuildIdentity`), and the runtime tools must be in the step.
-        Puts the tools on `PATH`.
-
-        Parameters
-        ----------
-        build_dir : Path
-            The directory holding the executable and its build record.
-        record : Mapping[str, Any]
-            The record, which names the build's origin and identity.
-
-        Returns
-        -------
-        list[str]
-            Each problem found; empty when the step can resume.
-        """
-        problems: list[str] = []
-        try:
-            identity = self._build_identity().digest()
-        except (OSError, ValueError) as e:
-            problems.append(f"the step's build cannot be checked ({e})")
-        else:
-            if identity != record.get(BUILD_IDENTITY_ENTRY):
-                problems.append(
-                    "the step's build was made for other code or build settings "
-                    "than the blueprint now names"
-                )
-        tools_dir = build_dir / ADOPTED_TOOLS_DIR_NAME
-        problems += [
-            f"runtime tool {tools_dir / name}"
-            for name in RUNTIME_TOOLS
-            if not (tools_dir / name).is_file()
-        ]
-        put_tools_on_path(tools_dir)
-        return problems
-
     @property
     def _build_dir(self) -> Path | None:
         """The directory holding the compiled executable and its build record.
@@ -3146,10 +3045,10 @@ class ROMSSimulation(Simulation):
             Entries this submit has already rebuilt.
         pins_dir : Path, optional
             The run's pin directory. Under the pin lock for the blueprint's build
-            identity, a usable pin (`_pin_refusal`) that `rebuild` and
-            `rebuild_request` do not override is returned without building;
-            otherwise the build is made as without a pin and the pin moves to it
-            (`_settle_pin_locked`). A pin that cannot be read or written is warned
+            identity, a usable pin (`RunPin.usable`, `pin_key_refusal`) that
+            `rebuild` and `rebuild_request` do not override is returned without
+            building; otherwise the build is made as without a pin and the pin moves
+            to it (`RunPin.settle_locked`). A pin that cannot be read or written is warned
             about and the build is made without it.
         rebuild_request : str
             A submit's request for one fresh build: it rebuilds the entry, and a
@@ -3178,9 +3077,6 @@ class ROMSSimulation(Simulation):
             with _restored_codebase_environment(simulation.codebases):
                 simulation._stage_build_code()
                 key = simulation.build_key()
-                simulation._build_reuse = BuildReuse(
-                    pins_dir=pins_dir, rebuild_request=rebuild_request
-                )
                 entry = staging.parent / key.digest()
 
                 def publish() -> Path:
@@ -3193,16 +3089,22 @@ class ROMSSimulation(Simulation):
                         and entry not in fresh,
                     ).entry
 
-                if (pin_file := simulation._pin_file()) is None:
+                run_pin = RunPin.locate(
+                    BuildReuse(pins_dir=pins_dir, rebuild_request=rebuild_request),
+                    simulation._build_identity,
+                    step=simulation.name or "",
+                    log=simulation.log,
+                )
+                if run_pin is None:
                     return publish()
-                with simulation._pin_lock_held(pin_file, "pin its build") as held:
+                with run_pin.locked("pin its build") as held:
                     if not held:
                         # build without the pin
                         return publish()
                     pinned = None
                     try:
                         if not rebuild:
-                            pinned = simulation._pinned_entry_ahead(pin_file, key)
+                            pinned = simulation._pinned_entry_ahead(run_pin, key)
                     except (OSError, CstarError, ValueError) as e:
                         simulation.log.warning(f"Could not read the run's pin: {e}")
                     if pinned is not None:
@@ -3210,7 +3112,9 @@ class ROMSSimulation(Simulation):
                         return pinned
                     published = publish()
                     try:
-                        simulation._settle_pin_locked(pin_file, published, follow=False)
+                        run_pin.settle_locked(
+                            simulation._build_entry(published), follow=None
+                        )
                     except (LockTimeoutError, OSError, CstarError, ValueError) as e:
                         simulation.log.warning(
                             f"Could not pin the ROMS build {published}: {e}"
@@ -3270,7 +3174,8 @@ class ROMSSimulation(Simulation):
         for codebase in (x for x in self.codebases if x is not None):
             codebase.configure()
         # `build_ahead` publishes this build and pins it itself, holding the
-        # locks; `build()` must not share it again from inside them
+        # locks; `build()` must not share it again from inside them, whatever the
+        # simulation was given
         reuse, self._build_reuse = self._build_reuse, None
         try:
             self.build()
@@ -3291,18 +3196,18 @@ class ROMSSimulation(Simulation):
         # one step's namelist does not belong in a shared build
         shutil.rmtree(self.fs_manager.runtime_code_dir, ignore_errors=True)
 
-    def _entry_build_dir(self, entry: Path) -> Path:
-        """Locate this simulation's build directory inside a build cache entry.
+    def _build_entry(self, path: Path) -> RomsBuildEntry:
+        """Describe a build cache entry as this simulation lays out its build.
 
         Parameters
         ----------
-        entry : Path
+        path : Path
             The entry, laid out like a working directory.
 
         Returns
         -------
-        Path
-            The entry's counterpart of `_build_dir`.
+        RomsBuildEntry
+            The entry, whose build directory is the counterpart of `_build_dir`.
 
         Raises
         ------
@@ -3320,7 +3225,9 @@ class ROMSSimulation(Simulation):
                 f"the build directory {build_dir} is outside the working directory "
                 f"{self.fs_manager.root_dir}"
             ) from None
-        return RomsFileSystemManager(entry).root_dir / relative
+        return RomsBuildEntry(
+            path=path, build_subdir=relative, executable_name=self._executable_name
+        )
 
     def _cache_entry_refusal(
         self, entry: Path, key: RomsBuildKey, pin: RomsBuildPin | None = None
@@ -3341,66 +3248,18 @@ class ROMSSimulation(Simulation):
         Returns
         -------
         str or None
-            Why it cannot be reused (the reuse rule, a missing codebase directory
-            or runtime tool, or its linkage); `None` when it can.
+            Why it cannot be reused (`RomsBuildEntry.refusal`); `None` when it can.
         """
         try:
-            entry_fs = RomsFileSystemManager(entry)
-            build_dir = self._entry_build_dir(entry)
-            exe = build_dir / self._executable_name
-            record = read_build_record(build_dir / BUILD_RECORD_NAME)
-            if pin is None:
-                refusal = reuse_refusal(exe, record, key)
-            else:
-                refusal = self._pinned_entry_refusal(exe, record, pin)
-            if refusal is not None:
-                return refusal
-            for codebase in (x for x in self.codebases if x is not None):
-                if not (src := entry_fs.codebase_subdir(codebase.key)).is_dir():
-                    return (
-                        f"it holds no {codebase.__class__.__name__} checkout at {src}"
-                    )
-            tools = entry_fs.codebase_subdir(self.codebase.key) / TOOLS_ROMS_DIR_NAME
-            for name in RUNTIME_TOOLS:
-                if not (tools / name).is_file():
-                    return f"it holds no {name} program at {tools / name}"
-            verify_roms_linkage(exe)
-        except (ValueError, RuntimeError, OSError) as e:
+            build_entry = self._build_entry(entry)
+        except ValueError as e:
             return str(e)
-        return None
-
-    @staticmethod
-    def _pinned_entry_refusal(
-        exe: Path, record: "Mapping[str, Any] | None", pin: RomsBuildPin
-    ) -> str | None:
-        """Say why an entry's executable is not the build a pin describes.
-
-        Parameters
-        ----------
-        exe : Path
-            The entry's executable.
-        record : Mapping[str, Any] or None
-            The entry's build record.
-        pin : RomsBuildPin
-            The run's pin.
-
-        Returns
-        -------
-        str or None
-            Why it is not the pinned build; `None` when it is.
-        """
-        if not exe.is_file():
-            return f"there is no executable at {exe}"
-        if record is None:
-            return "it has no readable build record"
-        if record.get(BUILD_KEY_ENTRY) != dict(pin.build_key):
-            return "its build key is not the pinned one"
-        if (
-            record.get(EXE_SHA256_ENTRY) != pin.exe_sha256
-            or _get_sha256_hash(exe) != pin.exe_sha256
-        ):
-            return "its executable is not the pinned one (its SHA-256 differs)"
-        return None
+        return build_entry.refusal(
+            key,
+            [x for x in self.codebases if x is not None],
+            self.codebase.key,
+            pin,
+        )
 
     def build(self, rebuild: bool = False) -> None:
         """Compile the ROMS executable from source code.
@@ -3549,11 +3408,11 @@ class ROMSSimulation(Simulation):
 
         With a pin directory the whole step runs under the pin lock of the build
         identity, taken before any entry lock. If another step of the run pinned a
-        build while this one compiled and this step may use it (`_usable_pin`),
+        build while this one compiled and this step may use it (`RunPin.usable`),
         the step runs that build instead (the swap, origin ``pinned``) and
         publishes nothing; otherwise it publishes (replacing the entry when a fresh
         build was requested) and settles the pin to the published entry
-        (`_settle_pin_locked`). Only a release without `cppdefs.opt` publishes
+        (`RunPin.settle_locked`). Only a release without `cppdefs.opt` publishes
         from a job, so an older release gets no pin.
 
         Parameters
@@ -3561,21 +3420,25 @@ class ROMSSimulation(Simulation):
         key : RomsBuildKey
             The key the build was recorded with.
         """
-        pin_file = self._pin_file()
-        if pin_file is None:
+        run_pin = self._run_pin
+        if run_pin is None:
             self._publish(key)
             return
+
+        def follow(pin: RomsBuildPin) -> str | None:
+            return self._adopt_pinned(pin, swap=True)
+
         try:
-            with self._pin_lock_held(pin_file, "share its build") as held:
+            with run_pin.locked("share its build") as held:
                 if not held:
                     # keep this step's own build: nothing is published
                     return
-                if (pin := self._usable_pin(pin_file)) is not None and self._follow_pin(
-                    pin
+                if (pin := run_pin.usable()) is not None and run_pin.try_follow(
+                    pin, follow
                 ):
                     return
                 if (entry := self._publish(key)) is not None:
-                    self._settle_pin_locked(pin_file, entry)
+                    run_pin.settle_locked(self._build_entry(entry), follow=follow)
         except (LockTimeoutError, OSError, CstarError, ValueError, RuntimeError) as e:
             self.log.warning(
                 f"Could not share or pin the ROMS build in the build cache: {e}; "
@@ -3600,7 +3463,18 @@ class ROMSSimulation(Simulation):
 
         def copy() -> None:
             assert staging is not None
-            self._copy_build_to(staging)
+            # raises when the build directory is not staged
+            build_entry = self._build_entry(staging)
+            build_dir = self._build_dir
+            assert build_dir is not None, "_build_entry refuses an unstaged one"
+            build_entry.fill(
+                {
+                    codebase.key: self.fs_manager.codebase_subdir(codebase.key)
+                    for codebase in self.codebases
+                    if codebase is not None
+                },
+                build_dir,
+            )
 
         try:
             staging = new_staging_dir(APP_NAME)
@@ -3627,53 +3501,6 @@ class ROMSSimulation(Simulation):
             )
             return None
 
-    def _pin_file(self) -> Path | None:
-        """Locate the pin file of this step's build identity.
-
-        Returns
-        -------
-        Path or None
-            ``<pins dir>/ucla_roms/<identity digest>.json``; `None` when the run
-            has no pin directory (no `BuildReuse`, or a bare ``cstar blueprint
-            run`` or the Python API) or the identity cannot be computed (warned:
-            record-keeping never stops a run).
-        """
-        if self._build_reuse is None or self._build_reuse.pins_dir is None:
-            return None
-        try:
-            digest = self._build_identity().digest()
-        except Exception as e:
-            self.log.warning(
-                f"Not using the run's ROMS build pin: the build identity cannot be "
-                f"computed ({e})"
-            )
-            return None
-        return pin_path(self._build_reuse.pins_dir, APP_NAME, digest)
-
-    def _usable_pin(self, pin_file: Path) -> RomsBuildPin | None:
-        """Read the run's pin, unless this step may not use it.
-
-        Parameters
-        ----------
-        pin_file : Path
-            The pin file of this step's build identity.
-
-        Returns
-        -------
-        RomsBuildPin or None
-            `None` when there is no readable pin, when a fresh build was requested
-            that the pin was not made for (a non-empty `rebuild_request` that
-            differs from the pin's), or when this step found the pin unusable.
-        """
-        content = read_pin(pin_file)
-        pin = None if content is None else RomsBuildPin.from_record(content)
-        if pin is None or pin == self._rejected_pin:
-            return None
-        request = self._build_reuse.rebuild_request if self._build_reuse else ""
-        if request and pin.rebuild_request != request:
-            return None
-        return pin
-
     def _adopt_run_pin(self) -> bool:
         """Adopt the build the run pinned for this identity, before any checkout.
 
@@ -3682,62 +3509,26 @@ class ROMSSimulation(Simulation):
         (its entry is gone, its executable changed or no longer links, or the
         build differs) is warned about once and remembered, so the step goes on
         with the lookup, or compiles, and the pin moves to the build it ends up
-        with (`_settle_pin`).
+        with (`RunPin.settle`).
 
         Returns
         -------
         bool
             Whether the pinned build was adopted.
         """
-        if (pin_file := self._pin_file()) is None:
+        if self._run_pin is None:
             return False
-        if (pin := self._usable_pin(pin_file)) is None:
+        if (pin := self._run_pin.usable()) is None:
             return False
         if (reason := self._adopt_pinned(pin, swap=False)) is None:
             return True
-        self._reject_pin(pin, reason)
+        self._run_pin.reject(pin, reason)
         return False
-
-    def _reject_pin(self, pin: RomsBuildPin, reason: str) -> None:
-        """Remember that this step cannot use `pin`, and say so."""
-        self._rejected_pin = pin
-        self.log.warning(
-            f"The run's pinned ROMS build {pin.cache_digest} cannot be used: "
-            f"{reason}. This step uses a fresh one and the run's pin moves to it."
-        )
-
-    def _pin_refusal(
-        self, pin: RomsBuildPin, key: RomsBuildKey
-    ) -> tuple[str | None, list[str]]:
-        """Compare this step's key with a pin's under the pin's drift rule.
-
-        Parameters
-        ----------
-        pin : RomsBuildPin
-            The run's pin.
-        key : RomsBuildKey
-            The key of this step, naming the pin's commits.
-
-        Returns
-        -------
-        tuple[str | None, list[str]]
-            Why the pin cannot be used, naming the build differences, or `None`;
-            then the environment differences the pin tolerates
-            (`PIN_DRIFT_FIELDS`).
-        """
-        build, environment = key.split_differences(
-            pin.build_key,
-            environment_fields=PIN_DRIFT_FIELDS,
-            environment_make_variables=PIN_DRIFT_MAKE_VARIABLES,
-        )
-        if build:
-            return "it was built with different settings: " + "; ".join(build), []
-        return None, environment
 
     def _adopt_pinned(self, pin: RomsBuildPin, *, swap: bool) -> str | None:
         """Run the cache entry a pin names in place of any build this step has.
 
-        The entry must be the pinned one (`_pinned_entry_refusal`) and link
+        The entry must be the pinned one (`pinned_build_refusal`) and link
         (`_cache_entry_refusal`). The key of this step is composed with the
         pin's commits, so no checkout is needed, and the build may differ from it
         only by site drift: such differences are logged in one warning, build
@@ -3758,7 +3549,7 @@ class ROMSSimulation(Simulation):
         str or None
             Why the pin cannot be used (not logged here); `None` when adopted.
         """
-        entry = builds_root(APP_NAME) / pin.cache_digest
+        entry = entry_path(pin.cache_digest)
         saved = self._namelist_schema
         try:
             schema = namelist_schema_named(pin.namelist_schema)
@@ -3774,7 +3565,7 @@ class ROMSSimulation(Simulation):
             return f"its key cannot be compared ({type(e).__name__}: {e})"
         finally:
             self._namelist_schema = saved
-        refusal, environment = self._pin_refusal(pin, key)
+        refusal, environment = pin_key_refusal(pin, key)
         if refusal is not None:
             return refusal
         if swap:
@@ -3790,34 +3581,13 @@ class ROMSSimulation(Simulation):
             )
         return None
 
-    def _follow_pin(self, pin: RomsBuildPin) -> bool:
-        """Swap this step's build for the run's pinned one.
-
-        Parameters
-        ----------
-        pin : RomsBuildPin
-            The run's pin, read under its lock.
-
-        Returns
-        -------
-        bool
-            `True` when the step now runs the pinned build; `False`, with a
-            warning, when it cannot (the pin is then rejected, so the caller moves
-            it).
-        """
-        reason = self._adopt_pinned(pin, swap=True)
-        if reason is None:
-            return True
-        self._reject_pin(pin, reason)
-        return False
-
-    def _pinned_entry_ahead(self, pin_file: Path, key: RomsBuildKey) -> Path | None:
+    def _pinned_entry_ahead(self, run_pin: RunPin, key: RomsBuildKey) -> Path | None:
         """Return the pinned entry a submit may use without building.
 
         Parameters
         ----------
-        pin_file : Path
-            The pin file, locked by the caller.
+        run_pin : RunPin
+            The run's pin of the blueprint's build identity, locked by the caller.
         key : RomsBuildKey
             The blueprint's key; its commits are replaced by the pin's, so a
             branch that moved since the pin does not unpin the run.
@@ -3825,14 +3595,14 @@ class ROMSSimulation(Simulation):
         Returns
         -------
         Path or None
-            The entry, when a pin this submit may use (`_usable_pin`) describes an
+            The entry, when a pin this submit may use (`RunPin.usable`) describes an
             entry that is intact and differs from `key` by site drift only.
         """
-        if (pin := self._usable_pin(pin_file)) is None:
+        if (pin := run_pin.usable()) is None:
             return None
-        entry = builds_root(APP_NAME) / pin.cache_digest
+        entry = entry_path(pin.cache_digest)
         pinned_key = dataclasses.replace(key, **pin.commits())
-        refusal, _ = self._pin_refusal(pin, pinned_key)
+        refusal, _ = pin_key_refusal(pin, pinned_key)
         if refusal is None:
             try:
                 with entry_locked(entry):
@@ -3840,223 +3610,10 @@ class ROMSSimulation(Simulation):
             except LockTimeoutError as e:
                 refusal = str(e)
         if refusal is not None:
-            self._reject_pin(pin, refusal)
+            run_pin.reject(pin, refusal)
             return None
         self.log.info(f"The run's pinned ROMS build {entry} is used as it is")
         return entry
-
-    @contextmanager
-    def _pin_lock_held(self, pin_file: Path, purpose: str) -> "Iterator[bool]":
-        """Hold the exclusive lock of a pin, or warn once that it could not be had.
-
-        Lock order: a pin lock is always taken before any cache entry lock
-        (`publish_build`, `entry_locked`), never after. Take it here, then the
-        entry locks inside the block.
-
-        Parameters
-        ----------
-        pin_file : Path
-            The pin file (`pin_path`) to lock.
-        purpose : str
-            What the caller wanted the lock for, finishing the warning "Could not
-            lock the run's ROMS build pin ... to <purpose>".
-
-        Yields
-        ------
-        bool
-            `True` while the lock is held; `False`, with a warning, when another
-            holder kept it for `CACHE_LOCK_TIMEOUT` seconds (the caller decides
-            what to do without it). Errors raised in the block pass through
-            unchanged, including a `LockTimeoutError` of the block's own.
-        """
-        with ExitStack() as stack:
-            try:
-                stack.enter_context(pin_locked(pin_file))
-            except LockTimeoutError as e:
-                self.log.warning(
-                    f"Could not lock the run's ROMS build pin {pin_file} to "
-                    f"{purpose}: {e}"
-                )
-                held = False
-            else:
-                held = True
-            yield held
-
-    def _settle_pin(self, entry: Path) -> None:
-        """Pin the cache entry this step adopted, unless the run has pinned one.
-
-        Does nothing without a pin directory. Best effort: a pin that cannot be
-        locked or written is warned about and the step carries on with the build
-        it has.
-
-        Parameters
-        ----------
-        entry : Path
-            The cache entry the step adopted.
-        """
-        if (pin_file := self._pin_file()) is None:
-            return
-        try:
-            with self._pin_lock_held(pin_file, "pin the build it adopted") as held:
-                if held:
-                    self._settle_pin_locked(pin_file, entry)
-                # otherwise the pin is left as it is
-        except (LockTimeoutError, OSError, CstarError, ValueError) as e:
-            self.log.warning(
-                f"Could not pin the ROMS build {entry} for the run: {e}; "
-                "this step carries on with its build"
-            )
-
-    def _settle_pin_locked(
-        self, pin_file: Path, entry: Path, *, follow: bool = True
-    ) -> None:
-        """Make the run's pin name `entry`, or make this step run the pin's build.
-
-        Called under `pin_locked`, which is taken before any entry lock; the
-        entry's record is read under its shared lock. The first step to get here
-        creates the pin (an exclusive create). A pin that already names this entry
-        is left. A pin this step found unusable, or one made for another fresh-build
-        request than this step's non-empty one, is replaced, keeping the old pin in
-        its history, with a warning that the run now uses another build. A pin that
-        another step made first is followed (`_follow_pin`), and replaced only if it
-        cannot be.
-
-        Parameters
-        ----------
-        pin_file : Path
-            The pin file of this step's build identity.
-        entry : Path
-            The cache entry this step has adopted or published.
-        follow : bool
-            Whether to swap this step to a pin another step made; `False` for a
-            submit, which holds no step.
-
-        Raises
-        ------
-        ValueError
-            If the entry's build record cannot be pinned.
-        OSError
-            If the pin cannot be written.
-        """
-        mine = self._new_pin(entry, pin_file.stem)
-        content = read_pin(pin_file)
-        if content is None:
-            if create_pin(pin_file, mine.record()):
-                self.log.info(f"Pinned the ROMS build {entry} for the run")
-                return
-            content = read_pin(pin_file)
-        existing = None if content is None else RomsBuildPin.from_record(content)
-        request = mine.rebuild_request
-        other_request = (
-            existing is not None
-            and bool(request)
-            and existing.rebuild_request != request
-        )
-        if (
-            existing is not None
-            and existing.cache_digest == mine.cache_digest
-            and existing.exe_sha256 == mine.exe_sha256
-            and not other_request
-        ):
-            return
-        if (
-            existing is not None
-            and existing != self._rejected_pin
-            and not other_request
-            and follow
-            and self._follow_pin(existing)
-        ):
-            return
-        replace_pin(pin_file, mine.record())
-        if existing is None or existing != self._rejected_pin or not follow:
-            self.log.warning(
-                f"The run's ROMS build is now {entry}"
-                + (
-                    f", not {existing.cache_digest}"
-                    if existing is not None
-                    else " (the earlier pin could not be read)"
-                )
-            )
-
-    def _new_pin(self, entry: Path, identity_digest: str) -> RomsBuildPin:
-        """Describe a cache entry as the run's pin, from the entry's own record.
-
-        Parameters
-        ----------
-        entry : Path
-            The cache entry.
-        identity_digest : str
-            The build identity the pin is for: the name of its pin file, since a
-            submit's staging directory, which the identity reads, is gone once
-            the entry is published.
-
-        Returns
-        -------
-        RomsBuildPin
-            The pin, stamped now, naming this step and its fresh-build request.
-
-        Raises
-        ------
-        ValueError
-            If the entry's build record is missing or holds no build key,
-            SHA-256 or namelist schema.
-        """
-        with entry_locked(entry):
-            record = read_build_record(self._entry_build_dir(entry) / BUILD_RECORD_NAME)
-        if record is None:
-            raise ValueError(f"the build cache entry {entry} has no readable record")
-        build_key = record.get(BUILD_KEY_ENTRY)
-        exe_sha256 = record.get(EXE_SHA256_ENTRY)
-        schema = record.get("namelist_schema")
-        if not (
-            isinstance(build_key, dict)
-            and isinstance(exe_sha256, str)
-            and isinstance(schema, str)
-        ):
-            raise ValueError(f"the build record of {entry} cannot be pinned")
-        return RomsBuildPin.new(
-            identity_digest=identity_digest,
-            cache_digest=entry.name,
-            exe_sha256=exe_sha256,
-            build_key=build_key,
-            namelist_schema=schema,
-            step=self.name or "",
-            rebuild_request=(
-                self._build_reuse.rebuild_request if self._build_reuse else ""
-            ),
-        )
-
-    def _copy_build_to(self, staging: Path) -> None:
-        """Copy this step's codebases, executable and build record into `staging`.
-
-        The layout of a build cache entry: a working directory holding only code.
-
-        Parameters
-        ----------
-        staging : Path
-            The staging directory of the entry (`new_staging_dir`).
-
-        Raises
-        ------
-        ValueError
-            If the build directory is not staged.
-        OSError
-            If a file cannot be copied.
-        """
-        staged_fs = RomsFileSystemManager(staging)
-        for codebase in (x for x in self.codebases if x is not None):
-            shutil.copytree(
-                self.fs_manager.codebase_subdir(codebase.key),
-                staged_fs.codebase_subdir(codebase.key),
-                symlinks=True,
-            )
-        build_dir = self._build_dir
-        if build_dir is None:
-            raise ValueError("the compile-time code is not staged")
-        entry_build_dir = self._entry_build_dir(staging)
-        entry_build_dir.mkdir(parents=True, exist_ok=True)
-        for name in (self._executable_name, BUILD_RECORD_NAME):
-            shutil.copy2(build_dir / name, entry_build_dir / name)
 
     def _swap_to_entry(
         self,

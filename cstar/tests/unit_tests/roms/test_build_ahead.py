@@ -144,6 +144,7 @@ def step(
         mock.patch.object(sim, "_make_variables", return_value={}),
         mock.patch.object(sim, "_compose_build_key", return_value=KEY),
         mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+        mock.patch("cstar.roms.build_entry.verify_roms_linkage"),
         mock.patch.object(ROMSExternalCodeBase, "get") as roms_get,
         mock.patch.object(MARBLExternalCodeBase, "get") as marbl_get,
         mock.patch.object(ROMSExternalCodeBase, "configure") as roms_configure,
@@ -330,7 +331,7 @@ class TestSetupLookup:
         entry_for(cache_home)
 
         with mock.patch(
-            "cstar.roms.simulation.write_text_atomic", side_effect=OSError("read-only")
+            "cstar.roms.build_entry.write_text_atomic", side_effect=OSError("read-only")
         ):
             step._setup_code(BuildReuse())
 
@@ -458,6 +459,7 @@ def ahead(
         mock.patch.object(step, "build_key", return_value=KEY),
         mock.patch.object(step, "_build_for_cache", side_effect=build_for_cache),
         mock.patch("cstar.roms.simulation.verify_roms_linkage"),
+        mock.patch("cstar.roms.build_entry.verify_roms_linkage"),
         mock.patch("cstar.roms.simulation.get_sysmgr"),
     ):
         yield build, stagings
@@ -617,7 +619,7 @@ class TestPublishAfterCompiling:
         for codebase in step.codebases:
             assert RomsFileSystemManager(entry).codebase_subdir(codebase.key).is_dir()
         record = json.loads(
-            (step._entry_build_dir(entry) / BUILD_RECORD_NAME).read_text()
+            (step._build_entry(entry).build_dir / BUILD_RECORD_NAME).read_text()
         )
         assert record[BUILD_KEY_ENTRY] == KEY.record()
         assert leftovers(cache_home) == []
@@ -771,10 +773,10 @@ class TestPublishAfterCompiling:
     def test_build_for_cache_does_not_share_from_inside_build(
         self, step: ROMSSimulation, fails: bool, tmp_path: Path
     ) -> None:
-        """`build_ahead` gives its simulation a request (it reads the pin) and
-        publishes the build itself, holding the pin and entry locks: the `build()`
-        it runs must see no request, or it would wait on those locks to share the
-        build again. The request is back afterwards, even when the build fails.
+        """`build_ahead` publishes the build itself, holding the pin and entry
+        locks: the `build()` it runs must see no request, or it would wait on those
+        locks to share the build again. A request the simulation holds is back
+        afterwards, even when the build fails.
         """
         request = BuildReuse(pins_dir=Path("pins"))
         step._build_reuse = request
@@ -926,7 +928,7 @@ class TestCacheEntryRefusal:
         entry = plain_entry(tmp_path)
         step._setup_code()  # stages the compile-time code, as build_ahead has
 
-        with mock.patch("cstar.roms.simulation.verify_roms_linkage"):
+        with mock.patch("cstar.roms.build_entry.verify_roms_linkage"):
             assert step._cache_entry_refusal(entry, KEY) is None
 
     def test_a_missing_executable(self, step: ROMSSimulation, tmp_path: Path) -> None:
@@ -952,7 +954,7 @@ class TestCacheEntryRefusal:
         step._setup_code()
         shutil.rmtree(RomsFileSystemManager(entry).codebase_subdir("marbl"))
 
-        with mock.patch("cstar.roms.simulation.verify_roms_linkage"):
+        with mock.patch("cstar.roms.build_entry.verify_roms_linkage"):
             assert "MARBLExternalCodeBase" in str(step._cache_entry_refusal(entry, KEY))
 
     def test_a_missing_runtime_tool(self, step: ROMSSimulation, tmp_path: Path) -> None:

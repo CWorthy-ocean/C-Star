@@ -623,6 +623,43 @@ def reuse_refusal(
     return _built_refusal(exe_path, record, key.differences(recorded))
 
 
+def pinned_build_refusal(
+    exe: Path, record: Mapping[str, Any] | None, pin: RomsBuildPin
+) -> str | None:
+    """Say why an entry's executable is not the build a pin describes.
+
+    The pin's counterpart of `reuse_refusal`: the executable exists, its record
+    holds the pinned build key, and its SHA-256 (recorded and measured) is the
+    pinned one. The caller then verifies the executable's linkage.
+
+    Parameters
+    ----------
+    exe : Path
+        The entry's executable.
+    record : Mapping[str, Any] or None
+        The entry's build record (`read_build_record`), or `None` when there is none.
+    pin : RomsBuildPin
+        The run's pin.
+
+    Returns
+    -------
+    str or None
+        Why it is not the pinned build; `None` when it is.
+    """
+    if not exe.is_file():
+        return f"there is no executable at {exe}"
+    if record is None:
+        return "it has no readable build record"
+    if record.get(BUILD_KEY_ENTRY) != dict(pin.build_key):
+        return "its build key is not the pinned one"
+    if (
+        record.get(EXE_SHA256_ENTRY) != pin.exe_sha256
+        or _get_sha256_hash(exe) != pin.exe_sha256
+    ):
+        return "its executable is not the pinned one (its SHA-256 differs)"
+    return None
+
+
 def kept_build_refusal(
     exe_path: Path, record: Mapping[str, Any] | None, key: RomsBuildKey
 ) -> str | None:

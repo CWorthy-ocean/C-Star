@@ -90,7 +90,7 @@ def start_next_step(step: ROMSSimulation) -> None:
     shutil.rmtree(step.fs_manager.compile_time_code_dir, ignore_errors=True)
     step.exe_path = None
     step._exe_hash = None
-    step._rejected_pin = None
+    step._run_pin = None
     step.codebase._working_copy = None
     for codebase in step.codebases:
         codebase._working_copy = None
@@ -112,7 +112,7 @@ class TestFirstStepPins:
         assert pin.cache_digest == entry.name == KEY.digest()
         assert pin.identity_digest == step._build_identity().digest()
         assert pin.exe_sha256 == _get_sha256_hash(
-            step._entry_build_dir(entry) / ROMS_EXECUTABLE_NAME
+            step._build_entry(entry).build_dir / ROMS_EXECUTABLE_NAME
         )
         assert pin.build_key == KEY.record()
         assert pin.namelist_schema.startswith("RomsNamelist")
@@ -131,7 +131,7 @@ class TestFirstStepPins:
 
         assert entry_of(cache_home).is_dir()
         assert not list(tmp_path.rglob("*.json.lock"))
-        assert step._pin_file() is None
+        assert step._run_pin is None
 
     def test_an_older_release_publishes_and_pins_nothing(
         self,
@@ -293,9 +293,9 @@ class TestPinnedEntryCannotBeUsed:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         first_step(step, reuse)
-        (step._entry_build_dir(entry_of(cache_home)) / ROMS_EXECUTABLE_NAME).write_text(
-            "tampered"
-        )
+        (
+            step._build_entry(entry_of(cache_home)).build_dir / ROMS_EXECUTABLE_NAME
+        ).write_text("tampered")
         start_next_step(step)
 
         step._setup_code(build_reuse=reuse)
@@ -315,7 +315,7 @@ class TestPinnedEntryCannotBeUsed:
         step._setup_code(build_reuse=reuse)
 
         with mock.patch(
-            "cstar.roms.simulation.pin_locked", side_effect=LockTimeoutError("held")
+            "cstar.roms.build_pins.pin_locked", side_effect=LockTimeoutError("held")
         ):
             step.build()
 
