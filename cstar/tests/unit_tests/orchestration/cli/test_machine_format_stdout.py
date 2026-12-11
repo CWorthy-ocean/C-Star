@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import cstar
 from cstar.base.env import ENV_CSTAR_LOG_LEVEL, ENV_CSTAR_STATE_HOME
 from cstar.cli.cli import asks_for_machine_format
 
@@ -58,6 +59,8 @@ def test_json_format_stdout_is_only_json_at_debug(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         env=env,
+        # import the cstar under test, not another install
+        cwd=Path(cstar.__file__).parent.parent,
         check=True,
         timeout=120,
     )
