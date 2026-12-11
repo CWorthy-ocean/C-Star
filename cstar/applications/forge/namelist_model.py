@@ -2335,8 +2335,11 @@ def check_marbl_only_outputs(
                 continue
             reason = (
                 "upscale_output.F90 in every build, but read_nml_upscale stops "
-                "without MARBL or CDR_LITE tracers (ucla-roms >= 0.17.0)"
+                "without MARBL or CDR_LITE tracers, and bgc_mode none has neither "
+                "(ucla-roms >= 0.17.0)"
             )
+        elif section == "upscale_output" and cdr_lite_tracers:
+            reason = f"{reason} (ucla-roms >= 0.17.0 also writes it with CDR_LITE)"
         on.append((f"{section}.{flag}=True", reason))
     if on:
         flags = ", ".join(flag for flag, _ in on)

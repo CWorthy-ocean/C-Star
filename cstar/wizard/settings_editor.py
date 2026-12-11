@@ -177,8 +177,8 @@ _BGC_MODE_SETTINGS: dict[str | tuple[str, str], frozenset[str]] = {
     "marbl_bgc": _MARBL_ONLY,
     "dic_alk_correction": _MARBL_ONLY,
     "cdr_lite_output": frozenset({"marbl", "cdr_lite"}),
-    # ucla-roms >= 0.17.0 also writes it for CDR_LITE tracers; the wizard doesn't
-    # know the tier, so Forge's check refuses it on older ones.
+    # ucla-roms >= 0.17.0 also writes it for CDR_LITE tracers; on older releases
+    # Forge's check refuses it with CDR_LITE and says which release allows it.
     "upscale_output": frozenset({"marbl", "cdr_lite"}),
     ("cppdefs", "nhy_forcing"): _MARBL_ONLY,
     ("cppdefs", "nox_forcing"): _MARBL_ONLY,
