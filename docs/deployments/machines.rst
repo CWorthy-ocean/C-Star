@@ -18,8 +18,8 @@ yet supported for full workplan orchestration.
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
 | `Bouchet (YCRC) <https://docs.ycrc.yale.edu/clusters/bouchet/>`__                    | ✅         | ✅                      | ❌             |
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
-| `Derecho (NCAR)                                                                      | ✅         | ❌ (PBS not             | ❌             |
-| <https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/>`__         |            | currently supported)    |                |
+| `Derecho (NCAR)                                                                      | ✅         | Untested (PBS)          | ❌             |
+| <https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/>`__         |            |                         |                |
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
 | `Elja (IRHPC) <https://wiki.irei.is>`__                                              | ✅         | ✅                      | ❌             |
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
@@ -46,9 +46,14 @@ machine has supplied its module stack, compilers, library variables and SLURM
 setup, and the ``/oscar/home`` mount C-Star recognises it by, but no ROMS build has
 run there yet. Set ``CSTAR_SYSTEM=oscar`` if C-Star does not recognise the machine.
 
-On Derecho, which uses PBS, ``cstar blueprint submit`` and ``cstar workplan
-submit`` are not available. Run ``cstar blueprint run`` from inside a PBS job
-(an interactive ``qsub -I`` session or your own batch script).
+Derecho uses PBS. ``cstar blueprint submit`` and ``cstar workplan submit``
+queue each step as a PBS job, and a step waits for the steps it depends on
+(``-W depend=afterok``). This has not yet been tried on Derecho. Set
+``CSTAR_SCHEDULER_ACCOUNT`` to your project code (see
+:doc:`../getting_started/configuration`).
+On Derecho, every step runs on whole nodes in the ``main`` queue, so a
+single-process step such as Forge or compress is charged a full node (128
+core-hours per hour).
 
 .. _machines_unlisted:
 

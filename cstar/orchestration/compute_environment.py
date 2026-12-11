@@ -39,13 +39,13 @@ recorded runs written against those templates still load."""
 class SchedulerComputeSpec(BaseModel):
     """The resources a step asks of the scheduler launcher that submits it.
 
-    That launcher is SLURM today and may be PBS later. The fields name no
-    scheduler, though values such as a queue or an account fit only one
-    machine, and on the wrong machine they fail before anything is queued.
+    That launcher is SLURM's or PBS's. The fields name no scheduler, though
+    values such as a queue or an account fit only one machine, and on the wrong
+    machine they fail before anything is queued.
 
     A launcher that cannot honour a field (an account on a service that has
     none, say) refuses the workplan at `cstar workplan check`; it never drops
-    the field. SLURM honours every field.
+    the field. SLURM and PBS honour every field.
     """
 
     num_cpus: int = Field(default=1)

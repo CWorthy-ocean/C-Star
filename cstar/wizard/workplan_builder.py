@@ -528,7 +528,7 @@ def slurm_machines() -> dict[str, Scheduler]:
 
 @functools.lru_cache(maxsize=1)
 def unsupported_machines() -> list[str]:
-    """The registered systems with a scheduler but no workplan launcher."""
+    """The registered systems with a scheduler this builder does not offer (PBS)."""
     return sorted(
         name
         for name, sched in _registered_schedulers().items()
@@ -2983,7 +2983,7 @@ class WorkplanBuilderPage:
         self.machine_note = W.HTML(
             "<span class='forge-hint'>"
             + ", ".join(_esc(m) for m in unsupported_machines())
-            + " submit through PBS, which the workplan launcher does not support."
+            + " submit through PBS, which this builder does not offer yet."
             "</span>"
             if unsupported_machines()
             else ""

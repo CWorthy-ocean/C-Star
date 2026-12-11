@@ -1696,40 +1696,56 @@ def test_a_slurm_file_drives_the_scheduler_prompts(
     assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_ACCOUNT] == "m1234"
 
 
-def test_a_pbs_file_says_jobs_are_not_submitted(
+def test_a_pbs_file_drives_the_pbs_scheduler_prompts(
     run_init: Callable[..., Result],
     flatten_cli_output: Callable[[str], str],
     isolate_user_config: Path,
     user_catalog: Path,
     tmp_path: Path,
 ) -> None:
+    """A PBS system gets the account, queue and walltime prompts in PBS words, the
+    queues its scheduler lists, and none of SLURM's hints.
+    """
     path = write_system_file(tmp_path / "downloads", bundled="derecho")
 
-    result = run_init("--yes", "--system-file", str(path))
+    result = run_init(
+        "--system-file",
+        str(path),
+        input="UABC0001\nmain\n\n\n\n\n\n" + SHELL_AND_KERNEL,
+    )
     output = flatten_cli_output(result.output)
 
     assert result.exit_code == 0, result.output
     assert "scheduler: PBS" in output
     assert "Scheduler (PBS)" in output
-    assert "Job submission through PBS is not supported yet" in output
-    assert "qsub -I" in output
-    assert "SLURM account" not in output
+    assert "Queues on this system: main, preempt, develop" in output
+    assert "PBS project code (account)" in output
+    assert "PBS queue" in output
+    assert "Default walltime limit per job (HH:MM:SS)" in output
+    assert "not supported" not in output
+    assert "SLURM" not in output
+    assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_ACCOUNT] == (
+        "UABC0001"
+    )
+    assert read_user_config(isolate_user_config)[ENV_CSTAR_SCHEDULER_QUEUE] == "main"
 
 
-def test_a_pbs_system_without_a_file_says_it_too(
+def test_a_pbs_system_without_a_file_gets_the_pbs_section(
     run_init: Callable[..., Result],
     flatten_cli_output: Callable[[str], str],
     isolate_user_config: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`--yes` shows the PBS section without asking anything."""
     use_context(monkeypatch, registered_context("derecho"))
 
     result = run_init("--yes")
+    output = flatten_cli_output(result.output)
 
     assert result.exit_code == 0, result.output
-    assert "Job submission through PBS is not supported yet" in (
-        flatten_cli_output(result.output)
-    )
+    assert "Scheduler (PBS)" in output
+    assert "Queues on this system:" in output
+    assert "not supported" not in output
 
 
 @pytest.mark.parametrize("kind", ["bad", "url", "missing"])

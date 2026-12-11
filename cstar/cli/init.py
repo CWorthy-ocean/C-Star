@@ -89,7 +89,12 @@ from cstar.system.manager import (
     reload_system_files,
     select_system,
 )
-from cstar.system.scheduler import PBSScheduler, SlurmScheduler
+from cstar.system.scheduler import (
+    SCHEDULER_PBS,
+    SCHEDULER_SLURM,
+    PBSScheduler,
+    SlurmScheduler,
+)
 from cstar.system.spec import (
     SYSTEMS_DIR_NAME,
     SystemFile,
@@ -459,21 +464,31 @@ def scheduler_section(
     yes: bool,
     scheduler: "Scheduler | None" = None,
 ) -> list[Decision]:
-    """Prompt for the SLURM account, queue and walltime.
+    """Prompt for the scheduler account, queue and walltime.
 
-    On a system whose `scheduler` registers GPU nodes, also offers the optional
-    GPU account and queue.
+    The wording is SLURM's, or PBS's when `scheduler` is a PBS one. On a system
+    whose `scheduler` registers GPU nodes, also offers the optional GPU account
+    and queue.
     """
-    header("Scheduler (SLURM)")
+    pbs = scheduler is not None and scheduler.family == SCHEDULER_PBS
+    family = SCHEDULER_PBS if pbs else SCHEDULER_SLURM
+    header(f"Scheduler ({family})")
     echo("A workplan run on this system submits jobs with these settings; a")
     echo("workplan can override them per step.")
-    slurm_hints(scheduler)
+    if scheduler is not None and pbs:
+        echo(f"Queues on this system: {', '.join(scheduler.queue_names)}")
+    else:
+        slurm_hints(scheduler)
     if not yes:
         echo(PROMPT_HINT)
     required = required_scheduler_settings(context)
+    account_label = (
+        f"{SCHEDULER_PBS} project code (account)" if pbs else "SLURM account"
+    )
+    queue_label = "PBS queue" if pbs else "SLURM queue or partition"
     prompts = (
-        (ENV_CSTAR_SCHEDULER_ACCOUNT, "SLURM account"),
-        (ENV_CSTAR_SCHEDULER_QUEUE, "SLURM queue or partition"),
+        (ENV_CSTAR_SCHEDULER_ACCOUNT, account_label),
+        (ENV_CSTAR_SCHEDULER_QUEUE, queue_label),
         (ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "Default walltime limit per job (HH:MM:SS)"),
     )
     decisions: list[Decision] = []
@@ -488,7 +503,8 @@ def scheduler_section(
         gpu_prompts = (
             (
                 ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
-                "SLURM account for GPU jobs (optional; defaults to the SLURM account)",
+                f"{family} account for GPU jobs "
+                f"(optional; defaults to the {family} account)",
             ),
             (
                 ENV_CSTAR_SCHEDULER_GPU_QUEUE,
@@ -508,13 +524,6 @@ def scheduler_section(
                 "unless the workplan supplies it."
             )
     return decisions
-
-
-def pbs_section() -> None:
-    """Say that a PBS system's jobs are not submitted by C-Star."""
-    header("Scheduler (PBS)")
-    echo("Job submission through PBS is not supported yet. Run C-Star inside a PBS")
-    echo("job (`qsub -I`, or your own batch script).")
 
 
 def locations_section(
@@ -982,10 +991,8 @@ def init(
             echo(
                 "C-Star does not recognise this system; scheduler settings are skipped."
             )
-    if context is not None and isinstance(scheduler, SlurmScheduler):
+    if context is not None and isinstance(scheduler, SlurmScheduler | PBSScheduler):
         decisions += scheduler_section(context, config, yes, scheduler)
-    elif isinstance(scheduler, PBSScheduler):
-        pbs_section()
     cluster = scheduler is not None or bool(
         selection and selection.unsupported_scheduler(os.environ)
     )

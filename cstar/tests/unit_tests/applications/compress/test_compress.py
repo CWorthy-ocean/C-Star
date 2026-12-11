@@ -51,7 +51,7 @@ from cstar.base.netcdf_compress import (
     time_dimension,
     verify_compressed,
 )
-from cstar.cli.run.compress import app
+from cstar.cli.run.compress import _submit_family, app
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import (
@@ -737,6 +737,58 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "'mystery_app' is not known to this build" in result.output
         assert "0 protected" in result.output
+
+    @pytest.mark.parametrize("family", ["SLURM", "PBS"])
+    def test_a_system_c_star_submits_to_defaults_to_a_job(
+        self, run_root: Path, family: str
+    ) -> None:
+        """On a SLURM or PBS system, `--yes` takes the default and submits."""
+        sysmgr = mock.Mock(scheduler=mock.Mock(family=family))
+        with mock.patch("cstar.cli.run.compress.get_sysmgr", return_value=sysmgr):
+            result = invoke(str(run_root), "--yes", "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        assert len(list((run_root / "compress").glob("W_*.yaml"))) == 1
+
+    @pytest.mark.parametrize("family", ["SLURM", "PBS"])
+    def test_the_submit_question_names_the_systems_scheduler(self, family: str) -> None:
+        """The family the question names is the system scheduler's."""
+        sysmgr = mock.Mock(scheduler=mock.Mock(family=family))
+        with mock.patch("cstar.cli.run.compress.get_sysmgr", return_value=sysmgr):
+            assert _submit_family() == family
+
+    @pytest.mark.parametrize(
+        "sysmgr",
+        [
+            mock.Mock(scheduler=None),
+            mock.Mock(scheduler=mock.Mock(family="LSF")),
+        ],
+        ids=["no-scheduler", "no-launcher"],
+    )
+    def test_no_submit_question_where_c_star_cannot_submit(
+        self, run_root: Path, sysmgr: mock.Mock
+    ) -> None:
+        """A system without a scheduler, or with one C-Star has no launcher for, is
+        not asked.
+        """
+        with mock.patch("cstar.cli.run.compress.get_sysmgr", return_value=sysmgr):
+            result = invoke(str(run_root), "--yes", "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        assert not list((run_root / "compress").glob("W_*.yaml"))
+
+    def test_no_submit_question_when_the_system_is_unknown(
+        self, run_root: Path
+    ) -> None:
+        """A failed system lookup means C-Star cannot submit, and does not stop the
+        command.
+        """
+        error = OSError("C-Star cannot determine your system name")
+        with mock.patch("cstar.cli.run.compress.get_sysmgr", side_effect=error):
+            result = invoke(str(run_root), "--yes", "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        assert not list((run_root / "compress").glob("W_*.yaml"))
 
 
 class TestReviewFollowUps:

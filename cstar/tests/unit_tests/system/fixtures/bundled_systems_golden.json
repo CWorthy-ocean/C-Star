@@ -308,7 +308,7 @@
       "directives": {},
       "documentation": "https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/",
       "gpu": null,
-      "max_cpus_per_node": null,
+      "max_cpus_per_node": 128,
       "primary_queue": "main",
       "queues": [
         {

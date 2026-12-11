@@ -73,7 +73,7 @@ def test_launcher_names_are_the_launcher_specific_override_keys() -> None:
     ("content", "expected"),
     [
         pytest.param({"bogus": 1}, "bogus", id="unknown-key"),
-        pytest.param({"launcher": "pbs"}, "pbs", id="bad-launcher"),
+        pytest.param({"launcher": "lsf"}, "lsf", id="bad-launcher"),
         pytest.param(
             {"scheduler": {"max_walltime": "soon"}}, "max_walltime", id="bad-walltime"
         ),
@@ -88,9 +88,9 @@ def test_adapter_invalid_content(content: dict[str, t.Any], expected: str) -> No
 def test_adapter_reports_all_problems() -> None:
     """Verify every problem is listed in the one error."""
     with pytest.raises(CstarAdaptationError) as ex:
-        ComputeEnvironmentAdapter().adapt({"launcher": "pbs", "bogus": 1})
+        ComputeEnvironmentAdapter().adapt({"launcher": "lsf", "bogus": 1})
 
-    assert "pbs" in str(ex.value)
+    assert "lsf" in str(ex.value)
     assert "bogus" in str(ex.value)
 
 

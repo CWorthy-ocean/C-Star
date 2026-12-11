@@ -3909,9 +3909,17 @@ class TestRunBlueprintPublishes:
         assert f"\nRun it with:      cstar blueprint run {published[0]}\n" in out
         assert f"\nOn this cluster:  cstar blueprint submit {published[0]}\n" in out
 
-    def test_a_pbs_cluster_is_not_told_to_submit(self, run, wd, capsys):
-        """C-Star cannot submit to PBS, so a PBS system gets only the run command."""
+    def test_a_pbs_cluster_is_told_to_submit(self, run, wd, capsys):
+        """C-Star submits to PBS, so a PBS system is told how, like a SLURM one."""
         assert run(scheduler=SimpleNamespace(family=SCHEDULER_PBS)) == 0
+
+        published = list((wd.resolve() / "output").glob("B_*.yaml"))
+        out = capsys.readouterr().out
+        assert f"\nOn this cluster:  cstar blueprint submit {published[0]}\n" in out
+
+    def test_a_cluster_without_a_launcher_is_not_told_to_submit(self, run, wd, capsys):
+        """C-Star cannot submit to an LSF system, so it gets only the run command."""
+        assert run(scheduler=SimpleNamespace(family="LSF")) == 0
 
         published = list((wd.resolve() / "output").glob("B_*.yaml"))
         out = capsys.readouterr().out

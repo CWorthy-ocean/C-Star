@@ -20,17 +20,19 @@ from cstar.applications.hello_world import (
 from cstar.base.env import ENV_CSTAR_RUNID
 from cstar.cli.blueprint.run import app as app_run_blueprint
 from cstar.cli.workplan.run import app as app_run_workplan
+from cstar.cli.workplan.run import get_step_summary_display
 from cstar.entrypoint.config import get_service_config
 from cstar.entrypoint.runner import execution_facts
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.adapter import StepToPlaceholderAdapter
+from cstar.orchestration.dag_runner import ExecutiveStepSummary
 from cstar.orchestration.manifest import (
     STEP_RECORD_NAME,
     ExecutionFacts,
     read_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity, Workplan, WorkplanState
-from cstar.orchestration.orchestration import LiveWorkplan
+from cstar.orchestration.orchestration import LiveWorkplan, ProcessHandle
 from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.tracking import TrackingRepository
 from cstar.orchestration.utils import (
@@ -681,6 +683,108 @@ def test_execution_facts_leave_unreported_values_empty() -> None:
     assert facts == ExecutionFacts(
         scheduler="slurm", job_id="77", host=socket.gethostname(), pid=os.getpid()
     )
+
+
+def _nodefile(tmp_path: Path, hosts: dict[str, int]) -> Path:
+    """Write a PBS node file listing each host once per rank."""
+    path = tmp_path / "nodes"
+    path.write_text("".join(f"{host}\n" * n for host, n in hosts.items()))
+    return path
+
+
+def test_execution_facts_in_a_pbs_job(tmp_path: Path) -> None:
+    """Verify a PBS job's facts: a host line per rank, so tasks count the lines
+    and nodes the distinct hosts.
+    """
+    environ = {
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(_nodefile(tmp_path, {"node1": 4, "node2": 4})),
+        "NCPUS": "128",
+        "PBS_QUEUE": "main",
+        "PBS_ACCOUNT": "UABC0001",
+    }
+
+    assert execution_facts(environ) == ExecutionFacts(
+        scheduler="pbs",
+        job_id="123.desched1",
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        nodes=2,
+        tasks=8,
+        cpus=128,
+        partition="main",
+        account="UABC0001",
+    )
+
+
+def test_execution_facts_in_a_pbs_job_with_a_missing_nodefile(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an unreadable node file leaves the counts at zero and fails nothing."""
+    environ = {
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(tmp_path / "absent"),
+    }
+
+    with caplog.at_level(logging.DEBUG, logger="cstar.entrypoint.runner"):
+        facts = execution_facts(environ)
+
+    assert (facts.scheduler, facts.job_id) == ("pbs", "123.desched1")
+    assert (facts.nodes, facts.tasks, facts.cpus) == (0, 0, 0)
+    assert (facts.partition, facts.account) == ("", "")
+    assert any("PBS_NODEFILE" in r.getMessage() for r in caplog.records)
+
+
+def test_execution_facts_in_a_pbs_job_without_a_nodefile_variable() -> None:
+    """Verify a PBS job that names no node file records no counts."""
+    facts = execution_facts({"PBS_JOBID": "123.desched1"})
+
+    assert (facts.scheduler, facts.nodes, facts.tasks) == ("pbs", 0, 0)
+
+
+def test_execution_facts_prefer_slurm_when_both_are_set(tmp_path: Path) -> None:
+    """Verify a SLURM job id wins over a PBS one."""
+    environ = {
+        "SLURM_JOB_ID": "77",
+        "PBS_JOBID": "123.desched1",
+        "PBS_NODEFILE": str(_nodefile(tmp_path, {"node1": 2})),
+    }
+
+    facts = execution_facts(environ)
+
+    assert (facts.scheduler, facts.job_id, facts.tasks) == ("slurm", "77", 0)
+
+
+@pytest.mark.parametrize(
+    ("launcher_name", "label"),
+    [("slurm", "SLURM Job ID"), ("pbs", "PBS Job ID"), ("local", "Process ID")],
+)
+def test_step_summary_labels_the_job_id_by_scheduler(
+    tmp_path: Path, launcher_name: str, label: str
+) -> None:
+    """Verify the job-id label names the scheduler of the launcher that made the
+    handle, and a local process keeps the generic label.
+    """
+    sentinel = tmp_path / "sentinel.json"
+    handle = ProcessHandle(
+        pid="123.desched1", name="step", run_id="r", launcher_name=launcher_name
+    )
+    with mock.patch("cstar.cli.workplan.run.try_deserialize", return_value=handle):
+        text = get_step_summary_display(
+            ExecutiveStepSummary(
+                name="step",
+                log_path="log",
+                script_path="script",
+                working_dir="wd",
+                blueprint_path="bp",
+                launcher=launcher_name,
+                task_id="123.desched1",
+                sentinel_path=sentinel,
+            )
+        )
+
+    assert f"- {label}:" in text
+    assert "123.desched1" in text
 
 
 @pytest.mark.parametrize("value", ["abc", "2(x3)", "1.5"])

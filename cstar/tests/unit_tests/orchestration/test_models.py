@@ -1327,9 +1327,9 @@ def test_workplan_compute_environment(
     ("compute_env", "expected"),
     [
         ({"key1": "value1"}, "key1"),
-        ({"launcher": "pbs"}, "pbs"),
+        ({"launcher": "lsf"}, "lsf"),
         ({"scheduler": {"max_walltime": "soon"}}, "max_walltime"),
-        ({"launcher": "pbs", "bogus": 1}, "bogus"),
+        ({"launcher": "lsf", "bogus": 1}, "bogus"),
     ],
 )
 def test_workplan_compute_environment_invalid(
