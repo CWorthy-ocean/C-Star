@@ -10,7 +10,7 @@ import typing as t
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import PBSJobInfo, get_pbs_jobs
-from cstar.orchestration.launch.common import END_LABELS, Reading, SchedulerLauncher
+from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_PBS
 
@@ -151,30 +151,7 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         return status
 
     @classmethod
-    def _reading_of(cls, handle: PBSHandle, info: PBSJobInfo) -> Reading:
-        """Read a job's status, and the label of how it ended, from what PBS reported.
-
-        A status kept from the handle keeps its label too.
-
-        Parameters
-        ----------
-        handle : PBSHandle
-            The handle of the job.
-        info : PBSJobInfo
-            What PBS reported for the job.
-
-        Returns
-        -------
-        Reading
-        """
-        status = cls._status_of(handle, info)
-        if info.status is ExecutionStatus.UNKNOWN:
-            # forgotten, or a state C-Star does not know
-            return Reading(status, handle.end_label if status is handle.status else "")
-        return Reading(status, END_LABELS.get(info.status, ""))
-
-    @classmethod
-    async def _query_jobs(cls, handles: "Sequence[PBSHandle]") -> list[Reading]:
+    async def _query_jobs(cls, handles: "Sequence[PBSHandle]") -> list[Status]:
         """Ask PBS for the status of jobs, with one `qstat` per `QSTAT_CHUNK` of them.
 
         Parameters
@@ -184,13 +161,13 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
 
         Returns
         -------
-        list[Reading]
+        list[Status]
             One per handle, in order.
         """
         infos: dict[str, PBSJobInfo] = {}
         for i in range(0, len(handles), QSTAT_CHUNK):
             infos |= await get_pbs_jobs([h.pid for h in handles[i : i + QSTAT_CHUNK]])
-        return [cls._reading_of(h, infos[h.pid]) for h in handles]
+        return [cls._status_of(h, infos[h.pid]) for h in handles]
 
     @classmethod
     async def _completed_job_ids(cls, dependencies: list[PBSHandle]) -> set[str]:

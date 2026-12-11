@@ -83,11 +83,10 @@ async def test_a_refresh_makes_one_scheduler_call_for_the_steps_in_progress() ->
         "failed": Status.Failed,
         "cancelled": Status.Cancelled,
     }
-    assert by_name["c"].end_label == "timeout"
 
-    # the changes were saved, label included
+    # the changes were saved
     saved = {h.name: h for h in await StateRepository().list_sentinels(SlurmHandle)}
-    assert saved["c"].end_label == "timeout"
+    assert saved["c"].status is Status.Cancelled
     assert saved["b"].status is Status.Done
 
 

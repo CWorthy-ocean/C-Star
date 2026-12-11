@@ -241,14 +241,6 @@ class ProcessHandle(BaseModel):
     Empty on a sentinel written before it was recorded, which gets scheduler-only
     behaviour: `Launcher.step_report` cannot tell what the step wrote.
     """
-    end_label: str = Field(default="")
-    """The scheduler's name for how the job ended, when it differs from the status name.
-
-    Only `timeout` today: the status of a job killed for running past its walltime
-    is `Cancelled`. Written when the scheduler reports the end, so it outlives the
-    scheduler's memory of the job; empty on a sentinel written before it was
-    recorded, and for any job that ended as its status says.
-    """
 
     @property
     def safe_name(self) -> str:

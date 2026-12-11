@@ -31,7 +31,7 @@ from cstar.orchestration.manifest import (
     write_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity
-from cstar.orchestration.orchestration import ProcessHandle, Status
+from cstar.orchestration.orchestration import Status
 from cstar.orchestration.tracking import WorkplanRun
 from cstar.tests.unit_tests.orchestration.manifest_runs import BuiltRun
 from cstar.tests.unit_tests.orchestration.run_tree import (
@@ -245,66 +245,6 @@ def test_a_run_id_refreshes_the_manifest(run: FakeRun) -> None:
     assert entry is not None
     assert entry.status == Status.Done.name
     assert entry.record is not None
-
-
-def _timed_out_state() -> DagStatus:
-    """The state of a run whose step the scheduler ended for its walltime."""
-    handle = ProcessHandle(
-        pid="4242",
-        name=STEP,
-        run_id=RUN_ID,
-        status=Status.Cancelled,
-        end_label="timeout",
-    )
-    return DagStatus({STEP: Status.Cancelled}, handles={STEP: handle})
-
-
-@pytest.mark.parametrize("fmt", ["table", "json", "yaml"])
-def test_a_step_that_timed_out_shows_the_label(run: FakeRun, fmt: str) -> None:
-    """Verify a step the scheduler ended for its walltime shows `Cancelled (timeout)`
-    in the table, and its label in the structured formats; the manifest keeps the
-    plain status.
-    """
-    with (
-        mock.patch("cstar.cli.run.shared.get_launcher"),
-        mock.patch(
-            "cstar.cli.run.shared.load_run_state",
-            mock.AsyncMock(return_value=_timed_out_state()),
-        ),
-    ):
-        result = invoke(RUN_ID, ARG_FORMAT, fmt, record=run.record)
-
-    assert result.exit_code == 0, result.output
-    if fmt == "table":
-        # the cell wraps at 80 columns
-        assert "Cancelled" in result.stdout
-        assert "(timeout)" in result.stdout
-    else:
-        loaded = (json.loads if fmt == "json" else yaml.safe_load)(result.stdout)
-        step = next(x for x in loaded["steps"] if x["name"] == STEP)
-        assert step["status"] == "Cancelled"
-        assert step["end_label"] == "timeout"
-    manifest = read_run_manifest(run.root)
-    assert manifest is not None
-    entry = manifest.step(STEP)
-    assert entry is not None
-    assert entry.status == Status.Cancelled.name
-
-
-def test_a_step_that_ended_as_its_status_says_shows_no_label(run: FakeRun) -> None:
-    """Verify a step with no end label shows its status alone."""
-    with (
-        mock.patch("cstar.cli.run.shared.get_launcher"),
-        mock.patch(
-            "cstar.cli.run.shared.load_run_state",
-            mock.AsyncMock(return_value=DagStatus({STEP: Status.Cancelled})),
-        ),
-    ):
-        result = invoke(RUN_ID, ARG_FORMAT, "json", record=run.record)
-
-    assert result.exit_code == 0, result.output
-    step = next(x for x in json.loads(result.stdout)["steps"] if x["name"] == STEP)
-    assert "end_label" not in step
 
 
 def test_a_run_id_refreshes_without_the_settings_a_launch_needs(run: FakeRun) -> None:

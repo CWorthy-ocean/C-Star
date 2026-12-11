@@ -3,7 +3,7 @@ import typing as t
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import get_slurm_batches
-from cstar.orchestration.launch.common import END_LABELS, Reading, SchedulerLauncher
+from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_SLURM
 
@@ -84,7 +84,7 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
                 return Status.Unsubmitted
 
     @classmethod
-    async def _query_jobs(cls, handles: "Sequence[SlurmHandle]") -> list[Reading]:
+    async def _query_jobs(cls, handles: "Sequence[SlurmHandle]") -> list[Status]:
         """Ask `sacct` for the status of jobs, in one call.
 
         A job that `sacct` lists in a state `sacct_status_map` does not know keeps
@@ -97,14 +97,14 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
 
         Returns
         -------
-        list[Reading]
+        list[Status]
             One per handle, in order.
         """
         if not handles:
             return []
         batches = await get_slurm_batches([h.pid for h in handles])
 
-        readings: list[Reading] = []
+        statuses: list[Status] = []
         for handle in handles:
             batch = batches.get(handle.pid.split(".")[0])
             exec_status = batch.status if batch else ExecutionStatus.UNSUBMITTED
@@ -117,14 +117,10 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
                     handle.name,
                     handle.status.name,
                 )
-                readings.append(Reading(handle.status, handle.end_label))
+                statuses.append(handle.status)
             else:
-                readings.append(
-                    Reading(
-                        cls._map_status(exec_status), END_LABELS.get(exec_status, "")
-                    )
-                )
-        return readings
+                statuses.append(cls._map_status(exec_status))
+        return statuses
 
     @classmethod
     def cancel_command(cls, job_id: str) -> str:

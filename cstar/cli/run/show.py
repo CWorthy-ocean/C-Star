@@ -1,4 +1,3 @@
-import json
 import os
 import typing as t
 from dataclasses import dataclass
@@ -6,7 +5,6 @@ from datetime import datetime
 from pathlib import Path
 
 import typer
-import yaml
 from rich.table import Column, Table
 
 from cstar.base.exceptions import CstarError
@@ -18,7 +16,7 @@ from cstar.cli.common import (
     refuse_workplan_file,
     set_ctxmap,
 )
-from cstar.cli.run.shared import refresh_tracked_run, resolve_by_handle
+from cstar.cli.run.shared import refresh_tracked_manifest, resolve_by_handle
 from cstar.cli.workplan.shared import KEY_RUN, list_runs
 from cstar.entrypoint.utils import (
     ARG_FORMAT,
@@ -39,9 +37,6 @@ from cstar.orchestration.manifest import (
 from cstar.orchestration.orchestration import LiveWorkplan
 from cstar.orchestration.serialization import dump_yaml
 from cstar.orchestration.tracking import WorkplanRun
-
-if t.TYPE_CHECKING:
-    from cstar.orchestration.dag_runner import DagStatus
 
 log = get_logger(__name__)
 app = typer.Typer()
@@ -65,8 +60,7 @@ workplan, each step's status and outcome, the products the steps recorded, and
 each step's job with how long it waited and ran.
 
 For a run tracked on this machine the step statuses are refreshed from the run
-first, as `cstar run status` does, and the manifest is updated. A step the
-scheduler ended for running past its walltime shows `Cancelled (timeout)`;
+first, as `cstar run status` does, and the manifest is updated;
 {ARG_NO_REFRESH} shows it as last recorded. A directory, and a run found only by
 its manifest in the data home or the project area, are read as they are: step
 records written since the manifest was last refreshed are shown, nothing is
@@ -196,33 +190,6 @@ def _submitted_record(entry: StepEntry) -> StepRecord | None:
     return None
 
 
-def _end_labels_of(status: "DagStatus | None") -> dict[str, str]:
-    """The label of how each step ended, from the state a refresh loaded, for the
-    steps that have one.
-    """
-    if status is None:
-        return {}
-    return {n: h.end_label for n, h in status.handles.items() if h.end_label}
-
-
-def _status_text(status: str, label: str | None) -> str:
-    """A step's status as the table shows it: `Cancelled (timeout)`."""
-    if not label:
-        return status or "-"
-    return f"{status} ({label})"
-
-
-def _structured(
-    text: str, labels: dict[str, str], load: "t.Callable[[str], t.Any]"
-) -> t.Any:
-    """Add `end_label` to the steps of the manifest as `load` read it from `text`."""
-    data = load(text)
-    for entry in data.get("steps", []):
-        if label := labels.get(entry["name"]):
-            entry["end_label"] = label
-    return data
-
-
 def _size(nbytes: int) -> str:
     """Format a number of bytes with a binary unit."""
     size = float(nbytes)
@@ -233,15 +200,13 @@ def _size(nbytes: int) -> str:
     return f"{size:.1f} TiB"
 
 
-def _tables(manifest: RunManifest, labels: dict[str, str] | None = None) -> list[Table]:
+def _tables(manifest: RunManifest) -> list[Table]:
     """Lay the manifest out as tables.
 
     Parameters
     ----------
     manifest : RunManifest
         The manifest to lay out.
-    labels : dict[str, str] | None
-        The label of how each step ended, by step name, shown beside its status.
 
     Returns
     -------
@@ -310,7 +275,7 @@ def _tables(manifest: RunManifest, labels: dict[str, str] | None = None) -> list
         steps.add_row(
             entry.name,
             entry.application,
-            _status_text(entry.status, (labels or {}).get(entry.name)),
+            entry.status or "-",
             record.outcome if record else "-",
             str(len(record.products)) if record else "-",
             _size(sum(p.size_bytes for p in record.products)) if record else "-",
@@ -394,7 +359,6 @@ def show(
     resolved = get_from_ctxmap(context, KEY_TARGET, ShowTarget)
     root = resolved.root
     manifest = _read_manifest(resolved)
-    labels: dict[str, str] = {}
 
     if resolved.run_id is None:
         # a copied run's manifest may never have been refreshed: fold what its
@@ -416,23 +380,15 @@ def show(
                 err=True,
             )
         else:
-            refreshed, status = refresh_tracked_run(root, resolved.run_id, workplan)
+            refreshed = refresh_tracked_manifest(root, resolved.run_id, workplan)
             manifest = refreshed or manifest
-            labels = _end_labels_of(status)
 
     if format == "yaml":
-        text = dump_yaml(manifest)
-        if labels:
-            data = _structured(text, labels, yaml.safe_load)
-            text = yaml.dump(data, sort_keys=False)
-        typer.echo(text)
+        typer.echo(dump_yaml(manifest))
     elif format == "json":
-        text = manifest.model_dump_json(indent=2)
-        if labels:
-            text = json.dumps(_structured(text, labels, json.loads), indent=2)
-        typer.echo(text)
+        typer.echo(manifest.model_dump_json(indent=2))
     else:
-        for table in _tables(manifest, labels):
+        for table in _tables(manifest):
             console.print(table)
 
 

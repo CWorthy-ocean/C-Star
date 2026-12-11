@@ -27,7 +27,6 @@ from cstar.base.log import get_logger
 from cstar.base.utils import _run_cmd, utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.file_system import rotate_file
-from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
@@ -61,10 +60,6 @@ if t.TYPE_CHECKING:
 log = get_logger(__name__)
 
 _THandle = t.TypeVar("_THandle", bound="ProcessHandle")
-
-END_LABELS: t.Final[dict[ExecutionStatus, str]] = {ExecutionStatus.TIMEOUT: "timeout"}
-"""The label kept beside the status of a job that ended in a state `Status` does not
-name: a job killed for running past its walltime is `Cancelled`."""
 
 CANCEL_TIMEOUT: t.Final[float] = 90.0
 """Seconds a cancelled prior attempt is given to end before its step is refused."""
@@ -641,16 +636,6 @@ def warn_of_clobbered_output(
     )
 
 
-class Reading(t.NamedTuple):
-    """What a scheduler says a job's status is."""
-
-    status: Status
-    """The job's status."""
-    label: str = ""
-    """The scheduler's label for how the job ended when it differs from the status
-    name (see `END_LABELS`), else empty."""
-
-
 class SchedulerLauncher(Launcher[_THandle]):
     """A launcher that submits each step as a batch job to the system's scheduler.
 
@@ -1163,7 +1148,7 @@ class SchedulerLauncher(Launcher[_THandle]):
         )
 
     @classmethod
-    async def _query_jobs(cls, handles: "Sequence[_THandle]") -> list[Reading]:
+    async def _query_jobs(cls, handles: "Sequence[_THandle]") -> list[Status]:
         """Ask the scheduler for the status of jobs this launcher submitted, in one call.
 
         Parameters
@@ -1173,19 +1158,19 @@ class SchedulerLauncher(Launcher[_THandle]):
 
         Returns
         -------
-        list[Reading]
+        list[Status]
             One per handle, in order.
         """
         raise NotImplementedError
 
     @classmethod
-    async def _readings(cls, handles: "Sequence[_THandle]") -> list[Reading]:
+    async def _statuses(cls, handles: "Sequence[_THandle]") -> list[Status]:
         """Read each handle's status: the scheduler's for the launcher's own jobs, in
         one call, and the persisted one for a handle another launcher made.
         """
         own = [h for h in handles if not is_foreign_handle(h, cls.name)]
         queried = iter(await cls._query_jobs(own) if own else [])
-        readings: list[Reading] = []
+        statuses: list[Status] = []
         for handle in handles:
             if is_foreign_handle(handle, cls.name):
                 log.debug(
@@ -1194,10 +1179,10 @@ class SchedulerLauncher(Launcher[_THandle]):
                     handle.name,
                     handle.launcher_name,
                 )
-                readings.append(Reading(handle.status, handle.end_label))
+                statuses.append(handle.status)
             else:
-                readings.append(next(queried))
-        return readings
+                statuses.append(next(queried))
+        return statuses
 
     @classmethod
     async def query_status(
@@ -1221,7 +1206,7 @@ class SchedulerLauncher(Launcher[_THandle]):
             The current status of the item.
         """
         handle = item.handle if isinstance(item, Task) else item
-        return (await cls._readings([handle]))[0].status
+        return (await cls._statuses([handle]))[0]
 
     @classmethod
     async def update_statuses(
@@ -1229,9 +1214,6 @@ class SchedulerLauncher(Launcher[_THandle]):
         handles: "Sequence[_THandle]",
     ) -> "list[tuple[bool, _THandle]]":
         """Query and update the status of many tasks in one scheduler call.
-
-        The scheduler's label for how a job ended is saved on the handle beside
-        its status.
 
         Parameters
         ----------
@@ -1244,9 +1226,9 @@ class SchedulerLauncher(Launcher[_THandle]):
             For each handle, in order: whether its status changed, and the handle.
         """
         updates: list[tuple[bool, _THandle]] = []
-        for handle, reading in zip(handles, await cls._readings(handles)):
-            changed = (handle.status, handle.end_label) != reading
-            handle.status, handle.end_label = reading
+        for handle, status in zip(handles, await cls._statuses(handles)):
+            changed = handle.status != status
+            handle.status = status
             updates.append((changed, handle))
         return updates
 

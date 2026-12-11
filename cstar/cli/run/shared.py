@@ -23,7 +23,6 @@ from cstar.orchestration.tracking import (
 if t.TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cstar.orchestration.dag_runner import DagStatus
     from cstar.orchestration.index import RunLocation
     from cstar.orchestration.manifest import RunManifest
     from cstar.orchestration.orchestration import LiveWorkplan
@@ -149,9 +148,9 @@ def tracked_record_of(root: Path, location: "RunLocation") -> WorkplanRun | None
     return tracked
 
 
-def refresh_tracked_run(
+def refresh_tracked_manifest(
     root: Path, run_id: str, workplan: "LiveWorkplan"
-) -> "tuple[RunManifest | None, DagStatus | None]":
+) -> "RunManifest | None":
     """Refresh the manifest of a run scheduled here from its sentinels.
 
     This is what `cstar run status` does: each step's status is read from the
@@ -174,10 +173,9 @@ def refresh_tracked_run(
 
     Returns
     -------
-    tuple[RunManifest | None, DagStatus | None]
+    RunManifest | None
         The refreshed manifest, or `None` when it was not refreshed (see also
-        `refresh_run_manifest`); and the state the refresh loaded (the steps'
-        handles with them), or `None` when none could be.
+        `refresh_run_manifest`).
     """
     try:
         launcher = get_launcher(
@@ -187,20 +185,5 @@ def refresh_tracked_run(
     except Exception as ex:  # bookkeeping: the manifest is read as last recorded
         log.debug("The manifest was not refreshed", exc_info=True)
         typer.echo(f"Warning: the manifest was not refreshed: {ex}", err=True)
-        return None, None
-    return refresh_run_manifest(root, run_id, status), status
-
-
-def refresh_tracked_manifest(
-    root: Path, run_id: str, workplan: "LiveWorkplan"
-) -> "RunManifest | None":
-    """Refresh the manifest of a run scheduled here from its sentinels.
-
-    See `refresh_tracked_run`, which also returns the state it loaded.
-
-    Returns
-    -------
-    RunManifest | None
-        The refreshed manifest, or `None` when it was not refreshed.
-    """
-    return refresh_tracked_run(root, run_id, workplan)[0]
+        return None
+    return refresh_run_manifest(root, run_id, status)

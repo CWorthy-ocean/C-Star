@@ -551,44 +551,6 @@ async def test_pbslauncher_does_not_query_the_job_of_another_launcher() -> None:
     get_jobs.assert_not_awaited()
 
 
-async def test_pbslauncher_update_status_saves_the_walltime_label(
-    pbs_fixtures_dir: Path,
-    pbs_jobs_index: dict[str, t.Any],
-    mock_run_id: str,
-) -> None:
-    """Verify a job PBS killed for its walltime is saved Cancelled with the label
-    `timeout`, which persists on the sentinel; other ends carry none.
-    """
-    finished = pbs_jobs_index["finished"]
-    walltime = _handle(
-        finished["jobs"]["walltime"], status=Status.Running, run_id=mock_run_id
-    )
-    deleted = _handle(
-        finished["jobs"]["deleted_running"], status=Status.Running, name="other"
-    )
-
-    with _qstat_prints(pbs_fixtures_dir, finished["file"]):
-        await PBSLauncher.update_statuses([walltime, deleted])
-    await StateRepository().put_sentinel(walltime)
-    reloaded = await StateRepository().get_sentinel("step", PBSHandle)
-
-    assert reloaded is not None
-    assert (reloaded.status, reloaded.end_label) == (Status.Cancelled, "timeout")
-    assert (deleted.status, deleted.end_label) == (Status.Cancelled, "")
-
-
-async def test_pbslauncher_a_forgotten_job_keeps_the_label_it_was_saved_with() -> None:
-    """Verify the PBS server forgetting a job saved as timed out changes nothing."""
-    handle = _handle(status=Status.Cancelled)
-    handle.end_label = "timeout"
-
-    with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
-        changed, updated = await PBSLauncher.update_status(handle)
-
-    assert not changed
-    assert (updated.status, updated.end_label) == (Status.Cancelled, "timeout")
-
-
 async def test_pbslauncher_update_statuses_asks_once_for_every_job() -> None:
     """Verify one `qstat` serves many handles, and each is updated in place."""
     ids = [f"{n}.desched1" for n in (1, 2, 3)]

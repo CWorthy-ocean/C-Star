@@ -1506,20 +1506,20 @@ def _job(
 
 
 @pytest.mark.parametrize(
-    ("state", "expected", "label"),
+    ("state", "expected"),
     [
-        pytest.param("COMPLETED", Status.Done, "", id="completed"),
-        pytest.param("CANCELLED by 1000", Status.Cancelled, "", id="cancelled"),
-        pytest.param("FAILED", Status.Failed, "", id="failed"),
-        pytest.param("TIMEOUT", Status.Cancelled, "timeout", id="timeout"),
-        pytest.param("DEADLINE", Status.Cancelled, "timeout", id="deadline"),
+        pytest.param("COMPLETED", Status.Done, id="completed"),
+        pytest.param("CANCELLED by 1000", Status.Cancelled, id="cancelled"),
+        pytest.param("FAILED", Status.Failed, id="failed"),
+        pytest.param("TIMEOUT", Status.Cancelled, id="timeout"),
+        pytest.param("DEADLINE", Status.Cancelled, id="deadline"),
     ],
 )
-async def test_slurmlauncher_update_status_saves_the_label_of_how_a_job_ended(
-    state: str, expected: Status, label: str
+async def test_slurmlauncher_update_status_maps_how_a_job_ended(
+    state: str, expected: Status
 ) -> None:
-    """Verify the scheduler mapping writes `timeout` beside Cancelled for a job SLURM
-    ended for its walltime, and nothing for the other ends.
+    """Verify `update_status` saves the C-Star status of how SLURM says a job
+    ended; a job ended for its walltime is Cancelled.
     """
     handle = _job()
 
@@ -1530,35 +1530,7 @@ async def test_slurmlauncher_update_status_saves_the_label_of_how_a_job_ended(
         changed, updated = await SlurmLauncher.update_status(handle)
 
     assert changed
-    assert (updated.status, updated.end_label) == (expected, label)
-
-
-async def test_slurmlauncher_keeps_the_timeout_label_through_a_sentinel(
-    mock_run_id: str,
-) -> None:
-    """Verify the label is persisted on the sentinel and loads back, so it outlives
-    the accounting database's memory of the job.
-    """
-    handle = _job()
-    handle.run_id = mock_run_id
-
-    with mock.patch(
-        f"{SLURM}.get_slurm_batches",
-        mock.AsyncMock(return_value={JOB: _sacct(JOB, "TIMEOUT")}),
-    ):
-        await SlurmLauncher.update_status(handle)
-    await StateRepository().put_sentinel(handle)
-    reloaded = await StateRepository().get_sentinel("step", SlurmHandle)
-
-    assert reloaded is not None
-    assert (reloaded.status, reloaded.end_label) == (Status.Cancelled, "timeout")
-
-
-def test_a_sentinel_written_without_an_end_label_loads_empty() -> None:
-    """Verify a sentinel of a release before the label was recorded loads."""
-    handle = SlurmHandle.model_validate({"pid": JOB, "name": "s", "run_id": "r"})
-
-    assert handle.end_label == ""
+    assert updated.status is expected
 
 
 async def test_slurmlauncher_keeps_the_saved_status_for_a_state_it_does_not_know(
