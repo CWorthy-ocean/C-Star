@@ -12,7 +12,7 @@ covers both cases:
    cstar init
 
 It asks for the scheduler settings (listing your SLURM associations and
-partitions when it can), shows where run output, the shared source-data
+partitions when it can, or a PBS system's queues), shows where run output, the shared source-data
 cache and your catalog will go, writes the answers to a configuration file,
 and offers to install the shell function behind ``cstar run cd``, to
 register a Jupyter kernel for the environment, and to install C-Star's skills

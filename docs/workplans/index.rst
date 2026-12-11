@@ -317,7 +317,7 @@ optional:
 .. code-block:: yaml
 
     compute_environment:
-      launcher: slurm          # "local" | "slurm" | omitted
+      launcher: slurm          # "local" | "slurm" | "pbs" | omitted
       system: anvil            # optional, informational
       scheduler:               # workplan-wide scheduler defaults
         account_name: my-allocation
@@ -325,8 +325,8 @@ optional:
         max_walltime: "04:00:00"
 
 ``launcher`` selects how steps are executed. Omitted, C-Star picks the
-launcher for the current system: SLURM when the system has a scheduler,
-otherwise local. ``system`` names the machine the workplan was written for,
+launcher for the current system's scheduler, SLURM or PBS, or local when it
+has neither. ``system`` names the machine the workplan was written for,
 for the record.
 
 Per step, ``compute_overrides`` replaces any of the scheduler settings. The
