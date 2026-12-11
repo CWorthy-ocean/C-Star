@@ -92,7 +92,7 @@ class RomsFileSystemManager(JobFileSystemManager):
         and `temp_output` directories, the files in `work/` other than the
         `.yml` and `.yaml` blueprints, and everything in `output`, which is
         left in place and empty. `logs/`, `tasks/` and the files at the step
-        root, such as `cstar-step.yaml`, are kept.
+        root, such as `cstar-step.yaml` and `cstar-step-progress.yaml`, are kept.
 
         Raises
         ------

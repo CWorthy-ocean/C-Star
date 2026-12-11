@@ -180,7 +180,8 @@ def _submitted_record(entry: StepEntry) -> StepRecord | None:
     """
     record = entry.record
     if record is None or record_is_of_submission(
-        record,
+        record.start_at,
+        record.execution.job_id,
         launcher=entry.launcher,
         job_id=entry.job_id,
         submitted_at=entry.submitted_at,

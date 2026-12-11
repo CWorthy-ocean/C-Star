@@ -605,6 +605,7 @@ async def test_locallauncher_submit_records_pre_run_on_handle(
 
     assert handle.pre_run is pre_run
     assert handle.launcher_name == LocalLauncher.name
+    assert handle.step_dir == live_step.working_dir.as_posix()
     assert (ARG_PRE_RUN in live_step.script_path.read_text()) is pre_run
 
     await StateRepository().put_sentinel(handle)
@@ -612,6 +613,7 @@ async def test_locallauncher_submit_records_pre_run_on_handle(
     assert reloaded is not None
     assert reloaded.pre_run is pre_run
     assert reloaded.launcher_name == LocalLauncher.name
+    assert reloaded.step_dir == handle.step_dir
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")

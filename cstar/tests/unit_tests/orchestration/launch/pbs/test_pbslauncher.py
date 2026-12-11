@@ -26,7 +26,7 @@ from cstar.orchestration.manifest import (
     write_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity, Workplan
-from cstar.orchestration.orchestration import LiveStep, Status, Task
+from cstar.orchestration.orchestration import LiveStep, Status, StepReport, Task
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.state import StateRepository
 from cstar.system.environment import EnvSettingsBase
@@ -302,11 +302,11 @@ async def test_pbslauncher_forgotten_job_keeps_a_terminal_status(
 
     with (
         mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())),
-        mock.patch(f"{PBS}.read_step_record") as read,
+        mock.patch.object(PBSLauncher, "step_report") as report,
     ):
         assert await PBSLauncher.query_status(handle) is recorded
 
-    read.assert_not_called()
+    report.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -336,6 +336,29 @@ async def test_pbslauncher_forgotten_job_reads_its_step_record(
 
     with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
         assert await PBSLauncher.query_status(handle) is expected
+
+
+async def test_pbslauncher_forgotten_job_asks_step_report_for_the_record(
+    tmp_path: Path,
+) -> None:
+    """Verify the record of a forgotten job comes through `step_report`."""
+    report = StepReport(progress=None, record=_record(outcome="failed", job_id=JOB))
+    handle = _handle(step_dir=tmp_path)
+
+    with (
+        mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())),
+        mock.patch.object(PBSLauncher, "step_report", return_value=report) as read,
+    ):
+        assert await PBSLauncher.query_status(handle) is Status.Failed
+
+    read.assert_called_once_with(handle)
+
+
+def test_a_sentinel_written_without_a_step_dir_loads_empty() -> None:
+    """Verify a sentinel of a release before the directory was recorded loads."""
+    handle = PBSHandle.model_validate({"pid": JOB, "name": "s", "run_id": "r"})
+
+    assert handle.step_dir == ""
 
 
 async def test_pbslauncher_forgotten_job_of_an_earlier_attempt_is_cancelled(

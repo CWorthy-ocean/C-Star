@@ -304,6 +304,7 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
         if self.request.resume:
             self.log.info("Resuming simulation from its existing working directory")
             self.simulation.attach()
+            self._mark_staged()
         else:
             self.log.trace("Setting up simulation")
             self.simulation.setup(
@@ -313,6 +314,7 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
             self.simulation.build()
             self.log.trace("Executing simulation pre-run")
             self.simulation.pre_run()
+            self._mark_staged()
 
             if self.request.pre_run:
                 plan = self.simulation.prepare_launch(job_name=self.request.name)

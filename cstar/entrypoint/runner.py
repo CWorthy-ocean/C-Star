@@ -40,10 +40,14 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import (
+    DOCUMENT_READ_ERRORS,
     ExecutionFacts,
+    StepProgress,
     StepRecord,
     expand_artifacts,
     merge_products,
+    read_step_progress,
+    write_step_progress,
     write_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity
@@ -367,6 +371,65 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
             blueprint_file=self._blueprint_file(bp.effective_working_dir),
         )
 
+    def _write_step_progress(self, phase: t.Literal["started", "staged"]) -> None:
+        """Write the progress marker beside the step's record.
+
+        Best effort: a marker that cannot be written (the blueprint did not
+        load, the directory is unwritable) is logged and skipped, and never
+        changes the outcome of the run.
+
+        A resumed attempt that finds the directory already marked `staged` keeps
+        it `staged` (and its `staged_at`) under its own execution facts: its
+        working directory is still ready to resume from, and a marker that went
+        back to `started` would send the next `--resume` to a start over that
+        deletes the output if this attempt died before `attach`.
+
+        Parameters
+        ----------
+        phase : {"started", "staged"}
+            How far the step got.
+        """
+        try:
+            bp = t.cast("Blueprint", self.blueprint)
+            staged_at = utc_now() if phase == "staged" else None
+            if phase == "started" and self.request.resume:
+                try:
+                    prior = read_step_progress(bp.effective_working_dir, tolerant=True)
+                except DOCUMENT_READ_ERRORS:
+                    prior = None
+                if prior is not None and prior.phase == "staged":
+                    phase, staged_at = "staged", prior.staged_at
+            # only the execution facts are needed, so a failure to read the others
+            # (the system, the package versions) does not cost the marker
+            execution = (
+                self._start_facts.execution
+                if self._start_facts
+                else execution_facts(os.environ)
+            )
+            started_at = self._started_at or utc_now()
+            write_step_progress(
+                bp.effective_working_dir,
+                StepProgress(
+                    run_id=os.getenv(ENV_CSTAR_RUNID, ""),
+                    step=self.request.step or bp.name,
+                    execution=execution,
+                    started_at=started_at,
+                    phase=phase,
+                    staged_at=staged_at,
+                ),
+            )
+        except Exception as ex:
+            self.log.warning(f"Unable to write the step progress marker: {ex}")
+
+    def _mark_staged(self) -> None:
+        """Record that the step's working directory is ready to resume from.
+
+        An application that can resume a step calls this once its working
+        directory is ready for `attach`, so that `--resume` picks the step up
+        in place only when that held.
+        """
+        self._write_step_progress("staged")
+
     def _write_step_record(self, outcome: ExecutionStatus) -> None:
         """Record what this step did in its working directory.
 
@@ -451,6 +514,8 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
             self._start_facts = self._read_start_facts()
         except Exception as ex:
             self.log.warning(f"Unable to read the facts of the step record: {ex}")
+
+        self._write_step_progress("started")
 
     @t.override
     async def _on_iteration(self) -> None:

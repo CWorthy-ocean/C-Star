@@ -1043,7 +1043,7 @@ def submit_workplan(
                     launcher = get_launcher(wp)
                     status = asyncio.run(load_run_state(run_id, launcher))
                     refresh_run_manifest(wp_run.output_path, run_id, status)
-                    asyncio.run(apply_resume_overrides(wp, status))
+                    asyncio.run(apply_resume_overrides(wp, status, launcher))
                 external = asyncio.run(
                     load_external_runs(wp, get_launcher(wp, force_local=pre_run))
                 )

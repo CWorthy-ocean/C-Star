@@ -534,6 +534,7 @@ class LocalLauncher(Launcher[LocalHandle]):
                     status=Status.Submitted,
                     pre_run=step.pre_run,
                     submitted_at=submitted_at,
+                    step_dir=step.working_dir.as_posix(),
                 )
 
                 handle.process = local_process
