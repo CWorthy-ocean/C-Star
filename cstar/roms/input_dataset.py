@@ -592,25 +592,40 @@ class ROMSInputDataset(InputDataset, ABC):
             )
 
         # Move the old pieces aside (the paths themselves, never a symlink's
-        # target), and put back whatever moved if anything below fails.
-        moved: list[Path] = []
-        with tempfile.TemporaryDirectory() as tmpdir:
-            backup_dir = Path(tmpdir)
-            try:
-                for f in existing_files:
-                    shutil.move(f, backup_dir / f.name)
-                    moved.append(f)
+        # target), and put back whatever moved if anything below fails. The
+        # backup is deleted only once nothing in it is still needed.
+        backup_dir = Path(tempfile.mkdtemp(prefix="cstar-partition-backup-"))
+        attempted: list[Path] = []
+        try:
+            for f in existing_files:
+                attempted.append(f)
+                shutil.move(f, backup_dir / f.name)
 
-                new_files = partition_files(id_files_to_partition)
-                self._update_partitioning_attribute(
-                    parted_files=new_files, new_np_xi=np_xi, new_np_eta=np_eta
+            new_files = partition_files(id_files_to_partition)
+            self._update_partitioning_attribute(
+                parted_files=new_files, new_np_xi=np_xi, new_np_eta=np_eta
+            )
+        except BaseException:
+            unrestored: list[Path] = []
+            for f in attempted:
+                backup = backup_dir / f.name
+                if not backup.exists():
+                    continue
+                try:
+                    shutil.move(backup, f)
+                except OSError:
+                    unrestored.append(f)
+            if attempted and not unrestored:
+                self.log.error("Partitioning failed - restored the previous files")
+            if unrestored:
+                self.log.error(
+                    f"Could not restore {unrestored}; their previous pieces "
+                    f"are kept in {backup_dir}"
                 )
-            except BaseException:
-                if moved:
-                    self.log.error("Partitioning failed - restoring previous files")
-                    for f in moved:
-                        shutil.move(backup_dir / f.name, f)
                 raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            raise
+        shutil.rmtree(backup_dir, ignore_errors=True)
 
     def get(self, local_dir: str | Path, name: str = "") -> None:
         """Obtain and stage this ROMSInputDataset, making it locally available to C-Star.

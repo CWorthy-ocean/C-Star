@@ -1,5 +1,6 @@
 import logging
 import shutil
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -486,61 +487,6 @@ class TestROMSInputDatasetPartition:
             romsinputdataset_local_netcdf.partition(np_xi=3, np_eta=4)
 
         mock_partition_netcdf.assert_not_called
-
-    @mock.patch("cstar.roms.input_dataset.shutil.move")
-    @mock.patch(
-        "cstar.base.input_dataset.InputDataset.exists_locally",
-        new_callable=mock.PropertyMock,
-    )
-    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
-    def test_partition_restores_existing_files_if_repeat_partitioning_fails(
-        self,
-        mock_partition_netcdf,
-        mock_exists,
-        mock_move,
-        romsinputdataset_remote_netcdf,
-        stagedfile_remote_source,
-        mock_path_resolve,
-    ):
-        """Test that existing partitioned files are restored if _repeat_ partitioning
-        fails.
-
-        This test simulates a scenario where `partition()` is called on an
-        already partitioned ROMSInputDataset with `overwrite_existing_files=True`,
-        but the actual partitioning operation raises an exception.
-        The test ensures that any existing partitioned
-        files are backed up before the attempt, and correctly restored after
-        the failure.
-        """
-        # Spoof existing local files:
-        dataset = romsinputdataset_remote_netcdf
-        dataset._working_copy = stagedfile_remote_source()
-
-        working_dir = dataset.working_copy.path.parent
-        existing_files = [
-            working_dir / "local_file.0.nc",
-            working_dir / "local_file.1.nc",
-        ]
-        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=existing_files)
-        mock_exists.return_value = True
-        mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
-
-        with pytest.raises(RuntimeError, match="simulated failure"):
-            dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
-
-        assert mock_move.call_count == 4
-
-        backup_calls = mock_move.call_args_list[:2]
-        for call, original in zip(backup_calls, existing_files):
-            src, dst = call[0]
-            assert src == original
-            assert "tmp" in str(dst)  # destination should be in a temp dir
-
-        restore_calls = mock_move.call_args_list[2:]
-        for call, original in zip(restore_calls, existing_files):
-            src, dst = call[0]
-            assert dst == original
-            assert "tmp" in str(src)
 
     @mock.patch(
         "cstar.base.input_dataset.InputDataset.exists_locally",
@@ -1364,3 +1310,63 @@ class TestPartitionOverwriteKeepsSourceFiles:
 
         assert all(p.is_file() for p in pieces)
         mock_partition_netcdf.assert_not_called()
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_restores_pieces_when_partitioning_fails(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """If repeat partitioning fails, the previous pieces are put back where
+        they were, and the backup is removed.
+        """
+        (source,) = self._write_pieces(tmp_path / "src", "grid", 1)
+        input_dir = tmp_path / "input"
+        dataset = FakeROMSInputDataset(location=str(source))
+        dataset.get(local_dir=input_dir)
+        pieces = self._write_pieces(input_dir, "grid", 2)
+        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=pieces)
+        mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
+        backups = tmp_path / "backups"
+        backups.mkdir()
+
+        with mock.patch.object(tempfile, "tempdir", str(backups)):
+            with pytest.raises(RuntimeError, match="simulated failure"):
+                dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
+
+        assert all(p.is_file() for p in pieces)
+        assert dataset.partitioning.files == pieces
+        assert list(backups.iterdir()) == []
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_keeps_the_backup_when_a_restore_fails(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """A piece that cannot be put back stays in the backup, and every other
+        piece is still restored.
+        """
+        (source,) = self._write_pieces(tmp_path / "src", "grid", 1)
+        input_dir = tmp_path / "input"
+        dataset = FakeROMSInputDataset(location=str(source))
+        dataset.get(local_dir=input_dir)
+        pieces = self._write_pieces(input_dir, "grid", 2)
+        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=pieces)
+        mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
+        backups = tmp_path / "backups"
+        backups.mkdir()
+
+        real_move = shutil.move
+
+        def move(src: Path, dst: Path) -> object:
+            if Path(dst) == pieces[0]:
+                raise OSError("simulated restore failure")
+            return real_move(src, dst)
+
+        with (
+            mock.patch.object(tempfile, "tempdir", str(backups)),
+            mock.patch("cstar.roms.input_dataset.shutil.move", side_effect=move),
+            pytest.raises(RuntimeError, match="simulated failure"),
+        ):
+            dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
+
+        assert pieces[1].is_file()
+        (backup_dir,) = backups.iterdir()
+        assert (backup_dir / pieces[0].name).is_file()
