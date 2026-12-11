@@ -4819,6 +4819,28 @@ def test_workplan_submit_build_first_with_the_build_cache_off_is_refused(
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_rebuild_with_the_build_cache_off_is_refused(
+    wp_templates_dir: Path,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--rebuild` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    anything is built or scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app, [ARG_REBUILD, str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    mock_build.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
 def test_workplan_submit_rebuild_reaches_build_and_run_dag(
     wp_templates_dir: Path,
 ) -> None:

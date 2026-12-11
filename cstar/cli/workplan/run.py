@@ -70,6 +70,7 @@ from cstar.execution.file_system import (
 from cstar.orchestration.dag_runner import (
     BUILD_FIRST_WITH_BUILD_CACHE_OFF,
     BUILD_FIRST_WITH_PRE_RUN,
+    REBUILD_WITH_BUILD_CACHE_OFF,
     ExecutiveRunSummary,
     ExecutiveStepSummary,
     NoPreparableStepsError,
@@ -1239,6 +1240,10 @@ def submit(
                 BUILD_FIRST_WITH_BUILD_CACHE_OFF,
             ),
             (resume and rebuild, f"{ARG_RESUME} cannot be combined with {ARG_REBUILD}"),
+            (
+                rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                REBUILD_WITH_BUILD_CACHE_OFF,
+            ),
             (
                 pre_run and not path,
                 (

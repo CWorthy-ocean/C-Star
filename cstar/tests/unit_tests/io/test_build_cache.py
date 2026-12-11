@@ -61,10 +61,10 @@ def _publish(
 ) -> tuple[Path, Path, Builder]:
     staging = new_staging_dir(APP)
     builder = Builder(staging, fail=fail)
-    entry = publish_build(
+    published = publish_build(
         staging, DIGEST, build=builder, refusal=refusal, rebuild=rebuild
     )
-    return entry, staging, builder
+    return published.entry, staging, builder
 
 
 @contextmanager
@@ -110,6 +110,31 @@ def test_publish_builds_once_then_reuses(cache_home: Path) -> None:
     assert builder2.calls == 0
     assert not staging2.exists()
     assert (entry / "marker").read_text() == "1"
+
+
+def test_published_says_whether_it_built(cache_home: Path) -> None:
+    """`built` is `True` for a new entry and `False` for a reused one."""
+    staging = new_staging_dir(APP)
+    first = publish_build(
+        staging,
+        DIGEST,
+        build=Builder(staging),
+        refusal=lambda _: None,
+        rebuild=False,
+    )
+    assert first.built
+    assert first.entry == builds_root(APP) / DIGEST
+
+    staging = new_staging_dir(APP)
+    again = publish_build(
+        staging,
+        DIGEST,
+        build=Builder(staging),
+        refusal=lambda _: None,
+        rebuild=False,
+    )
+    assert not again.built
+    assert again.entry == first.entry
 
 
 def test_refusal_rebuilds(cache_home: Path) -> None:
@@ -187,7 +212,7 @@ def test_sweep_keeps_current_staging(cache_home: Path) -> None:
     builder = Builder(staging)
     entry = publish_build(
         staging, DIGEST, build=builder, refusal=lambda _: None, rebuild=False
-    )
+    ).entry
     assert (entry / "marker").exists()
 
 
@@ -297,7 +322,8 @@ def test_rename_race_without_lock_reuses_winner(cache_home: Path) -> None:
             refusal=lambda _: None,
             rebuild=False,
         )
-    assert result == entry
+    assert result.entry == entry
+    assert not result.built
     assert (entry / "marker").read_text() == "winner"
     assert not staging.exists()
 
@@ -350,7 +376,8 @@ def test_entry_locked_is_shared_by_readers(cache_home: Path) -> None:
             staging, DIGEST, build=builder, refusal=lambda _: None, rebuild=False
         )
     # kept out by the reader: built outside the shared cache
-    assert UNSHARED_INFIX in result.name
+    assert UNSHARED_INFIX in result.entry.name
+    assert result.built
     assert not entry.exists()
 
 

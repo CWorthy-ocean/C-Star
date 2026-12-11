@@ -617,6 +617,25 @@ def test_build_first_with_the_build_cache_off_is_refused(
     build_and_run_dag.assert_not_awaited()
 
 
+def test_rebuild_with_the_build_cache_off_is_refused(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--rebuild` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    the workplan is composed or anything is scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch("cstar.cli.blueprint.submit.preprocess_path") as compose:
+        result = _submit(hello_world_bp_path, ARG_REBUILD)
+
+    compose.assert_not_called()
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    build_and_run_dag.assert_not_awaited()
+
+
 def test_rebuild_is_forwarded_and_listed_in_help(
     hello_world_bp_path: Path,
     build_and_run_dag: mock.AsyncMock,

@@ -38,6 +38,7 @@ from cstar.entrypoint.utils import (
 from cstar.orchestration.dag_runner import (
     BUILD_FIRST_WITH_BUILD_CACHE_OFF,
     BUILD_FIRST_WITH_PRE_RUN,
+    REBUILD_WITH_BUILD_CACHE_OFF,
 )
 from cstar.orchestration.models import BlueprintCore, Workplan
 from cstar.orchestration.orchestration import is_transformed_workplan
@@ -199,6 +200,10 @@ def submit(
                 BUILD_FIRST_WITH_BUILD_CACHE_OFF,
             ),
             (resume and rebuild, f"{ARG_RESUME} cannot be combined with {ARG_REBUILD}"),
+            (
+                rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                REBUILD_WITH_BUILD_CACHE_OFF,
+            ),
         )
         if condition
     ]

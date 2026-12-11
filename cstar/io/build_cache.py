@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 from uuid import uuid4
 
 from cstar.base.log import get_logger
@@ -222,6 +222,17 @@ def _sweep_stale_staging(staging: Path) -> None:
             )
 
 
+class Published(NamedTuple):
+    """The outcome of `publish_build`."""
+
+    entry: Path
+    """The cache entry, or, after a lock timeout, the unshared build beside it."""
+
+    built: bool
+    """`True` when this call ran `build` and `entry` holds that build; `False`
+    when an existing entry was reused."""
+
+
 def publish_build(
     staging: Path,
     digest: str,
@@ -230,7 +241,7 @@ def publish_build(
     refusal: Callable[[Path], str | None],
     rebuild: bool,
     keep_unshared: bool = True,
-) -> Path:
+) -> Published:
     """Make a build in `staging` and publish it as the cache entry for `digest`.
 
     An existing entry is reused when `refusal` finds nothing wrong with it;
@@ -256,9 +267,10 @@ def publish_build(
 
     Returns
     -------
-    Path
+    Published
         The cache entry, or, if the entry stayed locked for `CACHE_LOCK_TIMEOUT`
-        seconds, an unshared build beside it that only this run uses.
+        seconds, an unshared build beside it that only this run uses; and whether
+        this call ran `build` (`Published.built`).
 
     Raises
     ------
@@ -285,7 +297,7 @@ def publish_build(
             CACHE_LOCK_TIMEOUT,
             unshared,
         )
-        return unshared
+        return Published(unshared, True)
 
     with stack:
         _sweep_stale_staging(staging)
@@ -296,7 +308,7 @@ def publish_build(
             elif (reason := refusal(entry)) is None:
                 log.info("Reusing the build cache entry %s", entry)
                 shutil.rmtree(staging)
-                return entry
+                return Published(entry, False)
             else:
                 log.info("Rebuilding the build cache entry %s: %s", entry, reason)
 
@@ -319,12 +331,12 @@ def publish_build(
             # Without a lock, a concurrent builder may have published first.
             if entry.is_dir() and refusal(entry) is None:
                 shutil.rmtree(staging)
-                return entry
+                return Published(entry, False)
             raise
         finally:
             if retired is not None:
                 shutil.rmtree(retired, ignore_errors=True)
-        return entry
+        return Published(entry, True)
 
 
 def pin_path(pins_dir: Path, application: str, identity_digest: str) -> Path:

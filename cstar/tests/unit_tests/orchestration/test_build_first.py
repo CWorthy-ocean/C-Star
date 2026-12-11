@@ -16,6 +16,8 @@ from cstar.io.build_cache import PINS_DIR_NAME
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.dag_runner import (
     BUILD_FIRST_WITH_BUILD_CACHE_OFF,
+    REBUILD_WITH_BUILD_CACHE_OFF,
+    build_and_run_dag,
     build_steps_ahead,
     run_dag,
 )
@@ -411,6 +413,53 @@ async def test_the_build_cache_off_refuses_a_build_first_submit(
         await build_steps_ahead([_step(tmp_path, "segment1")], pre_run=False)
 
     apps["ucla_roms"].build_ahead.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patched_apps")
+async def test_run_dag_refuses_rebuild_with_the_build_cache_off(
+    tmp_path: Path, mock_run_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `run_dag(rebuild=True)` with `CSTAR_DISABLE_BUILD_CACHE=1` raises
+    before anything is built, recorded or queued.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    trx_path = _write_trx(tmp_path, [_step(tmp_path, "a")])
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner._record_attempt") as record,
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator") as orchestrator,
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+        pytest.raises(ValueError, match=REBUILD_WITH_BUILD_CACHE_OFF),
+    ):
+        await run_dag(
+            tmp_path / "workplan.yaml",
+            trx_path,
+            mock_run_id,
+            Planner(LiveWorkplan.load(trx_path)),
+            rebuild=True,
+        )
+
+    record.assert_not_called()
+    orchestrator.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_build_and_run_dag_refuses_rebuild_before_preparing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `build_and_run_dag(rebuild=True)` with `CSTAR_DISABLE_BUILD_CACHE=1`
+    raises before `build_dag` prepares and writes the run.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.build_dag") as build_dag,
+        pytest.raises(ValueError, match=REBUILD_WITH_BUILD_CACHE_OFF),
+    ):
+        await build_and_run_dag(tmp_path / "workplan.yaml", "run-id", rebuild=True)
+
+    build_dag.assert_not_called()
 
 
 @pytest.mark.asyncio

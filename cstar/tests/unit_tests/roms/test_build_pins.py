@@ -319,7 +319,7 @@ class TestPinnedEntryCannotBeUsed:
         ):
             step.build()
 
-        assert "this step keeps its own build" in caplog.text
+        assert caplog.text.count("Could not lock the run's ROMS build pin") == 1
         assert step.exe_path is not None and step.exe_path.read_text() == "compiled"
         assert read_pin(pin_file_of(step, reuse)) is None
 

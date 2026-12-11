@@ -3191,20 +3191,14 @@ class ROMSSimulation(Simulation):
                         refusal=lambda path: simulation._cache_entry_refusal(path, key),
                         rebuild=(rebuild or bool(rebuild_request))
                         and entry not in fresh,
-                    )
+                    ).entry
 
                 if (pin_file := simulation._pin_file()) is None:
                     return publish()
-                stack = ExitStack()
-                try:
-                    stack.enter_context(pin_locked(pin_file))
-                except LockTimeoutError as e:
-                    simulation.log.warning(
-                        f"Could not lock the run's ROMS build pin {pin_file}: {e}; "
-                        "building without it"
-                    )
-                    return publish()
-                with stack:
+                with simulation._pin_lock_held(pin_file, "pin its build") as held:
+                    if not held:
+                        # build without the pin
+                        return publish()
                     pinned = None
                     try:
                         if not rebuild:
@@ -3572,7 +3566,10 @@ class ROMSSimulation(Simulation):
             self._publish(key)
             return
         try:
-            with pin_locked(pin_file):
+            with self._pin_lock_held(pin_file, "share its build") as held:
+                if not held:
+                    # keep this step's own build: nothing is published
+                    return
                 if (pin := self._usable_pin(pin_file)) is not None and self._follow_pin(
                     pin
                 ):
@@ -3600,17 +3597,14 @@ class ROMSSimulation(Simulation):
             warning, when it could not be shared (the step keeps its own build).
         """
         staging: Path | None = None
-        copied = False
 
         def copy() -> None:
-            nonlocal copied
-            copied = True
             assert staging is not None
             self._copy_build_to(staging)
 
         try:
             staging = new_staging_dir(APP_NAME)
-            entry = publish_build(
+            entry, built = publish_build(
                 staging,
                 key.digest(),
                 build=copy,
@@ -3619,7 +3613,7 @@ class ROMSSimulation(Simulation):
                 and bool(self._build_reuse.rebuild_request),
                 keep_unshared=False,
             )
-            if copied:
+            if built:
                 self.log.info(f"Shared the ROMS build in the build cache at {entry}")
             else:
                 self._swap_to_entry(entry, key)
@@ -3851,6 +3845,43 @@ class ROMSSimulation(Simulation):
         self.log.info(f"The run's pinned ROMS build {entry} is used as it is")
         return entry
 
+    @contextmanager
+    def _pin_lock_held(self, pin_file: Path, purpose: str) -> "Iterator[bool]":
+        """Hold the exclusive lock of a pin, or warn once that it could not be had.
+
+        Lock order: a pin lock is always taken before any cache entry lock
+        (`publish_build`, `entry_locked`), never after. Take it here, then the
+        entry locks inside the block.
+
+        Parameters
+        ----------
+        pin_file : Path
+            The pin file (`pin_path`) to lock.
+        purpose : str
+            What the caller wanted the lock for, finishing the warning "Could not
+            lock the run's ROMS build pin ... to <purpose>".
+
+        Yields
+        ------
+        bool
+            `True` while the lock is held; `False`, with a warning, when another
+            holder kept it for `CACHE_LOCK_TIMEOUT` seconds (the caller decides
+            what to do without it). Errors raised in the block pass through
+            unchanged, including a `LockTimeoutError` of the block's own.
+        """
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(pin_locked(pin_file))
+            except LockTimeoutError as e:
+                self.log.warning(
+                    f"Could not lock the run's ROMS build pin {pin_file} to "
+                    f"{purpose}: {e}"
+                )
+                held = False
+            else:
+                held = True
+            yield held
+
     def _settle_pin(self, entry: Path) -> None:
         """Pin the cache entry this step adopted, unless the run has pinned one.
 
@@ -3866,8 +3897,10 @@ class ROMSSimulation(Simulation):
         if (pin_file := self._pin_file()) is None:
             return
         try:
-            with pin_locked(pin_file):
-                self._settle_pin_locked(pin_file, entry)
+            with self._pin_lock_held(pin_file, "pin the build it adopted") as held:
+                if held:
+                    self._settle_pin_locked(pin_file, entry)
+                # otherwise the pin is left as it is
         except (LockTimeoutError, OSError, CstarError, ValueError) as e:
             self.log.warning(
                 f"Could not pin the ROMS build {entry} for the run: {e}; "

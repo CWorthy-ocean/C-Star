@@ -26,6 +26,7 @@ from cstar.entrypoint.utils import (
     ARG_BUILD_FIRST,
     ARG_CLOBBER,
     ARG_PRE_RUN,
+    ARG_REBUILD,
     ARG_RUN_ID,
 )
 from cstar.execution.file_system import (
@@ -2280,6 +2281,13 @@ BUILD_FIRST_WITH_BUILD_CACHE_OFF: t.Final[str] = (
 """The refusal of ``--build-first`` while the build cache is off, by the submit
 commands and by `build_steps_ahead`."""
 
+REBUILD_WITH_BUILD_CACHE_OFF: t.Final[str] = (
+    f"{ARG_REBUILD} cannot be combined with {ENV_CSTAR_DISABLE_BUILD_CACHE}=1: "
+    "the build cache is off, so every step already compiles its own build"
+)
+"""The refusal of ``--rebuild`` while the build cache is off, by the submit
+commands and by `run_dag`."""
+
 
 async def build_steps_ahead(
     steps: "Sequence[LiveStep]", *, pre_run: bool
@@ -2420,10 +2428,16 @@ async def run_dag(
 
     Raises
     ------
+    ValueError
+        If `rebuild` is set while the build cache is off
+        (`CSTAR_DISABLE_BUILD_CACHE`); nothing is built, recorded or queued.
     PreRunFailedError
         If the run is a pre-run and a step it launched ended without being
         prepared.
     """
+    if rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE):
+        raise ValueError(REBUILD_WITH_BUILD_CACHE_OFF)
+
     steps = t.cast("list[LiveStep]", planner.flatten())
 
     # the run root is where `prepare_workplan` wrote the transformed workplan,
@@ -2541,7 +2555,13 @@ async def build_and_run_dag(
         manifest cannot be read, a step that reached Done or is still queued or
         running was edited and not clobbered, or the run-id has step state left
         by a run whose directory is gone.
+    ValueError
+        If `rebuild` is set while the build cache is off
+        (`CSTAR_DISABLE_BUILD_CACHE`), before the workplan is prepared.
     """
+    # before `build_dag` prepares and writes the run, as `run_dag` refuses it
+    if rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE):
+        raise ValueError(REBUILD_WITH_BUILD_CACHE_OFF)
     planner, prepared_wp_path, facts, carried = await build_dag(
         wp_path,
         run_id,

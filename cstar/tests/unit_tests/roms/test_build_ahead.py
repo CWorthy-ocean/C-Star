@@ -826,7 +826,8 @@ class TestPublishBuildKeepUnshared:
             )
 
         build.assert_called_once()
-        assert kept.exists() and ".unshared-" in kept.name
+        assert kept.built
+        assert kept.entry.exists() and ".unshared-" in kept.entry.name
 
     def test_false_removes_the_staging_and_raises(self, cache_home: Path) -> None:
         staging = new_staging_dir(APP_NAME)
