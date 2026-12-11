@@ -1140,7 +1140,7 @@ def test_marbl_only_outputs_name_every_switch_that_is_on_with_its_reason():
         "upscale_output": {"do_upscale": True},
     }
     with pytest.raises(ValueError) as exc_info:
-        check_marbl_only_outputs(settings, bgc_mode_is_marbl=False)
+        check_marbl_only_outputs(settings, bgc_mode_is_marbl=False, roms_ref="0.16.0")
     message = str(exc_info.value)
     assert "cdr_output.do_cdr_output=True, upscale_output.do_upscale=True" in message
     assert "cdr_output.F90 only under MARBL && CDR_FORCING" in message
@@ -1168,7 +1168,9 @@ def test_marbl_only_outputs_name_only_the_switch_that_is_on(
     section, flag, reason, other_reason
 ):
     with pytest.raises(ValueError, match=rf"^{section}\.{flag}=True but") as exc_info:
-        check_marbl_only_outputs({section: {flag: True}}, bgc_mode_is_marbl=False)
+        check_marbl_only_outputs(
+            {section: {flag: True}}, bgc_mode_is_marbl=False, roms_ref="0.16.0"
+        )
     message = exc_info.value.args[0]
     assert reason in message
     assert other_reason not in message

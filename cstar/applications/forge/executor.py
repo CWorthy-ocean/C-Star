@@ -2701,7 +2701,12 @@ class ForgeExecutor(BaseModel):
         # cdr_output.F90), and the MARBL diagnostics ucla-roms looks up by name,
         # unchecked.
         check_marbl_only_outputs(
-            self._settings_run_time, bgc_mode_is_marbl=bgc_mode == "marbl"
+            self._settings_run_time,
+            bgc_mode_is_marbl=bgc_mode == "marbl",
+            cdr_lite_tracers=bgc_mode == "cdr_lite",
+            roms_ref=str(effective_roms_ref)
+            if effective_roms_ref is not None
+            else None,
         )
         if self._settings_run_time.get("cdr_output", {}).get("do_cdr_output"):
             if not cppdefs.get("cdr_forcing"):

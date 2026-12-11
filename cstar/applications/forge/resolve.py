@@ -1523,7 +1523,12 @@ def build_forge_blueprint(
         & set(current_run_time_overrides.get("cdr_output") or {})
     ):
         _align_cdr_output_to_marbl_step(settings, roms_ref=effective_roms_ref)
-    check_marbl_only_outputs(settings, bgc_mode_is_marbl=bgc_mode == "marbl")
+    check_marbl_only_outputs(
+        settings,
+        bgc_mode_is_marbl=bgc_mode == "marbl",
+        cdr_lite_tracers=bgc_mode == "cdr_lite",
+        roms_ref=effective_roms_ref,
+    )
     if do_cdr_output:
         settings["cppdefs"]["cdr_forcing"] = True
         marbl = settings.setdefault("marbl_bgc", {})

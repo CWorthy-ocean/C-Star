@@ -342,12 +342,13 @@ _MARBL_ONLY_KEYS = [
     ("dic_alk_correction", "dcdt"),
     ("cdr_output", "do_cdr_output"),
     ("cdr_gas_exch_output", "do_cdr_gas_exch_output"),
-    ("upscale_output", "do_upscale"),
     ("cppdefs", "nhy_forcing"),
     ("cppdefs", "nox_forcing"),
     ("cdr_lite", "cdr_online_carbonate_sensitivity"),
 ]
 
+
+_MARBL_OR_LITE_KEYS = [("upscale_output", "do_upscale")]
 
 _EVERY_MODE_KEYS = [("ocean_vars", "wrt_file_his"), ("cppdefs", "sponge_tune")]
 
@@ -408,6 +409,8 @@ def test_settings_editor_builds_only_the_settings_that_apply_in_the_bgc_mode(
     for key in _MARBL_ONLY_KEYS:
         assert (key in editor._widgets) is (bgc_mode == "marbl"), key
     assert (_LITE_STREAM in editor._widgets) is (bgc_mode != "none")
+    for key in _MARBL_OR_LITE_KEYS:
+        assert (key in editor._widgets) is (bgc_mode != "none"), key
     for key in _EVERY_MODE_KEYS:
         assert key in editor._widgets, key
 
@@ -478,7 +481,7 @@ def test_settings_editor_defaults_to_marbl():
     editor = _SettingsEditor(
         W, _BGC_MODE_SETTINGS_SAMPLE, settings_cls=RunTimeSettingsV0_9_0
     )
-    for key in _MARBL_ONLY_KEYS:
+    for key in [*_MARBL_ONLY_KEYS, *_MARBL_OR_LITE_KEYS]:
         assert key in editor._widgets, key
 
 
@@ -848,10 +851,10 @@ def test_extract_data_is_built_only_for_a_parent_with_nesting_owned_fields_hidde
         (True, "marbl", _OUTPUT_CARD),
         (False, "marbl", _OUTPUT_MORE_TITLE),
         (True, "none", None),
-        (False, "cdr_lite", None),
+        (False, "cdr_lite", _OUTPUT_MORE_TITLE),
     ],
 )
-def test_upscale_output_is_main_for_a_child_else_more_and_marbl_only(
+def test_upscale_output_is_main_for_a_child_else_more_and_needs_marbl_or_cdr_lite(
     is_child, bgc_mode, where
 ):
     editor = _output_editor(is_child=is_child, bgc_mode=bgc_mode)

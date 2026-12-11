@@ -16,6 +16,7 @@ vocabulary -- every settings dict built here uses e.g.
 `frc_output_settings.output_period_frc`, not forge's `frc_output.output_period`.
 """
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,7 @@ from cstar.roms.precheck import (
     check_file_name_lengths,
     check_forcing_file_count,
     check_output_streams_divide_rst,
+    check_output_written_in_window,
     check_restart_period_divisible_by_dt,
     max_forcing_files,
 )
@@ -505,9 +507,11 @@ def _cppdefs_for_row(row):
     """A cppdefs mapping that satisfies `row`'s cppdef guard (empty if none)."""
     cppdefs = {}
     for name in row.cppdef_guard:
-        # "marbl_or_bec2" is the synthetic name for `MARBL || BIOLOGY_BEC2`
-        # (see `_cppdef_guard_satisfied`) -- satisfy it via `marbl`.
-        cppdefs["marbl" if name == "marbl_or_bec2" else name] = True
+        # "marbl_or_bec2" (`MARBL || BIOLOGY_BEC2`) and "marbl_or_cdr_lite" are
+        # synthetic names (see `_cppdef_guard_satisfied`) -- satisfy them via
+        # `marbl`.
+        synthetic = name in ("marbl_or_bec2", "marbl_or_cdr_lite")
+        cppdefs["marbl" if synthetic else name] = True
     return cppdefs
 
 
@@ -1108,6 +1112,75 @@ def test_pre_0_17_0_stream_rows_keep_the_old_key_names():
     assert info.value.keys == ("nrpf_uscl", "output_period_uscl")
     check_output_streams_divide_rst(
         settings, cppdefs=_ALL_ON, schema=RomsNamelistV0_17_0
+    )
+
+
+# ucla-roms 0.17.0 writes the upscaling output for MARBL or CDR_LITE tracers:
+# `_build_switches` gives a 0.17 run without MARBL `cdr_lite` from its tracer count.
+_CDR_LITE_ONLY = {
+    "marbl": False,
+    "marbl_diags": False,
+    "cdr_lite": True,
+    "upscaling": True,
+    "cdr_forcing": True,
+    "diagnostics": True,
+}
+_NO_TRACERS = {**_CDR_LITE_ONLY, "cdr_lite": False}
+
+
+def _upscale_only_settings(**upscale):
+    """Weekly restarts and the upscaling output, which writes at the end of the run,
+    in a one-day run of 12 steps.
+    """
+    settings = _base_settings()
+    settings["basic_output_settings"]["output_period_rst"] = 604800.0
+    settings["basic_output_settings"]["monthly_restarts"] = False
+    settings["time_stepping"] = {"dt": 7200.0, "ntimes": 12}
+    settings["upscale_settings"] = {"do_upscale": True, **upscale}
+    return settings
+
+
+def test_v0_17_0_upscale_counts_with_cdr_lite_tracers_only():
+    """Rule K counts a CDR_LITE-only 0.17 run's upscaling output as a write; a run
+    with neither MARBL nor CDR_LITE tracers (ROMS stops at start-up) does not.
+    """
+    settings = _upscale_only_settings(output_period_upscale=86400, nrpf_upscale=1)
+    check_output_written_in_window(
+        settings,
+        _CDR_LITE_ONLY,
+        start_date=datetime(2012, 1, 1),
+        schema=RomsNamelistV0_17_0,
+    )
+    with pytest.raises(NamelistConsistencyError, match="No output stream writes"):
+        check_output_written_in_window(
+            settings,
+            _NO_TRACERS,
+            start_date=datetime(2012, 1, 1),
+            schema=RomsNamelistV0_17_0,
+        )
+
+
+def test_v0_17_0_upscale_period_checked_with_cdr_lite_tracers_only():
+    """Rule A checks a CDR_LITE-only 0.17 run's upscaling period (5 x 7200 s does
+    not divide the weekly restart period), as ROMS does; earlier releases compile
+    upscaling only with MARBL and MARBL_DIAGS.
+    """
+    settings = _upscale_only_settings(output_period_upscale=7200, nrpf_upscale=5)
+    with pytest.raises(NamelistConsistencyError) as info:
+        check_output_streams_divide_rst(
+            settings, cppdefs=_CDR_LITE_ONLY, schema=RomsNamelistV0_17_0
+        )
+    assert info.value.keys == ("nrpf_upscale", "output_period_upscale")
+    check_output_streams_divide_rst(
+        settings, cppdefs=_NO_TRACERS, schema=RomsNamelistV0_17_0
+    )
+    settings["upscale_settings"] = {
+        "do_upscale": True,
+        "output_period_uscl": 7200,
+        "nrpf_uscl": 5,
+    }
+    check_output_streams_divide_rst(
+        settings, cppdefs=_CDR_LITE_ONLY, schema=RomsNamelistV0_16_0
     )
 
 
