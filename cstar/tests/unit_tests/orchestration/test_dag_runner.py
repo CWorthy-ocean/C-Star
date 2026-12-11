@@ -80,23 +80,23 @@ from cstar.orchestration.manifest import (
     ATTEMPTS_DIR_NAME,
     DEFINITION_HASH_SCHEME,
     RUN_MANIFEST_NAME,
-    STEP_START_NAME,
+    STEP_PROGRESS_NAME,
     Attempt,
     AttemptStatus,
     ExecutionFacts,
     RunManifest,
     StepEntry,
     StepFacts,
+    StepProgress,
     StepRecord,
-    StepStart,
     carried_digest,
     describe_steps,
     latest_attempt_dir,
     read_run_manifest,
     transformed_workplans,
     write_run_manifest,
+    write_step_progress,
     write_step_record,
-    write_step_start,
 )
 from cstar.orchestration.models import (
     KEY_CLOBBER,
@@ -906,9 +906,9 @@ def _on_disk(tmp_path: Path, scenario: str) -> None:
     """Leave in `tmp_path` what a failed attempt 1 (job 100) left, by scenario."""
     execution = ExecutionFacts(scheduler="pbs", job_id="100")
     if scenario in ("staged", "started"):
-        write_step_start(
+        write_step_progress(
             tmp_path,
-            StepStart(
+            StepProgress(
                 run_id="r",
                 step="Seg",
                 execution=execution,
@@ -933,7 +933,7 @@ def _on_disk(tmp_path: Path, scenario: str) -> None:
             ),
         )
     elif scenario == "unreadable":
-        (tmp_path / STEP_START_NAME).write_text("{not: [valid")
+        (tmp_path / STEP_PROGRESS_NAME).write_text("{not: [valid")
 
 
 @pytest.mark.asyncio

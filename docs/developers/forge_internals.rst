@@ -375,7 +375,7 @@ the layout; ``executor.py`` and ``app.py`` take the directory names from it.
    * - ``output/``
      - the published copy of ``B_{name}.yaml``
      - emptied in place
-   * - ``logs/``, ``tasks/``, root files such as ``cstar-step.yaml`` and ``cstar-step-start.yaml``
+   * - ``logs/``, ``tasks/``, root files such as ``cstar-step.yaml`` and ``cstar-step-progress.yaml``
      - the launcher's records and ``forge_*.log``
      - kept
 

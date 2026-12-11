@@ -33,8 +33,8 @@ from cstar.orchestration.manifest import (
     DEFINITION_HASH_SCHEME,
     MANIFEST_LOCK_NAME,
     RUN_MANIFEST_NAME,
+    STEP_PROGRESS_NAME,
     STEP_RECORD_NAME,
-    STEP_START_NAME,
     Attempt,
     AttemptStatus,
     CarriedInputs,
@@ -47,8 +47,8 @@ from cstar.orchestration.manifest import (
     SourceDataRef,
     StepEntry,
     StepFacts,
+    StepProgress,
     StepRecord,
-    StepStart,
     WorkplanIdentity,
     _blueprint_data,
     _now,
@@ -68,8 +68,8 @@ from cstar.orchestration.manifest import (
     product_digest,
     product_paths,
     read_run_manifest,
+    read_step_progress,
     read_step_record,
-    read_step_start,
     record_is_of_submission,
     record_product_digests,
     record_submission,
@@ -78,8 +78,8 @@ from cstar.orchestration.manifest import (
     status_of_record,
     workplan_content_hash,
     write_run_manifest,
+    write_step_progress,
     write_step_record,
-    write_step_start,
 )
 from cstar.orchestration.models import (
     SCHEDULER_LAUNCHER_NAMES,
@@ -222,8 +222,8 @@ class TestRoundTrip:
         assert path == tmp_path / "step" / STEP_RECORD_NAME
         assert read_step_record(tmp_path / "step") == record
 
-    def test_step_start(self, tmp_path: Path) -> None:
-        start = StepStart(
+    def test_step_progress(self, tmp_path: Path) -> None:
+        start = StepProgress(
             run_id="run",
             step="one",
             execution=ExecutionFacts(scheduler="pbs", job_id="12.desched1"),
@@ -232,13 +232,13 @@ class TestRoundTrip:
             staged_at=NOW + timedelta(seconds=5),
         )
 
-        path = write_step_start(tmp_path / "step", start)
+        path = write_step_progress(tmp_path / "step", start)
 
-        assert path == tmp_path / "step" / STEP_START_NAME
-        assert read_step_start(tmp_path / "step") == start
+        assert path == tmp_path / "step" / STEP_PROGRESS_NAME
+        assert read_step_progress(tmp_path / "step") == start
 
-    def test_step_start_is_none_when_absent(self, tmp_path: Path) -> None:
-        assert read_step_start(tmp_path) is None
+    def test_step_progress_is_none_when_absent(self, tmp_path: Path) -> None:
+        assert read_step_progress(tmp_path) is None
 
     def test_default_execution_facts_are_not_written(self, tmp_path: Path) -> None:
         """A record that says nothing of what ran it writes no `execution` key, and
@@ -2819,7 +2819,7 @@ def test_find_transformed_workplan_chooses_the_authored_workplans_by_stem(
 
 
 class TestRecordIsOfSubmission:
-    """`record_is_of_submission` tells a start marker or a record of the submission
+    """`record_is_of_submission` tells a progress marker or a record of the submission
     at hand from one an earlier run left.
     """
 

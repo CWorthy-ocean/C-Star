@@ -69,7 +69,7 @@ KEY_TASK: t.Literal["task"] = "task"
 if t.TYPE_CHECKING:
     from networkx import DiGraph
 
-    from cstar.orchestration.manifest import StepRecord, StepStart
+    from cstar.orchestration.manifest import StepProgress, StepRecord
 
 
 class Status(IntEnum):
@@ -236,7 +236,7 @@ class ProcessHandle(BaseModel):
     run_uuid: str = Field(default="")
     """The uuid of the run manifest the process was launched for; empty on sentinels written before it was recorded, or when the manifest could not be written."""
     step_dir: str = Field(default="")
-    """The step's working directory, where its process writes the start marker and the step record.
+    """The step's working directory, where its process writes the progress marker and the step record.
 
     Empty on a sentinel written before it was recorded, which gets scheduler-only
     behaviour: `Launcher.step_report` cannot tell what the step wrote.
@@ -915,22 +915,24 @@ class Planner(LoggingMixin):
 class StepReport:
     """What a step's working directory holds of one submission of the step.
 
-    `start` and `record` are `None` when the directory has no such file, when it
+    `progress` and `record` are `None` when the directory has no such file, when it
     cannot be read, or when an earlier submission of the step wrote it.
     """
 
-    start: "StepStart | None"
-    """The step's start marker."""
+    progress: "StepProgress | None"
+    """The step's progress marker."""
 
     record: "StepRecord | None"
     """The step's record."""
 
     staged: bool | None = None
-    """Whether the step's directory is ready to resume from, whichever submission
-    wrote its marker. `True` when the marker says `staged`; `False` when it says
-    `started`, or when the directory holds neither marker nor record (the step
-    never ran there); `None` when that cannot be told: the marker cannot be read,
-    or a record exists with no marker (a build that wrote none ran the step)."""
+    """Whether the step's directory was staged, whichever submission wrote its
+    marker. `True` when the marker says `staged`; `False` when it says `started`,
+    or when the directory holds neither marker nor record (the step never ran
+    there); `None` when that cannot be told: the marker cannot be read, or a
+    record exists with no marker (a build that wrote none ran the step). A staged
+    step is resumed only when its application is resumable (see
+    `apply_resume_overrides`)."""
 
 
 class Launcher(t.Protocol, t.Generic[_THandle]):
@@ -1052,7 +1054,7 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         """Read what a step wrote in its working directory.
 
         This is the one place that builds a path into a step's directory to learn
-        its status. `start` and `record` are evidence about this submission: a
+        its status. `progress` and `record` are evidence about this submission: a
         file that an earlier submission of the step left, or that cannot be read,
         counts as absent. `staged` describes the directory, whichever submission
         wrote the marker, because a directory staged by an earlier attempt can
@@ -1073,8 +1075,8 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         # `manifest` imports this module
         from cstar.orchestration.manifest import (
             DOCUMENT_READ_ERRORS,
+            read_step_progress,
             read_step_record,
-            read_step_start,
             record_is_of_submission,
         )
 
@@ -1099,7 +1101,7 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
                 submitted_at=handle.submitted_at,
             )
 
-        marker, marker_unreadable = _read(read_step_start, "start marker")
+        marker, marker_unreadable = _read(read_step_progress, "progress marker")
         record, record_unreadable = _read(read_step_record, "record")
 
         staged: bool | None
@@ -1113,7 +1115,7 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         else:
             staged = False
 
-        start = (
+        progress = (
             marker
             if marker and _of_submission(marker.started_at, marker.execution.job_id)
             else None
@@ -1123,7 +1125,7 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
             if record and _of_submission(record.start_at, record.execution.job_id)
             else None
         )
-        return StepReport(start, record, staged)
+        return StepReport(progress, record, staged)
 
     @classmethod
     async def update_status(

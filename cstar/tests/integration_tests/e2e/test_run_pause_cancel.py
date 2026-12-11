@@ -22,7 +22,7 @@ import pytest
 import yaml
 
 from cstar.base.utils import slugify
-from cstar.orchestration.manifest import STEP_START_NAME, read_step_start
+from cstar.orchestration.manifest import STEP_PROGRESS_NAME, read_step_progress
 from cstar.orchestration.orchestration import Status
 from cstar.tests.integration_tests.cli_harness import (
     CANCELLED,
@@ -273,7 +273,7 @@ def test_resume_after_cancelling_steps_that_never_started_runs_them(
     gated_run: GatedRun,
 ) -> None:
     """Steps cancelled while they wait at the gate never started their runners,
-    so they left no start marker; submitting again with ``--resume`` runs them to
+    so they left no progress marker; submitting again with ``--resume`` runs them to
     ``Done``, and each finished step's marker says ``started``.
 
     Only the ROMS applications are resumable, so these ``hello_world`` steps
@@ -287,7 +287,7 @@ def test_resume_after_cancelling_steps_that_never_started_runs_them(
 
     assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     assert run.statuses() == dict.fromkeys(SHAPE, CANCELLED)
-    assert not [s for s, d in dirs.items() if (d / STEP_START_NAME).exists()]
+    assert not [s for s, d in dirs.items() if (d / STEP_PROGRESS_NAME).exists()]
 
     run.gate.touch()
     proc = run.cstar(
@@ -298,7 +298,7 @@ def test_resume_after_cancelling_steps_that_never_started_runs_them(
     assert run.statuses() == dict.fromkeys(SHAPE, DONE), run.diagnostics()
 
     for step, directory in dirs.items():
-        start = read_step_start(directory)
+        start = read_step_progress(directory)
         assert start is not None, step
         assert start.phase == "started", step
         assert start.step == step

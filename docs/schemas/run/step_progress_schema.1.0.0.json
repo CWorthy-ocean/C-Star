@@ -64,7 +64,7 @@
         }
     },
     "additionalProperties": false,
-    "description": "That a step process started, and how far its preparation got.\n\nWritten by the step process into its working directory before the step's\nrecord exists, so that a step still running, or ended without a record, can\nbe told from one that never started.",
+    "description": "How far a step process got: that it started, and whether it staged.\n\nWritten by the step process into its working directory before the step's\nrecord exists, so that a step still running, or ended without a record, can\nbe told from one that never started, and a staged step can be resumed. It\nnever holds how the step ended; only the step's record does.",
     "properties": {
         "schema_version": {
             "default": "1.0.0",
@@ -123,6 +123,6 @@
         "started_at",
         "phase"
     ],
-    "title": "StepStart",
+    "title": "StepProgress",
     "type": "object"
 }

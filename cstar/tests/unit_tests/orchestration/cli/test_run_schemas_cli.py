@@ -19,7 +19,7 @@ from cstar.cli.run.schemas import CMD_NAME
 from cstar.cli.run.schemas import app as app_schemas
 from cstar.cli.workplan.schemas import CMD_NAME as WP_CMD_NAME
 from cstar.cli.workplan.schemas import app as app_wp_schemas
-from cstar.orchestration.manifest import RunManifest, StepRecord, StepStart
+from cstar.orchestration.manifest import RunManifest, StepProgress, StepRecord
 from cstar.orchestration.models import Workplan
 
 # a sub-app with one command is invoked without its name; a group needs a parent
@@ -37,7 +37,7 @@ def test_run_schemas_writes_every_schema(tmp_path: Path) -> None:
     expected = {
         f"run_manifest_schema.{RunManifest.model_fields['schema_version'].default}.json",
         f"step_record_schema.{StepRecord.model_fields['schema_version'].default}.json",
-        f"step_start_schema.{StepStart.model_fields['schema_version'].default}.json",
+        f"step_progress_schema.{StepProgress.model_fields['schema_version'].default}.json",
     }
     assert {p.name for p in output.iterdir()} == expected
     for name in expected:
@@ -46,13 +46,13 @@ def test_run_schemas_writes_every_schema(tmp_path: Path) -> None:
         assert "properties" in schema
 
 
-def test_the_published_step_start_schema_matches_the_model(tmp_path: Path) -> None:
-    """Verify the step start marker schema in `docs/schemas/run` is the model's."""
-    version = StepStart.model_fields["schema_version"].default
-    name = f"step_start_schema.{version}.json"
+def test_the_published_step_progress_schema_matches_the_model(tmp_path: Path) -> None:
+    """Verify the step progress marker schema in `docs/schemas/run` is the model's."""
+    version = StepProgress.model_fields["schema_version"].default
+    name = f"step_progress_schema.{version}.json"
     repo_root = Path(cstar.__file__).resolve().parents[1]
 
-    write_model_schema(StepStart, tmp_path / name)
+    write_model_schema(StepProgress, tmp_path / name)
 
     published = repo_root / "docs" / "schemas" / "run" / name
     assert json.loads(published.read_text()) == json.loads(

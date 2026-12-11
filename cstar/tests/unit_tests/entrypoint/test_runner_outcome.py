@@ -19,12 +19,12 @@ from cstar.cli.blueprint.run import app
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import (
-    STEP_START_NAME,
+    STEP_PROGRESS_NAME,
     ExecutionFacts,
-    StepStart,
+    StepProgress,
+    read_step_progress,
     read_step_record,
-    read_step_start,
-    write_step_start,
+    write_step_progress,
 )
 
 
@@ -358,7 +358,7 @@ def test_start_writes_the_marker_with_the_start_facts(
     runner = make_runner()
     runner._on_start()
 
-    start = read_step_start(tmp_path)
+    start = read_step_progress(tmp_path)
     assert start is not None
     assert start.phase == "started"
     assert start.staged_at is None
@@ -378,7 +378,7 @@ def test_the_marker_is_written_with_facts_read_late(
         runner._on_start()
 
     assert runner._start_facts is None
-    start = read_step_start(tmp_path)
+    start = read_step_progress(tmp_path)
     assert start is not None
     assert start.phase == "started"
 
@@ -392,7 +392,7 @@ def test_unwritable_marker_never_changes_the_outcome(
     runner = make_runner()
     with (
         mock.patch(
-            "cstar.entrypoint.runner.write_step_start",
+            "cstar.entrypoint.runner.write_step_progress",
             side_effect=OSError("disk full"),
         ),
         caplog.at_level(logging.WARNING),
@@ -402,8 +402,8 @@ def test_unwritable_marker_never_changes_the_outcome(
     runner.add_state(ExecutionStatus.COMPLETED)
     runner._on_shutdown()
 
-    assert "Unable to write the step start marker" in caplog.text
-    assert read_step_start(tmp_path) is None
+    assert "Unable to write the step progress marker" in caplog.text
+    assert read_step_progress(tmp_path) is None
     assert runner.outcome == ExecutionStatus.COMPLETED
     assert _record(tmp_path)[0] == str(ExecutionStatus.COMPLETED)
 
@@ -431,9 +431,9 @@ def test_a_resumed_attempt_keeps_a_staged_directory_staged(
     """
     earlier = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
     if on_disk in ("staged", "started"):
-        write_step_start(
+        write_step_progress(
             tmp_path,
-            StepStart(
+            StepProgress(
                 run_id="",
                 step="hello",
                 execution=ExecutionFacts(scheduler="pbs", job_id="100"),
@@ -443,13 +443,13 @@ def test_a_resumed_attempt_keeps_a_staged_directory_staged(
             ),
         )
     elif on_disk == "unreadable":
-        (tmp_path / STEP_START_NAME).write_text("{not: [valid")
+        (tmp_path / STEP_PROGRESS_NAME).write_text("{not: [valid")
     runner = make_runner()
     runner.request.resume = resume
 
     runner._on_start()
 
-    start = read_step_start(tmp_path)
+    start = read_step_progress(tmp_path)
     assert start is not None
     assert start.phase == expected
     assert start.execution.job_id == ""
@@ -461,11 +461,11 @@ def test_mark_staged_rewrites_the_marker(make_runner: _Factory, tmp_path: Path) 
     """Staging keeps the start time and adds the time it was staged."""
     runner = make_runner()
     runner._on_start()
-    started = read_step_start(tmp_path)
+    started = read_step_progress(tmp_path)
 
     runner._mark_staged()
 
-    staged = read_step_start(tmp_path)
+    staged = read_step_progress(tmp_path)
     assert started is not None
     assert staged is not None
     assert staged.phase == "staged"

@@ -1696,7 +1696,7 @@ async def apply_resume_overrides(
     from scratch on this reload.
 
     A resumable step is resumed when its working directory is staged: the
-    start marker there, whichever submission wrote it, says `staged` (see
+    progress marker there, whichever submission wrote it, says `staged` (see
     `StepReport.staged`). One whose directory was never staged (cancelled while
     queued, or stopped during setup or build) has nothing to attach to, so it
     is left untouched and reported too, and runs from scratch like any failed

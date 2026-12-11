@@ -91,8 +91,8 @@ RUN_MANIFEST_NAME: t.Final[str] = "cstar-run.yaml"
 STEP_RECORD_NAME: t.Final[str] = "cstar-step.yaml"
 """The file name of the step record, in the step's working directory."""
 
-STEP_START_NAME: t.Final[str] = "cstar-step-start.yaml"
-"""The file name of the step's start marker, beside the step record."""
+STEP_PROGRESS_NAME: t.Final[str] = "cstar-step-progress.yaml"
+"""The file name of the step's progress marker, beside the step record."""
 
 MANIFEST_LOCK_NAME: t.Final[str] = "manifest.lock"
 """The name of the lock file serializing run-manifest writers, in the run's state directory."""
@@ -472,15 +472,16 @@ class StepRecord(ConfiguredBaseModel, VersionedDocument):
     """The errors the step reported."""
 
 
-class StepStart(ConfiguredBaseModel, VersionedDocument):
-    """That a step process started, and how far its preparation got.
+class StepProgress(ConfiguredBaseModel, VersionedDocument):
+    """How far a step process got: that it started, and whether it staged.
 
     Written by the step process into its working directory before the step's
     record exists, so that a step still running, or ended without a record, can
-    be told from one that never started.
+    be told from one that never started, and a staged step can be resumed. It
+    never holds how the step ended; only the step's record does.
     """
 
-    SCHEMA_LABEL: t.ClassVar[str] = "step start marker"
+    SCHEMA_LABEL: t.ClassVar[str] = "step progress marker"
 
     schema_version: str = Field(default="1.0.0")
     """The schema version for the document."""
@@ -956,8 +957,10 @@ def read_step_record(step_root: Path, *, tolerant: bool = False) -> StepRecord |
     )
 
 
-def read_step_start(step_root: Path, *, tolerant: bool = False) -> StepStart | None:
-    """Read a step's start marker.
+def read_step_progress(
+    step_root: Path, *, tolerant: bool = False
+) -> StepProgress | None:
+    """Read a step's progress marker.
 
     Parameters
     ----------
@@ -969,7 +972,7 @@ def read_step_start(step_root: Path, *, tolerant: bool = False) -> StepStart | N
 
     Returns
     -------
-    StepStart | None
+    StepProgress | None
         The marker, or `None` when the step has not written one.
 
     Raises
@@ -980,9 +983,9 @@ def read_step_start(step_root: Path, *, tolerant: bool = False) -> StepStart | N
         If the marker cannot be read or is invalid.
     """
     return _read(
-        step_root / STEP_START_NAME,
-        StepStart,
-        "step start marker",
+        step_root / STEP_PROGRESS_NAME,
+        StepProgress,
+        "step progress marker",
         tolerant=tolerant,
     )
 
@@ -1016,7 +1019,7 @@ def record_is_of_submission(
     ----------
     start_at : datetime or None
         When the step process that wrote the file started (`StepRecord.start_at`
-        or `StepStart.started_at`); `None` when it never started.
+        or `StepProgress.started_at`); `None` when it never started.
     recorded_job_id : str
         The job id the file records (`ExecutionFacts.job_id`); empty outside a job.
     launcher : str
@@ -1173,14 +1176,14 @@ def require_recorded_files(step_root: Path, paths: "Sequence[Path]") -> None:
         raise CstarError(msg)
 
 
-def _write(path: Path, document: "RunManifest | StepRecord | StepStart") -> Path:
+def _write(path: Path, document: "RunManifest | StepRecord | StepProgress") -> Path:
     """Write a document atomically, at the schema version `for_writing` gives.
 
     Parameters
     ----------
     path : Path
         The file to write.
-    document : RunManifest | StepRecord | StepStart
+    document : RunManifest | StepRecord | StepProgress
         The manifest, record or marker; its `schema_version` is updated in place
         to the version written.
 
@@ -1237,8 +1240,8 @@ def write_step_record(step_root: Path, record: StepRecord) -> Path:
     return _write(step_root / STEP_RECORD_NAME, record)
 
 
-def write_step_start(step_root: Path, start: StepStart) -> Path:
-    """Write a step's start marker, replacing any previous one atomically.
+def write_step_progress(step_root: Path, progress: StepProgress) -> Path:
+    """Write a step's progress marker, replacing any previous one atomically.
 
     The write is synced to disk like the record's: the marker decides whether
     `--resume` keeps a step's output or deletes it, so a crash must not lose it.
@@ -1247,7 +1250,7 @@ def write_step_start(step_root: Path, start: StepStart) -> Path:
     ----------
     step_root : Path
         The step's working directory.
-    start : StepStart
+    progress : StepProgress
         The marker to write.
 
     Returns
@@ -1255,7 +1258,7 @@ def write_step_start(step_root: Path, start: StepStart) -> Path:
     Path
         The file written.
     """
-    return _write(step_root / STEP_START_NAME, start)
+    return _write(step_root / STEP_PROGRESS_NAME, progress)
 
 
 @contextmanager

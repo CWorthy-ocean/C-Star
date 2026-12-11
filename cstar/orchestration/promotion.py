@@ -24,8 +24,8 @@ from cstar.execution.file_system import DirectoryManager, symlink_relative
 from cstar.orchestration.manifest import (
     ATTEMPTS_DIR_NAME,
     RUN_MANIFEST_NAME,
+    STEP_PROGRESS_NAME,
     STEP_RECORD_NAME,
-    STEP_START_NAME,
     TRANSFORMED_WORKPLAN_GLOBS,
     read_run_manifest,
 )
@@ -318,7 +318,7 @@ def _artifacts(root: Path, manifest: "RunManifest") -> "Iterator[Entry]":
     for step in manifest.steps:
         working = _within(root, step.working_dir)
         fs = RomsFileSystemManager(root / working)
-        for name in (STEP_RECORD_NAME, STEP_START_NAME):
+        for name in (STEP_RECORD_NAME, STEP_PROGRESS_NAME):
             if (entry := _entry(root, working / name)) is not None:
                 yield entry
         yield from _tree(root, working / fs.logs_dir.relative_to(fs.root_dir))

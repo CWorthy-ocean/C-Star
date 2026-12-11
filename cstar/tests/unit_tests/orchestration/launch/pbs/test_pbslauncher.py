@@ -342,7 +342,7 @@ async def test_pbslauncher_forgotten_job_asks_step_report_for_the_record(
     tmp_path: Path,
 ) -> None:
     """Verify the record of a forgotten job comes through `step_report`."""
-    report = StepReport(start=None, record=_record(outcome="failed", job_id=JOB))
+    report = StepReport(progress=None, record=_record(outcome="failed", job_id=JOB))
     handle = _handle(step_dir=tmp_path)
 
     with (

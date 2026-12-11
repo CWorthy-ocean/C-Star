@@ -37,9 +37,9 @@ from cstar.entrypoint.utils import (
 )
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
 from cstar.orchestration.manifest import (
+    STEP_PROGRESS_NAME,
     STEP_RECORD_NAME,
-    STEP_START_NAME,
-    read_step_start,
+    read_step_progress,
 )
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import deserialize
@@ -875,8 +875,8 @@ async def test_runner_on_start_without_pre_run_launches(
 
 
 def _phase(runner: UclaRomsRunner) -> str | None:
-    """Read the phase of the start marker in the runner's working directory."""
-    start = read_step_start(runner.blueprint.effective_working_dir)
+    """Read the phase of the progress marker in the runner's working directory."""
+    start = read_step_progress(runner.blueprint.effective_working_dir)
     return start.phase if start else None
 
 
@@ -919,7 +919,7 @@ async def test_runner_marks_started_before_setup_and_staged_when_ready(
 
     assert set(seen.values()) == {"started"}
     assert _phase(sim_runner) == "staged"
-    start = read_step_start(sim_runner.blueprint.effective_working_dir)
+    start = read_step_progress(sim_runner.blueprint.effective_working_dir)
     assert start is not None
     assert start.staged_at is not None
     assert start.staged_at >= start.started_at
@@ -960,13 +960,14 @@ async def test_a_failing_marker_write_only_warns(
         mock.patch.object(sim_runner, "run", mock.AsyncMock()),
         mock.patch.object(sim_runner, "simulation", mock_simulation),
         mock.patch(
-            "cstar.entrypoint.runner.write_step_start", side_effect=OSError("disk full")
+            "cstar.entrypoint.runner.write_step_progress",
+            side_effect=OSError("disk full"),
         ),
         caplog.at_level(logging.WARNING),
     ):
         await sim_runner.execute()
 
-    assert "Unable to write the step start marker" in caplog.text
+    assert "Unable to write the step progress marker" in caplog.text
     mock_simulation.run.assert_called_once()
 
 
@@ -982,7 +983,7 @@ def test_a_launch_refused_in_init_writes_no_marker(
     with pytest.raises(CstarError, match="Refusing to launch ROMS"):
         UclaRomsRunner(request, service_config)
 
-    assert not (working_dir / STEP_START_NAME).exists()
+    assert not (working_dir / STEP_PROGRESS_NAME).exists()
 
 
 def _runner_request(
