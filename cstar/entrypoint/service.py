@@ -150,6 +150,18 @@ class Service(ABC, LoggingMixin):
         """
         self.log.trace(f"Starting {self._service_type}")
 
+    def _on_error(self, ex: Exception) -> None:
+        """Empty hook method for use by subclasses.
+
+        Called when an exception ends the service early (a failure to start, in
+        the event loop or in `_on_delay`), before the service shuts down.
+
+        Parameters
+        ----------
+        ex : Exception
+            The exception that ended the service.
+        """
+
     def _on_shutdown(self) -> None:
         """Empty hook method for use by subclasses.
 
@@ -357,6 +369,7 @@ class Service(ABC, LoggingMixin):
         except Exception as e:
             self._stop_event.set()
             self.log.exception("Unable to start service.")
+            self._on_error(e)
             exc = e
 
         while not self._stop_event.is_set():
@@ -364,9 +377,10 @@ class Service(ABC, LoggingMixin):
                 self.acknowledge_hc()
                 await self._on_iteration()
                 self._on_iteration_complete()
-            except Exception:
+            except Exception as e:
                 self._stop_event.set()
                 self.log.exception("Terminating service due to failure in event loop.")
+                self._on_error(e)
                 continue
 
             # shutdown if not set to run as a service
@@ -391,6 +405,7 @@ class Service(ABC, LoggingMixin):
                     self.log.exception(
                         "Terminating service due to failure in _on_delay."
                     )
+                    self._on_error(e)
                     exc = e
 
         self._shutdown()
