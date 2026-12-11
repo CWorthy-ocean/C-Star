@@ -19,7 +19,7 @@ import pytest
 from cstar.base.utils import utc_now
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import PBSJob, PBSJobInfo
-from cstar.orchestration.launch.pbs import PBSHandle, PBSLauncher
+from cstar.orchestration.launch.pbs import QSTAT_CHUNK, PBSHandle, PBSLauncher
 from cstar.orchestration.manifest import (
     ExecutionFacts,
     StepRecord,
@@ -547,5 +547,52 @@ async def test_pbslauncher_does_not_query_the_job_of_another_launcher() -> None:
 
     with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
         assert await PBSLauncher.query_status(handle) is Status.Running
+
+    get_jobs.assert_not_awaited()
+
+
+async def test_pbslauncher_update_statuses_asks_once_for_every_job() -> None:
+    """Verify one `qstat` serves many handles, and each is updated in place."""
+    ids = [f"{n}.desched1" for n in (1, 2, 3)]
+    handles = [_handle(i, name=f"s{i}", status=Status.Submitted) for i in ids]
+    get_jobs = _jobs(*(PBSJobInfo(job_id=i, job_state="R") for i in ids))
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
+        updates = await PBSLauncher.update_statuses(handles)
+
+    get_jobs.assert_awaited_once_with(ids)
+    assert [(c, h.status) for c, h in updates] == [(True, Status.Running)] * 3
+
+
+async def test_pbslauncher_update_statuses_asks_in_chunks() -> None:
+    """Verify more jobs than `QSTAT_CHUNK` are asked about in chunks, to stay under
+    the command-line limit, and each handle still gets its own answer.
+    """
+    handles = [
+        _handle(f"{n}.desched1", name=f"s{n}") for n in range(2 * QSTAT_CHUNK + 50)
+    ]
+
+    async def get_jobs(ids: list[str]) -> dict[str, PBSJobInfo]:
+        return {i: PBSJobInfo(job_id=i, job_state="R") for i in ids}
+
+    asked = mock.AsyncMock(side_effect=get_jobs)
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", asked):
+        updates = await PBSLauncher.update_statuses(handles)
+
+    assert [len(c.args[0]) for c in asked.await_args_list] == [
+        QSTAT_CHUNK,
+        QSTAT_CHUNK,
+        50,
+    ]
+    assert all(h.status is Status.Running for _, h in updates)
+
+
+async def test_pbslauncher_update_statuses_of_nothing_asks_nothing() -> None:
+    """Verify no handle, no `qstat`."""
+    get_jobs = _jobs()
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
+        assert await PBSLauncher.update_statuses([]) == []
 
     get_jobs.assert_not_awaited()

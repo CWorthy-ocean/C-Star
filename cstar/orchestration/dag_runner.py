@@ -422,6 +422,10 @@ async def _refresh_sentinels(
 ) -> list[ProcessHandle]:
     """Load a run's sentinels and bring each status up to date.
 
+    A sentinel with a terminal status is final for its submission: it is not asked
+    about and its step's files are not read. The others go to the launcher in one
+    call.
+
     Parameters
     ----------
     run_id : str
@@ -440,7 +444,8 @@ async def _refresh_sentinels(
     sentinels = await load_sentinels(launcher.handle_klass())
 
     # ensure most recent status is retrieved in case of crash or system failure
-    updates = await asyncio.gather(*map(launcher.update_status, sentinels))
+    in_progress = [h for h in sentinels if not Status.is_terminal(h.status)]
+    updates = await launcher.update_statuses(in_progress)
     changes = [h for (is_updated, h) in updates if is_updated]
 
     sem = asyncio.Semaphore(MAX_CONCURRENCY)

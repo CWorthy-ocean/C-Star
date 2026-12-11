@@ -18,11 +18,13 @@ from cstar.base.exceptions import (
 from cstar.base.utils import utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.handler import ExecutionStatus
+from cstar.execution.scheduler_job import SlurmBatch, SlurmStep
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
     ComputeEnvironment,
     SchedulerComputeSpec,
 )
+from cstar.orchestration.launch.common import end_attempt
 from cstar.orchestration.launch.local import LocalLauncher
 from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.models import KEY_CLOBBER, KEY_PRE_RUN, ComputeNeeds, Step
@@ -840,8 +842,8 @@ async def test_slurmlauncher_launch_adopts_the_submission_of_a_prior_handle(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=running),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": running}),
         ),
         mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
         mock.patch("cstar.orchestration.launch.common.utc_now") as now,
@@ -895,8 +897,8 @@ async def test_slurmlauncher_launch_ignores_the_sentinel_of_another_run(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=completed),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": completed}),
         ),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
@@ -936,8 +938,8 @@ async def test_slurmlauncher_launch_attaches_to_done_pre_run(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=unrelated),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": unrelated}),
         ) as mock_batch,
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
@@ -957,8 +959,8 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
     mock_run_id: str,
 ) -> None:
     """Verify a sentinel written before launcher names were recorded is treated
-    as the SLURM launcher's own: SLURM is queried and its verdict (failed)
-    overrides the persisted status.
+    as the SLURM launcher's own: a pre-run saved as running is queried, and
+    SLURM's verdict (failed) overrides the persisted status.
     """
     workplan = deserialize(wp_templates_dir / "single_step.yaml", Workplan)
     live_step = LiveStep.from_step(workplan.steps[0])
@@ -967,7 +969,7 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
         pid="12345",
         name=live_step.name,
         run_id=mock_run_id,
-        status=Status.Done,
+        status=Status.Running,
         pre_run=True,
     )
     assert prior_handle.launcher_name == ""
@@ -978,15 +980,15 @@ async def test_slurmlauncher_launch_queries_unnamed_pre_run_sentinel(
 
     with (
         mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batch",
-            mock.AsyncMock(return_value=failed),
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={"12345": failed}),
         ) as mock_batch,
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job(captured)),
     ):
         await SlurmLauncher.launch(live_step, [], run_uuid="")
 
-    mock_batch.assert_awaited_once_with("12345")
+    mock_batch.assert_awaited_once_with(["12345"])
     assert ARG_CLOBBER in captured["command"]
     assert ARG_RESUME not in captured["command"]
 
@@ -1079,9 +1081,10 @@ def _slurm_doubles(
     *,
     scancel_error: Exception | None = None,
 ) -> t.Iterator[_Doubles]:
-    """Stand in for SLURM: its status answers (a query beyond them fails), its
-    `scancel`, and a submission that is job 4242. `events` lists, in order, the
-    `scancel` and the submission that happened.
+    """Stand in for SLURM: its status answers for the prior job 12345 (a query
+    beyond them fails), the jobs it does not list, its `scancel`, and a
+    submission that is job 4242. `events` lists, in order, the `scancel` and the
+    submission that happened.
     """
 
     def scancel(*args: t.Any, **kwargs: t.Any) -> None:
@@ -1089,17 +1092,22 @@ def _slurm_doubles(
         if scancel_error:
             raise scancel_error
 
+    answers = iter(statuses)
+
+    def sacct(job_ids: t.Iterable[str]) -> dict[str, t.Any]:
+        return {
+            job_id: mock.Mock(status=next(answers))
+            for job_id in job_ids
+            if job_id == "12345"
+        }
+
     doubles = _Doubles(
-        batch=mock.AsyncMock(side_effect=[mock.Mock(status=s) for s in statuses]),
+        batch=mock.AsyncMock(side_effect=sacct),
         scancel=mock.Mock(side_effect=scancel),
         adapt_step=mock.Mock(side_effect=_capture_command_job(captured, events)),
     )
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_slurm_batch", doubles.batch),
-        mock.patch(
-            "cstar.orchestration.launch.slurm.get_slurm_batches",
-            mock.AsyncMock(return_value={}),
-        ),
+        mock.patch("cstar.orchestration.launch.slurm.get_slurm_batches", doubles.batch),
         mock.patch("cstar.orchestration.launch.common._run_cmd", doubles.scancel),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", doubles.adapt_step),
@@ -1464,3 +1472,173 @@ async def test_prune_completed_dependencies_without_dependencies() -> None:
 
     assert remaining == []
     get_batches.assert_not_awaited()
+
+
+SLURM = "cstar.orchestration.launch.slurm"
+"""The module the launcher looks `get_slurm_batches` up in."""
+
+JOB = "12345"
+"""The job the status tests ask about."""
+
+
+def _sacct(job_id: str, state: str) -> SlurmBatch:
+    """Build the batch `sacct` reports for a job in `state`, from its output."""
+    output = (
+        f"{job_id}  step 2026-03-05T14:43:39 2026-03-05T14:44:05 "
+        f"2026-03-05T14:44:07 {state}\n"
+        f"{job_id}.batch  batch 2026-03-05T14:44:05 2026-03-05T14:44:05 "
+        f"2026-03-05T14:44:07 {state}\n"
+    )
+    return SlurmBatch(SlurmStep.many_from_sacct(output))
+
+
+def _job(
+    pid: str = JOB, *, status: Status = Status.Running, name: str = "step"
+) -> SlurmHandle:
+    """Build the handle of a SLURM job."""
+    return SlurmHandle(
+        pid=pid,
+        name=name,
+        run_id="r",
+        launcher_name=SlurmLauncher.name,
+        status=status,
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param("COMPLETED", Status.Done, id="completed"),
+        pytest.param("CANCELLED by 1000", Status.Cancelled, id="cancelled"),
+        pytest.param("FAILED", Status.Failed, id="failed"),
+        pytest.param("TIMEOUT", Status.Cancelled, id="timeout"),
+        pytest.param("DEADLINE", Status.Cancelled, id="deadline"),
+    ],
+)
+async def test_slurmlauncher_update_status_maps_how_a_job_ended(
+    state: str, expected: Status
+) -> None:
+    """Verify `update_status` saves the C-Star status of how SLURM says a job
+    ended; a job ended for its walltime is Cancelled.
+    """
+    handle = _job()
+
+    with mock.patch(
+        f"{SLURM}.get_slurm_batches",
+        mock.AsyncMock(return_value={JOB: _sacct(JOB, state)}),
+    ):
+        changed, updated = await SlurmLauncher.update_status(handle)
+
+    assert changed
+    assert updated.status is expected
+
+
+async def test_slurmlauncher_keeps_the_saved_status_for_a_state_it_does_not_know(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a state missing from `sacct_status_map` keeps the saved status, with
+    a warning, instead of failing the whole refresh.
+    """
+    handle = _job(status=Status.Running)
+
+    with (
+        caplog.at_level(logging.WARNING, logger=SLURM),
+        mock.patch(
+            f"{SLURM}.get_slurm_batches",
+            mock.AsyncMock(return_value={JOB: _sacct(JOB, "REVOKED")}),
+        ),
+    ):
+        changed, updated = await SlurmLauncher.update_status(handle)
+
+    assert not changed
+    assert updated.status is Status.Running
+    assert "does not know" in caplog.text
+
+
+async def test_slurmlauncher_update_statuses_makes_one_sacct_call() -> None:
+    """Verify k jobs are asked about in one `sacct`, each handle gets its own answer,
+    and a handle another launcher made keeps its saved status unasked.
+    """
+    handles = [_job(str(n), name=f"s{n}", status=Status.Submitted) for n in (1, 2)]
+    foreign = _job("9", name="other", status=Status.Running)
+    foreign.launcher_name = "local"
+    batches = {"1": _sacct("1", "COMPLETED"), "2": _sacct("2", "RUNNING")}
+    get_batches = mock.AsyncMock(return_value=batches)
+
+    with mock.patch(f"{SLURM}.get_slurm_batches", get_batches):
+        updates = await SlurmLauncher.update_statuses([*handles, foreign])
+
+    get_batches.assert_awaited_once_with(["1", "2"])
+    assert [(c, h.status) for c, h in updates] == [
+        (True, Status.Done),
+        (True, Status.Running),
+        (False, Status.Running),
+    ]
+
+
+async def test_slurmlauncher_update_statuses_of_nothing_asks_nothing() -> None:
+    """Verify no handle, no `sacct`."""
+    get_batches = mock.AsyncMock(return_value={})
+
+    with mock.patch(f"{SLURM}.get_slurm_batches", get_batches):
+        assert await SlurmLauncher.update_statuses([]) == []
+
+    get_batches.assert_not_awaited()
+
+
+async def test_slurmlauncher_query_status_asks_about_a_cancelled_job_until_it_ends(
+    single_step: LiveStep,
+) -> None:
+    """Verify `query_status` asks SLURM about a handle saved as terminal: after an
+    accepted `scancel` the handle reads `Cancelled` while the job is still exiting,
+    and `end_attempt` polls until it has ended. A shortcut here would end that wait
+    at once and let a `--clobber` clear the directory under the job.
+    """
+    handle = _job(status=Status.Cancelled)
+    states = iter(["RUNNING", "RUNNING", "CANCELLED"])
+
+    async def sacct(job_ids: t.Iterable[str]) -> dict[str, SlurmBatch]:
+        return {JOB: _sacct(JOB, next(states))}
+
+    batches = mock.AsyncMock(side_effect=sacct)
+
+    with (
+        mock.patch(f"{SLURM}.get_slurm_batches", batches),
+        mock.patch("cstar.orchestration.launch.common._run_cmd"),
+        mock.patch("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0),
+    ):
+        final = await end_attempt(SlurmLauncher, single_step, handle)
+
+    assert batches.await_count == 3
+    assert final is Status.Cancelled
+
+
+async def test_slurmlauncher_launch_does_not_submit_again_a_done_step_that_left_accounting(
+    single_step: LiveStep, mock_run_id: str
+) -> None:
+    """Verify re-entering a run adopts a step saved as Done whose job `sacct` no
+    longer lists: the sentinel is final, so nothing is asked and nothing is
+    submitted (it used to be written back as Unsubmitted and submitted again).
+    """
+    await StateRepository().put_sentinel(
+        SlurmHandle(
+            pid=JOB,
+            name=single_step.name,
+            run_id=mock_run_id,
+            launcher_name=SlurmLauncher.name,
+            status=Status.Done,
+        )
+    )
+    # a purged job: sacct lists nothing
+    sacct = mock.AsyncMock(return_value={})
+
+    with (
+        mock.patch(f"{SLURM}.get_slurm_batches", sacct),
+        mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
+    ):
+        task = await SlurmLauncher.launch(single_step, [], run_uuid="")
+
+    adapt_step.assert_not_called()
+    sacct.assert_not_awaited()
+    assert task.handle.pid == JOB
+    assert task.handle.status is Status.Done

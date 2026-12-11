@@ -208,6 +208,33 @@ def waits_on_replaced_dependency(
     )
 
 
+async def prior_status(
+    launcher: "type[Launcher[_THandle]]", handle: _THandle
+) -> Status:
+    """Read the status of a step's prior handle when a launch reloads it.
+
+    A prior handle saved with a terminal status is final for its submission: it
+    is not asked about again, since a scheduler that has forgotten the job would
+    read it as never having run, and its step's files are not read. Only a new
+    submission replaces it. This is not `query_status`, which `end_attempt` polls
+    until a cancelled job has really ended.
+
+    Parameters
+    ----------
+    launcher : type[Launcher]
+        The launcher that reloads the handle.
+    handle : ProcessHandle
+        The prior handle, read from the step's sentinel.
+
+    Returns
+    -------
+    Status
+    """
+    if Status.is_terminal(handle.status):
+        return handle.status
+    return await launcher.query_status(handle)
+
+
 def _clobbers_after_failure(application: str) -> bool:
     """Whether a step of `application` is clobbered when its failed attempt re-runs.
 
@@ -1087,7 +1114,7 @@ class SchedulerLauncher(Launcher[_THandle]):
 
         if prior_handle:
             # use persisted task as sentinel only; query the scheduler for up-to-date status
-            last_status = await cls.query_status(prior_handle)
+            last_status = await prior_status(cls, prior_handle)
             untracked = untracked_location(prior_handle, cls.name)
             reuse_prior = resolve_prior_attempt(
                 step,
@@ -1121,19 +1148,41 @@ class SchedulerLauncher(Launcher[_THandle]):
         )
 
     @classmethod
-    async def _query_job(cls, handle: _THandle) -> Status:
-        """Ask the scheduler for the status of a job this launcher submitted.
+    async def _query_jobs(cls, handles: "Sequence[_THandle]") -> list[Status]:
+        """Ask the scheduler for the status of jobs this launcher submitted, in one call.
 
         Parameters
         ----------
-        handle : ProcessHandle
-            The handle of the job.
+        handles : Sequence[ProcessHandle]
+            The handles of the jobs; none of them another launcher's.
 
         Returns
         -------
-        Status
+        list[Status]
+            One per handle, in order.
         """
         raise NotImplementedError
+
+    @classmethod
+    async def _statuses(cls, handles: "Sequence[_THandle]") -> list[Status]:
+        """Read each handle's status: the scheduler's for the launcher's own jobs, in
+        one call, and the persisted one for a handle another launcher made.
+        """
+        own = [h for h in handles if not is_foreign_handle(h, cls.name)]
+        queried = iter(await cls._query_jobs(own) if own else [])
+        statuses: list[Status] = []
+        for handle in handles:
+            if is_foreign_handle(handle, cls.name):
+                log.debug(
+                    "Handle for %r was created by the %r launcher; using its "
+                    "persisted status",
+                    handle.name,
+                    handle.launcher_name,
+                )
+                statuses.append(handle.status)
+            else:
+                statuses.append(next(queried))
+        return statuses
 
     @classmethod
     async def query_status(
@@ -1141,6 +1190,10 @@ class SchedulerLauncher(Launcher[_THandle]):
         item: "Task[_THandle] | _THandle",
     ) -> Status:
         """Retrieve the status of an item.
+
+        This asks about a handle whatever its saved status: after an accepted
+        cancel the saved status is `Cancelled` while the job is still exiting, and
+        `end_attempt` polls here until it has ended.
 
         Parameters
         ----------
@@ -1153,15 +1206,31 @@ class SchedulerLauncher(Launcher[_THandle]):
             The current status of the item.
         """
         handle = item.handle if isinstance(item, Task) else item
-        if is_foreign_handle(handle, cls.name):
-            msg = (
-                f"Handle for {handle.name!r} was created by the "
-                f"{handle.launcher_name!r} launcher; using its persisted status"
-            )
-            log.debug(msg)
-            return handle.status
+        return (await cls._statuses([handle]))[0]
 
-        return await cls._query_job(handle)
+    @classmethod
+    async def update_statuses(
+        cls,
+        handles: "Sequence[_THandle]",
+    ) -> "list[tuple[bool, _THandle]]":
+        """Query and update the status of many tasks in one scheduler call.
+
+        Parameters
+        ----------
+        handles : Sequence[ProcessHandle]
+            The handles to query.
+
+        Returns
+        -------
+        list[tuple[bool, ProcessHandle]]
+            For each handle, in order: whether its status changed, and the handle.
+        """
+        updates: list[tuple[bool, _THandle]] = []
+        for handle, status in zip(handles, await cls._statuses(handles)):
+            changed = handle.status != status
+            handle.status = status
+            updates.append((changed, handle))
+        return updates
 
     @classmethod
     async def update_status(
@@ -1181,13 +1250,7 @@ class SchedulerLauncher(Launcher[_THandle]):
             Whether the status changed, and the handle.
         """
         handle = item.handle if isinstance(item, Task) else item
-        prior = handle.status
-        current = await cls.query_status(item)
-
-        if changed := (prior != current):
-            handle.status = current
-
-        return changed, handle
+        return (await cls.update_statuses([handle]))[0]
 
     @classmethod
     def cancel_command(cls, job_id: str) -> str:

@@ -14,7 +14,13 @@ from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_PBS
 
+if t.TYPE_CHECKING:
+    from collections.abc import Sequence
+
 log = get_logger(__name__)
+
+QSTAT_CHUNK: t.Final[int] = 100
+"""The most job ids one `qstat` is asked about, to stay under argument limits."""
 
 
 class PBSHandle(ProcessHandle):
@@ -145,21 +151,23 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         return status
 
     @classmethod
-    async def _query_job(cls, handle: PBSHandle) -> Status:
-        """Ask PBS for the status of a job.
+    async def _query_jobs(cls, handles: "Sequence[PBSHandle]") -> list[Status]:
+        """Ask PBS for the status of jobs, with one `qstat` per `QSTAT_CHUNK` of them.
 
         Parameters
         ----------
-        handle : PBSHandle
-            The handle of the job.
+        handles : Sequence[PBSHandle]
+            The handles of the jobs.
 
         Returns
         -------
-        Status
+        list[Status]
+            One per handle, in order.
         """
-        info = (await get_pbs_jobs([handle.pid]))[handle.pid]
-        log.trace(f"Retrieved status `{info.status}` for PBS job `{handle.pid}`")
-        return cls._status_of(handle, info)
+        infos: dict[str, PBSJobInfo] = {}
+        for i in range(0, len(handles), QSTAT_CHUNK):
+            infos |= await get_pbs_jobs([h.pid for h in handles[i : i + QSTAT_CHUNK]])
+        return [cls._status_of(h, infos[h.pid]) for h in handles]
 
     @classmethod
     async def _completed_job_ids(cls, dependencies: list[PBSHandle]) -> set[str]:

@@ -1147,6 +1147,29 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         ...
 
     @classmethod
+    async def update_statuses(
+        cls,
+        handles: Sequence[_THandle],
+    ) -> list[tuple[bool, _THandle]]:
+        """Query and update the status of many tasks.
+
+        A launcher whose scheduler answers for many jobs at once overrides this to
+        ask once. The default asks about each handle in turn through
+        `update_status`.
+
+        Parameters
+        ----------
+        handles : Sequence[_THandle]
+            The handles to query for status updates.
+
+        Returns
+        -------
+        list[tuple[bool, _THandle]]
+            For each handle, in order: whether its status changed, and the handle.
+        """
+        return list(await asyncio.gather(*map(cls.update_status, handles)))
+
+    @classmethod
     async def cancel(cls, item: Task[_THandle]) -> Task[_THandle]:
         """Cancel a task, if possible.
 
