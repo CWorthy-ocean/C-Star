@@ -124,7 +124,7 @@ class TestStagedFileChecksumCache:
     def _settled(self) -> Generator[None]:
         """Make every file count as changed long ago."""
         later = time.time_ns() + 10 * staged_data._SETTLE_NS
-        with mock.patch.object(staged_data.time, "time_ns", return_value=later):
+        with mock.patch.object(staged_data, "_now_ns", return_value=later):
             yield
 
     def test_repeated_exists_locally_hashes_once(self, tmp_path: Path) -> None:
@@ -153,7 +153,15 @@ class TestStagedFileChecksumCache:
         assert staged.changed_from_source is False
         before = os.stat(path)
 
-        path.write_bytes(b"9876543210")
+        # rewrite until the change time moves: filesystems with coarse
+        # timestamps give two quick writes the same ctime
+        for _ in range(500):
+            path.write_bytes(b"9876543210")
+            if os.stat(path).st_ctime_ns != before.st_ctime_ns:
+                break
+            time.sleep(0.005)
+        else:
+            pytest.skip("change time did not advance")
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
         assert staged.changed_from_source is True
@@ -173,7 +181,7 @@ class TestStagedFileChecksumCache:
         path, staged = self._hashed_file(tmp_path)
 
         with (
-            mock.patch.object(staged_data.time, "time_ns", return_value=0),
+            mock.patch.object(staged_data, "_now_ns", return_value=0),
             mock.patch(
                 "cstar.io.staged_data._get_sha256_hash",
                 wraps=staged_data._get_sha256_hash,
@@ -183,6 +191,59 @@ class TestStagedFileChecksumCache:
             assert not staged.changed_from_source
 
         assert hashed.call_count == 2
+
+    def test_a_write_during_the_hash_is_not_remembered(self, tmp_path: Path) -> None:
+        """A file rewritten while it is hashed is hashed again on the next check."""
+        path, staged = self._hashed_file(tmp_path)
+        real_hash = staged_data._get_sha256_hash
+
+        def hash_then_get_rewritten(p: Path) -> str:
+            digest = real_hash(p)
+            path.write_bytes(b"9876543210")  # same size, new mtime and ctime
+            os.utime(path, ns=(0, 1_000_000_000))
+            return digest
+
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash",
+            side_effect=hash_then_get_rewritten,
+        ):
+            staged.changed_from_source
+
+        assert staged._verified_as is None
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash", wraps=real_hash
+        ) as hashed:
+            assert staged.changed_from_source is True
+        assert hashed.call_count == 1
+
+    def test_a_hash_outlasting_the_settle_time_is_not_remembered(
+        self, tmp_path: Path
+    ) -> None:
+        """A file unsettled when the check began stays unsettled however long the hash."""
+        path, staged = self._hashed_file(tmp_path)
+        mtime = os.stat(path).st_mtime_ns
+        real_hash = staged_data._get_sha256_hash
+        hashes: list[Path] = []
+
+        def slow_hash(p: Path) -> str:
+            hashes.append(p)
+            return real_hash(p)
+
+        # the clock stands at the file's last change until a hash has run, then
+        # reads well past the settle time, as after hashing hundreds of GB
+        def clock() -> int:
+            return mtime + (10 * staged_data._SETTLE_NS if hashes else 0)
+
+        with (
+            mock.patch.object(staged_data, "_now_ns", side_effect=clock),
+            mock.patch("cstar.io.staged_data._get_sha256_hash", side_effect=slow_hash),
+        ):
+            assert not staged.changed_from_source
+            assert staged._verified_as is None
+            hashes.clear()
+            assert not staged.changed_from_source
+
+        assert len(hashes) == 1
 
     def test_clear_cache_forgets_the_match(self, tmp_path: Path) -> None:
         """`_clear_cache` drops the remembered match with the checksum."""

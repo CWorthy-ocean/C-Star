@@ -77,6 +77,11 @@ _SETTLE_NS: t.Final[int] = 2_000_000_000
 the coarsest timestamp granularity (2 s) of the filesystems inputs live on."""
 
 
+def _now_ns() -> int:
+    """The current time in nanoseconds (a seam for tests)."""
+    return time.time_ns()
+
+
 def _file_identity(stat: os.stat_result) -> tuple[int, ...]:
     """What tells a file apart from a modified one without reading it.
 
@@ -161,6 +166,9 @@ class StagedFile(StagedData):
                 return True
 
         if self._sha256:
+            # read the clock before the stat the identity comes from, so a long
+            # hash cannot make a file that was still changing look settled
+            settled = _now_ns() - _SETTLE_NS
             current = os.stat(resolved_path)
             identity = _file_identity(current)
             if identity != self._verified_as:
@@ -168,9 +176,13 @@ class StagedFile(StagedData):
                     self._verified_as = None
                     return True
                 # a file written within the timestamp granularity could change
-                # again without its stat changing: check it again next time
-                settled = time.time_ns() - _SETTLE_NS
-                if max(current.st_mtime_ns, current.st_ctime_ns) < settled:
+                # again without its stat changing, and one rewritten while it
+                # was hashed was not the file that matched: check both again
+                unchanged = _file_identity(os.stat(resolved_path)) == identity
+                if (
+                    unchanged
+                    and max(current.st_mtime_ns, current.st_ctime_ns) < settled
+                ):
                     self._verified_as = identity
 
         return False
