@@ -1,5 +1,7 @@
 import os
 import shutil
+import time
+from collections.abc import Generator
 from pathlib import Path
 from unittest import mock
 
@@ -112,10 +114,18 @@ class TestStagedFileChecksumCache:
 
     @staticmethod
     def _hashed_file(tmp_path: Path) -> tuple[Path, staged_data.StagedFile]:
+        """A hashed staged file whose last change is old enough to be remembered."""
         path = tmp_path / "input.nc"
         path.write_bytes(b"0123456789")
         sha = staged_data._get_sha256_hash(path)
         return path, staged_data.StagedFile(source=mock.Mock(), path=path, sha256=sha)
+
+    @pytest.fixture(autouse=True)
+    def _settled(self) -> Generator[None]:
+        """Make every file count as changed long ago."""
+        later = time.time_ns() + 10 * staged_data._SETTLE_NS
+        with mock.patch.object(staged_data.time, "time_ns", return_value=later):
+            yield
 
     def test_repeated_exists_locally_hashes_once(self, tmp_path: Path) -> None:
         """Asking whether an unmodified hashed input exists reads it only once."""
@@ -157,6 +167,22 @@ class TestStagedFileChecksumCache:
         path.write_bytes(b"0123456789")
 
         assert staged.changed_from_source is False
+
+    def test_a_file_changed_just_now_is_hashed_again(self, tmp_path: Path) -> None:
+        """A match on a file changed within the settle time is not remembered."""
+        path, staged = self._hashed_file(tmp_path)
+
+        with (
+            mock.patch.object(staged_data.time, "time_ns", return_value=0),
+            mock.patch(
+                "cstar.io.staged_data._get_sha256_hash",
+                wraps=staged_data._get_sha256_hash,
+            ) as hashed,
+        ):
+            assert not staged.changed_from_source
+            assert not staged.changed_from_source
+
+        assert hashed.call_count == 2
 
     def test_clear_cache_forgets_the_match(self, tmp_path: Path) -> None:
         """`_clear_cache` drops the remembered match with the checksum."""

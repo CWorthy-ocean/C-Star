@@ -1,5 +1,7 @@
 import os
 import shutil
+import time
+import typing as t
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -68,6 +70,11 @@ class StagedData(ABC):
     @abstractmethod
     def reset(self) -> None:
         """Revert to original staged state if changed_from_source."""
+
+
+_SETTLE_NS: t.Final[int] = 2_000_000_000
+"""How long after its last change a file's checksum match is remembered: past
+the coarsest timestamp granularity (2 s) of the filesystems inputs live on."""
 
 
 def _file_identity(stat: os.stat_result) -> tuple[int, ...]:
@@ -154,12 +161,17 @@ class StagedFile(StagedData):
                 return True
 
         if self._sha256:
-            identity = _file_identity(os.stat(resolved_path))
+            current = os.stat(resolved_path)
+            identity = _file_identity(current)
             if identity != self._verified_as:
                 if self._sha256 != _get_sha256_hash(resolved_path):
                     self._verified_as = None
                     return True
-                self._verified_as = identity
+                # a file written within the timestamp granularity could change
+                # again without its stat changing: check it again next time
+                settled = time.time_ns() - _SETTLE_NS
+                if max(current.st_mtime_ns, current.st_ctime_ns) < settled:
+                    self._verified_as = identity
 
         return False
 
