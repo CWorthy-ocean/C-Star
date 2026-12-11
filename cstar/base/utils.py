@@ -53,6 +53,10 @@ def coerce_datetime(datetime: str | dt.datetime) -> dt.datetime:
         return dateutil.parser.parse(datetime)
 
 
+_HASH_CHUNK_BYTES: t.Final[int] = 1 << 20
+"""Bytes read at a time when a file is checksummed."""
+
+
 def _get_sha256_hash(file_path: str | Path) -> str:
     """Calculate the 256-bit SHA checksum of a file.
 
@@ -74,7 +78,7 @@ def _get_sha256_hash(file_path: str | Path) -> str:
 
     sha256_hash = hashlib.sha256()
     with file_path.open("rb") as file:
-        for chunk in iter(lambda: file.read(4096), b""):
+        for chunk in iter(lambda: file.read(_HASH_CHUNK_BYTES), b""):
             sha256_hash.update(chunk)
 
     file_hash = sha256_hash.hexdigest()

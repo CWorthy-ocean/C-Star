@@ -107,6 +107,67 @@ class TestStagedFileChangedFromSource:
         assert sf.changed_from_source is True
 
 
+class TestStagedFileChecksumCache:
+    """The checksum is read once and again only when the file may have changed."""
+
+    @staticmethod
+    def _hashed_file(tmp_path: Path) -> tuple[Path, staged_data.StagedFile]:
+        path = tmp_path / "input.nc"
+        path.write_bytes(b"0123456789")
+        sha = staged_data._get_sha256_hash(path)
+        return path, staged_data.StagedFile(source=mock.Mock(), path=path, sha256=sha)
+
+    def test_repeated_exists_locally_hashes_once(self, tmp_path: Path) -> None:
+        """Asking whether an unmodified hashed input exists reads it only once."""
+        from cstar.tests.unit_tests.fake_abc_subclasses import FakeInputDataset
+
+        path, staged = self._hashed_file(tmp_path)
+        dataset = FakeInputDataset(location=str(path))
+        dataset._working_copy = staged
+
+        with mock.patch(
+            "cstar.io.staged_data._get_sha256_hash",
+            wraps=staged_data._get_sha256_hash,
+        ) as hashed:
+            assert all(dataset.exists_locally for _ in range(5))
+
+        assert hashed.call_count == 1
+
+    def test_detects_a_modification_that_keeps_size_and_mtime(
+        self, tmp_path: Path
+    ) -> None:
+        """Content rewritten in place, at the same size and with the modification
+        time put back, is still caught after a cached match.
+        """
+        path, staged = self._hashed_file(tmp_path)
+        assert staged.changed_from_source is False
+        before = os.stat(path)
+
+        path.write_bytes(b"9876543210")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        assert staged.changed_from_source is True
+
+    def test_rehashes_after_a_change_is_undone(self, tmp_path: Path) -> None:
+        """A mismatch is not cached: once the content matches again, so does the file."""
+        path, staged = self._hashed_file(tmp_path)
+        path.write_bytes(b"changed!!!")
+        assert staged.changed_from_source is True
+
+        path.write_bytes(b"0123456789")
+
+        assert staged.changed_from_source is False
+
+    def test_clear_cache_forgets_the_match(self, tmp_path: Path) -> None:
+        """`_clear_cache` drops the remembered match with the checksum."""
+        _, staged = self._hashed_file(tmp_path)
+        assert staged.changed_from_source is False
+
+        staged._clear_cache()
+
+        assert staged._verified_as is None
+
+
 class TestStagedRepository:
     def test_init_runs_git_rev_parse(self, tmp_path):
         """Tests that StagedRepository.__init__ runs `git rev-parse` to set _checkout_hash attr."""
