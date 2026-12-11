@@ -121,6 +121,12 @@ child's boundary data as ``<name>_bry.*.nc``, which the child's run reads
 with the ``nest-from`` :doc:`directive <../../workplans/directives>`. More
 than one child needs ucla-roms 0.12.0 or later, which reads up to eight.
 
+``include_pressure_fluxes: true`` adds the baroclinic pressure fluxes to that
+child's boundary data. The parent run then computes them every step
+(``calc_pflx``). Only sponge tuning in the child reads them, and Forge leaves
+sponge tuning off in a child, so leave it off unless you run the child with a
+namelist of your own.
+
 .. _forge-regional-surface-forcing:
 
 Regional surface forcing

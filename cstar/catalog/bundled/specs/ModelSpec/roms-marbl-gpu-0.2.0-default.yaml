@@ -106,7 +106,7 @@ model_settings:
   flux_frc:
     interp_flux_frc: true
   calc_pflx:
-    calc_pflx: false  # Forge turns it on for a parent that extracts child boundaries, and for sponge tuning
+    calc_pflx: false  # Forge turns it on for a parent whose child sets include_pressure_fluxes, and for sponge tuning
     timescale: 86400
   pipe_frc:
     pipe_source: false

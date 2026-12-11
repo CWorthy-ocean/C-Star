@@ -6954,25 +6954,85 @@ def test_no_tidal_item_forces_runtime_tide_switches_off():
     assert cfg_ana.model_settings["tides"]["pot_tides"] is True
 
 
+_SPONGE_TUNE_ON = {"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": True}}
+
+
 @pytest.mark.parametrize(
-    ("settings", "expected"),
+    ("settings", "extracts_pressure_fluxes", "expected"),
     [
-        ({}, False),
-        ({"extract_data": {"do_extract": True}}, True),
-        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": True}}, True),
-        ({"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": False}}, False),
-        ({"sponge_tune": {"ub_tune": False}, "cppdefs": {"sponge_tune": True}}, False),
+        ({}, False, False),
+        # a parent whose children ask for no pressure fluxes extracts without them
+        ({"extract_data": {"do_extract": True}}, False, False),
+        ({"extract_data": {"do_extract": True}}, True, True),
+        # only an extraction writes them
+        ({"extract_data": {"do_extract": False}}, True, False),
+        (_SPONGE_TUNE_ON, False, True),
+        (
+            {"sponge_tune": {"ub_tune": True}, "cppdefs": {"sponge_tune": False}},
+            False,
+            False,
+        ),
+        (
+            {"sponge_tune": {"ub_tune": False}, "cppdefs": {"sponge_tune": True}},
+            False,
+            False,
+        ),
     ],
 )
-def test_calc_pflx_forced_on_where_roms_needs_the_pressure_fluxes(settings, expected):
-    """ucla-roms >= 0.17.0 stops when a parent extracts its children's boundaries,
-    or sponge tuning runs, without calc_pflx, and pays for the fluxes every step
-    when it is on: roms-marbl-0.17-default leaves it off and Forge turns it on
+def test_calc_pflx_forced_on_where_roms_needs_the_pressure_fluxes(
+    settings, extracts_pressure_fluxes, expected
+):
+    """ucla-roms >= 0.17.0 stops when a parent extracts the pressure fluxes for a
+    child, or sponge tuning runs, without calc_pflx, and pays for the fluxes every
+    step when it is on: roms-marbl-0.17-default leaves it off and Forge turns it on
     only there, past an explicit override.
     """
     settings = {"calc_pflx": {"calc_pflx": False, "timescale": 86400}, **settings}
-    force_run_time_switches(settings, is_child=False, has_tidal_forcing=True)
+    force_run_time_switches(
+        settings,
+        is_child=False,
+        has_tidal_forcing=True,
+        extracts_pressure_fluxes=extracts_pressure_fluxes,
+    )
     assert settings["calc_pflx"]["calc_pflx"] is expected
+
+
+def test_calc_pflx_is_never_forced_off():
+    """A ModelSpec default or an override of ``calc_pflx: true`` stays where ROMS
+    does not need the fluxes: the rule only turns it on.
+    """
+    settings = {
+        "calc_pflx": {"calc_pflx": True, "timescale": 86400},
+        "extract_data": {"do_extract": True},
+    }
+    force_run_time_switches(
+        settings,
+        is_child=False,
+        has_tidal_forcing=True,
+        extracts_pressure_fluxes=False,
+    )
+    assert settings["calc_pflx"]["calc_pflx"] is True
+
+
+@pytest.mark.parametrize("fluxes", [False, True])
+def test_a_parent_computes_pressure_fluxes_only_for_a_child_that_asks(fluxes):
+    """On roms-marbl-0.17-default (calc_pflx off) a parent turns calc_pflx on only
+    when one of its children sets include_pressure_fluxes: the other child's
+    nesting file lists no up/vp, and ROMS extracts its boundaries without them.
+    """
+    cfg = _build(
+        model_path=BUNDLED_CATALOG_ROOT
+        / "specs"
+        / "ModelSpec"
+        / "roms-marbl-0.17-default.yaml",
+        children={
+            "plain": {"grid_kwargs": _CHILD_GRID},
+            "tuned": {"grid_kwargs": _CHILD_GRID, "include_pressure_fluxes": fluxes},
+        },
+        nest_period=1800.0,
+    )
+    assert cfg.model_settings["extract_data"]["do_extract"] is True
+    assert cfg.model_settings["calc_pflx"]["calc_pflx"] is fluxes
 
 
 def test_the_0_17_default_spec_leaves_calc_pflx_off():

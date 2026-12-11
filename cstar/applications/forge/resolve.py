@@ -68,6 +68,7 @@ from cstar.applications.forge.blueprint import (
     TidalForcingItem,
     TopographySource,
     UserProvidedFile,
+    children_include_pressure_fluxes,
     infer_cdr_mode,
     require_grid_file_vertical_coordinate,
     roms_pin_reads_cppdefs_opt,
@@ -1455,6 +1456,7 @@ def build_forge_blueprint(
         settings,
         is_child=grid_kwargs_parent is not None,
         has_tidal_forcing=bool(tidal_items),
+        extracts_pressure_fluxes=children_include_pressure_fluxes(nested),
     )
 
     # ----- CDR releases against the run --------------------------------------
@@ -2326,7 +2328,11 @@ def _compute_v_sponge_default(grid_kwargs: dict[str, Any], grid: Any = None) -> 
 
 
 def force_run_time_switches(
-    settings: dict[str, Any], *, is_child: bool, has_tidal_forcing: bool
+    settings: dict[str, Any],
+    *,
+    is_child: bool,
+    has_tidal_forcing: bool,
+    extracts_pressure_fluxes: bool,
 ) -> None:
     """Set, in place, the run-time switches the blueprint's inputs decide: off where
     ROMS would read input this blueprint never generates, on where ROMS needs them.
@@ -2341,11 +2347,14 @@ def force_run_time_switches(
       attribute), so the ModelSpec's defaults would send ROMS looking for tidal
       input that was never generated -- except with ``ana_tides``, which
       computes tides analytically and needs no input file.
-    - ``calc_pflx`` goes on for a parent that extracts its children's boundaries
-      (``extract_data.do_extract``) and for sponge tuning (``sponge_tune.ub_tune``
-      with ``cppdefs.sponge_tune``): ucla-roms >= 0.17.0 stops without the
-      pressure fluxes there, and computes them every step when on, so a ModelSpec
-      may leave it off for every other run.
+    - ``calc_pflx`` goes on where ROMS reads the pressure fluxes: for a parent
+      whose extraction (``extract_data.do_extract``) writes them for a child
+      (`extracts_pressure_fluxes`: a child with ``include_pressure_fluxes``, whose
+      nesting file then lists ``up``/``vp``), and for sponge tuning
+      (``sponge_tune.ub_tune`` with ``cppdefs.sponge_tune``). ucla-roms >= 0.17.0
+      stops without them there and computes them every step when on, so a
+      ModelSpec may leave it off. It is never turned off here: a parent whose
+      children ask for no fluxes keeps the ModelSpec's, or an override's, value.
     """
     if is_child:
         settings.setdefault("tides", {})["bry_tides"] = False
@@ -2358,7 +2367,7 @@ def force_run_time_switches(
     tunes_sponge = bool((settings.get("sponge_tune") or {}).get("ub_tune")) and bool(
         (settings.get("cppdefs") or {}).get("sponge_tune")
     )
-    if extracts or tunes_sponge:
+    if (extracts and extracts_pressure_fluxes) or tunes_sponge:
         settings.setdefault("calc_pflx", {})["calc_pflx"] = True
 
 

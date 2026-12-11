@@ -51,6 +51,7 @@ from cstar.applications.forge.blueprint import (
     SurfaceBlendFallback,
     SurfaceForcingItem,
     TidalForcingItem,
+    children_include_pressure_fluxes,
 )
 from cstar.applications.forge.namelist_model import (
     namelist_ref_for_application,
@@ -1316,6 +1317,9 @@ class ForgeBlueprintWizard:
             eff2,
             is_child=cfg2.domain.grid_kwargs_parent is not None,
             has_tidal_forcing=bool(cfg2.forcing.tidal),
+            extracts_pressure_fluxes=children_include_pressure_fluxes(
+                cfg2.domain.children
+            ),
         )
         cfg2 = cfg2.model_copy(update={"model_settings": eff2})
         return cfg2.content_hash() == self.config.content_hash()
@@ -1819,6 +1823,9 @@ class ForgeBlueprintWizard:
                 effective,
                 is_child=cfg.domain.grid_kwargs_parent is not None,
                 has_tidal_forcing=bool(cfg.forcing.tidal),
+                extracts_pressure_fluxes=children_include_pressure_fluxes(
+                    cfg.domain.children
+                ),
             )
         self._syncing = True
         try:

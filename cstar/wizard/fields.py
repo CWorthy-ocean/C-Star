@@ -196,8 +196,10 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     (
         "nesting",
         "nest_pressure_fluxes",
-    ): "Include baroclinic pressure flux variables in this child's nesting file. "
-    "Required when the namelist calc_pflx setting is enabled in the child domain.",
+    ): "Include baroclinic pressure flux variables (up, vp) in this child's nesting "
+    "file. This run then computes them every step (calc_pflx goes on). Only sponge "
+    "tuning in the child reads them, and Forge keeps sponge tuning off in a child: "
+    "leave this off unless the child is run with a namelist of your own.",
     (
         "nesting",
         "parent_enable",
