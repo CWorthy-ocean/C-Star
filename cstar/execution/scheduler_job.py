@@ -3,6 +3,8 @@ import enum
 import json
 import os
 import re
+import shlex
+import subprocess
 import typing as t
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -16,6 +18,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 from cstar.base.env import ENV_CSTAR_SLURM_DISABLE_MT
 from cstar.base.exceptions import CstarError
 from cstar.base.feature import is_flag_enabled
+from cstar.base.log import get_logger
 from cstar.base.utils import _run_cmd
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
 from cstar.orchestration.utils import (
@@ -34,6 +37,8 @@ from cstar.system.scheduler import (
 
 if t.TYPE_CHECKING:
     from cstar.system.scheduler import Queue, Scheduler
+
+log = get_logger(__name__)
 
 
 sacct_status_map = defaultdict(
@@ -56,6 +61,102 @@ sacct_status_map = defaultdict(
     },
 )
 """Map sacct states to ExecutionStatus enum."""
+
+
+PBS_FINISHED_STATES: t.Final = frozenset({"F", "X"})
+"""The `job_state` of a PBS job that has ended (`X`: an array subjob).
+
+Its row in `pbs_status_map` follows from its substate and exit status; see
+`pbs_execution_status`.
+"""
+
+PBS_SUBSTATE_TERMINATED: t.Final = 91
+"""The `substate` of a finished PBS job that was deleted with `qdel`.
+
+OpenPBS `JOB_SUBSTATE_TERMINATED`; the server sets it for a job a delete request
+ended, whether it was running or queued (`src/server/req_delete.c`).
+"""
+
+PBS_EXIT_WALLTIME: t.Final = -29
+"""The `Exit_status` of a PBS job killed for running past its walltime.
+
+OpenPBS `JOB_EXEC_KILL_WALLTIME` (`src/resmom/mom_main.c`).
+"""
+
+pbs_status_map: t.Final[Mapping[str, ExecutionStatus]] = {
+    # job_state letters: PBS Pro Reference Guide, "Job States"; OpenPBS
+    # src/include/job.h, JOB_STATE_LTR_*
+    "Q": ExecutionStatus.PENDING,  # queued
+    "W": ExecutionStatus.PENDING,  # waiting for its start time (`qsub -a`)
+    "T": ExecutionStatus.PENDING,  # in transit to a new location
+    # moved to another server, which C-Star does not ask: waiting on it is safe,
+    # submitting the step again could run it twice
+    "M": ExecutionStatus.PENDING,
+    "H": ExecutionStatus.HELD,  # held; a job waiting on its afterok dependencies
+    "R": ExecutionStatus.RUNNING,
+    "B": ExecutionStatus.RUNNING,  # an array job with a subjob started
+    "S": ExecutionStatus.RUNNING,  # suspended after it started (preempted)
+    "U": ExecutionStatus.RUNNING,  # suspended because its workstation is busy
+    "E": ExecutionStatus.ENDING,  # exiting after having run
+    # a finished job (job_state F, or X), in the order `pbs_execution_status`
+    # reads them:
+    "finished:deleted": ExecutionStatus.CANCELLED,  # substate 91: `qdel`
+    # no Exit_status: it never ran, e.g. the server removed it when an afterok
+    # dependency failed
+    "finished:no-exit-status": ExecutionStatus.CANCELLED,
+    "finished:exit-0": ExecutionStatus.COMPLETED,
+    "finished:walltime": ExecutionStatus.TIMEOUT,  # Exit_status -29
+    # any other Exit_status: the script's own non-zero code, 256 + n for a job
+    # killed by signal n, or a negative JOB_EXEC_* code for a job PBS could not run
+    "finished:exit-other": ExecutionStatus.FAILED,
+}
+"""Map what PBS reports for a job to its `ExecutionStatus`.
+
+Unverified: built from PBS Pro's documentation and the OpenPBS source, not from
+a PBS machine. It is the one place to correct once qstat output from NCAR's
+Derecho is captured (see `cstar/tests/unit_tests/execution/fixtures/pbs/`).
+
+A state missing from the table, or a job the server has forgotten, reads as
+`ExecutionStatus.UNKNOWN`: the server did not say. A launcher keeps the status it
+last recorded for such a job, and never reads it as unsubmitted, which would
+submit a step that may still be running.
+"""
+
+
+def pbs_execution_status(
+    job_state: str,
+    substate: int | None,
+    exit_status: int | None,
+) -> ExecutionStatus:
+    """Read a PBS job's `ExecutionStatus` from `pbs_status_map`.
+
+    Parameters
+    ----------
+    job_state : str
+        The job's `job_state` letter.
+    substate : int or None
+        The job's `substate`, if reported.
+    exit_status : int or None
+        The job's `Exit_status`, if reported.
+
+    Returns
+    -------
+    ExecutionStatus
+    """
+    if job_state not in PBS_FINISHED_STATES:
+        return pbs_status_map.get(job_state, ExecutionStatus.UNKNOWN)
+
+    if substate == PBS_SUBSTATE_TERMINATED:
+        key = "finished:deleted"
+    elif exit_status is None:
+        key = "finished:no-exit-status"
+    elif exit_status == 0:
+        key = "finished:exit-0"
+    elif exit_status == PBS_EXIT_WALLTIME:
+        key = "finished:walltime"
+    else:
+        key = "finished:exit-other"
+    return pbs_status_map[key]
 
 
 class SacctFieldMeta(enum.Enum):
@@ -356,6 +457,247 @@ async def get_slurm_batches(
     return SlurmBatch.from_multi_query(all_steps)
 
 
+PBS_UNKNOWN_JOB: t.Final = re.compile(r"Unknown Job Id\s+(\S+)")
+"""A `qstat` error line for a job id the server does not know.
+
+OpenPBS `prt_job_err` writes `qstat: Unknown Job Id <id>` (PBSE_UNKJOBID) for a
+job that left the server's history (`job_history_duration`) or never existed.
+"""
+
+PBS_JOB_ID: t.Final = re.compile(r"^\d+(\.[\w.-]+)?$")
+"""A PBS job id as `qsub` prints it: `<sequence>.<server>`, e.g. `1234567.desched1`."""
+
+_QSTAT_TEXT_JOB: t.Final = re.compile(r"^Job Id:\s*(\S+)")
+_QSTAT_TEXT_ATTRIBUTE: t.Final = re.compile(
+    r"^\s+(job_state|substate|Exit_status) = (\S+)"
+)
+
+
+def _as_int(value: object) -> int | None:
+    """Read an attribute qstat reports as a number or a string; `None` if absent."""
+    if value is None:
+        return None
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return None
+
+
+def pbs_sequence_number(job_id: str | int) -> str:
+    """Return the sequence number of a PBS job id: `1234567` of `1234567.desched1`.
+
+    The server part of an id can differ between what `qsub` printed and what
+    `qstat` reports (a short or a fully qualified host name), so ids are matched
+    on their sequence numbers.
+    """
+    return str(job_id).split(".", 1)[0]
+
+
+class PBSJobInfo(BaseModel):
+    """What a PBS server reports for one job, or that it has forgotten the job."""
+
+    job_id: str
+    """The job id as the caller gave it."""
+    job_state: str = ""
+    """The job's `job_state` letter; empty for a forgotten job."""
+    substate: int | None = None
+    """The job's `substate`, if reported."""
+    exit_status: int | None = None
+    """The job's `Exit_status`, if reported (only once it has finished)."""
+    forgotten: bool = False
+    """Whether the server no longer knows the job.
+
+    A finished job stays in the server's history for `job_history_duration` (a
+    server setting), then `qstat -x` names it an unknown job id.
+    """
+
+    @property
+    def status(self) -> ExecutionStatus:
+        """The job's status; `ExecutionStatus.UNKNOWN` for a forgotten job."""
+        if self.forgotten:
+            return ExecutionStatus.UNKNOWN
+        return pbs_execution_status(self.job_state, self.substate, self.exit_status)
+
+    @classmethod
+    def from_attributes(
+        cls, job_id: str, attributes: Mapping[str, t.Any]
+    ) -> "PBSJobInfo":
+        """Read a job's record from `qstat -f` output.
+
+        Parameters
+        ----------
+        job_id : str
+            The job id as the caller gave it.
+        attributes : Mapping[str, Any]
+            The job's attributes, by their `qstat -f` names.
+
+        Returns
+        -------
+        PBSJobInfo
+        """
+        return cls(
+            job_id=job_id,
+            job_state=str(attributes.get("job_state", "")),
+            substate=_as_int(attributes.get("substate")),
+            exit_status=_as_int(attributes.get("Exit_status")),
+        )
+
+
+def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
+    """Ask PBS for the full records of jobs, live and finished.
+
+    `qstat` reports each id on its own: it writes an error line for an id the
+    server does not know, prints the records of the others, and exits with the
+    last error code. `_run_cmd` would keep only one of those, so the command is
+    run here.
+
+    Parameters
+    ----------
+    job_ids : list[str]
+        The job ids to query.
+    as_json : bool
+        Ask for `-F json` output, else qstat's plain `-f` output.
+
+    Returns
+    -------
+    tuple[str, set[str]]
+        The command's standard output, and the sequence numbers of the ids it
+        named as unknown.
+
+    Raises
+    ------
+    RuntimeError
+        If qstat failed for any reason other than unknown job ids, such as an
+        unreachable server.
+    """
+    output_format = " -F json" if as_json else ""
+    cmd = f"qstat -x -f{output_format} {' '.join(map(shlex.quote, job_ids))}"
+    log.trace(f"Running command: {cmd}")
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+
+    stderr = result.stderr or ""
+    unknown: set[str] = set()
+    errors: list[str] = []
+    for line in filter(str.strip, stderr.splitlines()):
+        if match := PBS_UNKNOWN_JOB.search(line):
+            unknown.add(pbs_sequence_number(match.group(1)))
+        else:
+            errors.append(line.strip())
+
+    if result.returncode != 0 and (errors or not unknown):
+        msg = (
+            f"Failed to retrieve job status using {cmd}. Return Code: "
+            f"`{result.returncode}`. STDERR:\n{stderr.strip()}"
+        )
+        raise RuntimeError(msg)
+
+    return result.stdout or "", unknown
+
+
+def _parse_qstat_json(stdout: str) -> dict[str, Mapping[str, t.Any]]:
+    """Read the job records from `qstat -f -F json` output, by job id.
+
+    `strict=False` accepts control characters inside strings, such as a newline
+    in an exported shell function (`#PBS -V` copies the whole environment into
+    each job's `Variable_List`).
+
+    Raises
+    ------
+    json.JSONDecodeError
+        If the output is not JSON.
+    """
+    data = json.loads(stdout, strict=False) if stdout.strip() else {}
+    return dict(data.get("Jobs") or {})
+
+
+def _parse_qstat_text(stdout: str) -> dict[str, Mapping[str, t.Any]]:
+    """Read the job records from plain `qstat -f` output, by job id.
+
+    Only the single-line attributes C-Star reads are kept, so a long or oddly
+    quoted value elsewhere in a record (a wrapped `Variable_List`) cannot break it.
+    """
+    records: dict[str, dict[str, str]] = {}
+    current: dict[str, str] | None = None
+    for line in stdout.splitlines():
+        if match := _QSTAT_TEXT_JOB.match(line):
+            current = records.setdefault(match.group(1), {})
+        elif current is not None and (match := _QSTAT_TEXT_ATTRIBUTE.match(line)):
+            current[match.group(1)] = match.group(2)
+    return dict(records)
+
+
+def get_pbs_jobs_sync(job_ids: Iterable[str | int]) -> dict[str, PBSJobInfo]:
+    """Ask PBS for the status of jobs, in one `qstat` call.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query, with or without their server part.
+
+    Returns
+    -------
+    dict[str, PBSJobInfo]
+        The record of each job, keyed by its id as given. A job the server has
+        forgotten has `forgotten` set, rather than raising.
+
+    Raises
+    ------
+    RuntimeError
+        If qstat fails for another reason, if its output cannot be read, or if it
+        neither reports a job nor names it unknown.
+    """
+    ids = list(dict.fromkeys(str(x) for x in job_ids))
+    if not ids:
+        return {}
+
+    stdout, unknown = _run_qstat(ids, as_json=True)
+    try:
+        records = _parse_qstat_json(stdout)
+    except json.JSONDecodeError as ex:
+        # unverified: whether PBS escapes every exported value in its JSON
+        log.warning(
+            "Could not parse qstat's JSON output (%s); reading its plain output "
+            "instead. An exported environment variable (`#PBS -V`) whose value PBS "
+            "did not escape can cause this.",
+            ex,
+        )
+        stdout, unknown = _run_qstat(ids, as_json=False)
+        records = _parse_qstat_text(stdout)
+        if not records and not unknown:
+            msg = f"Failed to parse JSON from qstat output: {ex}"
+            raise RuntimeError(msg) from ex
+
+    by_sequence = {pbs_sequence_number(k): v for k, v in records.items()}
+    jobs: dict[str, PBSJobInfo] = {}
+    for job_id in ids:
+        sequence = pbs_sequence_number(job_id)
+        if (record := records.get(job_id, by_sequence.get(sequence))) is not None:
+            jobs[job_id] = PBSJobInfo.from_attributes(job_id, record)
+        elif sequence in unknown:
+            jobs[job_id] = PBSJobInfo(job_id=job_id, forgotten=True)
+        else:
+            raise RuntimeError(f"Job ID {job_id} not found in qstat output.")
+    return jobs
+
+
+async def get_pbs_jobs(job_ids: Iterable[str | int]) -> dict[str, PBSJobInfo]:
+    """Ask PBS for the status of jobs, in one `qstat` call.
+
+    See `get_pbs_jobs_sync`.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query, with or without their server part.
+
+    Returns
+    -------
+    dict[str, PBSJobInfo]
+        The record of each job, keyed by its id as given.
+    """
+    return await asyncio.to_thread(get_pbs_jobs_sync, list(job_ids))
+
+
 def create_scheduler_job(
     commands: str,
     account_key: str,
@@ -544,8 +886,9 @@ class SchedulerJob(ExecutionHandler, ABC):
         The queue object corresponding to `queue_name`.
     walltime : str
         The maximum walltime for the job, in the format "HH:MM:SS".
-    id : int or None
-        The unique job ID assigned by the scheduler. None if the job has not been submitted.
+    id : int, str or None
+        The unique job ID assigned by the scheduler: an int for SLURM, the full
+        `<sequence>.<server>` string for PBS. None if the job has not been submitted.
     status: ExecutionStatus
         A representation of the current status of the job, e.g. RUNNING or CANCELLED
     script: str
@@ -724,7 +1067,7 @@ class SchedulerJob(ExecutionHandler, ABC):
         )
 
         self._account_key = account_key
-        self._id: int | None = None
+        self._id: int | str | None = None
 
     @property
     def output_file(self) -> Path:
@@ -821,7 +1164,7 @@ class SchedulerJob(ExecutionHandler, ABC):
         return self._commands
 
     @property
-    def id(self) -> int | None:
+    def id(self) -> int | str | None:
         """Retrieve the unique job ID assigned by the scheduler.
 
         The job ID is assigned when the job is successfully submitted to the scheduler.
@@ -830,8 +1173,9 @@ class SchedulerJob(ExecutionHandler, ABC):
 
         Returns
         -------
-        id: int or None
-            The unique job ID assigned by the scheduler, or `None` if the job has not
+        id: int, str or None
+            The unique job ID assigned by the scheduler (an int for SLURM, the full
+            `<sequence>.<server>` string for PBS), or `None` if the job has not
             been submitted.
         """
         if self._id is None:
@@ -1394,7 +1738,12 @@ class PBSJob(SchedulerJob):
     """Represents a job submitted to the PBS (Portable Batch System) scheduler.
 
     This class extends `SchedulerJob` to handle PBS-specific functionality for
-    job submission, status retrieval, and script generation.
+    job submission, status retrieval, and script generation. It targets PBS Pro
+    (and OpenPBS); Torque is not supported.
+
+    Unverified: no PBS job has been submitted through this class on a real machine.
+    The script, the `qsub` and `qstat` handling and the status mapping
+    (`pbs_status_map`) follow PBS Pro's documentation and the OpenPBS source.
 
     Attributes
     ----------
@@ -1426,8 +1775,9 @@ class PBSJob(SchedulerJob):
         The name of the PBS queue to which the job will be submitted.
     walltime : str
         The maximum walltime for the job, in the format "HH:MM:SS".
-    id : int or None
-        The unique job ID assigned by the PBS scheduler. None if the job has not been submitted.
+    id : str or None
+        The full job ID `qsub` printed (e.g. `1234567.desched1`). None if the job
+        has not been submitted.
     status : ExecutionStatus
         The current status of the job, retrieved from PBS.
     script : str
@@ -1441,13 +1791,14 @@ class PBSJob(SchedulerJob):
         Cancel the job using the PBS `qdel` command.
     """
 
+    _info: PBSJobInfo | None = None
+
     @property
     def script(self) -> str:
         """Generate the PBS-specific job script to be submitted to the scheduler.
-        Includes standard Slurm scheduler directives as well as scheduler-specific
-        directives specified by the scheduler.other_scheduler_directives attribute.
 
-        Generate the PBS-specific job script to be submitted to the scheduler.
+        Includes standard PBS directives as well as scheduler-specific directives
+        specified by the scheduler.other_scheduler_directives attribute.
 
         Returns
         -------
@@ -1459,7 +1810,8 @@ class PBSJob(SchedulerJob):
         scheduler_script += f"\n#PBS -o {self.output_file}"
         if self.account_key:
             # unset, PBS charges the default project (e.g. NCAR's `PBS_ACCOUNT`)
-            scheduler_script += f"\n#PBS -A {self.account_key}"
+            account = self.scheduler.account_name(self.account_key)
+            scheduler_script += f"\n#PBS -A {account}"
         # PBS has no day form; fold a `D-HH:MM:SS` request into hours
         walltime = "{:02d}:{:02d}:{:02d}".format(*parse_walltime(self.walltime or ""))
         if self.gpus > 0:
@@ -1471,7 +1823,13 @@ class PBSJob(SchedulerJob):
             if self.requests_gpus:
                 select += f":ngpus={self.gpus_per_node}"
         else:
-            select = f"select={self.nodes}:ncpus={self.cpus_per_node}"
+            # `mpiprocs` lists each host that many times in PBS_NODEFILE, which
+            # places the MPI ranks and gives `ranks_per_node` its count; without
+            # it each host is listed once
+            select = (
+                f"select={self.nodes}:ncpus={self.cpus_per_node}"
+                f":mpiprocs={self.cpus_per_node}"
+            )
         scheduler_script += f"\n#PBS -l {select},walltime={walltime}"
         scheduler_script += f"\n#PBS -q {self.queue_name}"
         scheduler_script += "\n#PBS -j oe"
@@ -1479,87 +1837,73 @@ class PBSJob(SchedulerJob):
         scheduler_script += "\n#PBS -V"
         for key, value in self.scheduler_directives.items():
             scheduler_script += f"\n#PBS {key} {value}"
-        scheduler_script += "\ncd ${PBS_O_WORKDIR}"
 
-        scheduler_script += f"\n\n{self.commands}"
+        scheduler_script += "\n\nset -e"
+        # Fortran automatic arrays overflow the default 8 MB stack at larger tile
+        # sizes, so this must precede the commands. Unverified on PBS: whether the
+        # MPI launcher carries the limit to the ranks on other nodes.
+        scheduler_script += "\nulimit -s unlimited"
+        # a PBS job starts in the user's home directory
+        scheduler_script += "\ncd ${PBS_O_WORKDIR}"
+        scheduler_script += f"\n{self.commands}"
         return scheduler_script
 
     @property
     def status(self) -> ExecutionStatus:
         """Retrieve the current status of the job from the PBS scheduler.
 
-        This property queries PBS using the `qstat` command to determine the job's
-        state and maps it to a corresponding `ExecutionStatus` enumeration.
+        This property queries PBS with `qstat -x` (see `get_pbs_jobs_sync`), which
+        also reports a finished job while the server keeps its history, and maps
+        its state through `pbs_status_map`. A job that has finished, or that the
+        server has forgotten, is not asked about again.
 
         Returns
         -------
         status : ExecutionStatus
             The current status of the job. Possible values include:
             - `ExecutionStatus.PENDING`: The job has been submitted but is waiting to start.
+            - `ExecutionStatus.HELD`: The job is held, as it is while it waits on its
+              dependencies.
             - `ExecutionStatus.RUNNING`: The job is currently executing.
-            - `ExecutionStatus.COMPLETED`: The job finished successfully.
-            - `ExecutionStatus.CANCELLED`: The job was cancelled before completion.
-            - `ExecutionStatus.FAILED`: The job finished unsuccessfully.
-            - `ExecutionStatus.HELD`: The job is on hold.
             - `ExecutionStatus.ENDING`: The job is in the process of ending.
-            - `ExecutionStatus.UNKNOWN`: The job state could not be determined.
+            - `ExecutionStatus.COMPLETED`: The job finished successfully.
+            - `ExecutionStatus.CANCELLED`: The job was deleted, or never ran.
+            - `ExecutionStatus.TIMEOUT`: The job ran past its walltime.
+            - `ExecutionStatus.FAILED`: The job finished unsuccessfully.
+            - `ExecutionStatus.UNKNOWN`: The server has forgotten the job (it left
+              the server's history), or reported a state C-Star does not know.
 
         Raises
         ------
         RuntimeError
-            If the `qstat` command fails or the job cannot be found in the scheduler's records.
+            If the `qstat` command fails for a reason other than an unknown job,
+            or its output cannot be read.
         """
-        if self.id is None:
+        if self._id is None:
             return ExecutionStatus.UNSUBMITTED
 
-        qstat_cmd = f"qstat -x -f -F json {self.id}"
-        msg_err = f"Failed to retrieve job status using {qstat_cmd}."
-        stdout = _run_cmd(qstat_cmd, raise_on_error=True, msg_err=msg_err)
+        # a finished job's status cannot change, and a job the server has
+        # forgotten does not come back
+        info = self._info
+        if info is None or not (
+            info.forgotten or ExecutionStatus.is_terminal(info.status)
+        ):
+            job_id = str(self._id)
+            self._info = info = get_pbs_jobs_sync([job_id])[job_id]
+        return info.status
 
-        # Parse the JSON output
-        try:
-            job_data = json.loads(stdout)
-            try:
-                job_info = next(iter(job_data["Jobs"].values()))
-            except StopIteration:
-                raise RuntimeError(f"Job ID {self.id} not found in qstat output.")
-
-            # Extract the job state
-            job_state = job_info["job_state"]
-            pbs_status_map = {
-                "Q": ExecutionStatus.PENDING,
-                "R": ExecutionStatus.RUNNING,
-                "C": ExecutionStatus.COMPLETED,
-                "H": ExecutionStatus.HELD,
-                "E": ExecutionStatus.ENDING,
-            }
-
-            # Handle specific cases for "F" (Finished)
-            if job_state == "F":
-                exit_status = job_info.get("Exit_status", 1)
-                return (
-                    ExecutionStatus.COMPLETED
-                    if exit_status == 0
-                    else ExecutionStatus.FAILED
-                )
-            else:
-                # Default to UNKNOWN for unmapped states
-                return pbs_status_map.get(job_state, ExecutionStatus.UNKNOWN)
-
-        except json.JSONDecodeError as e:
-            raise RuntimeError(f"Failed to parse JSON from qstat output: {e}")
-
-    def submit(self) -> int | None:
+    def submit(self) -> str:
         """Submit the job to the PBS scheduler.
 
         This method saves the job script to the specified `script_path` and submits it
-        to the PBS scheduler using the `qsub` command. It extracts and stores the job ID
-        assigned by PBS.
+        to the PBS scheduler using the `qsub` command, after the jobs in
+        `depends_on` succeed (`-W depend=afterok`). PBS Pro deletes a job whose
+        `afterok` dependency fails. It stores the full job ID PBS assigns.
 
         Returns
         -------
-        job_id : int
-            The unique job ID assigned by the PBS scheduler.
+        job_id : str
+            The full job ID, e.g. `1234567.desched1`.
 
         Raises
         ------
@@ -1568,41 +1912,48 @@ class PBSJob(SchedulerJob):
             submission output.
         """
         self.save_script()
+        self.run_path.mkdir(parents=True, exist_ok=True)
 
-        # job_id_full will contain full job ID (e.g., "7063621.desched1")
-        job_id_full = _run_cmd(
-            f"qsub {self.script_path}",
+        deps = ":".join(str(d) for d in self.depends_on)
+        dep_clause = f" -W {shlex.quote(f'depend=afterok:{deps}')}" if deps else ""
+        cmd = f"qsub{dep_clause} {shlex.quote(str(self.script_path))}"
+
+        self.log.debug(f"Submitting job: {cmd}")
+        stdout = _run_cmd(
+            cmd,
             cwd=self.run_path,
             raise_on_error=True,
             msg_err="Non-zero exit code when submitting job.",
         )
 
-        # Validate the format of the job ID (e.g., "<int>.<str>")
-        if not re.match(r"^\d+\.\w+$", job_id_full):
-            raise RuntimeError(f"Unexpected job ID format from qsub: {job_id_full}")
+        # the id is the last line; a site's submit filter may print others first
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        job_id = lines[-1] if lines else ""
+        if not PBS_JOB_ID.match(job_id):
+            raise RuntimeError(f"Unexpected job ID format from qsub: {stdout}")
 
-        # Extract the job ID from the output
-        self._id = int(job_id_full.split(".")[0])
-        return self._id
+        self._id = job_id
+        return job_id
 
     def cancel(self):
         """Cancel the job in the PBS scheduler.
 
         This method cancels the job using the PBS `qdel` command and provides feedback
         about the cancellation process. The job must be in a state that allows cancellation
-        (i.e., PENDING or RUNNING).
+        (i.e., PENDING, HELD or RUNNING).
 
         Raises
         ------
         RuntimeError
             If the `qdel` command fails or returns a non-zero exit code.
         """
-        if self.status not in {
+        status = self.status
+        if status not in {
             ExecutionStatus.RUNNING,
             ExecutionStatus.PENDING,
             ExecutionStatus.HELD,
         }:
-            self.log.info(f"Cannot cancel job with status {self.status}")
+            self.log.info(f"Cannot cancel job with status {status}")
             return
 
         _run_cmd(

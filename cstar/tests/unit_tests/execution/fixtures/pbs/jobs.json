@@ -1,0 +1,37 @@
+{
+    "captured": false,
+    "about": "Best guesses from PBS Pro's documentation and the OpenPBS source, not output from a PBS machine. See README.md.",
+    "qsub": {
+        "file": "qsub.txt",
+        "job_id": "4012360.desched1"
+    },
+    "live": {
+        "file": "qstat_live.json",
+        "jobs": {
+            "queued": "4012345.desched1",
+            "held_on_dependency": "4012346.desched1",
+            "running": "4012347.desched1"
+        }
+    },
+    "finished": {
+        "file": "qstat_finished.json",
+        "text_file": "qstat_finished.txt",
+        "jobs": {
+            "exit_0": "4012350.desched1",
+            "exit_3": "4012351.desched1",
+            "deleted_running": "4012352.desched1",
+            "deleted_held": "4012353.desched1",
+            "walltime": "4012354.desched1",
+            "dependency_failed": "4012355.desched1"
+        }
+    },
+    "forgotten": {
+        "stderr_file": "qstat_forgotten.stderr",
+        "job_id": "3900001.desched1",
+        "exit_code": 153
+    },
+    "server_down": {
+        "stderr_file": "qstat_server_down.stderr",
+        "exit_code": 170
+    }
+}
