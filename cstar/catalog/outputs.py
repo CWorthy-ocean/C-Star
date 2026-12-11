@@ -381,10 +381,11 @@ async def _untracked_run_candidates(application: str) -> list[_Candidate]:
     try:
         # Scanning the run directories blocks, so it runs off the event loop.
         records, paths, unlocated = await asyncio.to_thread(_untracked_records, tracked)
-    except Exception as ex:  # one unreadable run directory must not lose the rest
+    except Exception as ex:  # a failed scan must not lose the catalog and tracked rows
         logger.warning(
             "The untracked runs could not be scanned and were skipped: %s", ex
         )
+        logger.debug("The scan of the untracked runs failed", exc_info=True)
         return []
     workplans = await LiveWorkplan.load_all(paths, MAX_CONCURRENCY)
     candidates, unreadable, denied = await asyncio.to_thread(
