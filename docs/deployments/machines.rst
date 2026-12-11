@@ -49,8 +49,8 @@ run there yet. Set ``CSTAR_SYSTEM=oscar`` if C-Star does not recognise the machi
 Derecho uses PBS. ``cstar blueprint submit`` and ``cstar workplan submit``
 queue each step as a PBS job, and a step waits for the steps it depends on
 (``-W depend=afterok``). This has not yet been tried on Derecho. Set
-``CSTAR_SCHEDULER_ACCOUNT`` to your project code, or leave it empty to charge
-your default project (``PBS_ACCOUNT``); see :doc:`../getting_started/configuration`.
+``CSTAR_SCHEDULER_ACCOUNT`` to your project code (see
+:doc:`../getting_started/configuration`).
 Jobs in the ``main`` queue are charged for whole nodes, so a single-CPU step costs
 a node for as long as it runs.
 

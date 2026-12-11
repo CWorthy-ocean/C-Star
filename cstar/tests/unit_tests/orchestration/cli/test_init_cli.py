@@ -1719,7 +1719,7 @@ def test_a_pbs_file_drives_the_pbs_scheduler_prompts(
     assert "scheduler: PBS" in output
     assert "Scheduler (PBS)" in output
     assert "Queues on this system: main, preempt, develop" in output
-    assert "PBS project code (account; empty uses your default project" in output
+    assert "PBS project code (account)" in output
     assert "PBS queue" in output
     assert "Default walltime limit per job (HH:MM:SS)" in output
     assert "not supported" not in output

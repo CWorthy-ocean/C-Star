@@ -483,10 +483,7 @@ def scheduler_section(
         echo(PROMPT_HINT)
     required = required_scheduler_settings(context)
     account_label = (
-        f"{SCHEDULER_PBS} project code (account; empty uses your default project, "
-        "$PBS_ACCOUNT)"
-        if pbs
-        else "SLURM account"
+        f"{SCHEDULER_PBS} project code (account)" if pbs else "SLURM account"
     )
     queue_label = "PBS queue" if pbs else "SLURM queue or partition"
     prompts = (
