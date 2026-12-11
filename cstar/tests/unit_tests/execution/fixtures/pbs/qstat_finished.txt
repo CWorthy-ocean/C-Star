@@ -1,0 +1,258 @@
+Job Id: 4012350.desched1
+    Job_Name = cstar_exit_0
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_exit_0.e4012350
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_exit_0.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:10:00
+    substate = 92
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job run at Thu Dec 10 at 09:01 on (dec0101:ncpus=128) and finished
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_exit_0.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    resources_used.cpupercent = 0
+    resources_used.cput = 00:00:00
+    resources_used.mem = 0kb
+    resources_used.ncpus = 128
+    resources_used.vmem = 0kb
+    resources_used.walltime = 00:00:05
+    exec_host = dec0101/0*128
+    exec_vnode = (dec0101:ncpus=128)
+    stime = Thu Dec 10 09:01:00 2026
+    session_id = 4242
+    run_count = 1
+    Exit_status = 0
+    history_timestamp = 1797000000
+
+Job Id: 4012351.desched1
+    Job_Name = cstar_exit_3
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_exit_3.e4012351
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_exit_3.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:10:00
+    substate = 93
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job run at Thu Dec 10 at 09:01 on (dec0101:ncpus=128) and failed
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_exit_3.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    resources_used.cpupercent = 0
+    resources_used.cput = 00:00:00
+    resources_used.mem = 0kb
+    resources_used.ncpus = 128
+    resources_used.vmem = 0kb
+    resources_used.walltime = 00:00:05
+    exec_host = dec0101/0*128
+    exec_vnode = (dec0101:ncpus=128)
+    stime = Thu Dec 10 09:01:00 2026
+    session_id = 4242
+    run_count = 1
+    Exit_status = 3
+    history_timestamp = 1797000000
+
+Job Id: 4012352.desched1
+    Job_Name = cstar_sleep_600
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_sleep_600.e4012352
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_sleep_600.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:10:00
+    substate = 91
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job run at Thu Dec 10 at 09:01 on (dec0101:ncpus=128) and terminated
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_sleep_600.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    resources_used.cpupercent = 0
+    resources_used.cput = 00:00:00
+    resources_used.mem = 0kb
+    resources_used.ncpus = 128
+    resources_used.vmem = 0kb
+    resources_used.walltime = 00:01:30
+    exec_host = dec0101/0*128
+    exec_vnode = (dec0101:ncpus=128)
+    stime = Thu Dec 10 09:01:00 2026
+    session_id = 4242
+    run_count = 1
+    Exit_status = 271
+    history_timestamp = 1797000000
+
+Job Id: 4012353.desched1
+    Job_Name = cstar_held
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_held.e4012353
+    Hold_Types = u
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_held.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:10:00
+    substate = 91
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job deleted by user
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_held.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    history_timestamp = 1797000000
+
+Job Id: 4012354.desched1
+    Job_Name = cstar_walltime
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_walltime.e4012354
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_walltime.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:01:00
+    substate = 93
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job run at Thu Dec 10 at 09:01 on (dec0101:ncpus=128) and exceeded resource walltime
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_walltime.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    resources_used.cpupercent = 0
+    resources_used.cput = 00:00:00
+    resources_used.mem = 0kb
+    resources_used.ncpus = 128
+    resources_used.vmem = 0kb
+    resources_used.walltime = 00:01:02
+    exec_host = dec0101/0*128
+    exec_vnode = (dec0101:ncpus=128)
+    stime = Thu Dec 10 09:01:00 2026
+    session_id = 4242
+    run_count = 1
+    Exit_status = -29
+    history_timestamp = 1797000000
+
+Job Id: 4012355.desched1
+    Job_Name = cstar_after_exit_3
+    Job_Owner = cstaruser@derecho4.hsn.de.hpc.ucar.edu
+    job_state = F
+    queue = main
+    server = desched1
+    Account_Name = UXYZ0001
+    Checkpoint = u
+    ctime = Thu Dec 10 09:00:00 2026
+    Error_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_after_exit_3.e4012355
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = eod
+    Mail_Points = a
+    mtime = Thu Dec 10 09:05:00 2026
+    Output_Path = derecho4.hsn.de.hpc.ucar.edu:/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test/cstar_after_exit_3.log
+    Priority = 0
+    qtime = Thu Dec 10 09:00:00 2026
+    Rerunable = False
+    Resource_List.mpiprocs = 128
+    Resource_List.ncpus = 128
+    Resource_List.nodect = 1
+    Resource_List.place = scatter:excl
+    Resource_List.select = 1:ncpus=128:mpiprocs=128
+    Resource_List.walltime = 00:10:00
+    substate = 92
+    Variable_List = PBS_O_HOME=/glade/u/home/cstaruser,PBS_O_LANG=en_US.UTF-8,PB
+	S_O_LOGNAME=cstaruser,PBS_O_PATH=/glade/u/home/cstaruser/bin:/usr/bin:/bin,PBS_O_SHELL=/bin/bash,PBS_O_WORKDIR=/glade/derecho/scratch/cstaruser/cstar-runs/pbs-test,PBS_O_SYSTEM=Linux,PBS_O_QUEUE=main,PBS_O_HOST=derecho4.hsn.de.hpc.ucar.edu,CSTAR_RUNID=pbs-test
+    comment = Job deleted as result of dependency on job 4012351.desched1
+    etime = Thu Dec 10 09:00:00 2026
+    Submit_arguments = cstar_after_exit_3.sh
+    project = _pbs_project_default
+    Submit_Host = derecho4.hsn.de.hpc.ucar.edu
+    history_timestamp = 1797000000
+    depend = afterok:4012351.desched1@desched1

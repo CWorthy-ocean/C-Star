@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import shutil
@@ -2855,3 +2856,38 @@ def restore_signal_handlers() -> Generator[None, None, None]:
     for sig_num, prior_handler in prior.items():
         if signal.getsignal(sig_num) != prior_handler:
             signal.signal(sig_num, prior_handler)
+
+
+@pytest.fixture
+def pbs_fixtures_dir(tests_path: Path) -> Path:
+    """Return the directory of PBS command output the PBS tests read.
+
+    The files are best guesses until output captured on a PBS machine replaces
+    them; see the README there.
+
+    Parameters
+    ----------
+    tests_path : Path
+        Fixture returning the path to the C-Star tests directory.
+
+    Returns
+    -------
+    Path
+    """
+    return tests_path / "unit_tests" / "execution" / "fixtures" / "pbs"
+
+
+@pytest.fixture
+def pbs_jobs_index(pbs_fixtures_dir: Path) -> dict[str, Any]:
+    """Return the index of the PBS fixtures: which file holds which job, by id.
+
+    Parameters
+    ----------
+    pbs_fixtures_dir : Path
+        Fixture returning the PBS fixture directory.
+
+    Returns
+    -------
+    dict[str, Any]
+    """
+    return json.loads((pbs_fixtures_dir / "jobs.json").read_text())
