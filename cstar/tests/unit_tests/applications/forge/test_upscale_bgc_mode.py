@@ -13,11 +13,11 @@ _MARBL_REASON = "upscale_output.F90 only under MARBL && MARBL_DIAGS"
 _TIER_REASON = "stops without MARBL or CDR_LITE tracers"
 
 
-def _check(mode: str, roms_ref: str) -> None:
+def _check(mode: str, roms_ref: str | None) -> None:
     check_marbl_only_outputs(
         _UPSCALE,
         bgc_mode_is_marbl=mode == "marbl",
-        bgc_mode_is_cdr_lite=mode == "cdr_lite",
+        cdr_lite_tracers=mode == "cdr_lite",
         roms_ref=roms_ref,
     )
 
@@ -29,6 +29,11 @@ def test_marbl_upscale_passes_on_every_tier(roms_ref: str) -> None:
 
 def test_cdr_lite_upscale_passes_on_0_17() -> None:
     _check("cdr_lite", _NEW)
+
+
+@pytest.mark.parametrize("roms_ref", ["main", None])
+def test_cdr_lite_upscale_passes_on_a_non_tag_ref(roms_ref: str | None) -> None:
+    _check("cdr_lite", roms_ref)
 
 
 def test_cdr_lite_upscale_refused_before_0_17_with_marbl_reason() -> None:

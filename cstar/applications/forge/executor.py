@@ -2703,7 +2703,7 @@ class ForgeExecutor(BaseModel):
         check_marbl_only_outputs(
             self._settings_run_time,
             bgc_mode_is_marbl=bgc_mode == "marbl",
-            bgc_mode_is_cdr_lite=bgc_mode == "cdr_lite",
+            cdr_lite_tracers=bgc_mode == "cdr_lite",
             roms_ref=str(effective_roms_ref)
             if effective_roms_ref is not None
             else None,

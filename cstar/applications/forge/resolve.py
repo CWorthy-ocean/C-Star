@@ -1524,7 +1524,7 @@ def build_forge_blueprint(
     check_marbl_only_outputs(
         settings,
         bgc_mode_is_marbl=bgc_mode == "marbl",
-        bgc_mode_is_cdr_lite=bgc_mode == "cdr_lite",
+        cdr_lite_tracers=bgc_mode == "cdr_lite",
         roms_ref=effective_roms_ref,
     )
     if do_cdr_output:
