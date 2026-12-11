@@ -1,5 +1,4 @@
 import logging
-import shutil
 import tempfile
 from collections.abc import Callable
 from datetime import datetime
@@ -1281,92 +1280,238 @@ class TestPartitionOverwriteKeepsSourceFiles:
         assert all(p.is_file() for p in elsewhere)
         mock_partition_netcdf.assert_not_called()
 
+    def _dataset_with_pieces(
+        self, tmp_path: Path, n: int = 2
+    ) -> tuple[ROMSInputDataset, Path, list[Path]]:
+        source = tmp_path / "src" / "grid.nc"
+        source.parent.mkdir()
+        xr.Dataset({"a": ("x", [1.0])}).to_netcdf(source)
+        input_dir = tmp_path / "input"
+        dataset = FakeROMSInputDataset(location=str(source))
+        dataset.get(local_dir=input_dir)
+        pieces = self._write_pieces(input_dir, "grid", n)
+        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=n, files=pieces)
+        return dataset, input_dir, pieces
+
     @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
     def test_overwrite_restores_pieces_when_a_move_fails(
         self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
     ) -> None:
         """If backing up the old pieces fails partway, the pieces already moved
-        are put back.
+        are put back, the one that failed never moved, and nothing is left over.
         """
-        (source,) = self._write_pieces(tmp_path / "src", "grid", 1)
-        input_dir = tmp_path / "input"
-        dataset = FakeROMSInputDataset(location=str(source))
-        dataset.get(local_dir=input_dir)
-        pieces = self._write_pieces(input_dir, "grid", 2)
-        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=pieces)
+        dataset, input_dir, pieces = self._dataset_with_pieces(tmp_path)
+        before = [p.read_bytes() for p in pieces]
+        before_names = sorted(p.name for p in input_dir.iterdir())
 
-        real_move = shutil.move
+        real_rename = Path.rename
         calls: list[Path] = []
 
-        def flaky_move(src: Path, dst: Path) -> object:
-            calls.append(Path(src))
+        def flaky_rename(self: Path, target: Path) -> Path:
+            calls.append(self)
             if len(calls) == 2:
                 raise OSError("simulated move failure")
-            return real_move(src, dst)
+            return real_rename(self, target)
 
-        with mock.patch("cstar.roms.input_dataset.shutil.move", side_effect=flaky_move):
+        with mock.patch.object(Path, "rename", flaky_rename):
             with pytest.raises(OSError, match="simulated move failure"):
                 dataset.partition(np_xi=2, np_eta=1, overwrite_existing_files=True)
 
-        assert all(p.is_file() for p in pieces)
+        assert calls[:2] == pieces
+        assert [p.read_bytes() for p in pieces] == before
+        assert sorted(p.name for p in input_dir.iterdir()) == before_names
         mock_partition_netcdf.assert_not_called()
 
     @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
-    def test_overwrite_restores_pieces_when_partitioning_fails(
+    def test_overwrite_never_copies_a_piece(
         self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
     ) -> None:
-        """If repeat partitioning fails, the previous pieces are put back where
-        they were, and the backup is removed.
+        """A piece is renamed, never copied: a copy that died partway must not
+        be able to overwrite an intact original on restore.
         """
-        (source,) = self._write_pieces(tmp_path / "src", "grid", 1)
-        input_dir = tmp_path / "input"
-        dataset = FakeROMSInputDataset(location=str(source))
-        dataset.get(local_dir=input_dir)
-        pieces = self._write_pieces(input_dir, "grid", 2)
-        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=pieces)
+        dataset, _, pieces = self._dataset_with_pieces(tmp_path)
         mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
-        backups = tmp_path / "backups"
-        backups.mkdir()
 
-        with mock.patch.object(tempfile, "tempdir", str(backups)):
-            with pytest.raises(RuntimeError, match="simulated failure"):
-                dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
+        with (
+            mock.patch("shutil.move") as move,
+            mock.patch("shutil.copy2") as copy2,
+            pytest.raises(RuntimeError, match="simulated failure"),
+        ):
+            dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
 
+        move.assert_not_called()
+        copy2.assert_not_called()
         assert all(p.is_file() for p in pieces)
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_replaces_pieces_and_removes_backup(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """A successful overwrite leaves only the new pieces, no backup, and
+        `partitioning` describing them.
+        """
+        dataset, input_dir, pieces = self._dataset_with_pieces(tmp_path)
+        new = [input_dir / f"grid.{i}.nc" for i in range(4)]
+
+        def fake_partition(*_: object, **__: object) -> list[Path]:
+            assert not any(p.exists() for p in pieces)
+            for n in new:
+                n.write_text("new")
+            return new
+
+        mock_partition_netcdf.side_effect = fake_partition
+
+        dataset.partition(np_xi=2, np_eta=2, overwrite_existing_files=True)
+
+        assert dataset.partitioning is not None
+        assert (dataset.partitioning.np_xi, dataset.partitioning.np_eta) == (2, 2)
+        assert dataset.partitioning.files == [n.resolve() for n in new]
+        assert all(n.read_text() == "new" for n in new)
+        assert not list(input_dir.glob(".cstar-partition-backup-*"))
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_moves_a_symlinked_piece_as_a_link(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """A symlinked piece is moved and restored as a link; its target is
+        never touched.
+        """
+        dataset, _, pieces = self._dataset_with_pieces(tmp_path)
+        target = tmp_path / "elsewhere.nc"
+        xr.Dataset({"a": ("x", [2.0])}).to_netcdf(target)
+        before = target.read_bytes()
+        pieces[1].unlink()
+        pieces[1].symlink_to(target)
+        mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
+
+        seen: list[bool] = []
+        real_rename = Path.rename
+
+        def spy(self: Path, dst: Path) -> Path:
+            seen.append(self.is_symlink())
+            return real_rename(self, dst)
+
+        with (
+            mock.patch.object(Path, "rename", spy),
+            pytest.raises(RuntimeError, match="simulated failure"),
+        ):
+            dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
+
+        assert seen == [False, True, False, True]
+        assert pieces[1].is_symlink()
+        assert pieces[1].readlink() == target
+        assert target.read_bytes() == before
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_backs_up_beside_the_pieces(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """The backup is made in the pieces' own directory, not system temp, and
+        is removed once the previous pieces are restored.
+        """
+        dataset, input_dir, pieces = self._dataset_with_pieces(tmp_path)
+        system_tmp = tmp_path / "system_tmp"
+        system_tmp.mkdir()
+        backup_dirs: list[Path] = []
+
+        def fail(*_: object, **__: object) -> None:
+            backup_dirs[:] = input_dir.glob(".cstar-partition-backup-*")
+            raise RuntimeError("simulated failure")
+
+        mock_partition_netcdf.side_effect = fail
+
+        with (
+            mock.patch.object(tempfile, "tempdir", str(system_tmp)),
+            pytest.raises(RuntimeError, match="simulated failure"),
+        ):
+            dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
+
+        assert len(backup_dirs) == 1
+        assert list(system_tmp.iterdir()) == []
+        assert not backup_dirs[0].exists()
+        assert all(p.is_file() for p in pieces)
+        assert dataset.partitioning is not None
         assert dataset.partitioning.files == pieces
-        assert list(backups.iterdir()) == []
 
     @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
     def test_overwrite_keeps_the_backup_when_a_restore_fails(
         self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
     ) -> None:
-        """A piece that cannot be put back stays in the backup, and every other
-        piece is still restored.
+        """A piece that cannot be put back stays in the backup (named in the
+        error), and every other piece is still restored.
         """
-        (source,) = self._write_pieces(tmp_path / "src", "grid", 1)
-        input_dir = tmp_path / "input"
-        dataset = FakeROMSInputDataset(location=str(source))
-        dataset.get(local_dir=input_dir)
-        pieces = self._write_pieces(input_dir, "grid", 2)
-        dataset.partitioning = ROMSPartitioning(np_xi=1, np_eta=2, files=pieces)
+        dataset, input_dir, pieces = self._dataset_with_pieces(tmp_path)
         mock_partition_netcdf.side_effect = RuntimeError("simulated failure")
-        backups = tmp_path / "backups"
-        backups.mkdir()
+        real_rename = Path.rename
 
-        real_move = shutil.move
-
-        def move(src: Path, dst: Path) -> object:
+        def rename(self: Path, dst: Path) -> Path:
             if Path(dst) == pieces[0]:
                 raise OSError("simulated restore failure")
-            return real_move(src, dst)
+            return real_rename(self, dst)
 
         with (
-            mock.patch.object(tempfile, "tempdir", str(backups)),
-            mock.patch("cstar.roms.input_dataset.shutil.move", side_effect=move),
-            pytest.raises(RuntimeError, match="simulated failure"),
+            mock.patch.object(Path, "rename", rename),
+            pytest.raises(RuntimeError, match="simulated failure") as exc,
         ):
             dataset.partition(np_xi=3, np_eta=3, overwrite_existing_files=True)
 
         assert pieces[1].is_file()
-        (backup_dir,) = backups.iterdir()
+        (backup_dir,) = input_dir.glob(".cstar-partition-backup-*")
         assert (backup_dir / pieces[0].name).is_file()
+        assert any(str(backup_dir) in n for n in exc.value.__notes__)
+
+
+class TestPartitionedSourceStagedPaths:
+    """A dataset partitioned at source hands ROMS its staged pieces."""
+
+    @staticmethod
+    def _dataset(tmp_path: Path) -> tuple[ROMSInputDataset, list[Path]]:
+        sources = [tmp_path / "src" / f"grid.{i}.nc" for i in range(2)]
+        for p in sources:
+            p.parent.mkdir(exist_ok=True)
+            xr.Dataset({"a": ("x", [1.0])}).to_netcdf(p)
+        dataset = FakeROMSInputDataset(
+            location=str(sources[0]), source_np_xi=1, source_np_eta=2
+        )
+        return dataset, sources
+
+    def test_get_points_partitioning_at_staged_copies(self, tmp_path: Path) -> None:
+        dataset, sources = self._dataset(tmp_path)
+        input_dir = (tmp_path / "input").resolve()
+
+        dataset.get(local_dir=input_dir)
+
+        assert dataset.partitioning is not None
+        assert dataset.partitioning.files == [input_dir / p.name for p in sources]
+        assert (dataset.partitioning.np_xi, dataset.partitioning.np_eta) == (1, 2)
+        assert dataset.path_for_roms == [input_dir / "grid.nc"]
+        assert dataset.partitioned_source.locations == [str(p) for p in sources]
+
+    def test_attach_points_partitioning_at_staged_copies(self, tmp_path: Path) -> None:
+        dataset, sources = self._dataset(tmp_path)
+        input_dir = (tmp_path / "input").resolve()
+        input_dir.mkdir()
+        for p in sources:
+            (input_dir / p.name).write_text("x")
+
+        dataset.attach(input_dir)
+
+        assert dataset.path_for_roms == [input_dir / "grid.nc"]
+
+    def test_remote_source_has_no_collapsed_url_path(
+        self, romsinputdataset_remote_partitioned_source, mock_path_resolve
+    ) -> None:
+        dataset = romsinputdataset_remote_partitioned_source
+        local_dir = Path("some/local/dir")
+
+        dataset.get(local_dir=local_dir)
+
+        assert dataset.partitioning is not None
+        assert dataset.partitioning.files == [
+            local_dir / s.basename for s in dataset.partitioned_source.sources
+        ]
+        assert all(
+            "http" not in str(p)
+            for p in [*dataset.partitioning.files, *dataset.path_for_roms]
+        )
+        assert all(p.parent == local_dir for p in dataset.path_for_roms)

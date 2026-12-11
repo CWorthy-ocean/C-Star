@@ -1,3 +1,4 @@
+import contextlib
 import datetime as dt
 import re
 import shutil
@@ -593,39 +594,53 @@ class ROMSInputDataset(InputDataset, ABC):
 
         # Move the old pieces aside (the paths themselves, never a symlink's
         # target), and put back whatever moved if anything below fails. The
-        # backup is deleted only once nothing in it is still needed.
-        backup_dir = Path(tempfile.mkdtemp(prefix="cstar-partition-backup-"))
-        attempted: list[Path] = []
+        # backup sits beside the pieces and each move is a rename on one
+        # filesystem, so a piece is either fully moved or untouched: a copy
+        # that died partway could otherwise overwrite an intact original on
+        # restore. The backup is deleted only once nothing in it is still needed.
+        backup_dirs = {
+            parent: Path(
+                tempfile.mkdtemp(dir=parent, prefix=".cstar-partition-backup-")
+            )
+            for parent in dict.fromkeys(f.parent for f in existing_files)
+        }
+        moved: list[tuple[Path, Path]] = []
         try:
             for f in existing_files:
-                attempted.append(f)
-                shutil.move(f, backup_dir / f.name)
+                backup = backup_dirs[f.parent] / f.name
+                f.rename(backup)
+                moved.append((f, backup))
 
             new_files = partition_files(id_files_to_partition)
             self._update_partitioning_attribute(
                 parted_files=new_files, new_np_xi=np_xi, new_np_eta=np_eta
             )
-        except BaseException:
+        except BaseException as e:
             unrestored: list[Path] = []
-            for f in attempted:
-                backup = backup_dir / f.name
-                if not backup.exists():
-                    continue
+            for f, backup in moved:
                 try:
-                    shutil.move(backup, f)
+                    backup.rename(f)
                 except OSError:
                     unrestored.append(f)
-            if attempted and not unrestored:
-                self.log.error("Partitioning failed - restored the previous files")
             if unrestored:
+                kept = sorted(set(backup_dirs.values()))
                 self.log.error(
                     f"Could not restore {unrestored}; their previous pieces "
-                    f"are kept in {backup_dir}"
+                    f"are kept in {kept}"
                 )
+                e.add_note(f"Previous pieces of {unrestored} are kept in {kept}")
+                for d in backup_dirs.values():
+                    # Only empties: never delete a piece that was not restored.
+                    with contextlib.suppress(OSError):
+                        d.rmdir()
                 raise
-            shutil.rmtree(backup_dir, ignore_errors=True)
+            for d in backup_dirs.values():
+                shutil.rmtree(d, ignore_errors=True)
+            if moved:
+                self.log.error("Partitioning failed - restored the previous files")
             raise
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        for d in backup_dirs.values():
+            shutil.rmtree(d, ignore_errors=True)
 
     def get(self, local_dir: str | Path, name: str = "") -> None:
         """Obtain and stage this ROMSInputDataset, making it locally available to C-Star.
@@ -694,6 +709,7 @@ class ROMSInputDataset(InputDataset, ABC):
                 StagedFile(s, p)
                 for s, p in zip(self.partitioned_source.sources, expected)
             )
+            self._point_partitioning_at_working_copy()
         else:
             super().attach(local_dir, name=name)
 
@@ -800,9 +816,22 @@ class ROMSInputDataset(InputDataset, ABC):
                     continue
 
                 self._working_copy.append(s.stage(local_dir))  # type: ignore[union-attr]
+        else:
+            # Otherwise stage them all:
+            self._working_copy = self.partitioned_source.stage(local_dir)
+        self._point_partitioning_at_working_copy()
+
+    def _point_partitioning_at_working_copy(self) -> None:
+        """Make `partitioning` list the staged pieces of a partitioned source,
+        not the source locations, so ROMS reads the staged copies.
+        """
+        if self.partitioning is None or not self.working_copy:
             return
-        # Otherwise stage them all:
-        self._working_copy = self.partitioned_source.stage(local_dir)
+        self._update_partitioning_attribute(
+            new_np_xi=self.partitioning.np_xi,
+            new_np_eta=self.partitioning.np_eta,
+            parted_files=self._working_copy_files(),
+        )
 
     def _update_partitioning_attribute(
         self, new_np_xi: int, new_np_eta: int, parted_files: list[Path]
