@@ -21,6 +21,9 @@ from cstar.orchestration.serialization import (
     register_representer,
     serialize,
 )
+from cstar.tests.unit_tests.orchestration.cli.conftest import (
+    assert_readable_validation_error,
+)
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
@@ -115,6 +118,27 @@ def test_cli_workplan_check_file_bad_content(
     result = runner.invoke(app, [wp_path.as_posix()], color=False)
 
     assert "is invalid" in result.stderr
+
+
+def test_cli_workplan_check_reports_a_readable_error(
+    invalid_workplan: tuple[Path, str],
+) -> None:
+    """Verify an invalid workplan is reported with the validator's message
+    alone, without pydantic's error type, input dump, or documentation link.
+
+    Parameters
+    ----------
+    invalid_workplan : tuple[Path, str]
+        Fixture providing an invalid workplan file and the expected message
+    """
+    wp_path, expected = invalid_workplan
+
+    runner = CliRunner()
+    result = runner.invoke(app, [wp_path.as_posix()], color=False)
+
+    assert result.exit_code == 2
+    assert "The Workplan is invalid" in result.stderr
+    assert_readable_validation_error(result.stderr, expected)
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")

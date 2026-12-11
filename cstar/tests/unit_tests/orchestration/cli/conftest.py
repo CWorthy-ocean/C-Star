@@ -162,6 +162,63 @@ def squash_cli_output() -> Callable[[str], str]:
     return _squash_cli_output
 
 
+_VALID_WORKPLAN: dict[str, t.Any] = {
+    "schema_version": "1.3.0",
+    "name": "sample-workplan",
+    "description": "A valid workplan each test case breaks in one place",
+    "state": "draft",
+    "steps": [{"name": "Prepare", "application": "sleep", "blueprint": "bp.yaml"}],
+}
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            (
+                {"compute_environment": {"slurm": {"max_walltime": "00:10:00"}}},
+                (),
+                "`workplan schema 1.3.0 and later read compute resources from "
+                "'scheduler'; rename 'slurm' to 'scheduler' in compute_environment`",
+            ),
+            id="slurm-key-at-1.3.0",
+        ),
+        pytest.param(
+            ({}, ("name",), "`Invalid name value: Field required`"),
+            id="missing-name",
+        ),
+    ]
+)
+def invalid_workplan(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> tuple[Path, str]:
+    """Fixture providing a workplan file that fails validation, with the
+    message that says why: a model validator's refusal and a missing field.
+    """
+    added, removed, expected = request.param
+    content = {
+        k: v for k, v in {**_VALID_WORKPLAN, **added}.items() if k not in removed
+    }
+    path = tmp_path / "invalid-workplan.yaml"
+    path.write_text(yaml.safe_dump(content, sort_keys=False))
+    return path, expected
+
+
+def assert_readable_validation_error(stderr: str, expected: str) -> None:
+    """Assert a CLI's validation error carries the validator's message and
+    none of pydantic's raw rendering (error type, input dump, link).
+    """
+    flat = _flatten_cli_output(stderr)
+    assert expected in flat
+    for raw in (
+        "validation error for",
+        "Value error,",
+        "[type=",
+        "input_value",
+        "errors.pydantic.dev",
+    ):
+        assert raw not in flat
+
+
 @pytest.fixture(autouse=True)
 def clean_flag_env() -> Generator[None]:
     """Remove settings exported in the shell that would change CLI test behavior.
