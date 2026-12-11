@@ -520,14 +520,16 @@ _STREAM_CHECKS: tuple[_StreamCheck, ...] = (
         before=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
     ),
-    # ucla-roms >= 0.17.0 names the keys `*_upscale`
+    # ucla-roms >= 0.17.0 names the keys `*_upscale` and writes the upscaling
+    # output for MARBL or CDR_LITE tracers (`read_nml_upscale` stops without
+    # either)
     _StreamCheck(
         "upscale",
         "upscale_settings",
         ("do_upscale",),
         "output_period_upscale",
         "nrpf_upscale",
-        cppdef_guard=("marbl", "marbl_diags", "upscaling"),
+        cppdef_guard=("marbl_or_cdr_lite", "upscaling"),
         since=UCLA_ROMS_0_17_0,
         writes_outside_period=True,
     ),
@@ -604,14 +606,19 @@ def _cppdef_guard_satisfied(guard: tuple[str, ...], cppdefs: Mapping[str, Any]) 
     """True if every name in ``guard`` is active in ``cppdefs``.
 
     The synthetic name ``"marbl_or_bec2"`` stands in for the Fortran
-    ``defined(MARBL) || defined(BIOLOGY_BEC2)`` guard (the four bgc_* groups);
-    every other name is looked up directly (``AND``-ed together), matching the
-    Fortran `#if defined X && defined Y && defined Z` guards for `cdr` and
-    `upscale`. A guard name absent from ``cppdefs`` is treated as inactive.
+    ``defined(MARBL) || defined(BIOLOGY_BEC2)`` guard (the four bgc_* groups), and
+    ``"marbl_or_cdr_lite"`` for ucla-roms >= 0.17.0's run-time rule that upscaling
+    needs MARBL or CDR_LITE tracers; every other name is looked up directly
+    (``AND``-ed together), matching the Fortran `#if defined X && defined Y &&
+    defined Z` guards for `cdr` and the upscaling of earlier releases. A guard name
+    absent from ``cppdefs`` is treated as inactive.
     """
     for name in guard:
         if name == "marbl_or_bec2":
             if not (cppdefs.get("marbl", False) or cppdefs.get("biology_bec2", False)):
+                return False
+        elif name == "marbl_or_cdr_lite":
+            if not (cppdefs.get("marbl", False) or cppdefs.get("cdr_lite", False)):
                 return False
         elif not cppdefs.get(name, False):
             return False
