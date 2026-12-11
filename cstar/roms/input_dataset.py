@@ -551,51 +551,66 @@ class ROMSInputDataset(InputDataset, ABC):
 
             return [f.resolve() for f in new_parted_files]
 
-        def backup_existing_partitioned_files(files: list[Path]):
-            """Helper function to move existing parted files to a tmp dir while
-            attempting to create new ones.
+        def refuse_files_outside(files: list[Path], working_dirs: set[Path]) -> None:
+            """Raise before anything moves if a file to replace is not one
+            C-Star wrote beside the working copy (e.g. a source file).
             """
-            tmpdir = tempfile.TemporaryDirectory()
-            backup_path = Path(tmpdir.name)
-
-            for f in files:
-                shutil.move(f.resolve(), backup_path / f.name)
-            return tmpdir, backup_path
-
-        def restore_existing_partitioned_files(
-            backup_dir: Path, restore_paths: list[Path]
-        ) -> None:
-            """Helper function to restore existing parted files if partitioning
-            fails.
-            """
-            for f in restore_paths:
-                shutil.move(backup_dir / f.name, f.resolve())
+            outside = [f for f in files if f.parent.resolve() not in working_dirs]
+            if outside:
+                msg = (
+                    f"Cannot overwrite the partitioned files of "
+                    f"{self.__class__.__name__}: {outside} lie outside its "
+                    f"working directory {sorted(working_dirs)}. C-Star only "
+                    "replaces files it wrote there."
+                )
+                raise ValueError(msg)
 
         # Main logic:
+        if self.source_partitioning:
+            # The pieces came partitioned from the source and are staged as
+            # they are: never re-partition them or touch the files behind them.
+            if self.source_partitioning == (np_xi, np_eta):
+                self.log.info(
+                    f"⏭️  {self.__class__.__name__} is partitioned at source, skipping"
+                )
+                return
+            msg = (
+                f"{self.__class__.__name__} is partitioned at source into "
+                f"{self.source_partitioning} and cannot be re-partitioned into "
+                f"({np_xi},{np_eta}). Provide an unpartitioned source instead."
+            )
+            raise FileExistsError(msg)
+
         if not validate_partitioning_request():
             return
 
         id_files_to_partition = self._working_copy_files()
-        existing_files = self.partitioning.files if self.partitioning else None
-        tempdir_obj, backupdir, partitioning_succeeded = None, None, False
-
-        try:
-            if existing_files:
-                tempdir_obj, backupdir = backup_existing_partitioned_files(
-                    existing_files
-                )
-
-            new_files = partition_files(id_files_to_partition)
-            self._update_partitioning_attribute(
-                parted_files=new_files, new_np_xi=np_xi, new_np_eta=np_eta
+        existing_files = self.partitioning.files if self.partitioning else []
+        if existing_files:
+            refuse_files_outside(
+                existing_files, {f.parent.resolve() for f in id_files_to_partition}
             )
-            partitioning_succeeded = True
-        finally:
-            if (existing_files) and (not partitioning_succeeded) and (backupdir):
-                self.log.error("Partitioning failed - restoring previous files")
-                restore_existing_partitioned_files(backupdir, existing_files)
-            if tempdir_obj:
-                tempdir_obj.cleanup()
+
+        # Move the old pieces aside (the paths themselves, never a symlink's
+        # target), and put back whatever moved if anything below fails.
+        moved: list[Path] = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backup_dir = Path(tmpdir)
+            try:
+                for f in existing_files:
+                    shutil.move(f, backup_dir / f.name)
+                    moved.append(f)
+
+                new_files = partition_files(id_files_to_partition)
+                self._update_partitioning_attribute(
+                    parted_files=new_files, new_np_xi=np_xi, new_np_eta=np_eta
+                )
+            except BaseException:
+                if moved:
+                    self.log.error("Partitioning failed - restoring previous files")
+                    for f in moved:
+                        shutil.move(backup_dir / f.name, f)
+                raise
 
     def get(self, local_dir: str | Path, name: str = "") -> None:
         """Obtain and stage this ROMSInputDataset, making it locally available to C-Star.
