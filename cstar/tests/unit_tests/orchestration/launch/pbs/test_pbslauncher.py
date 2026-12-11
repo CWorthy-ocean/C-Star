@@ -19,7 +19,7 @@ import pytest
 from cstar.base.utils import utc_now
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import PBSJob, PBSJobInfo
-from cstar.orchestration.launch.pbs import PBSHandle, PBSLauncher
+from cstar.orchestration.launch.pbs import QSTAT_CHUNK, PBSHandle, PBSLauncher
 from cstar.orchestration.manifest import (
     ExecutionFacts,
     StepRecord,
@@ -547,5 +547,90 @@ async def test_pbslauncher_does_not_query_the_job_of_another_launcher() -> None:
 
     with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
         assert await PBSLauncher.query_status(handle) is Status.Running
+
+    get_jobs.assert_not_awaited()
+
+
+async def test_pbslauncher_update_status_saves_the_walltime_label(
+    pbs_fixtures_dir: Path,
+    pbs_jobs_index: dict[str, t.Any],
+    mock_run_id: str,
+) -> None:
+    """Verify a job PBS killed for its walltime is saved Cancelled with the label
+    `timeout`, which persists on the sentinel; other ends carry none.
+    """
+    finished = pbs_jobs_index["finished"]
+    walltime = _handle(
+        finished["jobs"]["walltime"], status=Status.Running, run_id=mock_run_id
+    )
+    deleted = _handle(
+        finished["jobs"]["deleted_running"], status=Status.Running, name="other"
+    )
+
+    with _qstat_prints(pbs_fixtures_dir, finished["file"]):
+        await PBSLauncher.update_statuses([walltime, deleted])
+    await StateRepository().put_sentinel(walltime)
+    reloaded = await StateRepository().get_sentinel("step", PBSHandle)
+
+    assert reloaded is not None
+    assert (reloaded.status, reloaded.end_label) == (Status.Cancelled, "timeout")
+    assert (deleted.status, deleted.end_label) == (Status.Cancelled, "")
+
+
+async def test_pbslauncher_a_forgotten_job_keeps_the_label_it_was_saved_with() -> None:
+    """Verify the PBS server forgetting a job saved as timed out changes nothing."""
+    handle = _handle(status=Status.Cancelled)
+    handle.end_label = "timeout"
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
+        changed, updated = await PBSLauncher.update_status(handle)
+
+    assert not changed
+    assert (updated.status, updated.end_label) == (Status.Cancelled, "timeout")
+
+
+async def test_pbslauncher_update_statuses_asks_once_for_every_job() -> None:
+    """Verify one `qstat` serves many handles, and each is updated in place."""
+    ids = [f"{n}.desched1" for n in (1, 2, 3)]
+    handles = [_handle(i, name=f"s{i}", status=Status.Submitted) for i in ids]
+    get_jobs = _jobs(*(PBSJobInfo(job_id=i, job_state="R") for i in ids))
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
+        updates = await PBSLauncher.update_statuses(handles)
+
+    get_jobs.assert_awaited_once_with(ids)
+    assert [(c, h.status) for c, h in updates] == [(True, Status.Running)] * 3
+
+
+async def test_pbslauncher_update_statuses_asks_in_chunks() -> None:
+    """Verify more jobs than `QSTAT_CHUNK` are asked about in chunks, to stay under
+    the command-line limit, and each handle still gets its own answer.
+    """
+    handles = [
+        _handle(f"{n}.desched1", name=f"s{n}") for n in range(2 * QSTAT_CHUNK + 50)
+    ]
+
+    async def get_jobs(ids: list[str]) -> dict[str, PBSJobInfo]:
+        return {i: PBSJobInfo(job_id=i, job_state="R") for i in ids}
+
+    asked = mock.AsyncMock(side_effect=get_jobs)
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", asked):
+        updates = await PBSLauncher.update_statuses(handles)
+
+    assert [len(c.args[0]) for c in asked.await_args_list] == [
+        QSTAT_CHUNK,
+        QSTAT_CHUNK,
+        50,
+    ]
+    assert all(h.status is Status.Running for _, h in updates)
+
+
+async def test_pbslauncher_update_statuses_of_nothing_asks_nothing() -> None:
+    """Verify no handle, no `qstat`."""
+    get_jobs = _jobs()
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", get_jobs):
+        assert await PBSLauncher.update_statuses([]) == []
 
     get_jobs.assert_not_awaited()

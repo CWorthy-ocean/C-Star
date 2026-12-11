@@ -1979,8 +1979,9 @@ def test_workplan_run_reload_prior_run(
     # RC would be 1 if submit was called for any task due to side_effect
     assert result.exit_code == 0
 
-    # confirm the attempt to load the old record was made
-    assert mock_query_status.call_count == 4  # always query status for each step
+    # a step saved as Done is final: only the others are asked about
+    expected_queries = 0 if status is Status.Done else 4
+    assert mock_query_status.call_count == expected_queries
     assert not mock_submit.called
 
     # confirm the status-change handler fires to update the persisted record

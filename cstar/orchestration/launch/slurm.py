@@ -2,10 +2,13 @@ import typing as t
 
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
-from cstar.execution.scheduler_job import get_slurm_batch, get_slurm_batches
-from cstar.orchestration.launch.common import SchedulerLauncher
+from cstar.execution.scheduler_job import get_slurm_batches
+from cstar.orchestration.launch.common import END_LABELS, Reading, SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_SLURM
+
+if t.TYPE_CHECKING:
+    from collections.abc import Sequence
 
 log = get_logger(__name__)
 
@@ -81,25 +84,47 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
                 return Status.Unsubmitted
 
     @classmethod
-    async def _query_job(cls, handle: SlurmHandle) -> Status:
-        """Ask `sacct` for the status of a job.
+    async def _query_jobs(cls, handles: "Sequence[SlurmHandle]") -> list[Reading]:
+        """Ask `sacct` for the status of jobs, in one call.
+
+        A job that `sacct` lists in a state `sacct_status_map` does not know keeps
+        its saved status, with a warning.
 
         Parameters
         ----------
-        handle : SlurmHandle
-            The handle of the job.
+        handles : Sequence[SlurmHandle]
+            The handles of the jobs.
 
         Returns
         -------
-        Status
+        list[Reading]
+            One per handle, in order.
         """
-        batch = await get_slurm_batch(handle.pid)
-        exec_status = batch.status
+        if not handles:
+            return []
+        batches = await get_slurm_batches([h.pid for h in handles])
 
-        msg = f"Retrieved status `{exec_status}` for SLURM job `{handle.pid}`"
-        log.trace(msg)
-
-        return cls._map_status(exec_status)
+        readings: list[Reading] = []
+        for handle in handles:
+            batch = batches.get(handle.pid.split(".")[0])
+            exec_status = batch.status if batch else ExecutionStatus.UNSUBMITTED
+            log.trace(f"Retrieved status `{exec_status}` for SLURM job `{handle.pid}`")
+            if exec_status is ExecutionStatus.UNKNOWN:
+                log.warning(
+                    "SLURM reports job %s of step %r in a state C-Star does not "
+                    "know; keeping its recorded status %s.",
+                    handle.pid,
+                    handle.name,
+                    handle.status.name,
+                )
+                readings.append(Reading(handle.status, handle.end_label))
+            else:
+                readings.append(
+                    Reading(
+                        cls._map_status(exec_status), END_LABELS.get(exec_status, "")
+                    )
+                )
+        return readings
 
     @classmethod
     def cancel_command(cls, job_id: str) -> str:

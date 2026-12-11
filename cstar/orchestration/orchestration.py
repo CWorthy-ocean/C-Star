@@ -241,6 +241,14 @@ class ProcessHandle(BaseModel):
     Empty on a sentinel written before it was recorded, which gets scheduler-only
     behaviour: `Launcher.step_report` cannot tell what the step wrote.
     """
+    end_label: str = Field(default="")
+    """The scheduler's name for how the job ended, when it differs from the status name.
+
+    Only `timeout` today: the status of a job killed for running past its walltime
+    is `Cancelled`. Written when the scheduler reports the end, so it outlives the
+    scheduler's memory of the job; empty on a sentinel written before it was
+    recorded, and for any job that ended as its status says.
+    """
 
     @property
     def safe_name(self) -> str:
@@ -1145,6 +1153,29 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
             The current status of the item.
         """
         ...
+
+    @classmethod
+    async def update_statuses(
+        cls,
+        handles: Sequence[_THandle],
+    ) -> list[tuple[bool, _THandle]]:
+        """Query and update the status of many tasks.
+
+        A launcher whose scheduler answers for many jobs at once overrides this to
+        ask once. The default asks about each handle in turn through
+        `update_status`.
+
+        Parameters
+        ----------
+        handles : Sequence[_THandle]
+            The handles to query for status updates.
+
+        Returns
+        -------
+        list[tuple[bool, _THandle]]
+            For each handle, in order: whether its status changed, and the handle.
+        """
+        return list(await asyncio.gather(*map(cls.update_status, handles)))
 
     @classmethod
     async def cancel(cls, item: Task[_THandle]) -> Task[_THandle]:

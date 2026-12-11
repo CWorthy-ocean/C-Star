@@ -1766,13 +1766,13 @@ def test_get_slurm_batch_sync_no_steps() -> None:
 
 
 def test_get_slurm_batch_sync_unknown_status() -> None:
-    """Verify retrieving a batch with an unmapped raw status results in an error."""
+    """Verify a batch with a state `sacct_status_map` does not list reads as
+    `UNKNOWN`: the scheduler did not say, so no mapping can raise.
+    """
     sacct_output = "15514059        001_1-wee+ 2026-03-05T14:43:39 2026-03-05T14:44:05 2026-03-05T14:44:07  unknown-raw-status"
     job_id = 15514059
 
     with patch("cstar.execution.scheduler_job._run_cmd", return_value=sacct_output):
         result = get_slurm_batch_sync(job_id)
 
-    with pytest.raises(ValueError, match="unknown status"):
-        # confirm that trying to map the status blows up
-        result.status
+    assert result.status == ExecutionStatus.UNKNOWN

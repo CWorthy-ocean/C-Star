@@ -252,13 +252,11 @@ class SlurmStep(BaseModel):
         Returns
         -------
         ExecutionStatus
+            `ExecutionStatus.UNKNOWN` for a state `sacct_status_map` does not list.
         """
         state_base = self.raw_state.split(" ", maxsplit=1)[0]
-        if mapped := sacct_status_map.get(state_base, None):
-            return mapped
-
-        msg = f"Encountered an unknown status {state_base!r} that cannot be mapped."
-        raise ValueError(msg)
+        # `.get` on a `defaultdict` skips its default factory
+        return sacct_status_map.get(state_base, ExecutionStatus.UNKNOWN)
 
     @property
     def job_id(self) -> str:
