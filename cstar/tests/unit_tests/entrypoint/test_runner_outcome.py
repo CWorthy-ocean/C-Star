@@ -132,6 +132,34 @@ def test_second_shutdown_writes_nothing(make_runner: _Factory, tmp_path: Path) -
     assert _record(tmp_path)[0] == str(ExecutionStatus.CANCELLED)
 
 
+def test_signal_during_the_first_shutdown_writes_nothing(
+    make_runner: _Factory, tmp_path: Path
+) -> None:
+    """A signal whose handler runs after the first shutdown has decided, but
+    before it has written, neither writes a record of its own nor changes the
+    outcome the first shutdown decided.
+    """
+    runner = make_runner()
+    runner.add_state(ExecutionStatus.COMPLETED)
+    decide = runner._decide_outcome
+    write = mock.Mock(wraps=runner._write_step_record)
+
+    def interrupted() -> ExecutionStatus:
+        decided = decide()
+        runner._handle_signal(signal.SIGTERM, None)
+        return decided
+
+    with (
+        mock.patch.object(runner, "_decide_outcome", side_effect=interrupted),
+        mock.patch.object(runner, "_write_step_record", write),
+    ):
+        runner._on_shutdown()
+
+    write.assert_called_once_with(ExecutionStatus.COMPLETED)
+    assert runner.outcome == ExecutionStatus.COMPLETED
+    assert _record(tmp_path)[0] == str(ExecutionStatus.COMPLETED)
+
+
 def test_outcome_does_not_decide(make_runner: _Factory) -> None:
     """Reading `outcome` before shutdown follows the states and decides nothing."""
     runner = make_runner()

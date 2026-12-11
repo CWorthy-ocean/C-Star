@@ -2,6 +2,7 @@ import argparse
 import dataclasses
 import os
 import socket
+import threading
 import typing as t
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -234,6 +235,8 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
     """The record facts read at startup; `None` when they could not be read."""
     _signal_cancel: bool
     """Whether the shutdown in progress was requested by a termination signal."""
+    _recording: threading.Lock
+    """Held by the first shutdown, which alone decides and records the outcome."""
 
     def __init__(
         self,
@@ -260,6 +263,7 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         self._outcome = None
         self._start_facts = None
         self._signal_cancel = False
+        self._recording = threading.Lock()
 
     @property
     def request(self) -> RunnerRequest[TBlueprint]:
@@ -474,7 +478,9 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         interrupted application is still reporting, and the first outcome
         stands.
         """
-        if self._outcome is not None:
+        # a non-blocking acquire is one step a signal handler cannot split, so a
+        # shutdown the handler runs mid-way through this one returns at once
+        if not self._recording.acquire(blocking=False):
             return
         self._outcome = self._decide_outcome()
         self._write_step_record(self._outcome)
