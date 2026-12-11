@@ -1,0 +1,1 @@
+Commands run with ``--format json``, ``csv`` or ``yaml`` no longer mix C-Star's info and debug log lines into the output on stdout; those lines go to stderr, so ``cstar run ls --format json | jq .`` works at any ``CSTAR_LOG_LEVEL``.

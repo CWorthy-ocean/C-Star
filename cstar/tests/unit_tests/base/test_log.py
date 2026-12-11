@@ -471,3 +471,26 @@ def test_reset_log_level_reaches_module_and_class_loggers(
     assert module_log.getEffectiveLevel() == logging.DEBUG
     assert thing.log.getEffectiveLevel() == logging.DEBUG
     assert logging.getLogger().level == logging.DEBUG
+
+
+def test_reserve_stdout_sends_info_to_stderr(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that once stdout is reserved, the entries C-Star prints on STDOUT
+    go to STDERR, including a logger created before the reservation.
+    """
+    import cstar.base.log as log_module
+
+    monkeypatch.setattr(log_module, "_stdout_reserved", False)
+    logger = get_logger(f"test_reserve_stdout_{uuid.uuid4().hex}", logging.DEBUG)
+    before = uuid.uuid4().hex
+    logger.info(before)
+    assert before in capsys.readouterr().out
+
+    log_module.reserve_stdout()
+    after = uuid.uuid4().hex
+    logger.debug(after)
+
+    captured = capsys.readouterr()
+    assert after not in captured.out
+    assert after in captured.err
