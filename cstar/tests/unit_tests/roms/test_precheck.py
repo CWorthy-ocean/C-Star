@@ -842,7 +842,7 @@ def test_cdr_average_not_compiled_is_not_checked(inactive):
 
 
 def test_bgc_diagnostics_average_raises():
-    """The ``standard`` OutputSpec's 60 s ``_bgc_dia_avg`` period, once turned on."""
+    """A bundled OutputSpec's former 60 s ``_bgc_dia_avg`` period, once turned on."""
     settings = _averaging_settings(
         bgc={"wrt_bgc_dia_avg": True, "output_period_bgc_avg_dia": 60.0}
     )

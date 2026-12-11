@@ -93,7 +93,7 @@ def _resolve(**partitioning: t.Any):
         dt=7200,
         v_sponge=100.0,
         forcing_inputs=default_catalog.forcing_data("glorys-era5-unified"),
-        output_settings=default_catalog.output_data("standard"),
+        output_settings=default_catalog.output_data("daily-restarts"),
     )
 
 

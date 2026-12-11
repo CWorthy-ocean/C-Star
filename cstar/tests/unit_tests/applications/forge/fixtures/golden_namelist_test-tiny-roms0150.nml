@@ -1,8 +1,8 @@
 &basic_output_settings
     monthly_restarts = .false.
     nrpf_avg = 1
-    nrpf_his = 7
-    output_period_avg = 604800.0
+    nrpf_his = 1
+    output_period_avg = 86400.0
     output_period_his = 86400.0
     output_period_rst = 86400.0
     wrt_aks = .false.
@@ -38,10 +38,10 @@
 
 &bgc_settings
     interp_bgc_frc = .false.
-    nrpf_bgc_avg = 7
+    nrpf_bgc_avg = 1
     nrpf_bgc_avg_dia = 1
-    nrpf_bgc_his = 7
-    nrpf_bgc_his_dia = 7
+    nrpf_bgc_his = 1
+    nrpf_bgc_his_dia = 1
     output_period_bgc_avg = 86400.0
     output_period_bgc_avg_dia = 86400.0
     output_period_bgc_his = 86400.0
@@ -117,7 +117,7 @@
     diag_avg = .false.
     diag_trc = .false.
     diag_uv = .false.
-    nrpf_diag = 7
+    nrpf_diag = 1
     output_period_diag = 86400
 /
 
@@ -235,7 +235,7 @@
 
 &random_output_settings
     do_random = .false.
-    nrpf_random = 10
+    nrpf_random = 24
     output_period_random = 3600.0
 /
 
@@ -286,8 +286,8 @@
 /
 
 &surf_flx_output_settings
-    nrpf_sflx = 10
-    output_period_sflx = 31536000.0
+    nrpf_sflx = 1
+    output_period_sflx = 86400.0
     sflx_avg = .false.
     wrt_rstflx = .false.
     wrt_smflx = .false.
@@ -336,7 +336,7 @@
 
 &upscale_settings
     do_upscale = .false.
-    nrpf_uscl = 48
+    nrpf_uscl = 24
     output_period_uscl = 3600.0
 /
 

@@ -112,7 +112,7 @@ def _resolve(model: str = "roms-marbl-0.15-default", **over: Any) -> ForgeBluepr
         description="early refusals",
         dt=7200,
         forcing_inputs=default_catalog.forcing_data("glorys-era5-unified"),
-        output_settings=default_catalog.output_data("standard"),
+        output_settings=default_catalog.output_data("daily-restarts"),
     )
     kw.update(over)
     return build_forge_blueprint(**kw)
@@ -374,7 +374,7 @@ class TestShippedFiles:
     @pytest.mark.parametrize(
         "model", sorted(p.stem for p in _MODEL_SPECS.glob("*.yaml"))
     )
-    @pytest.mark.parametrize("output", ["standard", "daily-restarts"])
+    @pytest.mark.parametrize("output", ["daily-restarts"])
     def test_model_spec_resolves(self, model: str, output: str) -> None:
         _resolve(model, output_settings=default_catalog.output_data(output))
 

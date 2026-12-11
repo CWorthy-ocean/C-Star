@@ -169,7 +169,7 @@ def _build(**over):
         # ModelSpec no longer embeds a default forcing/output selection -- supply the
         # bundled catalog entries by default; callers can still override either.
         forcing_inputs=_CATALOG.forcing_data("glorys-era5-unified"),
-        output_settings=_CATALOG.output_data("standard"),
+        output_settings=_CATALOG.output_data("daily-restarts"),
     )
     kw.update(over)
     return build_forge_blueprint(**kw)
@@ -181,7 +181,7 @@ def test_resolver_does_not_alias_output_settings():
     reference, so mutating one resolved blueprint in place cross-contaminated
     the shared OutputSpec dict and every other blueprint resolved from it.
     """
-    output_settings = _CATALOG.output_data("standard")
+    output_settings = _CATALOG.output_data("daily-restarts")
     cfg_a = _build(output_settings=output_settings)
     cfg_b = _build(output_settings=output_settings)
 
@@ -3462,6 +3462,16 @@ def test_resolver_rejects_restoring_flux_output_before_0_13_0():
         )
 
 
+def _retired_standard_output_settings():
+    """Output settings of the retired 'standard' OutputSpec, from a frozen copy."""
+    from cstar.catalog.spec_schema import read_spec
+
+    path = Path(__file__).parent / "fixtures" / "retired_standard_outputspec.yaml"
+    out = read_spec("OutputSpec", yaml.safe_load(path.read_text()), path)
+    out.pop("description", None)  # the catalog drops it from entry data
+    return out
+
+
 @pytest.mark.parametrize(
     ("model_path", "rejected"),
     [(_MODEL_PATH_ROMS0130, True), (_MODEL_PATH_ROMS0120, False)],
@@ -3469,14 +3479,20 @@ def test_resolver_rejects_restoring_flux_output_before_0_13_0():
 def test_resolver_checks_the_freshwater_flux_file_from_0_13_0(model_path, rejected):
     """``wrt_swflx`` alone writes the surface-flux file from ucla-roms 0.13.0 (PR
     #407), which then checks its file length against the restart period: the
-    ``standard`` OutputSpec's ten-year files do not divide its daily restarts.
+    retired ``standard`` OutputSpec's ten-year files (frozen copy) do not divide
+    its daily restarts.
     """
     overrides = {"surf_flux": {"wrt_swflx": True}}
+    kw = dict(
+        model_path=model_path,
+        output_settings=_retired_standard_output_settings(),
+        run_time_overrides=overrides,
+    )
     if rejected:
         with pytest.raises(NamelistConsistencyError, match="surf_flx_output_settings"):
-            _build(model_path=model_path, run_time_overrides=overrides)
+            _build(**kw)
     else:
-        _build(model_path=model_path, run_time_overrides=overrides)
+        _build(**kw)
 
 
 def test_resolver_0_11_model_spec_carries_the_constant_fe_keys():
@@ -4814,11 +4830,19 @@ def test_forcing_override_used_by_input_data(tmp_path):
         assert not any(k.startswith("forcing.boundary") for k, _ in input_list)
 
 
+def test_retired_standard_outputspec_is_gone_and_names_its_replacement():
+    from cstar.catalog.domain_catalog import default_catalog as cat
+
+    assert "standard" not in cat.output_names
+    with pytest.raises(KeyError, match="daily-restarts"):
+        cat.output_data("standard")
+
+
 def test_catalog_scans_outputspec():
     from cstar.catalog.domain_catalog import default_catalog as cat
 
-    assert "standard" in cat.output_names
-    data = cat.output_data("standard")
+    assert "daily-restarts" in cat.output_names
+    data = cat.output_data("daily-restarts")
     assert "ocean_vars" in data and "diagnostics" in data
     assert set(data["marbl_bgc"]) == {
         "marbl_tracers_to_write",
@@ -4873,8 +4897,7 @@ def _assert_streams_divide_rst(sections: dict, streams, rst: float, origin: str)
 )
 def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
     """The precheck-safe OutputSpecs must stay self-consistent: every stream a
-    user might enable divides the restart period ('standard' is exempt -- it is
-    kept unchanged for blueprints that reference it).
+    user might enable divides the restart period.
     """
     data = _CATALOG.output_data(spec_name)
     ov = data["ocean_vars"]
@@ -4975,14 +4998,14 @@ def test_resolver_extract_check_gated_off_for_legacy_roms():
     assert cfg.model_settings["extract_data"]["extract_period"] == 5000.0
 
 
-def _standard_output_settings_with_bad_frc():
-    """A copy of the 'standard' OutputSpec with `frc` enabled and set to a
+def _output_settings_with_bad_frc():
+    """A copy of the 'daily-restarts' OutputSpec with `frc` enabled and set to a
     period that doesn't evenly divide `ocean_vars.output_period_rst`
     (86400 s): 4 (nrpf) * 5000 s = 20000 s, and 86400 % 20000 != 0.
     """
     settings = {
         k: (dict(v) if isinstance(v, dict) else v)
-        for k, v in _CATALOG.output_data("standard").items()
+        for k, v in _CATALOG.output_data("daily-restarts").items()
     }
     settings["frc_output"] = {
         **settings["frc_output"],
@@ -5000,7 +5023,7 @@ def test_resolver_rejects_non_extract_stream_not_dividing_rst_for_roms050():
     with pytest.raises(ValueError, match="evenly divide"):
         _build(
             model_path=_MODEL_PATH_ROMS050,
-            output_settings=_standard_output_settings_with_bad_frc(),
+            output_settings=_output_settings_with_bad_frc(),
         )
 
 
@@ -5009,7 +5032,7 @@ def test_resolver_non_extract_stream_check_gated_off_for_legacy_roms():
     -- older ucla-roms has no such precheck, so authoring isn't blocked.
     """
     cfg = _build(  # default _MODEL_PATH pins roms 0.2.0 (legacy schema)
-        output_settings=_standard_output_settings_with_bad_frc(),
+        output_settings=_output_settings_with_bad_frc(),
     )
     assert cfg.model_settings["frc_output"]["wrt_frc"] is True
 
@@ -5020,7 +5043,7 @@ def test_resolver_diagnostics_stream_check_follows_cppdefs_diagnostics(diagnosti
     CPP key, which the template defines from `cppdefs.diagnostics`: tracer
     diagnostics at 7 * 5000 s (does not divide 86400 s) only fail when compiled in.
     """
-    settings = _CATALOG.output_data("standard")
+    settings = _CATALOG.output_data("daily-restarts")
     settings["diagnostics"] = {
         **settings["diagnostics"],
         "diag_trc": True,
@@ -5067,7 +5090,7 @@ def test_resolver_accepts_diagnostics_with_pio_on_the_0130_default():
 def test_resolver_output_settings_override():
     from cstar.catalog.domain_catalog import default_catalog as cat
 
-    odata = cat.output_data("standard")
+    odata = cat.output_data("daily-restarts")
     cfg = _build(output_settings=odata)
     assert cfg.composition.output.origin == "custom"
     # marbl partial merge keeps the non-output marbl fields
@@ -6394,10 +6417,8 @@ def _resolver_warnings(caplog):
 
 
 def _legacy_output_settings(enabled=False):
-    """The bundled 'standard' OutputSpec as written before the rename."""
-    import copy
-
-    out = copy.deepcopy(_CATALOG.output_data("standard"))
+    """The retired 'standard' OutputSpec (frozen copy) as written before the rename."""
+    out = _retired_standard_output_settings()
     section = out.pop("cdr_lite_output")
     section.pop("do_cdr_lite_output")
     out["cdr_tracer_output"] = {**section, "do_cdr_tracer_output": enabled}
@@ -8807,10 +8828,9 @@ class TestForgeBlueprintWizard:
         w = self._wizard()
         # OutputSpec must always be an explicit catalog selection now -- no more
         # "<model default>" fallback.
-        if "standard" not in _dd_values(w.output_dd):
+        if "daily-restarts" not in _dd_values(w.output_dd):
             pytest.skip("example OutputSpec not in catalog")
-        # 'daily-restarts' is the preselected default (_DEFAULT_OUTPUT_SPEC);
-        # 'standard' remains selectable for back-compat.
+        # 'daily-restarts' is the preselected default (_DEFAULT_OUTPUT_SPEC).
         assert w.output_dd.value == "daily-restarts"
         assert w.config.composition.output.origin == "catalog"
         assert (
@@ -8827,9 +8847,9 @@ class TestForgeBlueprintWizard:
 
     def test_output_spec_round_trips_through_load(self, tmp_path):
         w1 = self._wizard()
-        if "standard" not in _dd_values(w1.output_dd):
+        if "weekly-restarts" not in _dd_values(w1.output_dd):
             pytest.skip("example OutputSpec not in catalog")
-        w1.output_dd.value = "standard"
+        w1.output_dd.value = "weekly-restarts"
         p = tmp_path / "forge_blueprint.yaml"
         w1.review_card.save_path.value = str(p)
         w1.domain_card._boundaries_touched = (
@@ -8839,8 +8859,29 @@ class TestForgeBlueprintWizard:
         w2 = self._wizard()
         w2.load_path.value = str(p)
         w2._on_load_path(None)
-        assert w2.output_dd.value == "standard"
-        assert w2.config.composition.output.name == "standard"
+        assert w2.output_dd.value == "weekly-restarts"
+        assert w2.config.composition.output.name == "weekly-restarts"
+
+    def test_retired_output_spec_name_loads_with_default_and_keeps_values(
+        self, tmp_path
+    ):
+        w1 = self._wizard()
+        w1.output_dd.value = "weekly-restarts"
+        p = tmp_path / "forge_blueprint.yaml"
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = True
+        w1.review_card._on_save(None)
+        stored = w1.config.model_settings["ocean_vars"]["output_period_rst"]
+        # A blueprint saved while 'standard' was bundled names it but stores values.
+        data = yaml.safe_load(p.read_text())
+        data["composition"]["output"]["name"] = "standard"
+        p.write_text(yaml.safe_dump(data))
+        w2 = self._wizard()
+        w2.load_path.value = str(p)
+        w2._on_load_path(None)
+        assert w2.output_dd.value == "daily-restarts"
+        assert w2._load_unknown_specs == ["output 'standard'"]
+        assert w2.config.model_settings["ocean_vars"]["output_period_rst"] == stored
 
     def test_forcing_remove_item(self):
         w = self._wizard()
@@ -9973,7 +10014,7 @@ class TestResolverBuilderParity:
             start_date=start,
             end_date=end,
             forcing_inputs=_CATALOG.forcing_data("glorys-era5-unified"),
-            output_settings=_CATALOG.output_data("standard"),
+            output_settings=_CATALOG.output_data("daily-restarts"),
         )
         host = HostPaths(
             working_dir=tmp_path / "wd",
@@ -10624,7 +10665,7 @@ class TestSaveModifiedSpecsToCatalog:
 
     def test_name_collision_refuses(self, isolated_catalog):
         wiz = self._wizard(isolated_catalog)
-        wiz.save_output_name.value = "standard"
+        wiz.save_output_name.value = "daily-restarts"
         wiz._on_save_output(None)
         assert "already exists" in wiz.save_output_status.value
 
@@ -10897,7 +10938,7 @@ class TestCompositionRefs:
             domain=SpecRef(name="wio-toy", origin="catalog", modified=True),
             forcing=SpecRef(name="glorys-era5-unified", origin="catalog"),
             cdr=SpecRef(name="no-cdr", origin="catalog"),
-            output=SpecRef(name="standard", origin="model_default"),
+            output=SpecRef(name="daily-restarts", origin="model_default"),
         )
 
         assert [
@@ -10908,7 +10949,7 @@ class TestCompositionRefs:
             ("DomainSpec", "wio-toy", "catalog", True),
             ("ForcingSpec", "glorys-era5-unified", "catalog", False),
             ("CdrSpec", "no-cdr", "catalog", False),
-            ("OutputSpec", "standard", "model_default", False),
+            ("OutputSpec", "daily-restarts", "model_default", False),
         ]
 
     @pytest.mark.parametrize("version", [9, 10])
@@ -10936,7 +10977,7 @@ class TestCompositionRefs:
             model=SpecRef(name="roms-marbl-0.8-default", origin="catalog"),
             forcing=SpecRef(),
             cdr=SpecRef(name=""),
-            output=SpecRef(name="standard", origin="catalog"),
+            output=SpecRef(name="daily-restarts", origin="catalog"),
         )
 
         assert [ref.kind for ref in composition_refs(composition)] == [
@@ -10950,7 +10991,7 @@ class TestCompositionRefs:
         """A hand-edited name that is only whitespace is no name: it is skipped."""
         composition = Composition(
             domain=SpecRef(name=name, origin="catalog"),
-            output=SpecRef(name="standard", origin="catalog"),
+            output=SpecRef(name="daily-restarts", origin="catalog"),
         )
 
         assert [ref.kind for ref in composition_refs(composition)] == ["OutputSpec"]

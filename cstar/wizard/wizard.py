@@ -563,8 +563,9 @@ def _problem_summary(problems: Sequence[_BlueprintProblem]) -> str:
 
 # Preselected in the Output dropdown when present in the catalog (falls back to
 # the first catalog spec otherwise). 'daily-restarts' conforms to the
-# ucla-roms >= 0.5.0 check_output_divides_rst precheck; 'standard' is kept
-# unchanged for blueprints that reference it.
+# ucla-roms >= 0.5.0 check_output_divides_rst precheck. A blueprint naming a
+# removed spec loads with this one selected and its stored values kept as
+# overrides.
 _DEFAULT_OUTPUT_SPEC = "daily-restarts"
 
 # Preselected in the Forcing dropdown when present in the catalog (falls back to

@@ -421,7 +421,7 @@ def _resolve(
         description="optional compile-time templates",
         dt=7200,
         forcing_inputs=default_catalog.forcing_data("glorys-era5-unified"),
-        output_settings=default_catalog.output_data("standard"),
+        output_settings=default_catalog.output_data("daily-restarts"),
     )
     kw.update(over)
     return build_forge_blueprint(**kw)

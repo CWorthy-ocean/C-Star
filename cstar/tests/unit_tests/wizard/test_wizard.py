@@ -1022,12 +1022,11 @@ def test_wizard_editor_rebuilds_across_roms_ref_schema_boundary():
 
 def test_output_spec_defaults_to_daily_restarts():
     """The Output dropdown preselects the precheck-safe 'daily-restarts' spec
-    (explicitly, not by sort position); 'standard' stays available for
-    back-compat.
+    (explicitly, not by sort position).
     """
     wiz = ForgeBlueprintWizard()
     assert wiz.output_dd.value == "daily-restarts"
-    assert "standard" in wiz.catalog.output_names
+    assert "standard" not in wiz.catalog.output_names
 
 
 def test_default_model_uses_latest_settings_schema():
