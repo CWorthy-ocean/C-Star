@@ -116,7 +116,7 @@ class ForgeFileSystemManager(JobFileSystemManager):
         Removes the `input_data`, `blueprints`, `builds` and `templates`
         directories and everything in `output`, which is left in place and
         empty. `logs/`, `tasks/` and the files at the step root, such as
-        `cstar-step.yaml`, are kept.
+        `cstar-step.yaml` and `cstar-step-start.yaml`, are kept.
 
         Parameters
         ----------

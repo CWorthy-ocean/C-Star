@@ -82,10 +82,12 @@ from cstar.orchestration.manifest import (
     RUN_MANIFEST_NAME,
     Attempt,
     AttemptStatus,
+    ExecutionFacts,
     RunManifest,
     StepEntry,
     StepFacts,
     StepRecord,
+    StepStart,
     carried_digest,
     describe_steps,
     latest_attempt_dir,
@@ -115,6 +117,7 @@ from cstar.orchestration.orchestration import (
     Planner,
     ProcessHandle,
     Status,
+    StepReport,
     Task,
     check_environment,
     configure_environment,
@@ -705,7 +708,7 @@ async def test_apply_resume_overrides_marks_resumable_failed_steps(
         ),
         caplog.at_level("WARNING"),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
@@ -733,7 +736,7 @@ async def test_apply_resume_overrides_no_failed_steps_logs_info(
     status = DagStatus({step_done.name: Status.Done})
 
     with caplog.at_level("INFO"):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     assert resumed == []
     assert step_done.workflow_overrides == {}
@@ -772,7 +775,7 @@ async def test_apply_resume_overrides_skips_steps_that_never_started(
         ),
         caplog.at_level("WARNING"),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
@@ -781,7 +784,7 @@ async def test_apply_resume_overrides_skips_steps_that_never_started(
     assert KEY_RESUME not in by_name[step_two.name].workflow_overrides
     assert KEY_RESUME not in by_name[step_three.name].workflow_overrides
 
-    assert "never started" in caplog.text
+    assert "was not staged" in caplog.text
     assert f"{step_two.name!r} (after {step_one.name!r})" in caplog.text
     assert f"{step_three.name!r} (after {step_two.name!r})" in caplog.text
 
@@ -805,13 +808,99 @@ async def test_apply_resume_overrides_resumes_cancelled_step_after_done_dependen
         "cstar.orchestration.dag_runner.get_application",
         return_value=mock.Mock(resumable=True),
     ):
-        resumed = await apply_resume_overrides(wp, status)
+        resumed = await apply_resume_overrides(wp, status, mock.Mock())
 
     by_name = {step.name: step for step in wp.steps}
 
     assert resumed == [step_two.name]
     assert by_name[step_two.name].workflow_overrides[KEY_RESUME] is True
     assert by_name[step_one.name].workflow_overrides == {}
+
+
+def _staged_launcher(
+    tmp_path: Path, phase: t.Literal["started", "staged"] | None
+) -> tuple[mock.Mock, DagStatus]:
+    """Build a launcher and the status of a failed step `Seg` whose report holds a
+    marker in `phase` (none when `None`).
+    """
+    handle = ProcessHandle(
+        pid="1", name="Seg", run_id="r", step_dir=tmp_path.as_posix()
+    )
+    start = None
+    if phase is not None:
+        start = StepStart(
+            run_id="r",
+            step="Seg",
+            execution=ExecutionFacts(),
+            started_at=datetime(2026, 10, 15, 12, 0, tzinfo=UTC),
+            phase=phase,
+        )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = StepReport(start=start, record=None)
+    return launcher, DagStatus({"Seg": Status.Cancelled}, handles={"Seg": handle})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "resumed"),
+    [("staged", True), ("started", False), (None, False)],
+    ids=["staged", "started", "no-marker"],
+)
+async def test_apply_resume_overrides_resumes_only_a_staged_step(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    phase: t.Literal["started", "staged"] | None,
+    resumed: bool,
+) -> None:
+    """Verify a failed step is resumed only when its start marker says `staged`;
+    any other step starts over, with a warning that it was not staged.
+    """
+    step = _make_step(tmp_path, "Seg")
+    wp = _make_workplan([step])
+    launcher, status = _staged_launcher(tmp_path, phase)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_application",
+            return_value=mock.Mock(resumable=True),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        result = await apply_resume_overrides(wp, status, launcher)
+
+    assert result == (["Seg"] if resumed else [])
+    assert wp.steps[0].workflow_overrides.get(KEY_RESUME, False) is resumed
+    assert ("was not staged" in caplog.text) is not resumed
+    launcher.step_report.assert_called_once_with(status.handles["Seg"])
+
+
+@pytest.mark.asyncio
+async def test_apply_resume_overrides_without_a_report_keeps_the_dependency_rule(
+    tmp_path: Path,
+) -> None:
+    """Verify a step the launcher cannot report on (an old sentinel without its
+    directory) is resumed unless a dependency is unfinished.
+    """
+    one = _make_step(tmp_path, "Seg One")
+    two = _make_step(tmp_path, "Seg Two", depends_on=[one.name])
+    wp = _make_workplan([one, two])
+    handles = {
+        n: ProcessHandle(pid="1", name=n, run_id="r") for n in (one.name, two.name)
+    }
+    status = DagStatus(
+        {one.name: Status.Failed, two.name: Status.Cancelled}, handles=handles
+    )
+    launcher = mock.Mock()
+    launcher.step_report.return_value = None
+
+    with mock.patch(
+        "cstar.orchestration.dag_runner.get_application",
+        return_value=mock.Mock(resumable=True),
+    ):
+        resumed = await apply_resume_overrides(wp, status, launcher)
+
+    assert resumed == [one.name]
+    assert KEY_RESUME not in two.workflow_overrides
 
 
 @pytest.mark.parametrize(
@@ -2748,7 +2837,9 @@ async def test_resume_after_cancelling_a_clobbered_job_does_not_clobber(
         "cstar.orchestration.dag_runner.get_application",
         return_value=mock.Mock(resumable=True),
     ):
-        resumed = await apply_resume_overrides(wp, DagStatus({"B": Status.Cancelled}))
+        resumed = await apply_resume_overrides(
+            wp, DagStatus({"B": Status.Cancelled}), mock.Mock()
+        )
 
     step = next(step for step in wp.steps if step.name == "B")
     assert resumed == ["B"]

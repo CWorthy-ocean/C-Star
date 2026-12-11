@@ -142,6 +142,9 @@ class DagStatus:
         field(default_factory=dict, init=True, repr=True),
     ]
 
+    handles: dict[str, ProcessHandle] = field(default_factory=dict)
+    """The refreshed handle of each step that has one, by step name."""
+
     @property
     def open_items(self) -> Iterable[str]:
         """Return the name of all items that have not completed."""
@@ -479,7 +482,7 @@ async def load_run_state(
     closed_set = {s.name: s.status for s in sentinels if Status.is_terminal(s.status)}
     open_set = {s.name: s.status for s in sentinels if s.name not in closed_set}
 
-    return DagStatus({**open_set, **closed_set})
+    return DagStatus({**open_set, **closed_set}, handles={s.name: s for s in sentinels})
 
 
 @dataclass(frozen=True)
@@ -1681,7 +1684,9 @@ def unfinished_dependencies(step: Step, status: DagStatus) -> list[str]:
     ]
 
 
-async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
+async def apply_resume_overrides(
+    wp: Workplan, status: DagStatus, launcher: Launcher[ProcessHandle]
+) -> list[str]:
     """Mark every resumable, failed step of a prior run for resume.
 
     For each step whose status in `status` is a failure, marks it in
@@ -1690,11 +1695,15 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
     not support resume is left untouched and reported instead, so it re-runs
     from scratch on this reload.
 
-    A failed step with an unfinished dependency (see `unfinished_dependencies`)
-    never started: the scheduler cancelled it, or the local proxy failed it,
-    when that dependency failed. It has nothing to resume, so it is left
-    untouched and reported too, and runs from scratch like any failed step
-    that is not resumed (see `resolve_prior_attempt`).
+    A resumable step is resumed only when its working directory was staged: the
+    start marker of its failed submission says `staged` (see
+    `Launcher.step_report`). One that was cancelled while queued, or stopped
+    during setup or build, has nothing to attach to, so it is left untouched
+    and reported too, and runs from scratch like any failed step that is not
+    resumed (see `resolve_prior_attempt`). When the launcher cannot say what
+    the step wrote (its handle is missing, or an old sentinel without the
+    step's directory), the step is resumed unless it has an unfinished
+    dependency (see `unfinished_dependencies`), which means it never started.
 
     Like `apply_clobber_overrides`, this mutates the in-memory workplan only:
     the caller must not persist `resume: true` on the step, or a later plain
@@ -1706,6 +1715,8 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         The workplan whose failed steps should be marked for resume.
     status : DagStatus
         The state of the prior run being re-entered, as loaded by the caller.
+    launcher : Launcher
+        The launcher that executed the prior run.
 
     Returns
     -------
@@ -1716,7 +1727,7 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
 
     resumed: list[str] = []
     unsupported: list[str] = []
-    unstarted: list[str] = []
+    unstaged: list[str] = []
     for name, step_status in status.details.items():
         if not Status.is_failure(step_status) or name not in by_name:
             continue
@@ -1724,11 +1735,21 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         step = by_name[name]
         if not get_application(step.application).resumable:
             unsupported.append(f"{name!r} ({step.application})")
-        elif waiting := unfinished_dependencies(step, status):
-            unstarted.append(f"{name!r} (after {', '.join(map(repr, waiting))})")
-        else:
+            continue
+
+        handle = status.handles.get(name)
+        report = launcher.step_report(handle) if handle is not None else None
+        if report is None:
+            if waiting := unfinished_dependencies(step, status):
+                unstaged.append(f"{name!r} (after {', '.join(map(repr, waiting))})")
+            else:
+                step.workflow_overrides[KEY_RESUME] = True
+                resumed.append(name)
+        elif report.start is not None and report.start.phase == "staged":
             step.workflow_overrides[KEY_RESUME] = True
             resumed.append(name)
+        else:
+            unstaged.append(repr(name))
 
     if unsupported:
         msg = (
@@ -1737,17 +1758,17 @@ async def apply_resume_overrides(wp: Workplan, status: DagStatus) -> list[str]:
         )
         log.warning(msg)
 
-    if unstarted:
+    if unstaged:
         msg = (
-            f"Failed step(s) {', '.join(unstarted)} never started, because a "
-            "step they depend on did not finish; they will be run from scratch."
+            f"Failed step(s) {', '.join(unstaged)}: each was not staged, so it "
+            "has nothing to resume and starts over."
         )
         log.warning(msg)
 
     if resumed:
         msg = f"Resuming failed step(s): {', '.join(resumed)}"
         log.info(msg)
-    elif not unsupported and not unstarted:
+    elif not unsupported and not unstaged:
         log.info("No failed steps to resume.")
 
     return resumed

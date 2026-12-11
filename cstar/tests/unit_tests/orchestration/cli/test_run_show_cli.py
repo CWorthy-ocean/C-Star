@@ -434,6 +434,7 @@ def test_the_jobs_table_shows_the_job_and_how_long_it_waited_and_ran(
         run,
         start_at=SUBMITTED + timedelta(minutes=5, seconds=7),
         finished_at=SUBMITTED + timedelta(hours=1, minutes=5, seconds=7),
+        job_id="4242",
     )
 
     row = jobs_row(run)
@@ -447,7 +448,9 @@ def test_a_step_that_ran_over_a_day_shows_its_hours(run: FakeRun) -> None:
     """Verify durations over 24 hours are hours, never days."""
     submit(run, SUBMITTED)
     start = SUBMITTED + timedelta(hours=30)
-    write_record(run, start_at=start, finished_at=start + timedelta(hours=30))
+    write_record(
+        run, start_at=start, finished_at=start + timedelta(hours=30), job_id="4242"
+    )
 
     row = jobs_row(run)
 

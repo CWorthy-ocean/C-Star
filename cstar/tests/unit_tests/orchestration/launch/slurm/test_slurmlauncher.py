@@ -762,12 +762,14 @@ async def test_slurmlauncher_submit_records_pre_run_on_handle(
 
     assert handle.pre_run is pre_run
     assert handle.launcher_name == SlurmLauncher.name
+    assert handle.step_dir == live_step.working_dir.as_posix()
     assert (ARG_PRE_RUN in captured["command"]) is pre_run
 
     await StateRepository().put_sentinel(handle)
     reloaded = await StateRepository().get_sentinel(live_step.name, SlurmHandle)
     assert reloaded is not None
     assert reloaded.launcher_name == SlurmLauncher.name
+    assert reloaded.step_dir == handle.step_dir
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")

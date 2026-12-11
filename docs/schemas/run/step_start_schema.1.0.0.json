@@ -1,0 +1,128 @@
+{
+    "$defs": {
+        "ExecutionFacts": {
+            "additionalProperties": false,
+            "description": "What ran a step: the scheduler and the allocation it was granted, read from\nthe step's own environment.\n\nThese are the granted resources, never the request: the request is in the\ntransformed workplan and the batch script. They describe the step's own\nprocess; a model run the step submits as a job of its own is not described.",
+            "properties": {
+                "scheduler": {
+                    "default": "",
+                    "description": "`slurm` or `pbs` when the step ran inside a job of that scheduler, else\n`local`; empty in a record written before schema 1.2.0.",
+                    "title": "Scheduler",
+                    "type": "string"
+                },
+                "job_id": {
+                    "default": "",
+                    "description": "The id of the SLURM or PBS job the step ran in; empty outside a job.",
+                    "title": "Job Id",
+                    "type": "string"
+                },
+                "host": {
+                    "default": "",
+                    "description": "The host the step process ran on; in a job, its first node.",
+                    "title": "Host",
+                    "type": "string"
+                },
+                "pid": {
+                    "default": 0,
+                    "description": "The id of the step process.",
+                    "title": "Pid",
+                    "type": "integer"
+                },
+                "nodes": {
+                    "default": 0,
+                    "description": "The nodes granted to the job; zero outside a job or when not reported.",
+                    "title": "Nodes",
+                    "type": "integer"
+                },
+                "tasks": {
+                    "default": 0,
+                    "description": "The tasks granted to the job; zero outside a job or when not reported.",
+                    "title": "Tasks",
+                    "type": "integer"
+                },
+                "cpus": {
+                    "default": 0,
+                    "description": "The CPUs granted per node, on the node the step process ran on; zero outside\na job or when not reported.",
+                    "title": "Cpus",
+                    "type": "integer"
+                },
+                "partition": {
+                    "default": "",
+                    "description": "The partition (SLURM) or queue (PBS) the job ran in; empty outside a job or\nwhen not reported.",
+                    "title": "Partition",
+                    "type": "string"
+                },
+                "account": {
+                    "default": "",
+                    "description": "The account the job was charged to; empty outside a job or when not\nreported.",
+                    "title": "Account",
+                    "type": "string"
+                }
+            },
+            "title": "ExecutionFacts",
+            "type": "object"
+        }
+    },
+    "additionalProperties": false,
+    "description": "That a step process started, and how far its preparation got.\n\nWritten by the step process into its working directory before the step's\nrecord exists, so that a step still running, or ended without a record, can\nbe told from one that never started.",
+    "properties": {
+        "schema_version": {
+            "default": "1.0.0",
+            "description": "The schema version for the document.",
+            "title": "Schema Version",
+            "type": "string"
+        },
+        "run_id": {
+            "description": "The run the step belongs to; empty for a standalone `cstar blueprint run`.",
+            "title": "Run Id",
+            "type": "string"
+        },
+        "step": {
+            "description": "The name of the step.",
+            "title": "Step",
+            "type": "string"
+        },
+        "execution": {
+            "$ref": "#/$defs/ExecutionFacts",
+            "description": "What runs the step; the same facts the step's record repeats."
+        },
+        "started_at": {
+            "description": "When the step process started.",
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+        },
+        "phase": {
+            "description": "How far the step got: `started` once the process runs, `staged` once its\nworking directory is ready to resume from.",
+            "enum": [
+                "started",
+                "staged"
+            ],
+            "title": "Phase",
+            "type": "string"
+        },
+        "staged_at": {
+            "anyOf": [
+                {
+                    "format": "date-time",
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "default": null,
+            "description": "When the step reached `staged`; `None` until it does.",
+            "title": "Staged At"
+        }
+    },
+    "required": [
+        "run_id",
+        "step",
+        "execution",
+        "started_at",
+        "phase"
+    ],
+    "title": "StepStart",
+    "type": "object"
+}

@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from cstar.base.utils import slugify
+from cstar.orchestration.manifest import STEP_START_NAME, read_step_start
 from cstar.orchestration.orchestration import Status
 from cstar.tests.integration_tests.cli_harness import (
     CANCELLED,
@@ -86,6 +87,10 @@ class GatedRun:
     def cstar(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run ``cstar`` with the fast shim; a wide terminal keeps lines unwrapped."""
         return run_cstar({**self.fast_env, "COLUMNS": "200"}, *args)
+
+    def step_dir(self, step: str) -> Path:
+        """The working directory of ``step``, as its sentinel records it."""
+        return Path(yaml.safe_load(self.sentinel(step).read_text())["step_dir"])
 
     def diagnostics(self) -> str:
         """The statuses and step logs, for the message of a failed wait."""
@@ -262,3 +267,39 @@ def test_cancel_stops_the_running_step_too(gated_run: GatedRun) -> None:
 
     run.gate.touch()
     _resubmit_and_finish(run)
+
+
+def test_resume_after_cancelling_steps_that_never_started_runs_them(
+    gated_run: GatedRun,
+) -> None:
+    """Steps cancelled while they wait at the gate never started their runners,
+    so they left no start marker; submitting again with ``--resume`` runs them to
+    ``Done``, and each finished step's marker says ``started``.
+
+    Only the ROMS applications are resumable, so these ``hello_world`` steps
+    cannot reach the ``staged`` phase or be resumed; the unit tests of
+    ``apply_resume_overrides`` cover the staged branch.
+    """
+    run = gated_run
+    dirs = {step: run.step_dir(step) for step in SHAPE}
+
+    proc = run.cstar("run", "cancel", "--yes", run.run_id)
+
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    assert run.statuses() == dict.fromkeys(SHAPE, CANCELLED)
+    assert not [s for s, d in dirs.items() if (d / STEP_START_NAME).exists()]
+
+    run.gate.touch()
+    proc = run.cstar(
+        "workplan", "submit", "--run-id", run.run_id, "--resume", str(run.workplan)
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    wait_for_terminal(run.state_home, run.run_id, list(SHAPE), timeout=RUN_TIMEOUT)
+    assert run.statuses() == dict.fromkeys(SHAPE, DONE), run.diagnostics()
+
+    for step, directory in dirs.items():
+        start = read_step_start(directory)
+        assert start is not None, step
+        assert start.phase == "started", step
+        assert start.step == step
+        assert start.run_id == run.run_id

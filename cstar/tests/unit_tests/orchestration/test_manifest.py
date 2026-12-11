@@ -34,6 +34,7 @@ from cstar.orchestration.manifest import (
     MANIFEST_LOCK_NAME,
     RUN_MANIFEST_NAME,
     STEP_RECORD_NAME,
+    STEP_START_NAME,
     Attempt,
     AttemptStatus,
     CarriedInputs,
@@ -47,6 +48,7 @@ from cstar.orchestration.manifest import (
     StepEntry,
     StepFacts,
     StepRecord,
+    StepStart,
     WorkplanIdentity,
     _blueprint_data,
     _now,
@@ -67,6 +69,8 @@ from cstar.orchestration.manifest import (
     product_paths,
     read_run_manifest,
     read_step_record,
+    read_step_start,
+    record_is_of_submission,
     record_product_digests,
     record_submission,
     recorded_files_in,
@@ -75,8 +79,10 @@ from cstar.orchestration.manifest import (
     workplan_content_hash,
     write_run_manifest,
     write_step_record,
+    write_step_start,
 )
 from cstar.orchestration.models import (
+    SCHEDULER_LAUNCHER_NAMES,
     BlueprintIdentity,
     CatalogSpecRef,
     Provenance,
@@ -215,6 +221,41 @@ class TestRoundTrip:
 
         assert path == tmp_path / "step" / STEP_RECORD_NAME
         assert read_step_record(tmp_path / "step") == record
+
+    def test_step_start(self, tmp_path: Path) -> None:
+        start = StepStart(
+            run_id="run",
+            step="one",
+            execution=ExecutionFacts(scheduler="pbs", job_id="12.desched1"),
+            started_at=NOW,
+            phase="staged",
+            staged_at=NOW + timedelta(seconds=5),
+        )
+
+        path = write_step_start(tmp_path / "step", start)
+
+        assert path == tmp_path / "step" / STEP_START_NAME
+        assert read_step_start(tmp_path / "step") == start
+
+    def test_step_start_is_none_when_absent(self, tmp_path: Path) -> None:
+        assert read_step_start(tmp_path) is None
+
+    def test_step_start_is_written_without_a_sync(self, tmp_path: Path) -> None:
+        """The marker is written at most twice per attempt and a lost one reads as
+        a step that never started, so its write skips the fsync a record takes.
+        """
+        start = StepStart(
+            run_id="",
+            step="one",
+            execution=ExecutionFacts(),
+            started_at=NOW,
+            phase="started",
+        )
+        with mock.patch.object(manifest_module, "write_text_atomic") as write_text:
+            write_step_start(tmp_path, start)
+            write_step_record(tmp_path, _record())
+
+        assert [c.kwargs["sync"] for c in write_text.call_args_list] == [False, True]
 
     def test_default_execution_facts_are_not_written(self, tmp_path: Path) -> None:
         """A record that says nothing of what ran it writes no `execution` key, and
@@ -2792,3 +2833,59 @@ def test_find_transformed_workplan_chooses_the_authored_workplans_by_stem(
     found = manifest_module.find_transformed_workplan(tmp_path, Path(authored))
 
     assert found == tmp_path / expected
+
+
+class TestRecordIsOfSubmission:
+    """`record_is_of_submission` tells a start marker or a record of the submission
+    at hand from one an earlier run left.
+    """
+
+    SUBMITTED = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
+
+    def _of(
+        self,
+        start_at: datetime | None,
+        recorded_job_id: str,
+        *,
+        launcher: str = "slurm",
+        job_id: str = "100",
+        submitted_at: datetime | None = SUBMITTED,
+    ) -> bool:
+        return record_is_of_submission(
+            start_at,
+            recorded_job_id,
+            launcher=launcher,
+            job_id=job_id,
+            submitted_at=submitted_at,
+        )
+
+    def test_a_scheduler_job_is_matched_on_its_id_alone(self) -> None:
+        """A compute node's clock behind the login node's does not hide the job's
+        own file.
+        """
+        before = self.SUBMITTED - timedelta(seconds=5)
+        assert self._of(before, "100")
+
+    def test_a_local_earlier_start_is_rejected(self) -> None:
+        before = self.SUBMITTED - timedelta(seconds=1)
+        assert not self._of(before, "", launcher="local", job_id="4242")
+
+    def test_another_job_is_rejected(self) -> None:
+        assert not self._of(self.SUBMITTED, "101")
+
+    def test_the_same_job_is_accepted(self) -> None:
+        assert self._of(self.SUBMITTED, "100")
+
+    def test_a_pbs_server_part_is_not_compared(self) -> None:
+        assert self._of(self.SUBMITTED, "7.other", launcher="pbs", job_id="7.desched1")
+
+    @pytest.mark.parametrize("launcher", sorted(SCHEDULER_LAUNCHER_NAMES))
+    def test_a_scheduler_rejects_an_empty_job_id(self, launcher: str) -> None:
+        """A file written outside a job is not the job's."""
+        assert not self._of(self.SUBMITTED, "", launcher=launcher)
+
+    def test_local_accepts_an_empty_job_id(self) -> None:
+        assert self._of(self.SUBMITTED, "", launcher="local", job_id="4242")
+
+    def test_a_local_submission_with_no_time_takes_what_it_finds(self) -> None:
+        assert self._of(None, "", launcher="local", submitted_at=None)

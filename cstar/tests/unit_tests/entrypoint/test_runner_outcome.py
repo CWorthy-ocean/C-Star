@@ -17,7 +17,7 @@ from cstar.applications.hello_world import HelloWorldBlueprint, HelloWorldRunner
 from cstar.cli.blueprint.run import app
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
-from cstar.orchestration.manifest import read_step_record
+from cstar.orchestration.manifest import read_step_record, read_step_start
 
 
 @pytest.fixture
@@ -339,6 +339,81 @@ def test_unreadable_start_facts_fall_back_to_write_time(
     runner._on_shutdown()
 
     assert _record(tmp_path)[0] == str(ExecutionStatus.COMPLETED)
+
+
+def test_start_writes_the_marker_with_the_start_facts(
+    make_runner: _Factory, tmp_path: Path
+) -> None:
+    """The marker is written once the runner starts, as `started`, with the
+    execution facts the record will repeat.
+    """
+    runner = make_runner()
+    runner._on_start()
+
+    start = read_step_start(tmp_path)
+    assert start is not None
+    assert start.phase == "started"
+    assert start.staged_at is None
+    assert start.step == "hello"
+    assert runner._start_facts is not None
+    assert start.execution == runner._start_facts.execution
+
+
+def test_the_marker_is_written_with_facts_read_late(
+    make_runner: _Factory, tmp_path: Path
+) -> None:
+    """Facts that cannot be read at startup are read for the marker."""
+    runner = make_runner()
+    with mock.patch(
+        "cstar.entrypoint.runner.system_name", side_effect=RuntimeError("no system")
+    ):
+        runner._on_start()
+
+    assert runner._start_facts is None
+    start = read_step_start(tmp_path)
+    assert start is not None
+    assert start.phase == "started"
+
+
+def test_unwritable_marker_never_changes_the_outcome(
+    make_runner: _Factory, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A marker that cannot be written is a warning: the run still records its
+    outcome.
+    """
+    runner = make_runner()
+    with (
+        mock.patch(
+            "cstar.entrypoint.runner.write_step_start",
+            side_effect=OSError("disk full"),
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        runner._on_start()
+        runner._mark_staged()
+    runner.add_state(ExecutionStatus.COMPLETED)
+    runner._on_shutdown()
+
+    assert "Unable to write the step start marker" in caplog.text
+    assert read_step_start(tmp_path) is None
+    assert runner.outcome == ExecutionStatus.COMPLETED
+    assert _record(tmp_path)[0] == str(ExecutionStatus.COMPLETED)
+
+
+def test_mark_staged_rewrites_the_marker(make_runner: _Factory, tmp_path: Path) -> None:
+    """Staging keeps the start time and adds the time it was staged."""
+    runner = make_runner()
+    runner._on_start()
+    started = read_step_start(tmp_path)
+
+    runner._mark_staged()
+
+    staged = read_step_start(tmp_path)
+    assert started is not None
+    assert staged is not None
+    assert staged.phase == "staged"
+    assert staged.started_at == started.started_at
+    assert staged.staged_at is not None
 
 
 def test_unwritable_record_never_raises(make_runner: _Factory) -> None:

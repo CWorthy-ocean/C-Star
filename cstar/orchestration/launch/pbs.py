@@ -6,23 +6,13 @@ through it on a PBS machine (NCAR's Derecho is the only bundled PBS system).
 """
 
 import typing as t
-from pathlib import Path
 
-from pydantic import Field
-
-from cstar.base.exceptions import CstarError
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import PBSJobInfo, get_pbs_jobs
 from cstar.orchestration.launch.common import SchedulerLauncher
-from cstar.orchestration.manifest import read_step_record, record_is_of_submission
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_PBS
-
-if t.TYPE_CHECKING:
-    from datetime import datetime
-
-    from cstar.orchestration.orchestration import LiveStep
 
 log = get_logger(__name__)
 
@@ -32,12 +22,6 @@ class PBSHandle(ProcessHandle):
 
     status: Status = Status.Unsubmitted
     """The current status of the task."""
-
-    step_dir: str = Field(default="")
-    """The step's working directory, where its job writes the step record.
-
-    Read when PBS has forgotten the job (see `PBSLauncher._status_of_forgotten`).
-    """
 
 
 class PBSLauncher(SchedulerLauncher[PBSHandle]):
@@ -53,19 +37,6 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
 
     family: t.ClassVar[str] = SCHEDULER_PBS
     """The scheduler family this launcher submits to."""
-
-    @classmethod
-    def _new_handle(
-        cls,
-        step: "LiveStep",
-        job_id: str,
-        run_id: str,
-        submitted_at: "datetime",
-    ) -> PBSHandle:
-        """Create the handle of a job just submitted, with the step's directory."""
-        handle = super()._new_handle(step, job_id, run_id, submitted_at)
-        handle.step_dir = step.working_dir.as_posix()
-        return handle
 
     @staticmethod
     def _map_status(status: ExecutionStatus) -> Status | None:
@@ -126,19 +97,9 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         if Status.is_terminal(handle.status):
             return handle.status
 
-        record = None
-        if handle.step_dir:
-            try:
-                record = read_step_record(Path(handle.step_dir), tolerant=True)
-            except (CstarError, OSError) as ex:
-                log.debug("Cannot read the record of step %r: %s", handle.name, ex)
-
-        if record is not None and record_is_of_submission(
-            record,
-            launcher=cls.name,
-            job_id=handle.pid,
-            submitted_at=handle.submitted_at,
-        ):
+        report = cls.step_report(handle)
+        if report is not None and report.record is not None:
+            record = report.record
             outcome = ExecutionStatus.__members__.get(record.outcome.upper())
             if outcome is not None and ExecutionStatus.is_terminal(outcome):
                 if (status := cls._map_status(outcome)) is not None:

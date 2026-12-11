@@ -91,6 +91,9 @@ RUN_MANIFEST_NAME: t.Final[str] = "cstar-run.yaml"
 STEP_RECORD_NAME: t.Final[str] = "cstar-step.yaml"
 """The file name of the step record, in the step's working directory."""
 
+STEP_START_NAME: t.Final[str] = "cstar-step-start.yaml"
+"""The file name of the step's start marker, beside the step record."""
+
 MANIFEST_LOCK_NAME: t.Final[str] = "manifest.lock"
 """The name of the lock file serializing run-manifest writers, in the run's state directory."""
 
@@ -467,6 +470,39 @@ class StepRecord(ConfiguredBaseModel, VersionedDocument):
 
     errors: list[str] = Field(default_factory=list)
     """The errors the step reported."""
+
+
+class StepStart(ConfiguredBaseModel, VersionedDocument):
+    """That a step process started, and how far its preparation got.
+
+    Written by the step process into its working directory before the step's
+    record exists, so that a step still running, or ended without a record, can
+    be told from one that never started.
+    """
+
+    SCHEMA_LABEL: t.ClassVar[str] = "step start marker"
+
+    schema_version: str = Field(default="1.0.0")
+    """The schema version for the document."""
+
+    run_id: str
+    """The run the step belongs to; empty for a standalone `cstar blueprint run`."""
+
+    step: str
+    """The name of the step."""
+
+    execution: ExecutionFacts
+    """What runs the step; the same facts the step's record repeats."""
+
+    started_at: Moment
+    """When the step process started."""
+
+    phase: t.Literal["started", "staged"]
+    """How far the step got: `started` once the process runs, `staged` once its
+    working directory is ready to resume from."""
+
+    staged_at: Moment | None = Field(default=None)
+    """When the step reached `staged`; `None` until it does."""
 
 
 class WorkplanIdentity(ConfiguredBaseModel):
@@ -920,27 +956,69 @@ def read_step_record(step_root: Path, *, tolerant: bool = False) -> StepRecord |
     )
 
 
+def read_step_start(step_root: Path, *, tolerant: bool = False) -> StepStart | None:
+    """Read a step's start marker.
+
+    Parameters
+    ----------
+    step_root : Path
+        The step's working directory.
+    tolerant : bool
+        Read a marker newer than this build, within its major, with the keys
+        this build does not know ignored; for readers that never write it.
+
+    Returns
+    -------
+    StepStart | None
+        The marker, or `None` when the step has not written one.
+
+    Raises
+    ------
+    CstarSchemaTooNewError
+        If the marker's schema is newer than this build reads (see `VersionedDocument`).
+    CstarError
+        If the marker cannot be read or is invalid.
+    """
+    return _read(
+        step_root / STEP_START_NAME,
+        StepStart,
+        "step start marker",
+        tolerant=tolerant,
+    )
+
+
 def record_is_of_submission(
-    record: StepRecord,
+    start_at: datetime | None,
+    recorded_job_id: str,
     *,
     launcher: str,
     job_id: str,
     submitted_at: datetime | None,
 ) -> bool:
-    """Tell whether a step's record was written by a given submission of the step.
+    """Tell whether a step's marker or record was written by a given submission.
 
-    A step's working directory keeps the record of the step's last run, which can
-    be an earlier one than the submission at hand: one that started before the
-    submission, or, for a scheduler launcher, one that names another job. Job ids
-    are compared on their sequence numbers (`1234567` of `1234567.desched1`),
-    since a PBS id's server part can be written in more than one way. A
-    submission with no recorded time cannot be told apart, and its record is
-    taken as its own.
+    A step's working directory keeps the marker and the record of the step's
+    last run, which can be an earlier one than the submission at hand: one that
+    started before the submission, or, for a scheduler launcher, one that names
+    another job. For a scheduler launcher only the job ids are compared, on
+    their sequence numbers (`1234567` of `1234567.desched1`), since a PBS id's
+    server part can be written in more than one way. For the local launcher the
+    times are compared, both read on the same host; a submission with no
+    recorded time cannot be told apart, and what the directory holds is taken
+    as its own.
+
+    A scheduler launcher's step process writes the marker inside the job, so a
+    file with no job id was written outside one, such as by a
+    `cstar blueprint run` on a login node in the same directory, and is not the
+    submission's.
 
     Parameters
     ----------
-    record : StepRecord
-        The record found in the step's working directory.
+    start_at : datetime or None
+        When the step process that wrote the file started (`StepRecord.start_at`
+        or `StepStart.started_at`); `None` when it never started.
+    recorded_job_id : str
+        The job id the file records (`ExecutionFacts.job_id`); empty outside a job.
     launcher : str
         The name of the launcher that made the submission.
     job_id : str
@@ -952,14 +1030,15 @@ def record_is_of_submission(
     -------
     bool
     """
+    if launcher in SCHEDULER_LAUNCHER_NAMES:
+        # the job id settles it: `start_at` is read from a compute node's clock and
+        # `submitted_at` from the login node's, which can disagree by seconds
+        if not recorded_job_id:
+            return False
+        return recorded_job_id.split(".", 1)[0] == job_id.split(".", 1)[0]
     if submitted_at is None:
         return True
-    if record.start_at is not None and record.start_at < submitted_at:
-        return False
-    recorded = record.execution.job_id
-    if launcher in SCHEDULER_LAUNCHER_NAMES and recorded:
-        return recorded.split(".", 1)[0] == job_id.split(".", 1)[0]
-    return True
+    return start_at is None or start_at >= submitted_at
 
 
 def product_paths(step_root: Path, kind: ArtifactKind, *, role: str = "") -> list[Path]:
@@ -1094,16 +1173,20 @@ def require_recorded_files(step_root: Path, paths: "Sequence[Path]") -> None:
         raise CstarError(msg)
 
 
-def _write(path: Path, document: "RunManifest | StepRecord") -> Path:
+def _write(
+    path: Path, document: "RunManifest | StepRecord | StepStart", *, sync: bool = True
+) -> Path:
     """Write a document atomically, at the schema version `for_writing` gives.
 
     Parameters
     ----------
     path : Path
         The file to write.
-    document : RunManifest | StepRecord
-        The manifest or record; its `schema_version` is updated in place to the
-        version written.
+    document : RunManifest | StepRecord | StepStart
+        The manifest, record or marker; its `schema_version` is updated in place
+        to the version written.
+    sync : bool
+        Whether to fsync before the rename; see `write_bytes_atomic`.
 
     Returns
     -------
@@ -1117,7 +1200,7 @@ def _write(path: Path, document: "RunManifest | StepRecord") -> Path:
         build does not know ignored.
     """
     written = for_writing(document)
-    write_text_atomic(path, dump_yaml(written))
+    write_text_atomic(path, dump_yaml(written), sync=sync)
     document.schema_version = written.schema_version
     return path
 
@@ -1156,6 +1239,27 @@ def write_step_record(step_root: Path, record: StepRecord) -> Path:
         The file written.
     """
     return _write(step_root / STEP_RECORD_NAME, record)
+
+
+def write_step_start(step_root: Path, start: StepStart) -> Path:
+    """Write a step's start marker, replacing any previous one atomically.
+
+    The write is not synced to disk: a marker lost in a crash reads as a step
+    that never started, and the step writes it at most twice per attempt.
+
+    Parameters
+    ----------
+    step_root : Path
+        The step's working directory.
+    start : StepStart
+        The marker to write.
+
+    Returns
+    -------
+    Path
+        The file written.
+    """
+    return _write(step_root / STEP_START_NAME, start, sync=False)
 
 
 @contextmanager

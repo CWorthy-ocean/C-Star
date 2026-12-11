@@ -50,6 +50,12 @@ and MARBL configuration, its executable and its log; for a Forge step, its
 generated inputs, published blueprint, rendered configuration and log; for
 a ``cdr_metrics`` step, its metrics series and figures.
 
+``cstar-step-start.yaml``, beside the record, is the step's start marker. The
+step process writes it when it starts, with phase ``started``, and again with
+phase ``staged`` once its working directory is ready to resume from; C-Star
+reads it to tell a step that began from one that never did, and it travels
+with the record when a run is promoted.
+
 ``cstar run status`` and ``cstar run show`` keep the manifest up to date
 with the steps' latest status and records.
 

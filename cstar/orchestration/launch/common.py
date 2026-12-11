@@ -910,7 +910,7 @@ class SchedulerLauncher(Launcher[_THandle]):
         run_id: str,
         submitted_at: "datetime",
     ) -> _THandle:
-        """Create the handle of a job just submitted for a step.
+        """Create the handle of a job just submitted for a step, with the step's directory.
 
         Parameters
         ----------
@@ -934,6 +934,7 @@ class SchedulerLauncher(Launcher[_THandle]):
             launcher_name=cls.name,
             pre_run=step.pre_run,
             submitted_at=submitted_at,
+            step_dir=step.working_dir.as_posix(),
         )
 
     @classmethod

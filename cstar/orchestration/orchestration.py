@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import functools
 import os
 import shlex
@@ -67,6 +68,8 @@ KEY_TASK: t.Literal["task"] = "task"
 
 if t.TYPE_CHECKING:
     from networkx import DiGraph
+
+    from cstar.orchestration.manifest import StepRecord, StepStart
 
 
 class Status(IntEnum):
@@ -232,6 +235,12 @@ class ProcessHandle(BaseModel):
     """When the launcher submitted the process; `None` on a sentinel written before submission times were recorded."""
     run_uuid: str = Field(default="")
     """The uuid of the run manifest the process was launched for; empty on sentinels written before it was recorded, or when the manifest could not be written."""
+    step_dir: str = Field(default="")
+    """The step's working directory, where its process writes the start marker and the step record.
+
+    Empty on a sentinel written before it was recorded, which gets scheduler-only
+    behaviour: `Launcher.step_report` cannot tell what the step wrote.
+    """
 
     @property
     def safe_name(self) -> str:
@@ -902,6 +911,21 @@ class Planner(LoggingMixin):
         return values
 
 
+@dataclasses.dataclass(frozen=True)
+class StepReport:
+    """What a step's working directory holds of one submission of the step.
+
+    A part is `None` when the directory has no such file, when it cannot be read,
+    or when an earlier submission of the step wrote it.
+    """
+
+    start: "StepStart | None"
+    """The step's start marker."""
+
+    record: "StepRecord | None"
+    """The step's record."""
+
+
 class Launcher(t.Protocol, t.Generic[_THandle]):
     """Contract required to implement a task launcher."""
 
@@ -1015,6 +1039,67 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
             The current status of the item.
         """
         ...
+
+    @classmethod
+    def step_report(cls, handle: _THandle) -> StepReport | None:
+        """Read what a step wrote in its working directory for this submission.
+
+        This is the one place that builds a path into a step's directory to learn
+        its status. A file that an earlier submission of the step left, or that
+        cannot be read, counts as absent.
+
+        Parameters
+        ----------
+        handle : ProcessHandle
+            The handle of the submission.
+
+        Returns
+        -------
+        StepReport | None
+            The step's marker and record; `None` when the handle does not name
+            the step's directory (a sentinel written before it was recorded), so
+            nothing can be said of what the step wrote.
+        """
+        # `manifest` imports this module
+        from cstar.orchestration.manifest import (
+            DOCUMENT_READ_ERRORS,
+            read_step_record,
+            read_step_start,
+            record_is_of_submission,
+        )
+
+        if not handle.step_dir:
+            return None
+        step_root = Path(handle.step_dir)
+
+        def _of_submission(start_at: datetime | None, job_id: str) -> bool:
+            return record_is_of_submission(
+                start_at,
+                job_id,
+                launcher=handle.launcher_name,
+                job_id=handle.pid,
+                submitted_at=handle.submitted_at,
+            )
+
+        start = record = None
+        try:
+            start = read_step_start(step_root, tolerant=True)
+        except DOCUMENT_READ_ERRORS as ex:
+            log.debug("Cannot read the start marker of step %r: %s", handle.name, ex)
+        try:
+            record = read_step_record(step_root, tolerant=True)
+        except DOCUMENT_READ_ERRORS as ex:
+            log.debug("Cannot read the record of step %r: %s", handle.name, ex)
+
+        if start is not None and not _of_submission(
+            start.started_at, start.execution.job_id
+        ):
+            start = None
+        if record is not None and not _of_submission(
+            record.start_at, record.execution.job_id
+        ):
+            record = None
+        return StepReport(start, record)
 
     @classmethod
     async def update_status(

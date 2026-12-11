@@ -3,7 +3,6 @@ import typing as t
 
 import typer
 
-from cstar.applications.core import get_application
 from cstar.base.adapter import CstarAdaptationError
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import get_logger
@@ -23,7 +22,6 @@ from cstar.orchestration.dag_runner import (
     get_launcher,
     load_run_state,
     refresh_run_manifest,
-    unfinished_dependencies,
 )
 from cstar.orchestration.orchestration import LiveWorkplan, Status
 from cstar.orchestration.tracking import WorkplanRun, require_writable
@@ -107,27 +105,9 @@ def _resubmit_command(run: WorkplanRun) -> str:
     return f"{workplan_resubmit(source)} {ARG_RUN_ID} {run.run_id}"
 
 
-def _never_started(
-    workplan: LiveWorkplan, outcomes: list[CancelOutcome], status: DagStatus
-) -> list[str]:
-    """Name the steps cancelled while queued that `--resume` would try to resume."""
-    queued = {
-        o.step for o in outcomes if o.after is Status.Cancelled and not o.was_running
-    }
-    return [
-        step.name
-        for step in workplan.steps
-        if step.name in queued
-        and get_application(step.application).resumable
-        and not unfinished_dependencies(step, status)
-    ]
-
-
 def _print_hint(
     run: WorkplanRun,
-    workplan: LiveWorkplan,
     outcomes: list[CancelOutcome],
-    status: DagStatus | None,
     *,
     include_running: bool,
 ) -> None:
@@ -155,14 +135,6 @@ def _print_hint(
         "restart; without it a stopped step starts over, and a UCLA-ROMS step's "
         "output is deleted when it starts again."
     )
-    if status is not None and (unstarted := _never_started(workplan, outcomes, status)):
-        typer.echo(
-            f"Warning: {ARG_RESUME} would also try to resume "
-            f"{', '.join(map(repr, unstarted))}, which never started, and that "
-            "fails for them. Submitting without it starts every cancelled step "
-            "over instead.",
-            err=True,
-        )
 
 
 def _confirm_stop(preview: list[CancelOutcome]) -> None:
@@ -262,7 +234,7 @@ def _cancel_run(
             typer.echo(f"Still running, and left to finish: {', '.join(left)}.")
 
     if not dry_run:
-        _print_hint(run, workplan, outcomes, status, include_running=include_running)
+        _print_hint(run, outcomes, include_running=include_running)
 
     if any(o.failed for o in outcomes):
         raise typer.Exit(1)
