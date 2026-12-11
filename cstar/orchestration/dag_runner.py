@@ -38,7 +38,7 @@ from cstar.orchestration.compute_environment import (
 )
 from cstar.orchestration.launch.common import end_attempt, untracked_location
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import SlurmLauncher
+from cstar.orchestration.launch.registry import LAUNCHER_FOR_FAMILY
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
     ATTEMPT_TRANSFORMED_NAME,
@@ -115,7 +115,7 @@ from cstar.orchestration.transforms import (
 )
 from cstar.system.manager import DOCS_MACHINES_URL, get_sysmgr
 from cstar.system.migration import CstarSchemaTooNewError, version_key
-from cstar.system.scheduler import SCHEDULER_SLURM, in_scheduler_job
+from cstar.system.scheduler import SUBMITTABLE_FAMILIES, in_scheduler_job
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -272,10 +272,10 @@ def get_launcher(
     """Get the appropriate launcher for the workplan and current environment.
 
     A workplan's `compute_environment.launcher` selects the launcher; when
-    unset, the launcher matching the current system is used: SLURM when the
-    system's scheduler is SLURM, otherwise local. C-Star cannot submit to any
-    other scheduler (PBS), so there every step runs as a local process, which
-    belongs inside a job of that scheduler (see `get_orchestrator`).
+    unset, the launcher for the current system's scheduler family is used
+    (`LAUNCHER_FOR_FAMILY`: SLURM or PBS), otherwise local. On a system whose
+    scheduler C-Star has no launcher for, every step runs as a local process,
+    which belongs inside a job of that scheduler (see `get_orchestrator`).
     See: `cstar.system.manager.CStarSystemManager` for more information.
 
     Parameters
@@ -298,8 +298,9 @@ def get_launcher(
     Raises
     ------
     CstarExpectationFailed
-        If the workplan requests the SLURM launcher on a system whose scheduler is
-        not SLURM, or that has none; or, for a launch, if what it needs is missing.
+        If the workplan requests a scheduler launcher on a system whose scheduler
+        is of another family, or that has none; or, for a launch, if what it
+        needs is missing.
     CstarAdaptationError
         If the workplan's `compute_environment` is invalid.
     """
@@ -310,7 +311,7 @@ def get_launcher(
     )
     sysmgr = get_sysmgr()
     family = sysmgr.scheduler.family if sysmgr.scheduler else ""
-    submits_to_slurm = family == SCHEDULER_SLURM
+    native = LAUNCHER_FOR_FAMILY.get(family)
 
     if env.system and env.system.casefold() != sysmgr.name.casefold():
         log.warning(
@@ -319,29 +320,40 @@ def get_launcher(
         )
 
     launcher: Launcher[t.Any]
-    if force_local or env.launcher == LocalLauncher.name:
-        if submits_to_slurm and not force_local:
+    requested = env.launcher
+    if force_local or requested == LocalLauncher.name:
+        if native is not None and not force_local:
             log.warning(
                 f"Workplan requests the local launcher on {sysmgr.name!r}, "
                 "which has a scheduler"
             )
         launcher = LocalLauncher()
-    elif env.launcher == SlurmLauncher.name or (not env.launcher and submits_to_slurm):
+    elif requested:
         if not family:
             msg = (
-                "Workplan requests the slurm launcher but system "
+                f"Workplan requests the {requested} launcher but system "
                 f"{sysmgr.name!r} has no scheduler"
             )
             raise CstarExpectationFailed(msg)
-        if not submits_to_slurm:
+        if native is None:
             msg = (
-                "Workplan requests the slurm launcher but system "
+                f"Workplan requests the {requested} launcher but system "
                 f"{sysmgr.name!r} uses {family}, which C-Star cannot submit to. "
                 "Remove `compute_environment.launcher` from the workplan and run "
                 f"it inside a {family} job."
             )
             raise CstarExpectationFailed(msg)
-        launcher = SlurmLauncher()
+        if requested != native.name:
+            msg = (
+                f"Workplan requests the {requested} launcher but system "
+                f"{sysmgr.name!r} uses {family}. Remove "
+                "`compute_environment.launcher` from the workplan to submit with "
+                f"the {native.name} launcher."
+            )
+            raise CstarExpectationFailed(msg)
+        launcher = native()
+    elif native is not None:
+        launcher = native()
     else:
         launcher = LocalLauncher()
 
@@ -356,9 +368,9 @@ def get_orchestrator(planner: Planner, *, root: Path, run_uuid: str) -> Orchestr
     Each launch persists the step's handle and records the submission in the
     run's manifest (see `on_launched`). On a machine whose scheduler the system
     context cannot submit to (see `SystemSelection.unsupported_scheduler`), or a
-    system whose scheduler C-Star has no launcher for (PBS), a run started outside
-    a job is warned that every step runs on this node; a pre-run runs on this node
-    by design and is not.
+    system whose scheduler C-Star has no launcher for (one outside
+    `SUBMITTABLE_FAMILIES`), a run started outside a job is warned that every step
+    runs on this node; a pre-run runs on this node by design and is not.
 
     Parameters
     ----------
@@ -386,7 +398,7 @@ def get_orchestrator(planner: Planner, *, root: Path, run_uuid: str) -> Orchestr
             f"{unsupported} scheduler. Run the workplan inside an allocation, or "
             f"register the system to submit its steps (see {DOCS_MACHINES_URL})."
         )
-    elif family and family != SCHEDULER_SLURM and outside_job:
+    elif family and family not in SUBMITTABLE_FAMILIES and outside_job:
         log.warning(
             "Every step runs on this node: C-Star cannot submit jobs to "
             f"{sysmgr.name}'s {family} scheduler. Run the workplan inside a {family} "

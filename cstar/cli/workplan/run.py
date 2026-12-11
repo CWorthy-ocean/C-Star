@@ -84,7 +84,7 @@ from cstar.orchestration.dag_runner import (
     refresh_run_manifest,
     run_dag,
 )
-from cstar.orchestration.launch.slurm import SlurmLauncher
+from cstar.orchestration.launch.registry import SCHEDULER_LAUNCHERS
 from cstar.orchestration.models import BlueprintCore, Step, Workplan
 from cstar.orchestration.orchestration import (
     LiveWorkplan,
@@ -190,8 +190,9 @@ def get_step_summary_display(summary: ExecutiveStepSummary) -> str:
         pid = "N/A"
     else:
         pid = handle.pid if handle else "N/A"
-        if handle.launcher_name == SlurmLauncher.name:
-            task_prompt = "SLURM Job ID"
+        for launcher in SCHEDULER_LAUNCHERS:
+            if handle.launcher_name == launcher.name:
+                task_prompt = f"{launcher.family} Job ID"
 
     return textwrap.dedent(f"""\
         {step_header}

@@ -64,6 +64,12 @@ from cstar.orchestration.dag_runner import (
     unfinished_dependencies,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
+from cstar.orchestration.launch.pbs import PBSLauncher
+from cstar.orchestration.launch.registry import (
+    LAUNCHER_FOR_FAMILY,
+    LAUNCHERS,
+    SCHEDULER_LAUNCHERS,
+)
 from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
@@ -92,6 +98,8 @@ from cstar.orchestration.models import (
     KEY_CLOBBER,
     KEY_PRE_RUN,
     KEY_RESUME,
+    LAUNCHER_NAMES,
+    SCHEDULER_LAUNCHER_NAMES,
     Application,
     BlueprintIdentity,
     BlueprintState,
@@ -132,7 +140,12 @@ from cstar.system.manager import (
     SystemSource,
     registered_context,
 )
-from cstar.system.scheduler import SCHEDULER_SLURM, PBSQueue, PBSScheduler
+from cstar.system.scheduler import (
+    SCHEDULER_SLURM,
+    SUBMITTABLE_FAMILIES,
+    PBSQueue,
+    PBSScheduler,
+)
 from cstar.tests.unit_tests.orchestration.conftest import (
     EXTERNAL_TOKEN,
     ExternalTaskFactory,
@@ -4452,61 +4465,132 @@ def _pbs_scheduler() -> PBSScheduler:
     )
 
 
+def _on_scheduler(scheduler: t.Any) -> t.ContextManager[t.Any]:
+    """Make the system in use have `scheduler` (`None` for no scheduler)."""
+    return mock.patch(
+        "cstar.system.manager.CStarSystemManager.scheduler",
+        mock.PropertyMock(return_value=scheduler),
+    )
+
+
 @pytest.mark.parametrize(
-    "launcher", [pytest.param("", id="auto"), pytest.param("local", id="local")]
+    ("scheduler", "exp_klass"),
+    [
+        pytest.param(_pbs_scheduler, PBSLauncher, id="pbs"),
+        pytest.param(
+            lambda: mock.MagicMock(family=SCHEDULER_SLURM), SlurmLauncher, id="slurm"
+        ),
+        pytest.param(lambda: None, LocalLauncher, id="none"),
+    ],
 )
-def test_get_launcher_on_pbs_is_local(
-    tmp_path: Path, launcher: str, caplog: pytest.LogCaptureFixture
+def test_get_launcher_follows_the_scheduler_family(
+    tmp_path: Path,
+    scheduler: t.Callable[[], t.Any],
+    exp_klass: type[LocalLauncher | SlurmLauncher | PBSLauncher],
 ) -> None:
-    """A system whose scheduler is PBS gets the local launcher, never the SLURM one,
-    and asking for local there is not called out as bypassing a scheduler.
+    """With no `compute_environment.launcher`, the launcher is the one that submits
+    to the system's scheduler family, and local where there is no scheduler.
     """
-    wp = _env_workplan(tmp_path, {"launcher": launcher} if launcher else {})
+    wp = _env_workplan(tmp_path, {})
 
     with (
-        caplog.at_level("WARNING"),
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
+        _on_scheduler(scheduler()),
+        mock.patch.object(exp_klass, "check_preconditions"),
     ):
-        assert type(get_launcher(wp)) is LocalLauncher
-
-    assert "local launcher" not in caplog.text
+        assert type(get_launcher(wp)) is exp_klass
 
 
-def test_get_launcher_slurm_on_pbs_fails(tmp_path: Path) -> None:
-    """Verify a workplan requesting slurm on a PBS system is refused."""
-    wp = _env_workplan(tmp_path, {"launcher": "slurm"})
+@pytest.mark.parametrize(
+    ("scheduler", "requested", "named"),
+    [
+        pytest.param(_pbs_scheduler, "slurm", "PBS", id="slurm-on-pbs"),
+        pytest.param(
+            lambda: mock.MagicMock(family=SCHEDULER_SLURM),
+            "pbs",
+            SCHEDULER_SLURM,
+            id="pbs-on-slurm",
+        ),
+    ],
+)
+def test_get_launcher_refuses_the_launcher_of_another_scheduler(
+    tmp_path: Path,
+    scheduler: t.Callable[[], t.Any],
+    requested: str,
+    named: str,
+) -> None:
+    """Verify a workplan naming the launcher of another scheduler family than the
+    system's is refused, naming the system's scheduler and the setting to remove.
+    """
+    wp = _env_workplan(tmp_path, {"launcher": requested})
 
     with (
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
-        pytest.raises(CstarExpectationFailed, match="uses PBS, which C-Star cannot"),
+        _on_scheduler(scheduler()),
+        pytest.raises(CstarExpectationFailed) as exc,
+    ):
+        get_launcher(wp)
+
+    message = str(exc.value)
+    assert f"requests the {requested} launcher" in message
+    assert f"uses {named}" in message
+    assert "Remove `compute_environment.launcher`" in message
+
+
+def test_get_launcher_pbs_without_scheduler_fails(tmp_path: Path) -> None:
+    """Verify a workplan requesting pbs on a scheduler-less system is refused."""
+    wp = _env_workplan(tmp_path, {"launcher": "pbs"})
+
+    with (
+        _on_scheduler(None),
+        pytest.raises(CstarExpectationFailed, match="no scheduler"),
     ):
         get_launcher(wp)
 
 
 @pytest.mark.parametrize(
-    ("job_id", "pre_run", "warns"),
+    "launcher", [pytest.param("", id="forced"), pytest.param("local", id="requested")]
+)
+def test_get_launcher_local_on_pbs(
+    tmp_path: Path, launcher: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pre-run (`force_local`) gets the local launcher on a PBS system without a
+    word; asking for local there is allowed, and called out as bypassing PBS.
+    """
+    wp = _env_workplan(tmp_path, {"launcher": launcher} if launcher else {})
+
+    with caplog.at_level("WARNING"), _on_scheduler(_pbs_scheduler()):
+        assert type(get_launcher(wp, force_local=not launcher)) is LocalLauncher
+
+    assert ("local launcher" in caplog.text) is bool(launcher)
+
+
+def test_get_launcher_tables_agree_with_the_name_and_family_constants() -> None:
+    """Verify the launcher tables hold what `models` and `scheduler` name, which
+    cannot import the launchers.
+    """
+    assert set(LAUNCHERS) == LAUNCHER_NAMES
+    assert {launcher.name for launcher in SCHEDULER_LAUNCHERS} == (
+        SCHEDULER_LAUNCHER_NAMES
+    )
+    assert set(LAUNCHER_FOR_FAMILY) == SUBMITTABLE_FAMILIES
+
+
+@pytest.mark.parametrize(
+    ("job_id", "pre_run"),
     [
-        pytest.param("", False, True, id="outside-job"),
-        pytest.param("1234.desched1", False, False, id="inside-job"),
-        pytest.param("", True, False, id="pre-run"),
+        pytest.param("", False, id="outside-job"),
+        pytest.param("1234.desched1", False, id="inside-job"),
+        pytest.param("", True, id="pre-run"),
     ],
 )
-def test_get_orchestrator_on_pbs_warns_outside_a_job(
+def test_get_orchestrator_on_pbs_does_not_warn_that_every_step_runs_here(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     job_id: str,
     pre_run: bool,
-    warns: bool,
 ) -> None:
-    """A run on a PBS system started outside a PBS job is told every step runs on
-    this node and to run inside a PBS job; inside one, or for a pre-run, it is not.
+    """A PBS system submits, so a run on it started outside a PBS job is not told
+    every step runs on this node; a pre-run still runs locally.
     """
     for name in ("SLURM_JOB_ID", "SLURM_JOBID", "PBS_JOBID"):
         monkeypatch.delenv(name, raising=False)
@@ -4518,15 +4602,14 @@ def test_get_orchestrator_on_pbs_warns_outside_a_job(
 
     with (
         caplog.at_level("WARNING"),
-        mock.patch(
-            "cstar.system.manager.CStarSystemManager.scheduler",
-            mock.PropertyMock(return_value=_pbs_scheduler()),
-        ),
+        _on_scheduler(_pbs_scheduler()),
+        mock.patch.object(PBSLauncher, "check_preconditions"),
     ):
         orchestrator = get_orchestrator(Planner(wp), root=tmp_path, run_uuid="")
 
-    assert type(orchestrator.launcher) is LocalLauncher
-    assert ("inside a PBS job" in caplog.text) is warns
+    assert type(orchestrator.launcher) is (LocalLauncher if pre_run else PBSLauncher)
+    assert "Every step runs on this node" not in caplog.text
+    assert "inside a PBS job" not in caplog.text
 
 
 def _unsupported_scheduler_machine(

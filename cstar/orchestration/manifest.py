@@ -52,6 +52,7 @@ from cstar.execution.file_system import (
     write_text_atomic,
 )
 from cstar.orchestration.models import (
+    SCHEDULER_LAUNCHER_NAMES,
     BlueprintIdentity,
     CatalogSpecRef,
     ConfiguredBaseModel,
@@ -385,33 +386,35 @@ class ExecutionFacts(ConfiguredBaseModel):
     """
 
     scheduler: str = Field(default="")
-    """`slurm` when the step ran inside a SLURM job, else `local`; empty in a
-    record written before schema 1.2.0."""
+    """`slurm` or `pbs` when the step ran inside a job of that scheduler, else
+    `local`; empty in a record written before schema 1.2.0."""
 
     job_id: str = Field(default="")
-    """The id of the SLURM job the step ran in; empty outside SLURM."""
+    """The id of the SLURM or PBS job the step ran in; empty outside a job."""
 
     host: str = Field(default="")
-    """The host the step process ran on; under SLURM, the batch node."""
+    """The host the step process ran on; in a job, its first node."""
 
     pid: int = Field(default=0)
     """The id of the step process."""
 
     nodes: int = Field(default=0)
-    """The nodes granted to the job; zero outside SLURM or when not reported."""
+    """The nodes granted to the job; zero outside a job or when not reported."""
 
     tasks: int = Field(default=0)
-    """The tasks granted to the job; zero outside SLURM or when not reported."""
+    """The tasks granted to the job; zero outside a job or when not reported."""
 
     cpus: int = Field(default=0)
     """The CPUs granted per node, on the node the step process ran on; zero outside
-    SLURM or when not reported."""
+    a job or when not reported."""
 
     partition: str = Field(default="")
-    """The partition the job ran in; empty outside SLURM or when not reported."""
+    """The partition (SLURM) or queue (PBS) the job ran in; empty outside a job or
+    when not reported."""
 
     account: str = Field(default="")
-    """The account the job was charged to; empty outside SLURM or when not reported."""
+    """The account the job was charged to; empty outside a job or when not
+    reported."""
 
 
 class StepRecord(ConfiguredBaseModel, VersionedDocument):
@@ -915,6 +918,48 @@ def read_step_record(step_root: Path, *, tolerant: bool = False) -> StepRecord |
     return _read(
         step_root / STEP_RECORD_NAME, StepRecord, "step record", tolerant=tolerant
     )
+
+
+def record_is_of_submission(
+    record: StepRecord,
+    *,
+    launcher: str,
+    job_id: str,
+    submitted_at: datetime | None,
+) -> bool:
+    """Tell whether a step's record was written by a given submission of the step.
+
+    A step's working directory keeps the record of the step's last run, which can
+    be an earlier one than the submission at hand: one that started before the
+    submission, or, for a scheduler launcher, one that names another job. Job ids
+    are compared on their sequence numbers (`1234567` of `1234567.desched1`),
+    since a PBS id's server part can be written in more than one way. A
+    submission with no recorded time cannot be told apart, and its record is
+    taken as its own.
+
+    Parameters
+    ----------
+    record : StepRecord
+        The record found in the step's working directory.
+    launcher : str
+        The name of the launcher that made the submission.
+    job_id : str
+        The submission's job id or process id (`ProcessHandle.pid`).
+    submitted_at : datetime or None
+        When the submission was made.
+
+    Returns
+    -------
+    bool
+    """
+    if submitted_at is None:
+        return True
+    if record.start_at is not None and record.start_at < submitted_at:
+        return False
+    recorded = record.execution.job_id
+    if launcher in SCHEDULER_LAUNCHER_NAMES and recorded:
+        return recorded.split(".", 1)[0] == job_id.split(".", 1)[0]
+    return True
 
 
 def product_paths(step_root: Path, kind: ArtifactKind, *, role: str = "") -> list[Path]:

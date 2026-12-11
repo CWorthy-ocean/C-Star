@@ -3851,14 +3851,36 @@ class TestProcessingAndExecution:
         mock_prepare.assert_not_called()
         mock_local_process.assert_not_called()
 
-    def test_refusal_on_pbs_does_not_suggest_submitting(
+    def test_refusal_on_a_scheduler_without_a_launcher_does_not_suggest_submitting(
         self,
         login_node: None,
         stub_romssimulation: ROMSSimulation,
     ):
-        """On a PBS system, which C-Star cannot submit to, the refusal says to run
-        inside a PBS job instead of naming `cstar blueprint submit`.
+        """On a system whose scheduler C-Star cannot submit to, the refusal says to
+        run inside a job of that scheduler instead of naming `cstar blueprint submit`.
         """
+        with (
+            mock.patch(
+                "cstar.system.manager.CStarSystemManager.scheduler",
+                new_callable=mock.PropertyMock,
+                return_value=mock.MagicMock(family="LSF"),
+            ),
+            mock.patch.object(ROMSSimulation, "prepare_launch"),
+            pytest.raises(CstarError) as excinfo,
+        ):
+            stub_romssimulation.run()
+
+        message = str(excinfo.value)
+        assert "cstar blueprint submit" not in message
+        assert "inside a LSF job" in message
+        assert f"{ENV_CSTAR_ALLOW_LOGIN_NODE_RUN}=1" in message
+
+    def test_refusal_on_pbs_suggests_submitting(
+        self,
+        login_node: None,
+        stub_romssimulation: ROMSSimulation,
+    ):
+        """C-Star submits to PBS, so the refusal names `cstar blueprint submit`."""
         with (
             mock.patch(
                 "cstar.system.manager.CStarSystemManager.scheduler",
@@ -3870,10 +3892,7 @@ class TestProcessingAndExecution:
         ):
             stub_romssimulation.run()
 
-        message = str(excinfo.value)
-        assert "cstar blueprint submit" not in message
-        assert "inside a PBS job" in message
-        assert f"{ENV_CSTAR_ALLOW_LOGIN_NODE_RUN}=1" in message
+        assert "cstar blueprint submit" in str(excinfo.value)
 
     @pytest.mark.parametrize("job_id_var", ["SLURM_JOB_ID", "SLURM_JOBID", "PBS_JOBID"])
     def test_run_inside_scheduler_job_runs_locally(

@@ -3,13 +3,13 @@
 The command reads the header of every data file of the run, groups the files
 into types (`FileTypeDetector`), and asks the same few questions about each
 type. The settings are written as a `compress` blueprint, which can be run here
-(`--now`), submitted as a SLURM job (`--submit`, through a one-step workplan
+(`--now`), submitted as a batch job (`--submit`, through a one-step workplan
 carrying the job's resources), or reused on another run (`--blueprint`).
 """
 
+import logging
 import math
 import os
-import shutil
 import subprocess
 import sys
 import typing as t
@@ -73,6 +73,7 @@ from cstar.orchestration.utils import (
 )
 from cstar.roms.outputs import OUTPUT_STREAMS
 from cstar.system.manager import get_sysmgr, outside_scheduler_job
+from cstar.system.scheduler import SUBMITTABLE_FAMILIES
 
 app = typer.Typer()
 
@@ -279,10 +280,31 @@ def _duration(seconds: float) -> str:
     return f"{seconds / 3600:.1f} h"
 
 
+def _submit_family() -> str | None:
+    """Name the scheduler family C-Star can submit a job to on this system.
+
+    Returns
+    -------
+    str or None
+        The family, or None when the system has no scheduler C-Star submits to
+        or it could not be determined.
+    """
+    try:
+        scheduler = get_sysmgr().scheduler
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "The scheduler of this system could not be determined", exc_info=True
+        )
+        return None
+    if scheduler is None or scheduler.family not in SUBMITTABLE_FAMILIES:
+        return None
+    return scheduler.family
+
+
 def _job_settings(
     total_bytes: int, per_worker: int, yes: bool, cpus: int | None
 ) -> dict[str, t.Any]:
-    """Ask for the SLURM resources of a submitted job; returns `compute_overrides.scheduler`.
+    """Ask for the scheduler resources of a submitted job; returns `compute_overrides.scheduler`.
 
     `cpus` skips the question about the cores.
     """
@@ -492,8 +514,8 @@ def compress(
     )
 
     if not submit and not now:
-        has_slurm = shutil.which("sbatch") is not None
-        submit = _yn("Submit as a SLURM job?", has_slurm, yes) if has_slurm else False
+        family = _submit_family()
+        submit = _yn(f"Submit as a {family} job?", True, yes) if family else False
     scheduler = _job_settings(total, per_worker, yes, workers) if submit else {}
     n_workers = int(scheduler.get("num_cpus", 0))
     if not n_workers:

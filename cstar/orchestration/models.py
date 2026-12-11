@@ -133,7 +133,15 @@ SCHEDULER_KEY_SINCE: t.Final[str] = "1.3.0"
 """The first workplan schema that reads scheduler resources only from
 `KEY_SCHEDULER`."""
 
-LAUNCHER_NAMES: t.Final[frozenset[str]] = frozenset({"local", "slurm"})
+SCHEDULER_LAUNCHER_NAMES: t.Final[frozenset[str]] = frozenset({"slurm", "pbs"})
+"""The names of the launchers that submit each step as a batch job to a scheduler.
+
+The launchers themselves are listed in `cstar.orchestration.launch.registry`, which
+this module cannot import; a test keeps the two in step."""
+
+LAUNCHER_NAMES: t.Final[frozenset[str]] = (
+    frozenset({"local"}) | SCHEDULER_LAUNCHER_NAMES
+)
 """The names `compute_environment.launcher` accepts."""
 
 COMPUTE_OVERRIDE_KEYS: t.Final[frozenset[str]] = frozenset({KEY_SCHEDULER, "local"})

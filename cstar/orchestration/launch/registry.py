@@ -1,0 +1,44 @@
+"""The launchers C-Star has, by name and by the scheduler family they submit to.
+
+A launcher for another kind of batch system (a cloud batch service, say) is one
+more entry here; `get_launcher` (`cstar.orchestration.dag_runner`) reads these
+tables rather than naming launchers itself.
+"""
+
+import typing as t
+from collections.abc import Mapping
+
+from cstar.orchestration.launch.common import SchedulerLauncher
+from cstar.orchestration.launch.local import LocalLauncher
+from cstar.orchestration.launch.pbs import PBSLauncher
+from cstar.orchestration.launch.slurm import SlurmLauncher
+
+if t.TYPE_CHECKING:
+    from cstar.orchestration.orchestration import Launcher
+
+SCHEDULER_LAUNCHERS: t.Final[tuple[type[SchedulerLauncher[t.Any]], ...]] = (
+    SlurmLauncher,
+    PBSLauncher,
+)
+"""The launchers that submit each step as a batch job to a scheduler.
+
+Their names are `cstar.orchestration.models.SCHEDULER_LAUNCHER_NAMES`, and their
+families `cstar.system.scheduler.SUBMITTABLE_FAMILIES`; those modules cannot import
+launchers, so a test keeps the three in step.
+"""
+
+_ALL_LAUNCHERS: t.Final[tuple["type[Launcher[t.Any]]", ...]] = (
+    LocalLauncher,
+    *SCHEDULER_LAUNCHERS,
+)
+
+LAUNCHERS: t.Final[Mapping[str, "type[Launcher[t.Any]]"]] = {
+    launcher.name: launcher for launcher in _ALL_LAUNCHERS
+}
+"""Every launcher, by the name `compute_environment.launcher` gives it."""
+
+LAUNCHER_FOR_FAMILY: t.Final[Mapping[str, type[SchedulerLauncher[t.Any]]]] = {
+    launcher.family: launcher for launcher in SCHEDULER_LAUNCHERS
+}
+"""The launcher a workplan uses on a system of each scheduler family, unless it
+names another."""

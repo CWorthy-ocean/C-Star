@@ -32,6 +32,7 @@ from cstar.orchestration.manifest import (
     StepRecord,
     fold_step_records,
     read_run_manifest,
+    record_is_of_submission,
 )
 from cstar.orchestration.orchestration import LiveWorkplan
 from cstar.orchestration.serialization import dump_yaml
@@ -174,17 +175,18 @@ def _submitted_record(entry: StepEntry) -> StepRecord | None:
     An entry can pair a new submission with the record of an earlier run of the
     step: when a directory is shown without statuses, under `--no-refresh`, or
     when the new run died before writing its own. A record that started before
-    the submission, or that names another SLURM job, is such an earlier one.
+    the submission, or that names another scheduler job, is such an earlier one
+    (see `record_is_of_submission`).
     """
     record = entry.record
-    if record is None or entry.submitted_at is None:
+    if record is None or record_is_of_submission(
+        record,
+        launcher=entry.launcher,
+        job_id=entry.job_id,
+        submitted_at=entry.submitted_at,
+    ):
         return record
-    if record.start_at is not None and record.start_at < entry.submitted_at:
-        return None
-    job_id = record.execution.job_id
-    if entry.launcher == "slurm" and job_id and job_id != entry.job_id:
-        return None
-    return record
+    return None
 
 
 def _size(nbytes: int) -> str:

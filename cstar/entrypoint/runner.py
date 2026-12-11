@@ -90,13 +90,79 @@ def _count(environ: "Mapping[str, str]", name: str) -> int:
         return 0
 
 
+def _nodefile_hosts(environ: "Mapping[str, str]") -> list[str]:
+    """Read the host lines of the file `PBS_NODEFILE` names.
+
+    A missing or unreadable file gives no hosts: the record of what ran a step
+    must never change the outcome of the run.
+
+    Parameters
+    ----------
+    environ : Mapping[str, str]
+        The process's environment variables.
+
+    Returns
+    -------
+    list[str]
+        The non-empty lines, one per MPI rank when the job set `mpiprocs`.
+    """
+    path = environ.get("PBS_NODEFILE", "")
+    if not path:
+        return []
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError as ex:
+        log.debug(f"Ignoring PBS_NODEFILE={path!r}: {ex}")
+        return []
+    return [line.strip() for line in lines if line.strip()]
+
+
+def _pbs_facts(
+    environ: "Mapping[str, str]", job_id: str, host: str, pid: int
+) -> ExecutionFacts:
+    """Describe a PBS job's allocation from its environment.
+
+    The PBS variables are a best guess, unverified on a PBS machine: `NCPUS` is
+    the CPUs of the chunk on the first node, and the node file lists a host once
+    per MPI rank.
+
+    Parameters
+    ----------
+    environ : Mapping[str, str]
+        The process's environment variables.
+    job_id : str
+        The value of `PBS_JOBID`.
+    host : str
+        This machine's host name.
+    pid : int
+        This process's id.
+
+    Returns
+    -------
+    ExecutionFacts
+    """
+    hosts = _nodefile_hosts(environ)
+    return ExecutionFacts(
+        scheduler="pbs",
+        job_id=job_id,
+        host=host,
+        pid=pid,
+        nodes=len(set(hosts)),
+        tasks=len(hosts),
+        cpus=_count(environ, "NCPUS"),
+        partition=environ.get("PBS_QUEUE", ""),
+        account=environ.get("PBS_ACCOUNT", ""),
+    )
+
+
 def execution_facts(environ: "Mapping[str, str]") -> ExecutionFacts:
     """Describe what is running this process, from its environment.
 
     Inside a SLURM job, including a standalone run in an `salloc`, the facts are
-    the allocation the job was granted. Outside one, the step runs as a local
-    process: its record says so and leaves the counts at zero, since the step
-    does not know the compute it was asked for.
+    the allocation the job was granted. Inside a PBS job, they are read from
+    the PBS variables and the job's node file. Outside either, the step runs as
+    a local process: its record says so and leaves the counts at zero, since the
+    step does not know the compute it was asked for.
 
     Parameters
     ----------
@@ -111,6 +177,8 @@ def execution_facts(environ: "Mapping[str, str]") -> ExecutionFacts:
     pid = os.getpid()
 
     if not (job_id := slurm_job_id(environ)):
+        if pbs_id := environ.get("PBS_JOBID", ""):
+            return _pbs_facts(environ, pbs_id, host, pid)
         return ExecutionFacts(scheduler="local", host=host, pid=pid)
 
     return ExecutionFacts(
