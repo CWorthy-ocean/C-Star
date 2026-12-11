@@ -1,0 +1,1 @@
+To continue from a monthly restart written by ucla-roms 0.16 or earlier with 0.17 or later, set the start date to the restart's time, one ``dt`` before the month start; otherwise the run stops one step short of the next month, its monthly restart has one record ROMS cannot start from, and its monthly averages are not written.

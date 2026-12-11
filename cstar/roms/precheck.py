@@ -103,7 +103,11 @@ when its period counter elapses, at a month change (monthly restarts and monthly
 averages), at start-up (history, floats, the BGC history streams and the CDR
 gas-exchange bracket record) or, for the CDR gas-exchange and upscaling streams,
 at the end of the run. A run in which none of these happens writes nothing, and
-its compute is lost. Ungated by schema version.
+its compute is lost. The month test follows the pinned release (ucla-roms PR
+#533, 0.17.0): a monthly average counts once the month has changed by the end of
+the run (one step later before 0.17), and a monthly restart counts when ROMS
+writes a restart it can start from, which takes both of its records (one step
+later before 0.17).
 
 All are plain functions, not Pydantic ``model_validator``s -- they must not
 run on every model construction (old blueprints/tests would break), and Rules
@@ -996,6 +1000,18 @@ def check_marbl_step_ceiling(
     )
 
 
+def _writes_monthly_at_month_start(
+    settings: RomsNamelistBase | Mapping[str, Any],
+    schema: type[RomsNamelistBase] | None,
+) -> bool:
+    """True if ROMS writes monthly restarts, and closes monthly CDR averages, at the
+    month start: from ucla-roms 0.17.0 (PR #533). Earlier releases write them one
+    to two steps before the month start.
+    """
+    schema = _effective_schema(settings, schema)
+    return schema is None or namelist_schema_release(schema) >= UCLA_ROMS_0_17_0
+
+
 def _month_changes(start_date: datetime, first: timedelta, last: timedelta) -> bool:
     """Whether the calendar month at ``start_date + first`` differs from the one at
     ``start_date + last``.
@@ -1021,14 +1037,18 @@ def check_output_written_in_window(
     - it writes at start-up or at the end of the run (history, floats, BGC
       history and diagnostic history, CDR gas exchange, upscaling);
     - it averages over calendar months and a month changes during the run, as
-      for monthly restarts;
+      for monthly restarts. A monthly average counts when the month changes
+      by the end of the last step. A monthly restart counts when ROMS writes a
+      restart it can start from (both records, as ``roms_init`` reads two), so
+      the month must change by the end of the last step too. Before ucla-roms
+      0.17.0 (PR #533) both are written one step earlier, so the month test
+      looks one step past the end;
     - otherwise, its period elapses within the run, ``ceil(period / dt) <=
       ntimes``. A periodic restart also counts one step early, as an
       ``EXACT_RESTART`` build writes a record the step before the period ends.
 
-    Each rule errs towards "writes": the month test looks two steps past the end
-    (ROMS looks ahead by up to two steps), and with ``cppdefs`` ``None`` (the
-    build is not known yet) every cppdef-gated stream counts as compiled in.
+    Each rule errs towards "writes": with ``cppdefs`` ``None`` (the build is not
+    known yet) every cppdef-gated stream counts as compiled in.
 
     Parameters
     ----------
@@ -1048,16 +1068,28 @@ def check_output_written_in_window(
     dt, ntimes = _time_stepping(settings)
     if dt is None or ntimes is None or ntimes <= 0:
         return
-    month_changes = _month_changes(
-        start_date, timedelta(seconds=dt), timedelta(seconds=dt * (ntimes + 2))
+    # Steps past the last one that the month tests reach. A one-record monthly
+    # restart cannot be restarted from, so restarts count only when ROMS writes
+    # both records, which is when a monthly average closes: at the month start
+    # from ucla-roms 0.17.0 (#533), one step earlier before.
+    rst_ahead, avg_ahead = (
+        (0, 0) if _writes_monthly_at_month_start(settings, schema) else (1, 1)
+    )
+    first = timedelta(seconds=dt)
+    rst_month_changes = _month_changes(
+        start_date, first, timedelta(seconds=dt * (ntimes + rst_ahead))
+    )
+    avg_month_changes = _month_changes(
+        start_date, first, timedelta(seconds=dt * (ntimes + avg_ahead))
     )
     enabled: list[str] = []
+    monthly_average = False
 
     basic_output = _section(settings, "basic_output_settings")
     restarts_on = bool(_section(basic_output, "wrt_file_rst"))
     monthly_restarts = restarts_on and bool(_section(basic_output, "monthly_restarts"))
     if monthly_restarts:
-        if month_changes:
+        if rst_month_changes:
             return
         enabled.append("restarts (monthly)")
     elif restarts_on:
@@ -1070,9 +1102,10 @@ def check_output_written_in_window(
         if check.writes_outside_period:
             return
         if _monthly(check, section):
-            if month_changes:
+            if avg_month_changes:
                 return
             enabled.append(f"'{check.label}' (monthly)")
+            monthly_average = True
             continue
         period = _section(section, check.period_field)
         if period is None or _steps_to_first_write(period, dt) <= ntimes:
@@ -1109,6 +1142,27 @@ def check_output_written_in_window(
             f"{restart_period}"
         )
         keys = ("wrt_file_rst", "output_period_rst")
+    # A run that stops one or two steps short of writing its monthly output
+    # (often as ntimes was rounded down from the end date) needs only a longer run.
+    ahead = rst_ahead if monthly_restarts else avg_ahead
+    short = next(
+        (
+            n
+            for n in (1, 2)
+            if _month_changes(
+                start_date, first, timedelta(seconds=dt * (ntimes + ahead + n))
+            )
+        ),
+        None,
+    )
+    if short is not None and (monthly_restarts or monthly_average):
+        fix = (
+            f"This run stops {short} step{'s' if short > 1 else ''} short of "
+            "writing its monthly output (often because ntimes was rounded down "
+            f"from the end date): extend the end date by {short} x dt "
+            f"({short * dt:g} s), or choose a dt that divides the run. "
+            f"Otherwise: {fix}"
+        )
     raise NamelistConsistencyError(
         f"No output stream writes during this run of {ntimes} steps of {dt:g} s "
         f"({timedelta(seconds=run_seconds)} from {start_date}): {why}. {fix}, or "

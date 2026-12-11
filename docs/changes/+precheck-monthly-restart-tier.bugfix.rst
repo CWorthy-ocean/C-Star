@@ -1,0 +1,1 @@
+A run whose only output is a monthly restart ROMS cannot start from, or a monthly average that never closes, is now refused before it starts instead of losing its results; the check follows the timing of the pinned ucla-roms release (0.16 and earlier, or 0.17 and later).
