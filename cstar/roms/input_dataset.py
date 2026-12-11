@@ -1,5 +1,6 @@
 import contextlib
 import datetime as dt
+import os
 import re
 import shutil
 import tempfile
@@ -604,12 +605,14 @@ class ROMSInputDataset(InputDataset, ABC):
             )
             for parent in dict.fromkeys(f.parent for f in existing_files)
         }
-        moved: list[tuple[Path, Path]] = []
+        # Each pair is recorded before its rename, so an interrupt landing just
+        # after the rename cannot leave a moved piece unrecorded.
+        planned: list[tuple[Path, Path]] = []
         try:
             for f in existing_files:
                 backup = backup_dirs[f.parent] / f.name
+                planned.append((f, backup))
                 f.rename(backup)
-                moved.append((f, backup))
 
             new_files = partition_files(id_files_to_partition)
             self._update_partitioning_attribute(
@@ -617,26 +620,26 @@ class ROMSInputDataset(InputDataset, ABC):
             )
         except BaseException as e:
             unrestored: list[Path] = []
-            for f, backup in moved:
+            for f, backup in planned:
+                # lexists: a symlinked piece counts even if its target is gone.
+                if not os.path.lexists(backup):
+                    continue  # the rename never happened
                 try:
                     backup.rename(f)
                 except OSError:
                     unrestored.append(f)
-            if unrestored:
-                kept = sorted(set(backup_dirs.values()))
+            # rmdir only removes empty dirs: never delete a piece not restored.
+            for d in backup_dirs.values():
+                with contextlib.suppress(OSError):
+                    d.rmdir()
+            kept = sorted(d for d in backup_dirs.values() if d.exists())
+            if kept:
                 self.log.error(
                     f"Could not restore {unrestored}; their previous pieces "
                     f"are kept in {kept}"
                 )
                 e.add_note(f"Previous pieces of {unrestored} are kept in {kept}")
-                for d in backup_dirs.values():
-                    # Only empties: never delete a piece that was not restored.
-                    with contextlib.suppress(OSError):
-                        d.rmdir()
-                raise
-            for d in backup_dirs.values():
-                shutil.rmtree(d, ignore_errors=True)
-            if moved:
+            elif planned:
                 self.log.error("Partitioning failed - restored the previous files")
             raise
         for d in backup_dirs.values():

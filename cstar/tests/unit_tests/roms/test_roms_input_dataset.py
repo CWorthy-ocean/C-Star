@@ -1323,6 +1323,31 @@ class TestPartitionOverwriteKeepsSourceFiles:
         mock_partition_netcdf.assert_not_called()
 
     @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
+    def test_overwrite_restores_a_piece_moved_just_before_an_interrupt(
+        self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
+    ) -> None:
+        """An interrupt landing right after a rename still gets that piece back."""
+        dataset, input_dir, pieces = self._dataset_with_pieces(tmp_path)
+        before = [p.read_bytes() for p in pieces]
+        real_rename = Path.rename
+        calls: list[Path] = []
+
+        def rename_then_interrupt(self: Path, target: Path) -> Path:
+            calls.append(self)
+            result = real_rename(self, target)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return result
+
+        with mock.patch.object(Path, "rename", rename_then_interrupt):
+            with pytest.raises(KeyboardInterrupt):
+                dataset.partition(np_xi=2, np_eta=1, overwrite_existing_files=True)
+
+        assert [p.read_bytes() for p in pieces] == before
+        assert not list(input_dir.glob(".cstar-partition-backup-*"))
+        mock_partition_netcdf.assert_not_called()
+
+    @mock.patch("cstar.roms.input_dataset.roms_tools.partition_netcdf")
     def test_overwrite_never_copies_a_piece(
         self, mock_partition_netcdf: mock.MagicMock, tmp_path: Path
     ) -> None:
