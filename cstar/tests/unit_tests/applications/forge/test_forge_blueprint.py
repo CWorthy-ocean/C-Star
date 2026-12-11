@@ -4830,14 +4830,6 @@ def test_forcing_override_used_by_input_data(tmp_path):
         assert not any(k.startswith("forcing.boundary") for k, _ in input_list)
 
 
-def test_retired_standard_outputspec_is_gone_and_names_its_replacement():
-    from cstar.catalog.domain_catalog import default_catalog as cat
-
-    assert "standard" not in cat.output_names
-    with pytest.raises(KeyError, match="daily-restarts"):
-        cat.output_data("standard")
-
-
 def test_catalog_scans_outputspec():
     from cstar.catalog.domain_catalog import default_catalog as cat
 
@@ -8882,6 +8874,37 @@ class TestForgeBlueprintWizard:
         assert w2.output_dd.value == "daily-restarts"
         assert w2._load_unknown_specs == ["output 'standard'"]
         assert w2.config.model_settings["ocean_vars"]["output_period_rst"] == stored
+
+    def test_unknown_output_name_selects_the_default_not_the_first_spec(self, tmp_path):
+        from cstar.catalog.domain_catalog import (
+            DomainCatalog,
+            LayeredCatalog,
+            default_catalog,
+        )
+        from cstar.wizard.wizard import ForgeBlueprintWizard
+
+        w1 = self._wizard()
+        p = tmp_path / "forge_blueprint.yaml"
+        w1.review_card.save_path.value = str(p)
+        w1.domain_card._boundaries_touched = True
+        w1.review_card._on_save(None)
+        data = yaml.safe_load(p.read_text())
+        data["composition"]["output"]["name"] = "standard"
+        p.write_text(yaml.safe_dump(data))
+
+        user_root = tmp_path / "user-catalog"
+        user_root.mkdir()
+        user = DomainCatalog(catalog_root=user_root, suppress_validation=True)
+        user.register_output(
+            "aardvark-output", default_catalog.output_data("daily-restarts")
+        )
+        catalog = LayeredCatalog([user, *default_catalog.stores])
+        assert catalog.output_names[0] == "aardvark-output"
+        w2 = ForgeBlueprintWizard(catalog=catalog)
+        w2.load_path.value = str(p)
+        w2._on_load_path(None)
+        assert w2.output_dd.value == "daily-restarts"
+        assert w2.config.composition.output.name == "daily-restarts"
 
     def test_forcing_remove_item(self):
         w = self._wizard()

@@ -1,4 +1,6 @@
-# OutputSpec 'standard' — a selectable output-settings spec (current defaults).
+# Frozen copy of the removed bundled 'standard' OutputSpec, kept for the tests
+# that need its old cadences (weekly averages, yearly surface fluxes, nrpf 7).
+# Original header: a selectable output-settings spec (current defaults).
 # Deep-merged over the model's run-time defaults when selected; manual edits in
 # the wizard's Advanced settings still win on top. Covers the output-control
 # sections + the MARBL output write-lists.

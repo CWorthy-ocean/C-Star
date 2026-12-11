@@ -54,8 +54,10 @@ OutputSpec (``specs/OutputSpec/<name>.yaml``)
    Which fields the model writes, how often, and how files are packed, per
    output stream, plus the restart frequency. The bundled
    ``daily-restarts``, ``weekly-restarts`` and ``monthly-restarts`` entries
-   differ in restart cadence, with every stream chosen so restart boundaries
-   never truncate a partially written file.
+   differ in restart cadence. In ``daily-restarts`` and ``weekly-restarts`` every
+   stream divides the restart period, so restart boundaries never truncate a
+   partially written file. ``monthly-restarts`` restarts at month starts, and
+   its stream cadences are not tied to the restart period.
 
 CdrSpec (``specs/CdrSpec/<name>.yaml``)
    Optional carbon dioxide removal forcing. Nothing is bundled; the wizard's

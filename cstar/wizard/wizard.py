@@ -561,11 +561,10 @@ def _problem_summary(problems: Sequence[_BlueprintProblem]) -> str:
     return f"{title}: {text} <a href='#forge-sec-{first.card}'>Go to {title}</a>"
 
 
-# Preselected in the Output dropdown when present in the catalog (falls back to
-# the first catalog spec otherwise). 'daily-restarts' conforms to the
-# ucla-roms >= 0.5.0 check_output_divides_rst precheck. A blueprint naming a
-# removed spec loads with this one selected and its stored values kept as
-# overrides.
+# Preselected in the Output dropdown, and selected when a loaded blueprint names
+# a spec the catalog lacks (its stored values stay as overrides); falls back to
+# the first catalog spec when absent. 'daily-restarts' conforms to the
+# ucla-roms >= 0.5.0 check_output_divides_rst precheck.
 _DEFAULT_OUTPUT_SPEC = "daily-restarts"
 
 # Preselected in the Forcing dropdown when present in the catalog (falls back to
@@ -1696,7 +1695,11 @@ class ForgeBlueprintWizard:
             if oname in _output_values:
                 self.output_dd.value = oname
             elif _output_values:
-                self.output_dd.value = _output_values[0]
+                self.output_dd.value = (
+                    _DEFAULT_OUTPUT_SPEC
+                    if _DEFAULT_OUTPUT_SPEC in _output_values
+                    else _output_values[0]
+                )
                 if oname:
                     self._load_unknown_specs.append(f"output '{oname}'")
         # Reconstruct the overrides layer = diff(loaded model_settings, composed). This

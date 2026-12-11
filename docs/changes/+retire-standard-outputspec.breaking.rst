@@ -1,8 +1,9 @@
-The bundled ``standard`` OutputSpec is removed; use ``daily-restarts``. It
-differs only in averaging ocean fields and surface fluxes daily (``standard``
-averaged ocean fields weekly and surface fluxes yearly) and in packing output
-files so they roll over at least daily. A Forge blueprint that names
-``standard`` still runs, because its output settings are stored in the
-blueprint, and the wizard loads it with ``daily-restarts`` selected and the
-stored values kept as overrides. Asking the catalog for ``standard`` raises an
-error that names the replacement.
+The bundled ``standard`` OutputSpec is removed; use ``daily-restarts``.
+Switching changes output volume: ocean averages are daily instead of weekly,
+surface fluxes are one file per day instead of one per ten years, and history,
+diagnostic and BGC files hold one record instead of seven. Use
+``monthly-restarts`` if you want the ucla-roms default cadences (weekly
+averages) without daily restarts. A blueprint that names ``standard`` still
+runs through the CLI and Forge, because Forge takes the output settings stored
+in the blueprint and never looks a spec up by name. The wizard loads it with
+``daily-restarts`` selected and the stored values kept as overrides.

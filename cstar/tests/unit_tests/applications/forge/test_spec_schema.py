@@ -93,7 +93,7 @@ def _old_forcing_spec(catalog: DomainCatalog) -> dict[str, t.Any]:
 
 
 def _old_output_spec(catalog: DomainCatalog) -> dict[str, t.Any]:
-    """The bundled standard OutputSpec with the pre-0.9.0 CDR output section name."""
+    """The bundled daily-restarts OutputSpec with the pre-0.9.0 CDR output section name."""
     data = copy.deepcopy(catalog.output_data("daily-restarts"))
     section = data.pop("cdr_lite_output")
     section.pop("do_cdr_lite_output")
