@@ -1,6 +1,7 @@
 """Tests for the read-only discovery of blueprints emitted by runs of catalog entries."""
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -31,7 +32,7 @@ from cstar.execution.file_system import (
     JobFileSystemManager,
     StateDirectoryManager,
 )
-from cstar.orchestration.index import WHERE_PROJECT, WHERE_UNTRACKED
+from cstar.orchestration.index import WHERE_PROJECT, WHERE_UNTRACKED, RunIndex
 from cstar.orchestration.manifest import (
     Attempt,
     RunManifest,
@@ -968,7 +969,120 @@ async def test_untracked_run_without_a_workplan_is_skipped_with_a_warning(
     assert outputs == []
     assert any(
         r.levelno == logging.WARNING
-        and "untracked runs have no readable workplan" in r.getMessage()
+        and "untracked run has no readable workplan" in r.getMessage()
         and "bare" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+async def test_untracked_run_kept_in_two_places_is_listed_once_from_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the uuid dedup the run would be listed once per copy."""
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    uuid = "22222222-3333-4444-8555-666666666666"
+    home = _untracked_run(
+        StateDirectoryManager.workplan_runs_dir() / "twin", "twin", entry, uuid=uuid
+    )
+    copy = _untracked_run(
+        _project_runs(tmp_path, monkeypatch) / "twin", "twin", entry, uuid=uuid
+    )
+    _emit(home.fsm.output_dir / "B_wio.yaml", name="wio")
+    _emit(copy.fsm.output_dir / "B_wio.yaml", name="wio")
+
+    outputs = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert [(o.path, o.where) for o in outputs] == [
+        (copy.fsm.output_dir / "B_wio.yaml", WHERE_PROJECT)
+    ]
+
+
+async def test_standalone_blueprint_run_is_not_scanned_as_a_workplan_run(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without the kind filter it would warn of a workplan it never had."""
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    _entry(root, "wio", work)
+    run_dir = StateDirectoryManager.blueprint_runs_dir() / FORGE / "solo"
+    run_dir.mkdir(parents=True)
+    write_run_manifest(
+        run_dir,
+        RunManifest(
+            id=str(uuid4()),
+            run_id="solo",
+            name="solo",
+            kind="blueprint",
+            created_at=_OLDER,
+            attempts=[Attempt(start_at=_OLDER)],
+            steps=[],
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        outputs = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert outputs == []
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+async def test_failed_scan_of_untracked_runs_is_a_warning_not_an_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, producer = _entry(root, "wio", work)
+    step = _run(tmp_path, "tracked", entry)
+    emitted = _emit(
+        step.fsm.output_dir / "B_wio.yaml",
+        name="wio",
+        derived_from=[producer.model_dump()],
+    )
+
+    def denied(self: RunIndex) -> list[Any]:
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(RunIndex, "locations", denied)
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        outputs = await find_blueprint_outputs(_catalog(root), FORGE, untracked=True)
+
+    assert [o.path for o in outputs] == [emitted]
+    assert any(
+        r.levelno == logging.WARNING and "could not be scanned" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod does not restrict this user",
+)
+async def test_untracked_run_with_an_unlistable_output_dir_is_named_in_a_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, work = tmp_path / "catalog", tmp_path / "work"
+    entry, _ = _entry(root, "wio", work)
+    step = _untracked_run(
+        _project_runs(tmp_path, monkeypatch) / "locked", "locked", entry
+    )
+    step.fsm.output_dir.mkdir(parents=True)
+    step.fsm.output_dir.chmod(0)
+    try:
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            outputs = await find_blueprint_outputs(
+                _catalog(root), FORGE, untracked=True
+            )
+    finally:
+        step.fsm.output_dir.chmod(0o700)
+
+    assert outputs == []
+    assert any(
+        r.levelno == logging.WARNING
+        and "unreadable output directory" in r.getMessage()
+        and "locked" in r.getMessage()
         for r in caplog.records
     )

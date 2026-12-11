@@ -237,7 +237,7 @@ def _step_candidates(
     runs: Sequence[_RunOrigin],
     workplans: Sequence["LiveWorkplan | None"],
     application: str,
-) -> tuple[list[_Candidate], list[str]]:
+) -> tuple[list[_Candidate], list[str], list[str]]:
     """List the blueprint files in the output directories of the ``application``
     steps of the runs' workplans, in the order of ``runs``.
 
@@ -246,11 +246,13 @@ def _step_candidates(
 
     Returns
     -------
-    tuple[list[_Candidate], list[str]]
-        The files found, and the ids of the runs whose workplan could not be read.
+    tuple[list[_Candidate], list[str], list[str]]
+        The files found; the ids of the runs whose workplan could not be read; and
+        the ids of the runs with an output directory that could not be listed.
     """
     candidates: list[_Candidate] = []
     unreadable: list[str] = []
+    denied: list[str] = []
     for run, workplan in zip(runs, workplans, strict=True):
         if workplan is None:  # e.g. the run was purged
             unreadable.append(run.run_id)
@@ -260,10 +262,19 @@ def _step_candidates(
                 continue
             output_dir = step.fsm.output_dir
             files = sorted([*output_dir.glob("*.yaml"), *output_dir.glob("*.yml")])
+            if not files and run.run_id not in denied:
+                # glob swallows a listing error; an unlistable directory is
+                # told apart from an empty or absent one by listing it
+                try:
+                    next(iter(output_dir.iterdir()), None)
+                except PermissionError:
+                    denied.append(run.run_id)
+                except OSError:  # absent, or not a directory: nothing to list
+                    pass
             candidates.extend(
                 _Candidate(path, run.run_id, step.name, "", run.where) for path in files
             )
-    return candidates, unreadable
+    return candidates, unreadable, denied
 
 
 async def _run_candidates(application: str) -> list[_Candidate]:
@@ -291,7 +302,7 @@ async def _run_candidates(application: str) -> list[_Candidate]:
     workplans = await LiveWorkplan.load_all(paths, MAX_CONCURRENCY)
 
     # Listing each step's directory blocks, so it runs off the event loop.
-    candidates, unreadable = await asyncio.to_thread(
+    candidates, unreadable, denied = await asyncio.to_thread(
         _step_candidates,
         [_RunOrigin(run.run_id) for run in readable],
         workplans,
@@ -302,6 +313,7 @@ async def _run_candidates(application: str) -> list[_Candidate]:
         "runs have no readable workplan and were skipped",
         sorted([*unlocated, *unreadable]),
     )
+    _log_skipped("runs have an unreadable output directory", sorted(denied))
     return candidates
 
 
@@ -310,7 +322,7 @@ def _untracked_records(
 ) -> tuple[list["ManifestRecord"], list[Path], list[str]]:
     """Scan the run directories for the workplan runs this machine does not track.
 
-    Reads one manifest per run directory, as `cstar workplan ls --all` does, and
+    Reads one manifest per run directory, as `cstar run ls --all` does, and
     the manifest of each untracked run again to find its transformed workplan.
 
     Parameters
@@ -366,10 +378,16 @@ async def _untracked_run_candidates(application: str) -> list[_Candidate]:
     from cstar.orchestration.tracking import TrackingRepository
 
     tracked = await TrackingRepository().list_latest_runs()
-    # Scanning the run directories blocks, so it runs off the event loop.
-    records, paths, unlocated = await asyncio.to_thread(_untracked_records, tracked)
+    try:
+        # Scanning the run directories blocks, so it runs off the event loop.
+        records, paths, unlocated = await asyncio.to_thread(_untracked_records, tracked)
+    except Exception as ex:  # one unreadable run directory must not lose the rest
+        logger.warning(
+            "The untracked runs could not be scanned and were skipped: %s", ex
+        )
+        return []
     workplans = await LiveWorkplan.load_all(paths, MAX_CONCURRENCY)
-    candidates, unreadable = await asyncio.to_thread(
+    candidates, unreadable, denied = await asyncio.to_thread(
         _step_candidates,
         [_RunOrigin(r.run_id, where_kept(r.location)) for r in records],
         workplans,
@@ -379,9 +397,19 @@ async def _untracked_run_candidates(application: str) -> list[_Candidate]:
     # The scan was asked for, so a run it cannot read is said, not hidden.
     if skipped := sorted([*unlocated, *unreadable]):
         logger.warning(
-            "%d untracked runs have no readable workplan and were skipped: %s",
+            "%d untracked %s no readable workplan and %s skipped: %s",
             len(skipped),
+            "run has" if len(skipped) == 1 else "runs have",
+            "was" if len(skipped) == 1 else "were",
             ", ".join(skipped),
+        )
+    if denied:
+        logger.warning(
+            "%d untracked %s an unreadable output directory and %s skipped: %s",
+            len(denied),
+            "run has" if len(denied) == 1 else "runs have",
+            "was" if len(denied) == 1 else "were",
+            ", ".join(sorted(denied)),
         )
     return candidates
 
