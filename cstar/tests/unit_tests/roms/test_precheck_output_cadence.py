@@ -554,30 +554,40 @@ class TestMonthlyWindowByTier:
             ):
                 self._averages(k, RomsNamelistV0_16_0)
 
+    # Extending by m steps makes the run end m steps later, so the month test
+    # (k <= 12 + j + m) passes at the smallest m >= k - 12 - j: j = 0 from 0.17,
+    # j = 1 before. m of 3 or more gets no step-count advice.
+    @pytest.mark.parametrize("average", [False, True])
     @pytest.mark.parametrize(
         ("schema", "k", "short"),
         [
-            (RomsNamelistV0_17_0, 13, 1),
             (RomsNamelistV0_17_0, 12.5, 1),
+            (RomsNamelistV0_17_0, 13, 1),
             (RomsNamelistV0_17_0, 14, 2),
-            (RomsNamelistV0_16_0, 14, 2),
-            (RomsNamelistV0_16_0, 14.5, 3),
+            (RomsNamelistV0_17_0, 14.5, 3),
+            (RomsNamelistV0_16_0, 13.5, 1),
+            (RomsNamelistV0_16_0, 14, 1),
+            (RomsNamelistV0_16_0, 14.5, 2),
+            (RomsNamelistV0_16_0, 15, 2),
+            (RomsNamelistV0_16_0, 15.5, 3),
         ],
     )
-    def test_refusal_says_how_far_the_run_ends_before_the_month(self, schema, k, short):
-        """A run that ends one or two steps short is told to extend by that many
-        steps; one further away gets the plain 'stays in one month' advice.
+    def test_refusal_says_how_far_the_run_stops_short(self, schema, k, short, average):
+        """A run one or two steps short of its monthly output is told to extend by
+        that many steps, whether its monthly output is restarts or averages; one
+        further away gets no step count.
         """
         with pytest.raises(NamelistConsistencyError) as exc_info:
-            self._restarts(k, schema)
+            (self._averages if average else self._restarts)(k, schema)
         message = str(exc_info.value)
         if short <= 2:
             plural = "s" if short > 1 else ""
-            assert f"ends {short} step{plural} before the month start" in message
+            assert f"stops {short} step{plural} short" in message
             assert f"extend the end date by {short} x dt" in message
         else:
-            assert "stays in one month" in message
-        assert exc_info.value.keys == ("monthly_restarts", "output_period_rst")
+            assert "short of writing" not in message
+        if not average:
+            assert exc_info.value.keys == ("monthly_restarts", "output_period_rst")
 
     def test_live_pre_0_17_namelist_uses_its_own_tier(self):
         """Without ``schema``, a live namelist's own tier decides."""

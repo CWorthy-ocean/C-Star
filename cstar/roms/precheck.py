@@ -1083,6 +1083,7 @@ def check_output_written_in_window(
         start_date, first, timedelta(seconds=dt * (ntimes + avg_ahead))
     )
     enabled: list[str] = []
+    monthly_average = False
 
     basic_output = _section(settings, "basic_output_settings")
     restarts_on = bool(_section(basic_output, "wrt_file_rst"))
@@ -1104,6 +1105,7 @@ def check_output_written_in_window(
             if avg_month_changes:
                 return
             enabled.append(f"'{check.label}' (monthly)")
+            monthly_average = True
             continue
         period = _section(section, check.period_field)
         if period is None or _steps_to_first_write(period, dt) <= ntimes:
@@ -1124,31 +1126,13 @@ def check_output_written_in_window(
         f"({run_seconds:g} s)"
     )
     # Advice and keys name the restart setting the user would change.
-    short = next(
-        (
-            n
-            for n in (1, 2)
-            if _month_changes(start_date, first, timedelta(seconds=dt * (ntimes + n)))
-        ),
-        None,
-    )
-    if monthly_restarts and short is not None:
-        fix = (
-            "Monthly output is written only when the month changes, and this run "
-            f"ends {short} step{'s' if short > 1 else ''} before the month start "
-            "(often because ntimes was rounded down from the end date): extend the "
-            f"end date by {short} x dt ({short * dt:g} s), or choose a dt that "
-            "divides the run. Otherwise turn off "
-            f"basic_output_settings.monthly_restarts and set {restart_period}"
-        )
-        keys: tuple[str, ...] = ("monthly_restarts", "output_period_rst")
-    elif monthly_restarts:
+    if monthly_restarts:
         fix = (
             "Monthly restarts write only when the month changes, and this run stays "
             "in one month: turn off basic_output_settings.monthly_restarts and set "
             f"{restart_period}"
         )
-        keys = ("monthly_restarts", "output_period_rst")
+        keys: tuple[str, ...] = ("monthly_restarts", "output_period_rst")
     elif restarts_on:
         fix = f"Set {restart_period}"
         keys = ("output_period_rst",)
@@ -1158,6 +1142,27 @@ def check_output_written_in_window(
             f"{restart_period}"
         )
         keys = ("wrt_file_rst", "output_period_rst")
+    # A run that stops one or two steps short of writing its monthly output
+    # (often as ntimes was rounded down from the end date) needs only a longer run.
+    ahead = rst_ahead if monthly_restarts else avg_ahead
+    short = next(
+        (
+            n
+            for n in (1, 2)
+            if _month_changes(
+                start_date, first, timedelta(seconds=dt * (ntimes + ahead + n))
+            )
+        ),
+        None,
+    )
+    if short is not None and (monthly_restarts or monthly_average):
+        fix = (
+            f"This run stops {short} step{'s' if short > 1 else ''} short of "
+            "writing its monthly output (often because ntimes was rounded down "
+            f"from the end date): extend the end date by {short} x dt "
+            f"({short * dt:g} s), or choose a dt that divides the run. "
+            f"Otherwise: {fix}"
+        )
     raise NamelistConsistencyError(
         f"No output stream writes during this run of {ntimes} steps of {dt:g} s "
         f"({timedelta(seconds=run_seconds)} from {start_date}): {why}. {fix}, or "
