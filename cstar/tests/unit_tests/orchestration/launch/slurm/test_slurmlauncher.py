@@ -629,7 +629,7 @@ def test_slurmlauncher_adapt_step_passes_blueprint_node_count(
     live_step = _scheduled_step(workplan.steps[0], needs)
 
     with mock.patch(
-        "cstar.orchestration.launch.slurm.create_scheduler_job"
+        "cstar.orchestration.launch.common.create_scheduler_job"
     ) as create_job:
         SlurmLauncher.adapt_step(live_step, [])
 
@@ -792,7 +792,7 @@ async def test_slurmlauncher_submit_stamps_the_submission_before_the_delay(
     with (
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0.5),
         mock.patch.object(SlurmLauncher, "adapt_step", _capture_command_job({})),
-        mock.patch("cstar.orchestration.launch.slurm.asyncio.sleep", sleep),
+        mock.patch("cstar.orchestration.launch.common.asyncio.sleep", sleep),
     ):
         handle = await SlurmLauncher._submit(live_step, [])
 
@@ -842,7 +842,7 @@ async def test_slurmlauncher_launch_adopts_the_submission_of_a_prior_handle(
             mock.AsyncMock(return_value=running),
         ),
         mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
-        mock.patch("cstar.orchestration.launch.slurm.utc_now") as now,
+        mock.patch("cstar.orchestration.launch.common.utc_now") as now,
     ):
         task = await SlurmLauncher.launch(live_step, [], run_uuid="")
 
@@ -1047,7 +1047,7 @@ def test_slurmlauncher_adapt_step_waits_on_foreign_job(
     )
 
     with mock.patch(
-        "cstar.orchestration.launch.slurm.create_scheduler_job"
+        "cstar.orchestration.launch.common.create_scheduler_job"
     ) as create_job:
         SlurmLauncher.adapt_step(live_step, [foreign])
 
@@ -1098,7 +1098,7 @@ def _slurm_doubles(
             "cstar.orchestration.launch.slurm.get_slurm_batches",
             mock.AsyncMock(return_value={}),
         ),
-        mock.patch("cstar.orchestration.launch.slurm._run_cmd", doubles.scancel),
+        mock.patch("cstar.orchestration.launch.common._run_cmd", doubles.scancel),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
         mock.patch.object(SlurmLauncher, "adapt_step", doubles.adapt_step),
     ):
@@ -1159,7 +1159,7 @@ async def test_slurmlauncher_launch_cancels_the_prior_job_of_a_clobbered_step(
     with (
         _slurm_doubles([in_progress, ExecutionStatus.CANCELLED], events, {}) as doubles,
         mock.patch(
-            "cstar.orchestration.launch.slurm.warn_of_clobbered_output"
+            "cstar.orchestration.launch.common.warn_of_clobbered_output"
         ) as mock_warn,
     ):
         task = await SlurmLauncher.launch(single_step, [], run_uuid="")
@@ -1379,9 +1379,9 @@ def test_slurmlauncher_refuses_a_gpu_step_where_no_gpu_toolchain_is_registered(
     )
 
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_sysmgr", return_value=sysmgr),
+        mock.patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
         mock.patch(
-            "cstar.orchestration.launch.slurm.create_scheduler_job"
+            "cstar.orchestration.launch.common.create_scheduler_job"
         ) as create_job,
         pytest.raises(CstarError, match=r"ucla_roms_gpu.*no GPU toolchain"),
     ):
@@ -1399,9 +1399,9 @@ def test_slurmlauncher_submits_a_gpu_step_where_the_toolchain_exists(
     sysmgr = mock.Mock()
 
     with (
-        mock.patch("cstar.orchestration.launch.slurm.get_sysmgr", return_value=sysmgr),
+        mock.patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
         mock.patch(
-            "cstar.orchestration.launch.slurm.create_scheduler_job"
+            "cstar.orchestration.launch.common.create_scheduler_job"
         ) as create_job,
     ):
         SlurmLauncher.adapt_step(live_step, [])
