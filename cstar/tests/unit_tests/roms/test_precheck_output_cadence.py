@@ -462,8 +462,8 @@ _MONTHLY_CDR_LITE = {"do_cdr_lite_output": True, "cdr_lite_monthly_averages": Tr
 
 class TestMonthlyWindowByTier:
     """Rule K's month test follows the pinned release (ucla-roms #533): from 0.17.0
-    monthly restarts and monthly averages are written at the month start, earlier
-    releases write them up to two steps before it.
+    a monthly restart (once ROMS writes both its records) and a monthly average
+    count at the month start, earlier releases one step before it.
     """
 
     def _restarts(self, start_steps_before: int, schema) -> None:
@@ -491,32 +491,93 @@ class TestMonthlyWindowByTier:
             schema=schema,
         )
 
+    # The run has 12 steps and starts ``k`` steps before the month start, so it
+    # ends ``k - 12`` steps before it. The month test looks ``j`` steps past the
+    # end: it passes when k <= 12 + j. j = 0 from 0.17 (a restart counts when
+    # ROMS writes both its records, an average when the window closes), j = 1
+    # before. ``k`` need not be a whole number of steps: ``dt`` may not divide
+    # the run.
     @pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, None])
-    def test_0_17_restarts_need_the_step_after_the_last_to_start_a_month(self, schema):
-        """The last step's restart trigger compares the months of its end and the
-        next step's end: a run that ends two steps before the month start writes
-        nothing; one that ends a step before writes the restart's first record
-        alone, which Rule K counts as a write.
+    @pytest.mark.parametrize(
+        ("k", "passes"),
+        [(11, True), (11.5, True), (12, True), (12.5, False), (13, False), (14, False)],
+    )
+    def test_0_17_restarts_need_both_records(self, schema, k, passes):
+        """Ending exactly at the month start passes; one or two steps before
+        writes at most a one-record restart, which ROMS cannot start from.
         """
-        with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
-            self._restarts(14, schema)
-        self._restarts(13, schema)
+        if passes:
+            self._restarts(k, schema)
+        else:
+            with pytest.raises(
+                NamelistConsistencyError, match="restarts \\(monthly\\)"
+            ):
+                self._restarts(k, schema)
 
-    def test_0_16_restarts_look_two_steps_ahead(self):
-        self._restarts(14, RomsNamelistV0_16_0)
-        with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
-            self._restarts(15, RomsNamelistV0_16_0)
+    @pytest.mark.parametrize(
+        ("k", "passes"),
+        [(12, True), (12.5, True), (13, True), (13.5, False), (14, False), (15, False)],
+    )
+    def test_0_16_restarts_look_one_step_ahead(self, k, passes):
+        if passes:
+            self._restarts(k, RomsNamelistV0_16_0)
+        else:
+            with pytest.raises(
+                NamelistConsistencyError, match="restarts \\(monthly\\)"
+            ):
+                self._restarts(k, RomsNamelistV0_16_0)
 
     @pytest.mark.parametrize("schema", [RomsNamelistV0_17_0, None])
-    def test_0_17_monthly_average_closes_at_the_month_start(self, schema):
-        with pytest.raises(NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"):
-            self._averages(13, schema)
-        self._averages(12, schema)
+    @pytest.mark.parametrize(
+        ("k", "passes"),
+        [(12, True), (12.5, False), (13, False), (14, False)],
+    )
+    def test_0_17_monthly_average_closes_at_the_month_start(self, schema, k, passes):
+        if passes:
+            self._averages(k, schema)
+        else:
+            with pytest.raises(
+                NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"
+            ):
+                self._averages(k, schema)
 
-    def test_0_16_monthly_average_looks_two_steps_ahead(self):
-        self._averages(14, RomsNamelistV0_16_0)
-        with pytest.raises(NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"):
-            self._averages(15, RomsNamelistV0_16_0)
+    @pytest.mark.parametrize(
+        ("k", "passes"),
+        [(12.5, True), (13, True), (13.5, False), (14, False), (15, False)],
+    )
+    def test_0_16_monthly_average_looks_one_step_ahead(self, k, passes):
+        if passes:
+            self._averages(k, RomsNamelistV0_16_0)
+        else:
+            with pytest.raises(
+                NamelistConsistencyError, match="'cdrtrc' \\(monthly\\)"
+            ):
+                self._averages(k, RomsNamelistV0_16_0)
+
+    @pytest.mark.parametrize(
+        ("schema", "k", "short"),
+        [
+            (RomsNamelistV0_17_0, 13, 1),
+            (RomsNamelistV0_17_0, 12.5, 1),
+            (RomsNamelistV0_17_0, 14, 2),
+            (RomsNamelistV0_16_0, 14, 2),
+            (RomsNamelistV0_16_0, 14.5, 3),
+        ],
+    )
+    def test_refusal_says_how_far_the_run_ends_before_the_month(self, schema, k, short):
+        """A run that ends one or two steps short is told to extend by that many
+        steps; one further away gets the plain 'stays in one month' advice.
+        """
+        with pytest.raises(NamelistConsistencyError) as exc_info:
+            self._restarts(k, schema)
+        message = str(exc_info.value)
+        if short <= 2:
+            plural = "s" if short > 1 else ""
+            assert f"ends {short} step{plural} before the month start" in message
+            assert f"extend the end date by {short} x dt" in message
+        else:
+            assert "stays in one month" in message
+        assert exc_info.value.keys == ("monthly_restarts", "output_period_rst")
 
     def test_live_pre_0_17_namelist_uses_its_own_tier(self):
         """Without ``schema``, a live namelist's own tier decides."""
@@ -529,7 +590,7 @@ class TestMonthlyWindowByTier:
         basic.output_period_rst = 0
         basic.wrt_file_his = False
         basic.wrt_file_avg = False
-        start = _before_month_start(14)
+        start = _before_month_start(13)
         check_output_written_in_window(nml, {}, start_date=start)
         with pytest.raises(NamelistConsistencyError, match="restarts \\(monthly\\)"):
             check_output_written_in_window(

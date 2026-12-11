@@ -103,9 +103,11 @@ when its period counter elapses, at a month change (monthly restarts and monthly
 averages), at start-up (history, floats, the BGC history streams and the CDR
 gas-exchange bracket record) or, for the CDR gas-exchange and upscaling streams,
 at the end of the run. A run in which none of these happens writes nothing, and
-its compute is lost. The month test follows the pinned release: from ucla-roms
-0.17.0 (PR #533) monthly output is written at the month start; earlier releases
-write it up to two steps before.
+its compute is lost. The month test follows the pinned release (ucla-roms PR
+#533, 0.17.0): a monthly average counts once the month has changed by the end of
+the run (one step later before 0.17), and a monthly restart counts when ROMS
+writes a restart it can start from, which takes both of its records (one step
+later before 0.17).
 
 All are plain functions, not Pydantic ``model_validator``s -- they must not
 run on every model construction (old blueprints/tests would break), and Rules
@@ -1003,7 +1005,7 @@ def _writes_monthly_at_month_start(
     schema: type[RomsNamelistBase] | None,
 ) -> bool:
     """True if ROMS writes monthly restarts, and closes monthly CDR averages, at the
-    month start: from ucla-roms 0.17.0 (PR #533). Earlier releases write them up
+    month start: from ucla-roms 0.17.0 (PR #533). Earlier releases write them one
     to two steps before the month start.
     """
     schema = _effective_schema(settings, schema)
@@ -1035,12 +1037,12 @@ def check_output_written_in_window(
     - it writes at start-up or at the end of the run (history, floats, BGC
       history and diagnostic history, CDR gas exchange, upscaling);
     - it averages over calendar months and a month changes during the run, as
-      for monthly restarts. From ucla-roms 0.17.0 a monthly average closes at
-      the step that ends at the month start, and a monthly restart writes at
-      the step before it (the restart holds both steps), so the month must
-      change by the end of the last step, or of the step after it for
-      restarts. Earlier releases write up to two steps before the month start,
-      so the month test looks two steps past the end;
+      for monthly restarts. A monthly average counts when the month changes
+      by the end of the last step. A monthly restart counts when ROMS writes a
+      restart it can start from (both records, as ``roms_init`` reads two), so
+      the month must change by the end of the last step too. Before ucla-roms
+      0.17.0 (PR #533) both are written one step earlier, so the month test
+      looks one step past the end;
     - otherwise, its period elapses within the run, ``ceil(period / dt) <=
       ntimes``. A periodic restart also counts one step early, as an
       ``EXACT_RESTART`` build writes a record the step before the period ends.
@@ -1066,11 +1068,12 @@ def check_output_written_in_window(
     dt, ntimes = _time_stepping(settings)
     if dt is None or ntimes is None or ntimes <= 0:
         return
-    # Steps past the last one that the month tests reach: the step whose end
-    # the last step's restart trigger compares with, and the end of the last
-    # step itself for a monthly average (ucla-roms #533).
+    # Steps past the last one that the month tests reach. A one-record monthly
+    # restart cannot be restarted from, so restarts count only when ROMS writes
+    # both records, which is when a monthly average closes: at the month start
+    # from ucla-roms 0.17.0 (#533), one step earlier before.
     rst_ahead, avg_ahead = (
-        (1, 0) if _writes_monthly_at_month_start(settings, schema) else (2, 2)
+        (0, 0) if _writes_monthly_at_month_start(settings, schema) else (1, 1)
     )
     first = timedelta(seconds=dt)
     rst_month_changes = _month_changes(
@@ -1121,13 +1124,31 @@ def check_output_written_in_window(
         f"({run_seconds:g} s)"
     )
     # Advice and keys name the restart setting the user would change.
-    if monthly_restarts:
+    short = next(
+        (
+            n
+            for n in (1, 2)
+            if _month_changes(start_date, first, timedelta(seconds=dt * (ntimes + n)))
+        ),
+        None,
+    )
+    if monthly_restarts and short is not None:
+        fix = (
+            "Monthly output is written only when the month changes, and this run "
+            f"ends {short} step{'s' if short > 1 else ''} before the month start "
+            "(often because ntimes was rounded down from the end date): extend the "
+            f"end date by {short} x dt ({short * dt:g} s), or choose a dt that "
+            "divides the run. Otherwise turn off "
+            f"basic_output_settings.monthly_restarts and set {restart_period}"
+        )
+        keys: tuple[str, ...] = ("monthly_restarts", "output_period_rst")
+    elif monthly_restarts:
         fix = (
             "Monthly restarts write only when the month changes, and this run stays "
             "in one month: turn off basic_output_settings.monthly_restarts and set "
             f"{restart_period}"
         )
-        keys: tuple[str, ...] = ("monthly_restarts", "output_period_rst")
+        keys = ("monthly_restarts", "output_period_rst")
     elif restarts_on:
         fix = f"Set {restart_period}"
         keys = ("output_period_rst",)

@@ -1,0 +1,1 @@
+To continue a monthly restart or monthly average written by ucla-roms 0.16 or earlier with 0.17 or later, set the run's start date one ``dt`` before the month start, or it stops one step short of the next month and its output is lost.

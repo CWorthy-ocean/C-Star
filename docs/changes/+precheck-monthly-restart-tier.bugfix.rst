@@ -1,2 +1,1 @@
-The check that a run writes some output now uses ucla-roms 0.17's monthly timing, so a 0.17 run that ends just before a month start with only monthly restarts or monthly averages is refused instead of losing its results.
-- A 0.17 run continued from a monthly restart written by ucla-roms 0.16 or earlier starts one step before the month start: set its start date to that step, one ``dt`` before the month start, or it stops one step short of the next month and writes a restart ROMS cannot start from.
+A run whose only output is a monthly restart ROMS cannot start from, or a monthly average that never closes, is now refused before it starts instead of losing its results; the check follows the timing of the pinned ucla-roms release (0.16 and earlier, or 0.17 and later).
