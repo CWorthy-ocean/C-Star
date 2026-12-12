@@ -90,6 +90,9 @@ from cstar.orchestration.utils import (
 from cstar.system.environment import EnvSettingsBase, SchedulerSettingsBase
 from cstar.system.migration import CstarSchemaTooNewError
 from cstar.system.scheduler import SCHEDULER_SLURM
+from cstar.tests.unit_tests.orchestration.cli.conftest import (
+    assert_readable_validation_error,
+)
 from cstar.tests.unit_tests.orchestration.manifest_runs import write_identity
 
 if t.TYPE_CHECKING:
@@ -1030,8 +1033,36 @@ def test_workplan_run_invalid_file_content(
         )
 
     assert result.exit_code != 0
-    assert "improper" in result.stderr
-    assert "formatted" in result.stderr
+    assert "is invalid" in result.stderr
+    mock_build_and_run_dag.assert_not_awaited()
+
+
+def test_workplan_run_reports_a_readable_validation_error(
+    tmp_path: Path,
+    invalid_workplan: tuple[Path, str],
+) -> None:
+    """Verify submitting an invalid workplan reports why, once, with the
+    validator's message alone: no pydantic error type, input dump, or link.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory to read/write test inputs and outputs
+    invalid_workplan : tuple[Path, str]
+        Fixture providing an invalid workplan file and the expected message
+    """
+    wp_path, expected = invalid_workplan
+    mock_build_and_run_dag = mock.AsyncMock()
+
+    with (
+        mock.patch.dict(os.environ, {ENV_CSTAR_STATE_HOME: str(tmp_path / "state")}),
+        mock.patch("cstar.cli.workplan.run.build_and_run_dag", mock_build_and_run_dag),
+    ):
+        result = CliRunner().invoke(app, [wp_path.as_posix()], color=False)
+
+    assert result.exit_code == 2
+    assert "The Workplan is invalid" in result.stderr
+    assert_readable_validation_error(result.stderr, expected)
     mock_build_and_run_dag.assert_not_awaited()
 
 
@@ -4079,7 +4110,7 @@ def test_workplan_run_missing_path_when_the_run_lookup_fails(
 def test_workplan_run_non_slug_name_names_the_slug(
     tmp_path: Path,
     wp_templates_dir: Path,
-    caplog: pytest.LogCaptureFixture,
+    flatten_cli_output: Callable[[str], str],
 ) -> None:
     """Verify a workplan whose name is not a slug is refused up front, and the
     slug to use is reported.
@@ -4096,7 +4127,7 @@ def test_workplan_run_non_slug_name_names_the_slug(
         result = CliRunner().invoke(app, [wp_path.as_posix()], color=False)
 
     assert result.exit_code == 2
-    assert "'sample-workplan'" in caplog.text
+    assert "use 'sample-workplan'" in flatten_cli_output(result.stderr)
     mock_build_and_run_dag.assert_not_awaited()
 
 

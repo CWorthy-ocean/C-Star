@@ -1,4 +1,5 @@
 import typing as t
+from collections.abc import Mapping
 
 if t.TYPE_CHECKING:
     from pydantic import ValidationError
@@ -49,21 +50,31 @@ class ModelFormatter(t.Protocol, t.Generic[TFormattable]):
 
 
 def format_validation_errors(ex: "ValidationError") -> str:
-    """Display the contents of a validation error in a user-friendly format."""
+    """Display the contents of a validation error in a user-friendly format.
+
+    Each problem is named by its dotted place in the document
+    (`steps.0.blueprint`) and carries the validator's own message. The value
+    supplied is shown only when it is a scalar: for a missing field or a failed
+    model validator pydantic records the enclosing mapping (or list) as the
+    input, and echoing it buries the message. Pydantic's error type and
+    documentation link are left out.
+    """
     messages: list[str] = []
 
-    for error in ex.errors():
-        msg = f"{error['msg']!r}"
+    for error in ex.errors(include_url=False):
+        # a validator's own exception, without pydantic's "Value error, " prefix;
+        # pydantic's message stands in for an exception raised without one
+        cause = (error.get("ctx") or {}).get("error")
+        reason = (str(cause) if cause is not None else "") or error["msg"]
+        where = ".".join(str(part) for part in error["loc"])
+        value = error.get("input")
 
-        if error.get("loc") and error["type"] == "missing":
-            # the input of a missing field is the whole enclosing document
-            msg = "`Invalid {} value: {}`".format(error["loc"][0], error["msg"])
-        elif error.get("loc"):
-            msg = "`Invalid {} value ({}): {}`".format(
-                error["loc"][0],
-                error["input"],
-                error["msg"],
-            )
+        if not where:
+            msg = f"`{reason}`"
+        elif error["type"] == "missing" or isinstance(value, Mapping | list | tuple):
+            msg = f"`Invalid {where} value: {reason}`"
+        else:
+            msg = f"`Invalid {where} value ({value}): {reason}`"
         messages.append(msg)
 
     return ", ".join(messages)

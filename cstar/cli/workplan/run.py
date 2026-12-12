@@ -568,12 +568,9 @@ def preprocess_path(workplan_path: str) -> str:
                 live = is_transformed_workplan(local_path)
                 klass: type[Workplan] = LiveWorkplan if live else Workplan
                 validation_result = validate_serialized_entity(local_path, klass)
-                if isinstance(validation_result.error, CstarSchemaTooNewError):
-                    raise typer.BadParameter(validation_result.error_msg)
                 if not validation_result.item:
-                    log.error(validation_result.error_msg)
-                    msg = f"The workplan file in `{workplan_path}` is improperly formatted"
-                    raise typer.BadParameter(msg)
+                    # the message says what is wrong and where in the file
+                    raise typer.BadParameter(validation_result.error_msg)
                 return str(local_path)
         except FileNotFoundError as ex:
             if is_known_run_id(workplan_path):

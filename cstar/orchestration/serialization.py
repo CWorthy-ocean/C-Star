@@ -10,11 +10,13 @@ from pathlib import Path, PosixPath
 from urllib.parse import urlsplit
 
 import yaml
+from pydantic import ValidationError
 from yaml.scanner import ScannerError
 
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
 from cstar.execution.file_system import local_copy
+from cstar.orchestration.formatting import format_validation_errors
 from cstar.system.migration import KEY_SV, CstarSchemaTooNewError, for_writing
 
 log = get_logger(__name__)
@@ -752,6 +754,12 @@ def validate_serialized_entity(
     try:
         with local_copy(str(path)) as wp_path:
             item = deserialize(wp_path, item_type)
+    except ValidationError as ex:
+        # each problem with its place in the file, not pydantic's input dump
+        errors = format_validation_errors(ex)
+        return ValidationResult(
+            f"The {item_type.__name__} is invalid: {errors}", error=ex
+        )
     except ValueError as ex:
         return ValidationResult(f"The {item_type.__name__} is invalid: {ex}", error=ex)
     except CstarSchemaTooNewError as ex:
