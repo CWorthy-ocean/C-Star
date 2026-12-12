@@ -25,7 +25,6 @@ from cstar.roms.build_key import (
     BUILD_IDENTITY_ENTRY,
     EXE_SHA256_ENTRY,
     RomsBuildKey,
-    RomsBuildPin,
     pinned_build_refusal,
     read_build_record,
     reuse_refusal,
@@ -40,6 +39,7 @@ from cstar.roms.file_system import BUILD_RECORD_NAME, RomsFileSystemManager
 
 if TYPE_CHECKING:
     from cstar.base.external_codebase import ExternalCodeBase
+    from cstar.roms.build_pins import RomsBuildPin
 
 
 def entry_path(cache_digest: str) -> Path:
@@ -110,7 +110,7 @@ class RomsBuildEntry:
         key: RomsBuildKey,
         codebases: Iterable["ExternalCodeBase"],
         roms_codebase_key: str,
-        pin: RomsBuildPin | None = None,
+        pin: "RomsBuildPin | None" = None,
     ) -> str | None:
         """Say why the entry cannot be reused for `key`.
 
@@ -142,7 +142,9 @@ class RomsBuildEntry:
             if pin is None:
                 refusal = reuse_refusal(exe, record, key)
             else:
-                refusal = pinned_build_refusal(exe, record, pin)
+                refusal = pinned_build_refusal(
+                    exe, record, pin.build_key, pin.exe_sha256
+                )
             if refusal is not None:
                 return refusal
             for codebase in codebases:

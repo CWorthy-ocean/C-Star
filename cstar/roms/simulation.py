@@ -98,7 +98,6 @@ from cstar.roms.build_key import (
     BuildOrigin,
     RomsBuildIdentity,
     RomsBuildKey,
-    RomsBuildPin,
     build_provenance,
     dependency_prefixes,
     kept_build_refusal,
@@ -107,7 +106,7 @@ from cstar.roms.build_key import (
     reuse_refusal,
     shell_make_variables,
 )
-from cstar.roms.build_pins import RunPin, pin_key_refusal
+from cstar.roms.build_pins import RomsBuildPin, RunPin, pin_key_refusal
 from cstar.roms.build_verification import (
     assert_single_toolchain_stack,
     compiler_version,

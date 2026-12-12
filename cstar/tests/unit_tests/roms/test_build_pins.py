@@ -21,11 +21,8 @@ from cstar.applications.ucla_roms.models import APP_NAME
 from cstar.base.utils import _get_sha256_hash
 from cstar.execution.file_system import LockTimeoutError
 from cstar.io.build_cache import BuildReuse, create_pin, pin_path, read_pin
-from cstar.roms.build_key import (
-    BUILD_ORIGIN_ENTRY,
-    BuildOrigin,
-    RomsBuildPin,
-)
+from cstar.roms.build_key import BUILD_ORIGIN_ENTRY, BuildOrigin
+from cstar.roms.build_pins import RomsBuildPin
 from cstar.roms.file_system import (
     BUILD_RECORD_NAME,
     ROMS_EXECUTABLE_NAME,
@@ -485,3 +482,75 @@ class TestBuildAheadPins:
         assert build.call_count == 2
         assert "cannot be used" in caplog.text
         assert (only_pin(reuse) or pytest.fail("no pin")).cache_digest == KEY.digest()
+
+
+def _pin_record(**changes):
+    record = {
+        "identity_digest": "i" * 8,
+        "cache_digest": "c" * 8,
+        "exe_sha256": "e" * 64,
+        "build_key": {"ucla_roms_commit": "abc"},
+        "namelist_schema": "RomsNamelistV0_17_0",
+        "step": "s1",
+        "pinned_at": "2026-12-10T00:00:00+00:00",
+        "rebuild_request": "",
+        "history": [{"cache_digest": "old"}],
+    }
+    record.update(changes)
+    return record
+
+
+def test_roms_build_pin_round_trips_through_its_record():
+    pin = RomsBuildPin.from_record(_pin_record())
+
+    assert pin is not None
+    assert pin.cache_digest == "c" * 8
+    assert pin.history == ({"cache_digest": "old"},)
+    assert pin.record() == _pin_record()
+    assert RomsBuildPin.from_record(pin.record()) == pin
+
+
+def test_roms_build_pin_new_stamps_the_time():
+    pin = RomsBuildPin.new(
+        identity_digest="i",
+        cache_digest="c",
+        exe_sha256="e",
+        build_key={},
+        namelist_schema="S",
+    )
+
+    assert pin.step == "" and pin.rebuild_request == "" and pin.history == ()
+    assert pin.pinned_at.endswith("+00:00")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"identity_digest": ""},
+        {"cache_digest": 3},
+        {"exe_sha256": None},
+        {"build_key": "text"},
+        {"history": "text"},
+        {"history": ["text"]},
+        {"step": 5},
+    ],
+)
+def test_roms_build_pin_from_record_is_none_when_malformed(changes):
+    assert RomsBuildPin.from_record(_pin_record(**changes)) is None
+
+
+def test_roms_build_pin_from_record_is_none_without_a_build_key():
+    record = _pin_record()
+    del record["build_key"]
+
+    assert RomsBuildPin.from_record(record) is None
+
+
+def test_roms_build_pin_from_record_defaults_optional_fields():
+    record = _pin_record()
+    for name in ("step", "pinned_at", "rebuild_request", "history"):
+        del record[name]
+
+    pin = RomsBuildPin.from_record(record)
+
+    assert pin is not None and pin.step == "" and pin.history == ()
