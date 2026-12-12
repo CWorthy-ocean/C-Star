@@ -44,6 +44,7 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER,
     ARG_LOGLEVEL_LONG,
     ARG_PRE_RUN,
+    ARG_REBUILD,
     ARG_RESUME,
     ARG_RUN_ID,
 )
@@ -143,6 +144,7 @@ async def fake_build_and_run_dag(
     blueprint_sources: "Mapping[str, Path] | None" = None,
     clobber_hint: "Callable[[Sequence[str]], str] | None" = None,
     build_first: bool = False,
+    rebuild: bool = False,
 ) -> WorkplanRun:
     return _scheduled_run(wp_path, run_id)
 
@@ -4835,3 +4837,121 @@ def test_workplan_submit_build_first_reaches_run_dag_on_reload(
     assert result.exit_code == 0, result.output
     assert mock_run_dag.await_args is not None
     assert mock_run_dag.await_args.kwargs["build_first"] is True
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_build_first_with_the_build_cache_off_is_refused(
+    wp_templates_dir: Path,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--build-first` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    anything is built or scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app, [ARG_BUILD_FIRST, str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    mock_build.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_rebuild_with_the_build_cache_off_is_refused(
+    wp_templates_dir: Path,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--rebuild` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    anything is built or scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        result = CliRunner().invoke(
+            app, [ARG_REBUILD, str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    mock_build.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_workplan_submit_rebuild_reaches_build_and_run_dag(
+    wp_templates_dir: Path,
+) -> None:
+    """Verify `--rebuild` is forwarded, `False` without it, and is listed in `--help`."""
+    with mock.patch(
+        "cstar.cli.workplan.run.build_and_run_dag", wraps=fake_build_and_run_dag
+    ) as mock_build:
+        on = CliRunner().invoke(
+            app, [ARG_REBUILD, str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+        assert mock_build.await_args is not None
+        assert mock_build.await_args.kwargs["rebuild"] is True
+        off = CliRunner().invoke(
+            app, [str(wp_templates_dir / "workplan.yaml")], color=False
+        )
+        assert mock_build.await_args.kwargs["rebuild"] is False
+    help_result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert on.exit_code == 0, on.output
+    assert off.exit_code == 0, off.output
+    assert ARG_REBUILD in help_result.output
+
+
+def test_workplan_submit_rebuild_with_resume_is_refused(
+    mock_run_id: str,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--rebuild` with `--resume` is refused, naming both options."""
+    with mock.patch("cstar.cli.workplan.run.run_dag", mock.AsyncMock()) as mock_run_dag:
+        result = CliRunner().invoke(
+            app, ["--run-id", mock_run_id, ARG_RESUME, ARG_REBUILD], color=False
+        )
+
+    assert result.exit_code == 2
+    output = flatten_cli_output(result.output)
+    assert ARG_RESUME in output
+    assert ARG_REBUILD in output
+    mock_run_dag.assert_not_awaited()
+
+
+def test_workplan_submit_rebuild_reaches_run_dag_on_reload(
+    tmp_path: Path,
+    wp_templates_dir: Path,
+    mock_run_id: str,
+) -> None:
+    """Verify the reload path forwards `--rebuild` to `run_dag`."""
+    wp_path = wp_templates_dir / "workplan.yaml"
+    wp = deserialize(wp_path, Workplan)
+    live_steps = [LiveStep.from_step(step) for step in wp.steps]
+    lwp = LiveWorkplan(**wp.model_dump(exclude={"steps"}), steps=live_steps)
+    trx_path = tmp_path / f"{wp_path.stem}_transformed.yaml"
+    assert serialize(trx_path, lwp)
+    fake_run_result = _recorded_run(mock_run_id, wp_path, tmp_path)
+
+    with (
+        mock.patch(
+            "cstar.cli.workplan.run.handle_run_reloading",
+            mock.AsyncMock(return_value=fake_run_result),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.run_dag",
+            mock.AsyncMock(return_value=fake_run_result),
+        ) as mock_run_dag,
+    ):
+        result = CliRunner().invoke(
+            app, ["--run-id", mock_run_id, ARG_REBUILD], color=False
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_run_dag.await_args is not None
+    assert mock_run_dag.await_args.kwargs["rebuild"] is True

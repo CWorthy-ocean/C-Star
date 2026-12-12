@@ -159,6 +159,18 @@ state, launches nothing and skips post-run. Only then does ``--pre-run`` on
 the CLI rejects the flag for a blueprint run, and a workplan pre-run skips the
 application's steps and reports why.
 
+An application declares how its model is compiled with ``build_support``, a
+``BuildSupport`` value. ``BuildSupport.NONE`` (the default) means nothing is
+compiled, as for a Python application. ``BuildSupport.IN_JOB`` means the step's own
+job compiles the model and nothing is shared. ``BuildSupport.AHEAD`` means the
+application also implements the ``build_ahead`` hook, which makes sure the shared
+build cache holds the step's build and returns its entry; ``--build-first`` calls it on
+the submit host before any job is queued. Only an ``AHEAD`` application receives the
+run's build-pin directory (``--build-pins``) and a submit's rebuild request
+(``--rebuild-request``) on its ``cstar blueprint run``; the CLI rejects both for any
+other. ``ucla_roms`` is ``AHEAD``, ``ucla_roms_gpu`` is ``IN_JOB`` and the Python
+applications are ``NONE``.
+
 A step whose prior attempt failed is clobbered, emptied, when it runs again, unless it
 is resumed. An application whose runner reuses only work it can vouch for sets
 ``clobber_after_failure = False``, so a retry keeps that work; an explicit

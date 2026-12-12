@@ -39,7 +39,9 @@ when a stage fails you can look at what it left behind.
    ParallelIO built first when they are in use. On a supported HPC system the
    build uses the site's compiler and MPI modules; on a laptop it uses the
    toolchain from the conda environment. The executable is kept with the
-   compile-time code.
+   compile-time code. When C-Star already holds a build of the same code and
+   settings, the step copies it instead of compiling; see
+   :doc:`../../runs/reusing_builds`.
 3. **Partition the inputs (if needed).** ROMS reads one file per MPI rank unless it is
    built with ParallelIO. Without ParallelIO, every input file is split into
    tiles according to the blueprint's ``partitioning`` layout; files that are
@@ -76,7 +78,7 @@ The working directory then looks like this:
 
    <working directory>/
      input/
-       codebases/           the cloned ucla-roms (and MARBL, ParallelIO) sources
+       codebases/           the cloned ucla-roms (and MARBL, ParallelIO) sources; none in a step that reuses a build
        compile_time_code/   cppdefs.opt and the other .opt files, and the compiled roms executable
        runtime_code/        marbl_in and the other run-time files
        input_datasets/      the input netCDF files, partitioned when ROMS needs them to be

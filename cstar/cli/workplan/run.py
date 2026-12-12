@@ -12,12 +12,14 @@ from pydantic import BaseModel, ValidationError
 
 from cstar.base.env import (
     ENV_CSTAR_DATA_HOME,
+    ENV_CSTAR_DISABLE_BUILD_CACHE,
     ENV_CSTAR_RUNID,
     ENV_CSTAR_STATE_HOME,
     REMOVED_SETTINGS,
     with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
+from cstar.base.feature import is_flag_enabled
 from cstar.base.log import get_logger
 from cstar.base.utils import slugify
 from cstar.cli.common import (
@@ -48,6 +50,8 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER_WORKPLAN_HELP,
     ARG_PRE_RUN,
     ARG_PRE_RUN_WORKPLAN_HELP,
+    ARG_REBUILD,
+    ARG_REBUILD_HELP,
     ARG_RESUME,
     ARG_RESUME_WORKPLAN_HELP,
     ARG_RUN_ID,
@@ -65,7 +69,9 @@ from cstar.execution.file_system import (
     write_bytes_atomic,
 )
 from cstar.orchestration.dag_runner import (
+    BUILD_FIRST_WITH_BUILD_CACHE_OFF,
     BUILD_FIRST_WITH_PRE_RUN,
+    REBUILD_WITH_BUILD_CACHE_OFF,
     ExecutiveRunSummary,
     ExecutiveStepSummary,
     NoPreparableStepsError,
@@ -963,6 +969,7 @@ def submit_workplan(
     resubmit: "Callable[[str], str]",
     clobber_hint: "Callable[[Sequence[str]], str]",
     build_first: bool = False,
+    rebuild: bool = False,
 ) -> None:
     """Schedule the run of a workplan, or re-enter a recorded run, and report it.
 
@@ -996,6 +1003,10 @@ def submit_workplan(
         Whether to build each step's model once on this host, ahead of the jobs,
         into the shared build cache (experimental). The command refuses it with
         `pre_run`; a recorded pre-run re-entered with it is refused by `run_dag`.
+    rebuild : bool
+        Whether to compile ROMS afresh for this submission instead of reusing a
+        matching build from the build cache. The command refuses it with
+        `resume`.
 
     Raises
     ------
@@ -1059,6 +1070,7 @@ def submit_workplan(
                         planner,
                         user_variables=user_vars,
                         build_first=build_first,
+                        rebuild=rebuild,
                     ),
                 )
             else:
@@ -1078,6 +1090,7 @@ def submit_workplan(
                         blueprint_sources=sources,
                         clobber_hint=clobber_hint,
                         build_first=build_first,
+                        rebuild=rebuild,
                     ),
                 )
 
@@ -1205,6 +1218,10 @@ def submit(
         bool,
         typer.Option(ARG_BUILD_FIRST, help=ARG_BUILD_FIRST_HELP, hidden=True),
     ] = False,
+    rebuild: t.Annotated[
+        bool,
+        typer.Option(ARG_REBUILD, help=ARG_REBUILD_HELP),
+    ] = False,
 ) -> None:
     """Execute a workplan.
 
@@ -1224,6 +1241,15 @@ def submit(
             (resume and clobber, f"{ARG_RESUME} cannot be combined with {ARG_CLOBBER}"),
             (resume and pre_run, f"{ARG_RESUME} cannot be combined with {ARG_PRE_RUN}"),
             (build_first and pre_run, BUILD_FIRST_WITH_PRE_RUN),
+            (
+                build_first and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                BUILD_FIRST_WITH_BUILD_CACHE_OFF,
+            ),
+            (resume and rebuild, f"{ARG_RESUME} cannot be combined with {ARG_REBUILD}"),
+            (
+                rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                REBUILD_WITH_BUILD_CACHE_OFF,
+            ),
             (
                 pre_run and not path,
                 (
@@ -1263,6 +1289,7 @@ def submit(
         resubmit=workplan_resubmit,
         clobber_hint=clobber_each_step,
         build_first=build_first,
+        rebuild=rebuild,
     )
 
 

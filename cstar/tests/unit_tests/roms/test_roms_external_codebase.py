@@ -5,7 +5,11 @@ import unittest.mock as mock
 
 import pytest
 
-from cstar.roms.external_codebase import ROMSExternalCodeBase
+from cstar.roms.external_codebase import (
+    RUNTIME_TOOLS,
+    ROMSExternalCodeBase,
+    put_tools_on_path,
+)
 from cstar.system.manager import get_sysmgr
 
 
@@ -270,3 +274,32 @@ class TestROMSExternalCodeBaseConfigure:
             mock.patch("pathlib.Path.exists", return_value=mpc_exists),
         ):
             assert romsexternalcodebase_staged.is_configured is expected
+
+
+class TestPutToolsOnPath:
+    """Tests for `put_tools_on_path`."""
+
+    def test_prepends_the_directory(self, monkeypatch: pytest.MonkeyPatch):
+        """The directory goes first on PATH."""
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+        put_tools_on_path(pathlib.Path("/roms/Tools-Roms"))
+
+        assert os.environ["PATH"] == "/roms/Tools-Roms" + os.pathsep + "/usr/bin:/bin"
+
+    def test_leaves_a_directory_that_is_already_first(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A second call does not grow PATH."""
+        monkeypatch.setenv("PATH", "/usr/bin")
+        tools = pathlib.Path("/roms/Tools-Roms")
+
+        put_tools_on_path(tools)
+        once = os.environ["PATH"]
+        put_tools_on_path(tools)
+
+        assert os.environ["PATH"] == once
+
+    def test_runtime_tools_are_the_join_programs(self):
+        """C-Star runs ncjoin and extract_data_join after the model."""
+        assert RUNTIME_TOOLS == ("ncjoin", "extract_data_join")

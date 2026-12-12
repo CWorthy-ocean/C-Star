@@ -142,6 +142,7 @@ C-Star is built with these principles in mind:
 
     runs/monitoring
     runs/pre_run_resume
+    runs/reusing_builds
     Moving runs <runs/moving/index>
 
 .. toctree::

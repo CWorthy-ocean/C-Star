@@ -13,8 +13,9 @@ from cstar.applications.hello_world import HelloWorldBlueprint
 from cstar.base.env import ENV_CSTAR_DATA_HOME
 from cstar.execution.file_system import StateDirectoryManager
 from cstar.orchestration.models import (
+    KEY_BUILD_PINS,
     KEY_PRE_RUN,
-    KEY_PREBUILT,
+    KEY_REBUILD,
     KEY_RESUME,
     BlueprintCore,
     DeferredBlueprintRef,
@@ -2624,16 +2625,72 @@ def test_path_location_rejects_extra_keys() -> None:
         PathLocation.model_validate({"location": "grid.nc", "path": "grid.nc"})
 
 
-def test_step_allows_prebuilt_with_resume_and_ignores_it(
+def test_step_allows_build_pins_with_resume_and_ignores_it(
     fake_blueprint_path: Path,
 ) -> None:
-    """Verify a step may carry both overrides; a resumed step has no prebuilt."""
+    """Verify a step may carry both overrides; a resumed step has no build pins."""
     step = Step(
         name="step",
         application="hello_world",
         blueprint=fake_blueprint_path,
-        workflow_overrides={KEY_PREBUILT: "/c/builds/ucla_roms/abc", KEY_RESUME: True},
+        workflow_overrides={KEY_BUILD_PINS: "/runs/r1/build-pins", KEY_RESUME: True},
     )
 
     assert step.resume is True
-    assert step.prebuilt == ""
+    assert step.build_pins == ""
+
+
+def test_step_build_pins_is_the_override_or_empty(fake_blueprint_path: Path) -> None:
+    """Verify `Step.build_pins` returns the directory as a string, `""` if absent."""
+    pinned = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_BUILD_PINS: "/runs/r1/build-pins"},
+    )
+    plain = Step(name="step", application="hello_world", blueprint=fake_blueprint_path)
+
+    assert pinned.build_pins == "/runs/r1/build-pins"
+    assert plain.build_pins == ""
+
+
+def test_a_prebuilt_override_from_0_20_1_still_loads_and_is_ignored(
+    fake_blueprint_path: Path,
+) -> None:
+    """Verify a transformed workplan written by 0.20.1 (a `prebuilt` entry in a
+    step's `workflow_overrides`) still loads; the key means nothing now.
+    """
+    step = Step.model_validate(
+        {
+            "name": "step",
+            "application": "hello_world",
+            "blueprint": fake_blueprint_path,
+            "workflow_overrides": {"prebuilt": "/c/builds/ucla_roms/abc"},
+        }
+    )
+
+    assert step.workflow_overrides == {"prebuilt": "/c/builds/ucla_roms/abc"}
+    assert step.build_pins == ""
+
+
+def test_step_rebuild_request_is_the_override_or_empty(
+    fake_blueprint_path: Path,
+) -> None:
+    """Verify `Step.rebuild_request` is the request id, `""` if absent or resumed."""
+    requested = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_REBUILD: "abc123"},
+    )
+    resumed = Step(
+        name="step",
+        application="hello_world",
+        blueprint=fake_blueprint_path,
+        workflow_overrides={KEY_REBUILD: "abc123", KEY_RESUME: True},
+    )
+    plain = Step(name="step", application="hello_world", blueprint=fake_blueprint_path)
+
+    assert requested.rebuild_request == "abc123"
+    assert resumed.rebuild_request == ""
+    assert plain.rebuild_request == ""

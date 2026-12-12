@@ -4,7 +4,8 @@ from pathlib import Path
 import typer
 from click.core import ParameterSource
 
-from cstar.base.env import ENV_CSTAR_RUNID
+from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_CACHE, ENV_CSTAR_RUNID
+from cstar.base.feature import is_flag_enabled
 from cstar.cli.common import (
     DEFAULT_LOG_LEVEL_CHOICE,
     LogLevelOption,
@@ -27,12 +28,18 @@ from cstar.entrypoint.utils import (
     ARG_CLOBBER_HELP,
     ARG_PRE_RUN,
     ARG_PRE_RUN_BLUEPRINT_SUBMIT_HELP,
+    ARG_REBUILD,
+    ARG_REBUILD_HELP,
     ARG_RESUME,
     ARG_RESUME_BLUEPRINT_SUBMIT_HELP,
     ARG_RUN_ID,
     OPT_CLOBBER_ALL,
 )
-from cstar.orchestration.dag_runner import BUILD_FIRST_WITH_PRE_RUN
+from cstar.orchestration.dag_runner import (
+    BUILD_FIRST_WITH_BUILD_CACHE_OFF,
+    BUILD_FIRST_WITH_PRE_RUN,
+    REBUILD_WITH_BUILD_CACHE_OFF,
+)
 from cstar.orchestration.models import BlueprintCore, Workplan
 from cstar.orchestration.orchestration import is_transformed_workplan
 from cstar.orchestration.serialization import (
@@ -170,6 +177,10 @@ def submit(
         bool,
         typer.Option(ARG_BUILD_FIRST, help=ARG_BUILD_FIRST_HELP, hidden=True),
     ] = False,
+    rebuild: t.Annotated[
+        bool,
+        typer.Option(ARG_REBUILD, help=ARG_REBUILD_HELP),
+    ] = False,
 ) -> None:
     """Submit a blueprint as a single-step workplan.
 
@@ -184,6 +195,15 @@ def submit(
             (resume and clobber, f"{ARG_RESUME} cannot be combined with {ARG_CLOBBER}"),
             (resume and pre_run, f"{ARG_RESUME} cannot be combined with {ARG_PRE_RUN}"),
             (build_first and pre_run, BUILD_FIRST_WITH_PRE_RUN),
+            (
+                build_first and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                BUILD_FIRST_WITH_BUILD_CACHE_OFF,
+            ),
+            (resume and rebuild, f"{ARG_RESUME} cannot be combined with {ARG_REBUILD}"),
+            (
+                rebuild and is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE),
+                REBUILD_WITH_BUILD_CACHE_OFF,
+            ),
         )
         if condition
     ]
@@ -207,6 +227,7 @@ def submit(
         # a flag here: it re-runs the only step, whose name the user never gave
         clobber_hint=lambda _steps: ARG_CLOBBER,
         build_first=build_first,
+        rebuild=rebuild,
     )
 
 

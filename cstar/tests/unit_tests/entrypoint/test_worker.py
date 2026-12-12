@@ -1,9 +1,11 @@
 import itertools
+import json
 import logging
 import os
 import shutil
 import sys
 import textwrap
+import typing as t
 from collections.abc import Generator
 from pathlib import Path
 from unittest import mock
@@ -25,17 +27,19 @@ from cstar.entrypoint.runner import (
     create_parser,
 )
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_LOGLEVEL_LONG,
     ARG_LOGLEVEL_SHORT,
     ARG_PRE_RUN,
-    ARG_PREBUILT,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_URI_LONG,
     ARG_URI_SHORT,
 )
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
+from cstar.io.build_cache import BuildReuse
 from cstar.orchestration.manifest import (
     STEP_PROGRESS_NAME,
     STEP_RECORD_NAME,
@@ -43,6 +47,7 @@ from cstar.orchestration.manifest import (
 )
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import deserialize
+from cstar.roms.build_key import recorded_key_digest
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.simulation import ROMSSimulation
 
@@ -200,22 +205,39 @@ def test_create_parser_accepts_clobber_flag() -> None:
     assert parsed_clobber.clobber is True
 
 
-def test_create_parser_accepts_prebuilt_option() -> None:
-    """Verify the parser reads `--prebuilt` as a `Path`, `None` when omitted."""
+def test_create_parser_accepts_build_pins_option() -> None:
+    """Verify the parser reads `--build-pins` as a `Path`, `None` when omitted, and
+    keeps it out of `--help`.
+    """
     parser = create_parser()
 
-    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).prebuilt is None
-    parsed = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_PREBUILT, "/x"])
-    assert parsed.prebuilt == Path("/x")
+    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).build_pins is None
+    parsed = parser.parse_args([ARG_URI_LONG, "blueprint.yaml", ARG_BUILD_PINS, "/x"])
+    assert parsed.build_pins == Path("/x")
+    assert ARG_BUILD_PINS not in parser.format_help()
 
 
-def test_runner_request_prebuilt_defaults_to_none_and_allows_resume() -> None:
-    """Verify `prebuilt` defaults to `None` and is not exclusive with `resume`."""
-    assert RunnerRequest("bp.yaml", UclaRomsBlueprint).prebuilt is None
-    request = RunnerRequest(
-        "bp.yaml", UclaRomsBlueprint, resume=True, prebuilt=Path("/x")
+def test_create_parser_accepts_rebuild_request_option() -> None:
+    """Verify the parser reads `--rebuild-request` as text, empty when omitted, and
+    keeps it out of `--help`.
+    """
+    parser = create_parser()
+
+    assert parser.parse_args([ARG_URI_LONG, "blueprint.yaml"]).rebuild_request == ""
+    parsed = parser.parse_args(
+        [ARG_URI_LONG, "blueprint.yaml", ARG_REBUILD_REQUEST, "abc123"]
     )
-    assert request.prebuilt == Path("/x")
+    assert parsed.rebuild_request == "abc123"
+    assert ARG_REBUILD_REQUEST not in parser.format_help()
+
+
+def test_runner_request_build_pins_defaults_to_none_and_allows_resume() -> None:
+    """Verify `build_pins` defaults to `None` and is not exclusive with `resume`."""
+    assert RunnerRequest("bp.yaml", UclaRomsBlueprint).build_pins is None
+    request = RunnerRequest(
+        "bp.yaml", UclaRomsBlueprint, resume=True, build_pins=Path("/x")
+    )
+    assert request.build_pins == Path("/x")
 
 
 def test_runner_request_rejects_resume_with_pre_run() -> None:
@@ -817,7 +839,136 @@ async def test_runner_on_start_passes_clobber_to_setup(
     ):
         await sim_runner.execute()
 
-    mock_simulation.setup.assert_called_once_with(clobber=clobber, prebuilt=None)
+    mock_simulation.setup.assert_called_once_with(
+        clobber=clobber, build_reuse=BuildReuse()
+    )
+
+
+async def _setup_kwargs(sim_runner: UclaRomsRunner) -> dict[str, t.Any]:
+    """Start `sim_runner` over a mocked simulation; return what `setup` was given."""
+    mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
+    mock_simulation = mock.Mock(
+        run=mock.Mock(return_value=mock_handler), initial_conditions=None
+    )
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+    ):
+        await sim_runner.execute()
+    return dict(mock_simulation.setup.call_args.kwargs)
+
+
+@pytest.mark.asyncio
+async def test_runner_passes_the_rebuild_request_in_build_reuse(
+    sim_runner: UclaRomsRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The submit's rebuild request rides the request into `BuildReuse`."""
+    monkeypatch.delenv("CSTAR_DISABLE_BUILD_CACHE", raising=False)
+    sim_runner.request.rebuild_request = "abc123"
+
+    kwargs = await _setup_kwargs(sim_runner)
+
+    assert kwargs["build_reuse"] == BuildReuse(rebuild_request="abc123")
+
+
+@pytest.mark.asyncio
+async def test_runner_passes_no_build_reuse_when_the_build_cache_is_off(
+    sim_runner: UclaRomsRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `CSTAR_DISABLE_BUILD_CACHE=1` the job compiles: `build_reuse` is `None`
+    even for a request that holds pins and a rebuild.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    sim_runner.request.build_pins = Path("/runs/r1/build-pins")
+    sim_runner.request.rebuild_request = "abc123"
+
+    kwargs = await _setup_kwargs(sim_runner)
+
+    assert kwargs["build_reuse"] is None
+
+
+def _build_runner_simulation(
+    tmp_path: Path, record: dict[str, t.Any] | None
+) -> mock.Mock:
+    """A simulation whose step root holds a built executable and, if given, its record."""
+    build_dir = tmp_path / "code" / "compile_time"
+    build_dir.mkdir(parents=True)
+    (build_dir / "roms").write_text("exe")
+    if record is not None:
+        (build_dir / "cstar_build.json").write_text(json.dumps(record))
+    return mock.Mock(
+        exe_path=build_dir / "roms",
+        fs_manager=mock.Mock(root_dir=tmp_path),
+    )
+
+
+_KEY_RECORD = {"key_version": 2, "ucla_roms_commit": "abc"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"build_origin": "compiled", "build_identity": "idd"},
+        {"build_origin": "adopted", "cache_digest": "cd", "build_identity": "idd"},
+    ],
+)
+def test_runner_reports_the_build_it_compiled_or_adopted(
+    sim_runner: UclaRomsRunner, tmp_path: Path, extra: dict[str, str]
+) -> None:
+    """The step's executable is reported with its digest and where it came from."""
+    record = {"build_key": _KEY_RECORD, "exe_sha256": "ff00", **extra}
+    sim = _build_runner_simulation(tmp_path, record)
+
+    with mock.patch.object(sim_runner, "simulation", sim):
+        sim_runner._report_build()
+
+    (product,) = [p for p in sim_runner.products if p.kind == "build"]
+    assert product.path == "code/compile_time/roms"
+    assert product.digest == "sha256:ff00"
+    assert product.metadata == {
+        "build_key_digest": recorded_key_digest(_KEY_RECORD),
+        **extra,
+    }
+
+
+def test_runner_reports_nothing_without_a_build_record(
+    sim_runner: UclaRomsRunner, tmp_path: Path
+) -> None:
+    """A missing, digestless or unreadable record reports no product and no error."""
+    before = list(sim_runner.products)
+    for name, record in (("missing", None), ("digestless", {"build_key": _KEY_RECORD})):
+        sim = _build_runner_simulation(tmp_path / name, record)
+        with mock.patch.object(sim_runner, "simulation", sim):
+            sim_runner._report_build()
+    with mock.patch.object(sim_runner, "simulation", mock.Mock(exe_path=None)):
+        sim_runner._report_build()  # a simulation with no executable yet
+
+    assert sim_runner.products == before
+
+
+@pytest.mark.asyncio
+async def test_runner_on_start_resume_reports_the_attached_build(
+    sim_runner: UclaRomsRunner,
+) -> None:
+    """A resumed run reports its build after `attach()`, a fresh one after `build()`."""
+    mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
+    mock_simulation = mock.Mock(
+        run=mock.Mock(return_value=mock_handler), initial_conditions=None
+    )
+    sim_runner.request.resume = True
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()),
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+        mock.patch.object(sim_runner, "_report_build") as report,
+    ):
+        await sim_runner.execute()
+
+    report.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -1798,15 +1949,15 @@ async def test_runner_on_iteration_records_a_raising_run_as_failed(
 
 
 @pytest.mark.asyncio
-async def test_runner_on_start_passes_prebuilt_to_setup(
+async def test_runner_on_start_passes_build_pins_to_setup(
     sim_runner: UclaRomsRunner, tmp_path: Path
 ) -> None:
-    """The runner stages the simulation with the prebuilt entry of its request."""
+    """The runner stages the simulation with the pin directory of its request."""
     mock_handler = mock.Mock(spec=ExecutionHandler, status=ExecutionStatus.COMPLETED)
     mock_simulation = mock.Mock(
         run=mock.Mock(return_value=mock_handler), initial_conditions=None
     )
-    sim_runner.request.prebuilt = tmp_path / "entry"
+    sim_runner.request.build_pins = tmp_path / "build-pins"
 
     with (
         mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
@@ -1816,5 +1967,5 @@ async def test_runner_on_start_passes_prebuilt_to_setup(
         await sim_runner.execute()
 
     mock_simulation.setup.assert_called_once_with(
-        clobber=False, prebuilt=tmp_path / "entry"
+        clobber=False, build_reuse=BuildReuse(pins_dir=tmp_path / "build-pins")
     )

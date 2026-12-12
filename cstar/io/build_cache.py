@@ -11,14 +11,28 @@ repository cache::
 A build is made in a staging directory and renamed into place, so an entry is
 never seen half built. `cstar admin clean`'s package-cache target empties the
 cache with the rest of the cache home.
+
+A workflow run also keeps its pins, one small record for each build its steps share,
+in its own directory (see `pin_path`)::
+
+    <run root>/build-pins/<application>/<identity digest>.json
+    <run root>/build-pins/<application>/<identity digest>.json.lock
+
+**Lock order: a pin lock (`pin_locked`) is always taken before any cache entry
+lock, never after.** `publish_build` and `entry_locked` take entry locks, so a
+caller holding a pin lock may call them, and nothing holding an entry lock may
+take a pin lock.
 """
 
+import json
+import os
 import shutil
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, NamedTuple
 from uuid import uuid4
 
 from cstar.base.log import get_logger
@@ -27,6 +41,7 @@ from cstar.execution.file_system import (
     LockTimeoutError,
     LockUnsupportedError,
     locked,
+    write_text_atomic,
 )
 from cstar.io.stager import CACHE_LOCK_TIMEOUT
 
@@ -35,6 +50,10 @@ log = get_logger(__name__)
 BUILDS_DIR_NAME: Final[str] = "builds"
 STAGING_PREFIX: Final[str] = ".staging-"
 UNSHARED_INFIX: Final[str] = ".unshared-"
+PINS_DIR_NAME: Final[str] = "build-pins"
+"""The directory of a run root that holds the run's build pins."""
+PIN_HISTORY_KEY: Final[str] = "history"
+"""The entry of a pin that holds the pins it replaced, oldest first."""
 STALE_STAGING_AGE: Final[float] = 24 * 3600.0
 """A staging directory untouched this long was left by a killed build.
 
@@ -42,6 +61,24 @@ It is far above `CACHE_LOCK_TIMEOUT` because a staging directory of one digest
 can wait for a lock and build for a long time while another digest's lock holder
 sweeps.
 """
+
+
+@dataclass(frozen=True, kw_only=True)
+class BuildReuse:
+    """How a job uses the shared build cache.
+
+    `ROMSSimulation.setup` receives one: the job looks for a cache entry with its
+    build key, adopts it when there is one, and otherwise compiles and publishes
+    what it compiled. `None` there means the cache is not used at all (the Python
+    API default, the GPU model, and a run with `CSTAR_DISABLE_BUILD_CACHE` set).
+    """
+
+    pins_dir: Path | None = None
+    """The run's pin directory (`PINS_DIR_NAME`), which holds the entries its steps
+    share; `None` outside a workflow run, where nothing is pinned."""
+
+    rebuild_request: str = ""
+    """A submit's request for one fresh build, empty when there is none."""
 
 
 def builds_root(application: str) -> Path:
@@ -185,6 +222,17 @@ def _sweep_stale_staging(staging: Path) -> None:
             )
 
 
+class Published(NamedTuple):
+    """The outcome of `publish_build`."""
+
+    entry: Path
+    """The cache entry, or, after a lock timeout, the unshared build beside it."""
+
+    built: bool
+    """`True` when this call ran `build` and `entry` holds that build; `False`
+    when an existing entry was reused."""
+
+
 def publish_build(
     staging: Path,
     digest: str,
@@ -192,7 +240,8 @@ def publish_build(
     build: Callable[[], None],
     refusal: Callable[[Path], str | None],
     rebuild: bool,
-) -> Path:
+    keep_unshared: bool = True,
+) -> Published:
     """Make a build in `staging` and publish it as the cache entry for `digest`.
 
     An existing entry is reused when `refusal` finds nothing wrong with it;
@@ -211,15 +260,22 @@ def publish_build(
         Returns why an existing entry cannot be reused, or `None` if it can.
     rebuild : bool
         Replace an existing entry without asking `refusal`.
+    keep_unshared : bool
+        When the entry stays locked for `CACHE_LOCK_TIMEOUT` seconds, build an
+        unshared copy beside it (the default); with `False`, remove `staging` and
+        raise `LockTimeoutError` instead, for a caller that has a build of its own.
 
     Returns
     -------
-    Path
+    Published
         The cache entry, or, if the entry stayed locked for `CACHE_LOCK_TIMEOUT`
-        seconds, an unshared build beside it that only this run uses.
+        seconds, an unshared build beside it that only this run uses; and whether
+        this call ran `build` (`Published.built`).
 
     Raises
     ------
+    LockTimeoutError
+        If the entry stayed locked and `keep_unshared` is `False`.
     OSError
         If the build cannot be moved into place and no usable entry appeared.
     """
@@ -227,6 +283,9 @@ def publish_build(
     try:
         stack = _acquire(entry)
     except LockTimeoutError:
+        if not keep_unshared:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         build()
         unshared = staging.parent / f"{digest}{UNSHARED_INFIX}{uuid4().hex}"
         staging.rename(unshared)
@@ -238,7 +297,7 @@ def publish_build(
             CACHE_LOCK_TIMEOUT,
             unshared,
         )
-        return unshared
+        return Published(unshared, True)
 
     with stack:
         _sweep_stale_staging(staging)
@@ -249,7 +308,7 @@ def publish_build(
             elif (reason := refusal(entry)) is None:
                 log.info("Reusing the build cache entry %s", entry)
                 shutil.rmtree(staging)
-                return entry
+                return Published(entry, False)
             else:
                 log.info("Rebuilding the build cache entry %s: %s", entry, reason)
 
@@ -272,9 +331,152 @@ def publish_build(
             # Without a lock, a concurrent builder may have published first.
             if entry.is_dir() and refusal(entry) is None:
                 shutil.rmtree(staging)
-                return entry
+                return Published(entry, False)
             raise
         finally:
             if retired is not None:
                 shutil.rmtree(retired, ignore_errors=True)
-        return entry
+        return Published(entry, True)
+
+
+def pin_path(pins_dir: Path, application: str, identity_digest: str) -> Path:
+    """Return the file that pins a run's build of one identity.
+
+    Parameters
+    ----------
+    pins_dir : Path
+        The run's pin directory (`PINS_DIR_NAME` in the run root).
+    application : str
+        The application the build belongs to.
+    identity_digest : str
+        The digest of the build identity the application computes.
+
+    Returns
+    -------
+    Path
+        ``<pins_dir>/<application>/<identity_digest>.json``, which may not exist.
+    """
+    return pins_dir / application / f"{identity_digest}.json"
+
+
+@contextmanager
+def pin_locked(pin: Path) -> Iterator[None]:
+    """Hold the exclusive lock of a pin while the caller reads and writes it.
+
+    The lock file is ``<pin>.lock``. Where the file system does not support
+    locking, a warning is logged and the caller carries on without it;
+    `create_pin`'s exclusive create is then the guard. Take it before any cache
+    entry lock, never after (see the module docstring).
+
+    Parameters
+    ----------
+    pin : Path
+        The pin file (`pin_path`).
+
+    Yields
+    ------
+    None
+        While the lock is held.
+
+    Raises
+    ------
+    LockTimeoutError
+        If another holder keeps the lock for `CACHE_LOCK_TIMEOUT` seconds.
+    """
+    lock_path = pin.with_name(f"{pin.name}.lock")
+    stack = ExitStack()
+    try:
+        stack.enter_context(locked(lock_path, timeout=CACHE_LOCK_TIMEOUT))
+    except LockUnsupportedError:
+        log.warning(
+            "File locking is not supported at %s; using the build pin %s without "
+            "a lock",
+            lock_path,
+            pin,
+        )
+    with stack:
+        yield
+
+
+def read_pin(pin: Path) -> dict[str, Any] | None:
+    """Read a pin.
+
+    Parameters
+    ----------
+    pin : Path
+        The pin file.
+
+    Returns
+    -------
+    dict[str, Any] or None
+        The pin's record, or `None` when it is missing, cannot be read, or is not
+        a JSON object.
+    """
+    try:
+        content = json.loads(pin.read_text())
+    except (OSError, ValueError):
+        return None
+    return content if isinstance(content, dict) else None
+
+
+def create_pin(pin: Path, content: Mapping[str, Any]) -> bool:
+    """Write a pin that does not exist yet.
+
+    The file is created exclusively, so where `flock` is unsupported only one of
+    several steps pins.
+
+    Parameters
+    ----------
+    pin : Path
+        The pin file; its parent directories are created.
+    content : Mapping[str, Any]
+        The pin's record, in JSON types.
+
+    Returns
+    -------
+    bool
+        `True` when the pin was written, `False` when it already exists.
+
+    Raises
+    ------
+    OSError
+        If the pin cannot be written.
+    """
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as file:
+        file.write(json.dumps(content, indent=2) + "\n")
+    return True
+
+
+def replace_pin(pin: Path, content: Mapping[str, Any]) -> None:
+    """Replace a pin, keeping the one it replaces in the new pin's history.
+
+    The previous pin, without its own history, is appended to the `history`
+    list of `content` (which holds the earlier history already, if it carries
+    one). The write is atomic: a reader sees the old pin or the new one.
+
+    Parameters
+    ----------
+    pin : Path
+        The pin file.
+    content : Mapping[str, Any]
+        The new pin's record, in JSON types.
+
+    Raises
+    ------
+    OSError
+        If the pin cannot be written.
+    """
+    new = dict(content)
+    history = list(new.get(PIN_HISTORY_KEY) or [])
+    if (previous := read_pin(pin)) is not None:
+        earlier = previous.pop(PIN_HISTORY_KEY, None)
+        if not history and isinstance(earlier, list):
+            history = list(earlier)
+        history.append(previous)
+    new[PIN_HISTORY_KEY] = history
+    write_text_atomic(pin, json.dumps(new, indent=2) + "\n")

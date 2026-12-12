@@ -9,19 +9,28 @@ from typing import Any
 import pytest
 
 from cstar.roms.build_key import (
+    BUILD_IDENTITY_ENTRY,
     BUILD_KEY_ENTRY,
+    BUILD_ORIGIN_ENTRY,
     BUILT_AT_ENTRY,
     BUILT_ON_ENTRY,
+    CACHE_DIGEST_ENTRY,
     ENVIRONMENT_FIELDS,
     ENVIRONMENT_MAKE_VARIABLES,
     EXE_SHA256_ENTRY,
     MAKE_VARIABLE_MARBL,
     MAKE_VARIABLE_PIO,
     MAKEDEFS_USER_OPTIONS,
+    PIN_DRIFT_FIELDS,
+    PIN_DRIFT_MAKE_VARIABLES,
     ROMS_BUILD_KEY_VERSION,
+    BuildOrigin,
+    RomsBuildIdentity,
     RomsBuildKey,
     build_provenance,
+    kept_build_refusal,
     read_build_record,
+    recorded_key_digest,
     resume_refusal,
     reuse_refusal,
     shell_make_variables,
@@ -40,6 +49,7 @@ def _key(**overrides: Any) -> RomsBuildKey:
         "toolchain_profile": "",
         "modules": ("gcc", "openmpi"),
         "prefixes": {"NETCDFHOME": "/opt/netcdf", "PNETCDFHOME": None},
+        "compiler_version": "GNU Fortran 13.2",
         "compile_time_files": {"cppdefs.opt": "f" * 64},
     }
     return RomsBuildKey(**{**fields, **overrides})
@@ -67,6 +77,16 @@ def test_digest_is_stable_for_equal_keys():
     assert len(a.digest()) == 64
 
 
+def test_recorded_key_digest_agrees_with_the_key_digest():
+    """The digest of a key as a record holds it is the key's own digest, also after
+    the record went through JSON.
+    """
+    key = _key(make_variables={"MARBL": "yes", "COMPILER": "gnu"})
+
+    assert recorded_key_digest(key.record()) == key.digest()
+    assert recorded_key_digest(json.loads(json.dumps(key.record()))) == key.digest()
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -80,6 +100,7 @@ def test_digest_is_stable_for_equal_keys():
         {"toolchain_profile": "gpu"},
         {"modules": ("gcc",)},
         {"prefixes": {"NETCDFHOME": "/opt/netcdf"}},
+        {"compiler_version": "other"},
         {"compile_time_files": {}},
     ],
     ids=lambda o: next(iter(o)),
@@ -300,8 +321,8 @@ def test_shell_make_variables_ignores_other_variables(monkeypatch: pytest.Monkey
     assert "SOME_OTHER_VARIABLE" not in shell_make_variables({})
 
 
-def test_build_provenance_holds_the_four_entries():
-    """The provenance holds the key, the hash, the host and the build time."""
+def test_build_provenance_holds_the_entries():
+    """The provenance holds the key, the hash, the host, the time and the origin."""
     key = _key()
 
     provenance = build_provenance(key, "a" * 64)
@@ -311,7 +332,13 @@ def test_build_provenance_holds_the_four_entries():
         EXE_SHA256_ENTRY,
         BUILT_ON_ENTRY,
         BUILT_AT_ENTRY,
+        BUILD_ORIGIN_ENTRY,
+        BUILD_IDENTITY_ENTRY,
+        CACHE_DIGEST_ENTRY,
     }
+    assert provenance[BUILD_ORIGIN_ENTRY] == "compiled"
+    assert provenance[BUILD_IDENTITY_ENTRY] == ""
+    assert provenance[CACHE_DIGEST_ENTRY] == ""
     assert provenance[BUILD_KEY_ENTRY] == key.record()
     assert provenance[EXE_SHA256_ENTRY] == "a" * 64
     assert isinstance(provenance[BUILT_ON_ENTRY], str)
@@ -522,3 +549,226 @@ def test_resume_refusal_without_an_executable(tmp_path: Path):
     refusal, _ = resume_refusal(tmp_path / "missing", record, _key())
 
     assert refusal == f"there is no executable at {tmp_path / 'missing'}"
+
+
+def test_key_version_is_two_and_compiler_version_is_environment():
+    """The key is version 2 and holds the compiler version, an environment field."""
+    assert ROMS_BUILD_KEY_VERSION == 2
+    assert "compiler_version" in _key().record()
+    assert "compiler_version" in ENVIRONMENT_FIELDS
+
+
+def test_pin_drift_sets_name_real_fields_and_make_variables():
+    """The pin's drift sets are narrower than the resume rule's and name real things."""
+    fields = {field.name for field in dataclasses.fields(RomsBuildKey)}
+
+    assert fields >= PIN_DRIFT_FIELDS
+    assert PIN_DRIFT_FIELDS < ENVIRONMENT_FIELDS
+    assert PIN_DRIFT_MAKE_VARIABLES < ENVIRONMENT_MAKE_VARIABLES
+    assert set(MAKEDEFS_USER_OPTIONS) >= PIN_DRIFT_MAKE_VARIABLES
+
+
+def _pin_split(**overrides: Any) -> tuple[list[str], list[str]]:
+    return _key().split_differences(
+        _key(**overrides).record(),
+        environment_fields=PIN_DRIFT_FIELDS,
+        environment_make_variables=PIN_DRIFT_MAKE_VARIABLES,
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"system": "other"},
+        {"modules": ("gcc", "openmpi/5")},
+        {"compiler_version": "GNU Fortran 14"},
+        {"prefixes": {"NETCDFHOME": "/opt/netcdf-2", "PNETCDFHOME": None}},
+        {"make_variables": {"MARBL": "yes", "COMPILER": "gnu", "MPI_WRAPPER": "/w"}},
+        {"shell_make_variables": {"MPI_WRAPPER": "/w"}},
+        {"key_version": ROMS_BUILD_KEY_VERSION + 1},
+    ],
+    ids=[
+        "system",
+        "modules",
+        "compiler_version",
+        "prefix",
+        "mpi_wrapper",
+        "shell_mpi_wrapper",
+        "key_version",
+    ],
+)
+def test_pin_split_treats_site_drift_as_environment(overrides: dict[str, Any]):
+    """A module, compiler or wrapper change does not make a pinned build different."""
+    build, environment = _pin_split(**overrides)
+
+    assert build == []
+    assert environment
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ucla_roms_commit": "other"},
+        {"make_variables": {"MARBL": "yes", "COMPILER": "gnu", "BUILD_MODE": "debug"}},
+        {"shell_make_variables": {"TARGET_FLAGS": ""}},
+        {"compile_time_files": {}},
+    ],
+    ids=["commit", "build_mode", "shell_target_flags", "compile_time_files"],
+)
+def test_pin_split_treats_what_was_built_as_build(overrides: dict[str, Any]):
+    """BUILD_MODE and a shell-set make variable are a different build for the pin."""
+    build, environment = _pin_split(**overrides)
+
+    assert build
+    assert environment == []
+
+
+def test_split_differences_defaults_are_the_resume_rule():
+    """Without the keywords, BUILD_MODE is environment and the whole shell mapping is."""
+    recorded = _key(
+        make_variables={"MARBL": "yes", "COMPILER": "gnu", "BUILD_MODE": "debug"},
+        shell_make_variables={"TARGET_FLAGS": ""},
+    ).record()
+
+    assert _key().split_differences(recorded) == _key().split_differences(
+        recorded,
+        environment_fields=ENVIRONMENT_FIELDS,
+        environment_make_variables=ENVIRONMENT_MAKE_VARIABLES,
+    )
+    build, environment = _key().split_differences(recorded)
+    assert build == []
+    assert len(environment) == 2
+
+
+def _identity(**overrides: Any) -> RomsBuildIdentity:
+    fields: dict[str, Any] = {
+        "codebases": {"roms": {"location": "https://r.git", "checkout_target": "v1"}},
+        "compile_time_files": {"cppdefs.opt": "f" * 64},
+        "marbl": True,
+        "pio": False,
+        "build_variables": {"BUILD_MODE": "debug"},
+    }
+    return RomsBuildIdentity(**{**fields, **overrides})
+
+
+def test_identity_digest_is_stable_and_record_is_json():
+    """Equal identities have equal digests however mappings were ordered."""
+    a = _identity(build_variables={"A": "1", "B": "2"})
+    b = _identity(build_variables={"B": "2", "A": "1"})
+
+    assert a.digest() == b.digest()
+    assert len(a.digest()) == 64
+    assert a.record() == json.loads(json.dumps(a.record()))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"codebases": {"roms": {"location": "https://r.git", "checkout_target": "v2"}}},
+        {"compile_time_files": {}},
+        {"marbl": False},
+        {"pio": True},
+        {"build_variables": {}},
+    ],
+    ids=lambda o: next(iter(o)),
+)
+def test_identity_digest_differs_for_any_field_change(overrides: dict[str, Any]):
+    """Changing any field of the identity changes its digest."""
+    assert _identity(**overrides).digest() != _identity().digest()
+
+
+def _write_exe(tmp_path: Path) -> Path:
+    exe = tmp_path / "roms"
+    exe.write_text("binary")
+    return exe
+
+
+def _record(exe: Path, key: RomsBuildKey, origin: BuildOrigin) -> dict[str, Any]:
+    return build_provenance(key, _sha256(exe), origin=origin)
+
+
+def test_kept_build_refusal_is_strict_for_a_compiled_build(tmp_path: Path):
+    """A build that was not pinned follows the reuse rule: any difference refuses."""
+    exe = _write_exe(tmp_path)
+    record = _record(exe, _key(modules=("gcc",)), BuildOrigin.COMPILED)
+
+    refusal = kept_build_refusal(exe, record, _key())
+
+    assert refusal == reuse_refusal(exe, record, _key())
+    assert refusal is not None
+    assert "modules" in refusal
+
+
+def test_kept_build_refusal_is_strict_for_a_cache_build(tmp_path: Path):
+    """A build copied from the cache by key is not pinned."""
+    exe = _write_exe(tmp_path)
+    record = _record(exe, _key(compiler_version="old"), BuildOrigin.CACHE)
+
+    assert kept_build_refusal(exe, record, _key()) is not None
+
+
+def test_kept_build_refusal_without_a_record_follows_the_reuse_rule(tmp_path: Path):
+    """No record at all is refused as `reuse_refusal` refuses it."""
+    exe = _write_exe(tmp_path)
+
+    assert kept_build_refusal(exe, None, _key()) == reuse_refusal(exe, None, _key())
+
+
+def test_kept_build_refusal_tolerates_site_drift_for_a_pinned_build(tmp_path: Path):
+    """A pinned build is kept across a module and compiler change."""
+    exe = _write_exe(tmp_path)
+    record = _record(
+        exe, _key(modules=("gcc",), compiler_version="old"), BuildOrigin.PINNED
+    )
+
+    assert kept_build_refusal(exe, record, _key()) is None
+
+
+def test_kept_build_refusal_refuses_a_different_pinned_build(tmp_path: Path):
+    """A pinned build that differs in what was built is refused."""
+    exe = _write_exe(tmp_path)
+    record = _record(exe, _key(ucla_roms_commit="old"), BuildOrigin.PINNED)
+
+    refusal = kept_build_refusal(exe, record, _key())
+
+    assert refusal is not None
+    assert "ucla_roms_commit" in refusal
+
+
+def test_kept_build_refusal_refuses_a_changed_pinned_executable(tmp_path: Path):
+    """The SHA-256 check applies to a pinned build too."""
+    exe = _write_exe(tmp_path)
+    record = _record(exe, _key(), BuildOrigin.PINNED)
+    exe.write_text("edited")
+
+    refusal = kept_build_refusal(exe, record, _key())
+
+    assert refusal is not None
+    assert "changed after it was built" in refusal
+
+
+def test_kept_build_refusal_refuses_a_missing_executable_or_key(tmp_path: Path):
+    """A pinned record without an executable or a readable key is refused."""
+    exe = tmp_path / "roms"
+    pinned = {BUILD_ORIGIN_ENTRY: "pinned", BUILD_KEY_ENTRY: _key().record()}
+
+    assert "no executable" in str(kept_build_refusal(exe, pinned, _key()))
+    exe.write_text("binary")
+    assert "no build key" in str(
+        kept_build_refusal(exe, {BUILD_ORIGIN_ENTRY: "pinned"}, _key())
+    )
+
+
+def test_build_provenance_writes_the_given_origin_and_digests():
+    """The origin, identity digest and cache digest go into the record."""
+    provenance = build_provenance(
+        _key(),
+        "a" * 64,
+        origin=BuildOrigin.CACHE,
+        identity_digest="i" * 64,
+        cache_digest="c" * 64,
+    )
+
+    assert provenance[BUILD_ORIGIN_ENTRY] == "cache"
+    assert provenance[BUILD_IDENTITY_ENTRY] == "i" * 64
+    assert provenance[CACHE_DIGEST_ENTRY] == "c" * 64

@@ -229,6 +229,17 @@ ENV_CSTAR_DISABLE_BUILD_VERIFICATION: t.Annotated[
 ] = "CSTAR_DISABLE_BUILD_VERIFICATION"
 """Set to `1` to skip the pre- and post-build toolchain consistency checks performed when compiling ROMS."""
 
+ENV_CSTAR_DISABLE_BUILD_CACHE: t.Annotated[
+    t.Literal["CSTAR_DISABLE_BUILD_CACHE"],
+    EnvVar(
+        "Set to `1` to compile ROMS in every step: jobs neither reuse nor share "
+        "builds in the build cache, and a workflow run keeps no pinned build.",
+        GROUP_SIM,
+        default=FLAG_OFF,
+    ),
+] = "CSTAR_DISABLE_BUILD_CACHE"
+"""Set to `1` to compile ROMS in every step: jobs neither reuse nor share builds in the build cache."""
+
 ENV_CSTAR_ALLOW_LOGIN_NODE_RUN: t.Annotated[
     t.Literal["CSTAR_ALLOW_LOGIN_NODE_RUN"],
     EnvVar(

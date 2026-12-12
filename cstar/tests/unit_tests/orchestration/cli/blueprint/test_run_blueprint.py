@@ -35,10 +35,11 @@ from cstar.base.exceptions import CstarError
 from cstar.cli.blueprint.run import app
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
-    ARG_PREBUILT,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_STEP,
     ARG_VERBOSE,
@@ -1305,16 +1306,16 @@ def test_blueprint_run_step_option_names_the_recorded_step(
     assert record.step == "A"
 
 
-def test_blueprint_run_prebuilt_reaches_runner_request(
+def test_blueprint_run_build_pins_reaches_runner_request(
     complete_blueprint_path: Path,
     tmp_path: Path,
 ) -> None:
-    """Verify `--prebuilt` reaches the runner via a `RunnerRequest` carrying the
-    entry as a `Path`.
+    """Verify `--build-pins` reaches the runner via a `RunnerRequest` carrying the
+    directory as a `Path`.
     """
     mock_sim_instance = mock.Mock()
     mock_sim_instance.name = "test simulation"
-    entry = tmp_path / "builds" / "ucla_roms" / "abc"
+    entry = tmp_path / "run" / "build-pins"
 
     async def modify_runner(
         self: BlueprintRunner[UclaRomsBlueprint],
@@ -1335,32 +1336,91 @@ def test_blueprint_run_prebuilt_reaches_runner_request(
     ):
         result = CliRunner().invoke(
             app,
-            [complete_blueprint_path.as_posix(), ARG_PREBUILT, str(entry)],
+            [complete_blueprint_path.as_posix(), ARG_BUILD_PINS, str(entry)],
             color=False,
         )
 
     assert result.exit_code == 0, result.output
-    assert mock_request_cls.call_args.kwargs["prebuilt"] == entry
+    assert mock_request_cls.call_args.kwargs["build_pins"] == entry
 
 
-def test_blueprint_run_prebuilt_unsupported_app_fails_fast(
+def test_blueprint_run_build_pins_unsupported_app_fails_fast(
     hello_world_bp_path: Path,
     flatten_cli_output: Callable[[str], str],
 ) -> None:
-    """Verify `--prebuilt` against an application that does not build ahead is
+    """Verify `--build-pins` against an application that does not build ahead is
     refused with a usage error naming the option.
     """
-    result = _run_hello_world(hello_world_bp_path, ARG_PREBUILT, "/c/builds/x")
+    result = _run_hello_world(
+        hello_world_bp_path, ARG_BUILD_PINS, "/runs/r1/build-pins"
+    )
 
     assert result.exit_code == 2
     stderr_flat = flatten_cli_output(result.stderr)
-    assert ARG_PREBUILT in stderr_flat
+    assert ARG_BUILD_PINS in stderr_flat
     assert "does not support" in stderr_flat
 
 
-def test_blueprint_run_help_hides_prebuilt() -> None:
-    """Verify `--prebuilt` is not listed in `--help`."""
+def test_blueprint_run_help_hides_build_pins() -> None:
+    """Verify `--build-pins` is not listed in `--help`."""
     result = CliRunner().invoke(app, ["--help"], color=False)
 
     assert result.exit_code == 0
-    assert ARG_PREBUILT not in result.output
+    assert ARG_BUILD_PINS not in result.output
+
+
+def test_blueprint_run_rebuild_request_reaches_runner_request(
+    complete_blueprint_path: Path,
+) -> None:
+    """Verify `--rebuild-request` reaches the runner via a `RunnerRequest`."""
+    mock_sim_instance = mock.Mock()
+    mock_sim_instance.name = "test simulation"
+
+    async def modify_runner(
+        self: BlueprintRunner[UclaRomsBlueprint],
+    ) -> RunnerResult[UclaRomsBlueprint]:
+        self.add_state(ExecutionStatus.COMPLETED)
+        return self.result
+
+    with (
+        mock.patch.object(
+            ROMSSimulation, "from_blueprint", return_value=mock_sim_instance
+        ),
+        mock.patch.object(
+            UclaRomsRunner, "execute", side_effect=modify_runner, autospec=True
+        ),
+        mock.patch(
+            "cstar.cli.blueprint.run.RunnerRequest", wraps=RunnerRequest
+        ) as mock_request_cls,
+    ):
+        result = CliRunner().invoke(
+            app,
+            [complete_blueprint_path.as_posix(), ARG_REBUILD_REQUEST, "abc123"],
+            color=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    assert mock_request_cls.call_args.kwargs["rebuild_request"] == "abc123"
+
+
+def test_blueprint_run_rebuild_request_unsupported_app_fails_fast(
+    hello_world_bp_path: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--rebuild-request` against an application that does not build ahead
+    is refused with a usage error naming the option.
+    """
+    result = _run_hello_world(hello_world_bp_path, ARG_REBUILD_REQUEST, "abc123")
+
+    assert result.exit_code == 2
+    stderr_flat = flatten_cli_output(result.stderr)
+    assert ARG_REBUILD_REQUEST in stderr_flat
+    assert "does not support" in stderr_flat
+
+
+def test_blueprint_run_help_hides_rebuild_request() -> None:
+    """Verify `--rebuild-request` is not listed in `--help`."""
+    result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert result.exit_code == 0
+    assert ARG_REBUILD_REQUEST not in result.output

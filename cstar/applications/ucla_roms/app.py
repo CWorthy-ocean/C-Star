@@ -28,12 +28,15 @@ from cstar.applications.ucla_roms.transforms import (
     ContinuanceDirective,
     NestingDirective,
 )
+from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_CACHE
 from cstar.base.exceptions import CstarError
+from cstar.base.feature import is_flag_enabled
 from cstar.base.log import get_logger
 from cstar.base.utils import slugify
 from cstar.entrypoint.config import get_service_config
 from cstar.entrypoint.runner import BlueprintRunner, create_parser
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
+from cstar.io.build_cache import BuildReuse
 from cstar.orchestration.manifest import Product
 from cstar.orchestration.models import (
     Application,
@@ -43,7 +46,17 @@ from cstar.orchestration.serialization import register_representer, strenum_repr
 from cstar.orchestration.transforms import (
     DirectiveConfig,
 )
+from cstar.roms.build_key import (
+    BUILD_IDENTITY_ENTRY,
+    BUILD_KEY_ENTRY,
+    BUILD_ORIGIN_ENTRY,
+    CACHE_DIGEST_ENTRY,
+    EXE_SHA256_ENTRY,
+    read_build_record,
+    recorded_key_digest,
+)
 from cstar.roms.file_system import (
+    BUILD_RECORD_NAME,
     CPPDEFS_FILE_NAME,
     GENERATED_NAMELIST_NAME,
     ROMS_EXECUTABLE_NAME,
@@ -287,6 +300,72 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
         self.simulation = simulation_class.from_blueprint(blueprint_uri)
         self.simulation.name = slugify(self.simulation.name)
 
+    def _build_reuse(self) -> BuildReuse | None:
+        """Say how this job uses the shared build cache.
+
+        Returns
+        -------
+        BuildReuse or None
+            The run's pin directory and the submit's rebuild request, or `None`
+            when `CSTAR_DISABLE_BUILD_CACHE` is set: the job then compiles its
+            own build and shares nothing.
+        """
+        if is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE):
+            self.log.info(
+                f"The build cache is off ({ENV_CSTAR_DISABLE_BUILD_CACHE}=1): "
+                "compiling ROMS in this step"
+            )
+            return None
+        return BuildReuse(
+            pins_dir=self.request.build_pins,
+            rebuild_request=self.request.rebuild_request,
+        )
+
+    def _report_build(self) -> None:
+        """Report the executable the step runs, and where it came from.
+
+        Reads the step's build record and adds a product for the executable
+        carrying its digest and the record's key digest, origin, identity and
+        cache entry, so the step record says whether the step compiled or adopted
+        its build. Never raises: record-keeping does not stop a run.
+        """
+        try:
+            sim = self.simulation
+            # the record sits beside the executable build() or attach() set
+            if sim.exe_path is None:
+                return
+            exe_path = Path(sim.exe_path)
+            record = read_build_record(exe_path.parent / BUILD_RECORD_NAME)
+            if record is None:
+                self.log.debug("No build record to report the build from")
+                return
+            exe_sha256 = record.get(EXE_SHA256_ENTRY)
+            if not exe_sha256:
+                self.log.debug("The build record holds no executable digest")
+                return
+            path = exe_path.relative_to(sim.fs_manager.root_dir).as_posix()
+            metadata: dict[str, str | int | float | list[str]] = {}
+            recorded_key = record.get(BUILD_KEY_ENTRY)
+            if isinstance(recorded_key, dict):
+                metadata["build_key_digest"] = recorded_key_digest(recorded_key)
+            for entry in (
+                BUILD_ORIGIN_ENTRY,
+                BUILD_IDENTITY_ENTRY,
+                CACHE_DIGEST_ENTRY,
+            ):
+                if value := record.get(entry):
+                    metadata[entry] = str(value)
+            self.products.append(
+                Product(
+                    kind=ArtifactKind.build.value,
+                    path=path,
+                    digest=f"sha256:{exe_sha256}",
+                    metadata=metadata,
+                )
+            )
+        except Exception as ex:
+            self.log.debug(f"Unable to describe the build: {ex}")
+
     @override
     def _on_start(self) -> None:
         super()._on_start()
@@ -304,14 +383,17 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
         if self.request.resume:
             self.log.info("Resuming simulation from its existing working directory")
             self.simulation.attach()
+            self._report_build()
             self._mark_staged()
         else:
             self.log.trace("Setting up simulation")
             self.simulation.setup(
-                clobber=self.request.clobber, prebuilt=self.request.prebuilt
+                clobber=self.request.clobber,
+                build_reuse=self._build_reuse(),
             )
             self.log.trace("Building simulation")
             self.simulation.build()
+            self._report_build()
             self.log.trace("Executing simulation pre-run")
             self.simulation.pre_run()
             self._mark_staged()
@@ -437,6 +519,8 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         *,
         rebuild: bool = False,
         fresh: "Collection[Path]" = (),
+        pins_dir: Path | None = None,
+        rebuild_request: str = "",
     ) -> Path:
         """Make sure the shared build cache holds the ROMS build of `blueprint`.
 
@@ -450,6 +534,10 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
             Rebuild a matching entry that already exists, unless it is in `fresh`.
         fresh : Collection[Path]
             Entries this submit has already rebuilt.
+        pins_dir : Path, optional
+            The run's pin directory.
+        rebuild_request : str
+            A submit's request for one fresh build; empty when there is none.
 
         Returns
         -------
@@ -459,7 +547,13 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         # deferred: `cstar.roms.simulation` imports this package
         from cstar.roms.simulation import ROMSSimulation
 
-        return ROMSSimulation.build_ahead(blueprint, rebuild=rebuild, fresh=fresh)
+        return ROMSSimulation.build_ahead(
+            blueprint,
+            rebuild=rebuild,
+            fresh=fresh,
+            pins_dir=pins_dir,
+            rebuild_request=rebuild_request,
+        )
 
     @override
     def blueprint_problems(self, blueprint: UclaRomsBlueprint) -> "Sequence[str]":
@@ -592,7 +686,8 @@ def main() -> int:
         resume=args.resume,
         pre_run=args.pre_run,
         clobber=args.clobber,
-        prebuilt=args.prebuilt,
+        build_pins=args.build_pins,
+        rebuild_request=args.rebuild_request,
         step=args.step,
     )
 

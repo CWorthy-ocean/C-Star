@@ -11,10 +11,11 @@ from pydantic import ValidationError
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import ContinuanceDirective
 from cstar.entrypoint.utils import (
+    ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
     ARG_PRE_RUN,
-    ARG_PREBUILT,
+    ARG_REBUILD_REQUEST,
     ARG_RESUME,
     ARG_STEP,
 )
@@ -23,9 +24,10 @@ from cstar.orchestration.adapter import (
     StepToRunRequestAdapter,
 )
 from cstar.orchestration.models import (
+    KEY_BUILD_PINS,
     KEY_CLOBBER,
     KEY_PRE_RUN,
-    KEY_PREBUILT,
+    KEY_REBUILD,
     KEY_RESUME,
     Application,
 )
@@ -376,7 +378,7 @@ def test_convert_step_passes_its_name(tmp_path: Path, step_name: str) -> None:
     assert shlex.split(rendered) == request.command
 
 
-def _prebuilt_command(tmp_path: Path, overrides: dict[str, t.Any]) -> list[str]:
+def _pins_command(tmp_path: Path, overrides: dict[str, t.Any]) -> list[str]:
     """Adapt a step carrying `overrides` and return its command."""
     bp_path = tmp_path / "blueprint.yaml"
     bp_path.touch()
@@ -391,23 +393,42 @@ def _prebuilt_command(tmp_path: Path, overrides: dict[str, t.Any]) -> list[str]:
     return list(StepToRunRequestAdapter().adapt(step).command)
 
 
-def test_adapt_appends_prebuilt_entry(tmp_path: Path) -> None:
-    """Verify `--prebuilt <entry>` is appended for a step with a prebuilt override."""
-    command = _prebuilt_command(tmp_path, {KEY_PREBUILT: "/c/builds/ucla_roms/abc"})
+def test_adapt_appends_build_pins(tmp_path: Path) -> None:
+    """Verify `--build-pins <dir>` is appended for a step with the override."""
+    command = _pins_command(tmp_path, {KEY_BUILD_PINS: "/runs/r1/build-pins"})
 
-    assert command[command.index(ARG_PREBUILT) + 1] == "/c/builds/ucla_roms/abc"
-
-
-def test_adapt_omits_prebuilt_without_override(tmp_path: Path) -> None:
-    """Verify `--prebuilt` is not appended when the step has no prebuilt override."""
-    assert ARG_PREBUILT not in _prebuilt_command(tmp_path, {})
+    assert command[command.index(ARG_BUILD_PINS) + 1] == "/runs/r1/build-pins"
 
 
-def test_adapt_omits_prebuilt_for_resumed_step(tmp_path: Path) -> None:
-    """Verify a resumed step gets `--resume` and no `--prebuilt`."""
-    command = _prebuilt_command(
-        tmp_path, {KEY_PREBUILT: "/c/builds/ucla_roms/abc", KEY_RESUME: True}
+def test_adapt_omits_build_pins_without_override(tmp_path: Path) -> None:
+    """Verify `--build-pins` is not appended when the step has no such override."""
+    assert ARG_BUILD_PINS not in _pins_command(tmp_path, {})
+
+
+def test_adapt_omits_build_pins_for_resumed_step(tmp_path: Path) -> None:
+    """Verify a resumed step gets `--resume` and no `--build-pins`."""
+    command = _pins_command(
+        tmp_path, {KEY_BUILD_PINS: "/runs/r1/build-pins", KEY_RESUME: True}
     )
 
     assert ARG_RESUME in command
-    assert ARG_PREBUILT not in command
+    assert ARG_BUILD_PINS not in command
+
+
+def test_adapt_appends_rebuild_request(tmp_path: Path) -> None:
+    """Verify `--rebuild-request <id>` is appended for a step with the override."""
+    command = _pins_command(tmp_path, {KEY_REBUILD: "abc123"})
+
+    assert command[command.index(ARG_REBUILD_REQUEST) + 1] == "abc123"
+
+
+def test_adapt_omits_rebuild_request_without_override_or_when_resumed(
+    tmp_path: Path,
+) -> None:
+    """Verify no `--rebuild-request` is appended without the override, nor to a
+    resumed step.
+    """
+    assert ARG_REBUILD_REQUEST not in _pins_command(tmp_path, {})
+    resumed = _pins_command(tmp_path, {KEY_REBUILD: "abc123", KEY_RESUME: True})
+    assert ARG_RESUME in resumed
+    assert ARG_REBUILD_REQUEST not in resumed

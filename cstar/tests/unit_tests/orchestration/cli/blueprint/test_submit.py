@@ -20,6 +20,7 @@ from cstar.entrypoint.utils import (
     ARG_BUILD_FIRST,
     ARG_CLOBBER,
     ARG_PRE_RUN,
+    ARG_REBUILD,
     ARG_RESUME,
     ARG_RUN_ID,
 )
@@ -61,6 +62,7 @@ async def fake_build_and_run_dag(
     blueprint_sources: "Mapping[str, Path] | None" = None,
     clobber_hint: "Callable[[Sequence[str]], str] | None" = None,
     build_first: bool = False,
+    rebuild: bool = False,
 ) -> WorkplanRun:
     """Stand in for scheduling: the run directory of the workplan is all it leaves."""
     output_path = StateDirectoryManager.data_dir(run_id)
@@ -594,3 +596,74 @@ def test_build_first_is_hidden_from_help() -> None:
 
     assert result.exit_code == 0
     assert ARG_BUILD_FIRST not in result.output
+
+
+def test_build_first_with_the_build_cache_off_is_refused(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--build-first` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    the workplan is composed or anything is scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch("cstar.cli.blueprint.submit.preprocess_path") as compose:
+        result = _submit(hello_world_bp_path, ARG_BUILD_FIRST)
+
+    compose.assert_not_called()
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    build_and_run_dag.assert_not_awaited()
+
+
+def test_rebuild_with_the_build_cache_off_is_refused(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `--rebuild` while `CSTAR_DISABLE_BUILD_CACHE=1` is refused before
+    the workplan is composed or anything is scheduled.
+    """
+    monkeypatch.setenv("CSTAR_DISABLE_BUILD_CACHE", "1")
+    with mock.patch("cstar.cli.blueprint.submit.preprocess_path") as compose:
+        result = _submit(hello_world_bp_path, ARG_REBUILD)
+
+    compose.assert_not_called()
+    assert result.exit_code == 2
+    assert "CSTAR_DISABLE_BUILD_CACHE" in flatten_cli_output(result.output)
+    build_and_run_dag.assert_not_awaited()
+
+
+def test_rebuild_is_forwarded_and_listed_in_help(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+) -> None:
+    """Verify `--rebuild` reaches `build_and_run_dag`, is `False` without it, and is
+    listed in `--help`.
+    """
+    on = _submit(hello_world_bp_path, ARG_REBUILD)
+    assert build_and_run_dag.call_args.kwargs["rebuild"] is True
+    off = _submit(hello_world_bp_path, ARG_RUN_ID, "another")
+    assert build_and_run_dag.call_args.kwargs["rebuild"] is False
+    help_result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert on.exit_code == 0, on.output
+    assert off.exit_code == 0, off.output
+    assert ARG_REBUILD in help_result.output
+
+
+def test_rebuild_with_resume_is_refused(
+    hello_world_bp_path: Path,
+    build_and_run_dag: mock.AsyncMock,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify `--rebuild` with `--resume` is refused, naming both options."""
+    result = _submit(hello_world_bp_path, ARG_RESUME, ARG_REBUILD)
+
+    assert result.exit_code == 2
+    output = flatten_cli_output(result.output)
+    assert ARG_RESUME in output
+    assert ARG_REBUILD in output
+    build_and_run_dag.assert_not_awaited()

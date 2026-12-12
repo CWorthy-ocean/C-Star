@@ -96,11 +96,15 @@ class RunnerRequest(t.Generic[TBlueprint]):
     step: str = ""
     """The workplan step this run executes; empty for a standalone run, which
     writes its own run manifest."""
-    prebuilt: Path | None = None
-    """The build cache entry the runner copies its model's build from instead of
-    compiling. Only honoured by applications whose
+    build_pins: Path | None = None
+    """The run's build pin directory, through which the runner adopts its model's
+    build instead of compiling it. Only honoured by applications whose
     `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; ignored by a
     resumed run."""
+    rebuild_request: str = ""
+    """The submit's request for one fresh build (``--rebuild`` on submit): a
+    non-empty id makes the job compile and replace the cached build instead of
+    adopting one. Honoured like `build_pins`."""
 
     def __init__(
         self,
@@ -113,7 +117,8 @@ class RunnerRequest(t.Generic[TBlueprint]):
         pre_run: bool = False,
         clobber: bool = False,
         step: str = "",
-        prebuilt: Path | None = None,
+        build_pins: Path | None = None,
+        rebuild_request: str = "",
     ) -> None:
         """Initialize the request instance.
 
@@ -140,11 +145,13 @@ class RunnerRequest(t.Generic[TBlueprint]):
             fresh. Cannot be combined with `resume`.
         step : str
             The workplan step this run executes; empty for a standalone run.
-        prebuilt : Path | None
-            The build cache entry to copy the model's build from instead of
-            compiling. Only meaningful for applications whose
+        build_pins : Path | None
+            The run's build pin directory. Only meaningful for applications whose
             `ApplicationDefinition.build_support` is `BuildSupport.AHEAD`; a
             resumed run ignores it. Not exclusive with `resume`.
+        rebuild_request : str
+            The submit's request for one fresh build; empty when there is none.
+            Honoured like `build_pins`.
         """
         self.blueprint_uri = uri.strip()
         self.bp_type = bp_type
@@ -160,7 +167,8 @@ class RunnerRequest(t.Generic[TBlueprint]):
         self.pre_run = pre_run
         self.clobber = clobber
         self.step = step.strip()
-        self.prebuilt = prebuilt
+        self.build_pins = build_pins
+        self.rebuild_request = rebuild_request
 
     @property
     def application(self) -> str:
@@ -579,13 +587,15 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         *,
         rebuild: bool = False,
         fresh: "Collection[Path]" = (),
+        pins_dir: Path | None = None,
+        rebuild_request: str = "",
     ) -> Path:
         """Make sure the shared build cache holds the build of `blueprint`.
 
         Asked only of an application whose `build_support` is
-        `BuildSupport.AHEAD`, on the submit host before any job is queued. The
-        step's job then copies the build from the returned entry
-        (`RunnerRequest.prebuilt`) instead of compiling it.
+        `BuildSupport.AHEAD`, on the submit host before any job is queued. With
+        `pins_dir` the build is pinned for the run, and the step's job adopts it
+        through the pin (`RunnerRequest.build_pins`) instead of compiling it.
 
         Parameters
         ----------
@@ -596,6 +606,11 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
             unless it is among `fresh`.
         fresh : Collection[Path]
             Entries this submit has already rebuilt, which `rebuild` keeps.
+        pins_dir : Path, optional
+            The run's pin directory: a usable pin is returned without building,
+            and the pin moves to a build made here.
+        rebuild_request : str
+            A submit's request for one fresh build; empty when there is none.
 
         Returns
         -------
