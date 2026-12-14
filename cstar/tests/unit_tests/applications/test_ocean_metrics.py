@@ -1,0 +1,1625 @@
+"""Test the ocean_metrics application against a fake ``ocean_metrics`` package.
+
+ocean-metrics is an optional dependency that neither the test environment nor CI
+installs, so every test that reaches it installs a fake of the modules the
+application calls into `sys.modules` (see `FakeOceanMetrics`).
+"""
+
+import dataclasses
+import glob
+import importlib.machinery
+import logging
+import subprocess
+import sys
+import types
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import dask
+import matplotlib
+import pytest
+import yaml
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+import cstar
+from cstar.applications import ocean_metrics as app
+from cstar.applications.core import ArtifactKind, RunnerRequest, get_application
+from cstar.applications.ocean_metrics import (
+    APP_NAME,
+    DEFAULT_CPUS,
+    MISSING_PACKAGE_MESSAGE,
+    OceanMetricsApplication,
+    OceanMetricsBlueprint,
+    OceanMetricsRunner,
+    find_restarts,
+    judge,
+    segment_restarts,
+)
+from cstar.base.exceptions import CstarError
+from cstar.entrypoint.config import ServiceConfiguration
+from cstar.execution.handler import ExecutionStatus
+from cstar.orchestration.manifest import (
+    Product,
+    StepRecord,
+    expand_artifacts,
+    write_step_record,
+)
+from cstar.orchestration.models import BlueprintIdentity, PathLocation, Step, Workplan
+from cstar.orchestration.serialization import serialize
+from cstar.orchestration.transforms import WorkplanTransformer
+
+SUITE_KEYS = {
+    "name",
+    "output_dir",
+    "timestamped_dir",
+    "pdf",
+    "cover",
+    "run_info",
+    "pdf_images",
+    "cache",
+    "cache_dir",
+    "refresh",
+    "catalog_search_paths",
+    "defaults",
+    "pages",
+}
+"""The suite keys the fake `SuiteConfig` of today's release knows."""
+
+
+# ----------------------------------------------------------------------------
+# The fake ocean-metrics package
+# ----------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class _Problem:
+    """A page that did not draw, as `SuiteResult.problems` lists it."""
+
+    title: str
+    kind: str
+    reason: str
+
+
+@dataclasses.dataclass
+class _ResultToday:
+    """A `SuiteResult` of today's release: no check records."""
+
+    pages: int = 1
+    report_dir: Path | None = None
+    pdf: Path | None = None
+    figures: list[Path] = dataclasses.field(default_factory=list)
+    metrics: Path | None = None
+    manifest: Path | None = None
+    log: Path | None = None
+    refs: Any = None
+    problems: list[_Problem] = dataclasses.field(default_factory=list)
+    exit_code: int = 0
+
+
+@dataclasses.dataclass
+class _ResultWithChecks(_ResultToday):
+    """A `SuiteResult` of a release that returns check records."""
+
+    checks: list[Any] = dataclasses.field(default_factory=list)
+
+
+class _ConfigToday(BaseModel):
+    """A `SuiteConfig` of today's release: no `limits` key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    output_dir: str | None = None
+    timestamped_dir: bool = False
+    pdf: bool = True
+    cover: bool = True
+    run_info: dict[str, Any] | None = None
+    pdf_images: bool = True
+    cache: bool = True
+    cache_dir: str | None = None
+    refresh: dict[str, Any] | None = None
+    catalog_search_paths: list[str] = []
+    defaults: dict[str, Any] | None = None
+    pages: list[dict[str, Any]] = []
+
+
+class _ConfigWithLimits(_ConfigToday):
+    """A `SuiteConfig` of a release that reads a limits file."""
+
+    limits: str | None = None
+
+
+def _flag(argv: Sequence[str], name: str) -> str:
+    """Return the value following a flag in an argv."""
+    return argv[argv.index(name) + 1]
+
+
+class FakeOceanMetrics:
+    """Stands in for the modules of ocean-metrics the application calls.
+
+    Records what it is called with, and what was in force while `run_suite` ran.
+    """
+
+    def __init__(self, *, limits: bool, checks: bool) -> None:
+        self.argvs: list[list[str]] = []
+        """The argv of each `new.main` call."""
+        self.new_code = 0
+        """What `new.main` returns; a suite is written only for 0."""
+        self.new_stderr = ""
+        """What `new.main` prints to stderr."""
+        self.run_paths: list[Path] = []
+        """The suite path of each `run_suite` call."""
+        self.run_error: Exception | None = None
+        """Raised by `run_suite` when set."""
+        self.seen: list[dict[str, Any]] = []
+        """What was in force during each `run_suite` call."""
+        self.checks = checks
+        self.limits = limits
+        self.result: _ResultToday = self.make_result()
+        """What `run_suite` returns."""
+
+    def make_result(self, **fields: Any) -> _ResultToday:
+        """Build a `SuiteResult` of the installed release."""
+        cls = _ResultWithChecks if self.checks else _ResultToday
+        return cls(**fields)
+
+    def new_main(self, argv: list[str]) -> int:
+        """Write a suite shaped like the real one at the `-o` path."""
+        self.argvs.append(list(argv))
+        print(f"new {argv[1]}")
+        if self.new_stderr:
+            print(self.new_stderr, file=sys.stderr)
+        if self.new_code != 0:
+            return self.new_code
+        output_dir = _flag(argv, "--output-dir")
+        suite = {
+            "name": argv[1],
+            "output_dir": output_dir,
+            "cache_dir": output_dir,
+            "catalog_search_paths": [
+                _flag(argv, "--shared-catalogs"),
+                _flag(argv, "--catalog-dir"),
+            ],
+            "refresh": {"sources": [{"name": "model", "kind": "restarts"}]},
+            "defaults": {
+                "test": _flag(argv, "--name"),
+                "period": {"min": "2012-01-01"},
+            },
+            "pages": [{"title": "Map"}],
+        }
+        Path(_flag(argv, "-o")).write_text(yaml.safe_dump(suite, sort_keys=False))
+        return 0
+
+    def run_suite(self, path: Path) -> _ResultToday:
+        """Record the environment, then raise or return the canned result."""
+        self.run_paths.append(Path(path))
+        self.seen.append(
+            {
+                "workers": dask.config.get("num_workers"),
+                "backend": matplotlib.get_backend(),
+                "sys_path": list(sys.path),
+            }
+        )
+        if self.run_error is not None:
+            raise self.run_error
+        return self.result
+
+
+def _module(name: str, *, package: bool = False) -> types.ModuleType:
+    """Build a module that `importlib.util.find_spec` accepts."""
+    module = types.ModuleType(name)
+    module.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    if package:
+        module.__path__ = []
+    return module
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, *, limits: bool = False, checks: bool = False
+) -> FakeOceanMetrics:
+    """Put a fake `ocean_metrics` package in `sys.modules`."""
+    fake = FakeOceanMetrics(limits=limits, checks=checks)
+    package = _module("ocean_metrics", package=True)
+    suites = _module("ocean_metrics.suites", package=True)
+    new = _module("ocean_metrics.suites.new")
+    run = _module("ocean_metrics.suites.run")
+    config = _module("ocean_metrics.config")
+    new.main = fake.new_main  # type: ignore[attr-defined]
+    run.run_suite = fake.run_suite  # type: ignore[attr-defined]
+    run.SuiteResult = _ResultWithChecks if checks else _ResultToday  # type: ignore[attr-defined]
+    config.SuiteConfig = _ConfigWithLimits if limits else _ConfigToday  # type: ignore[attr-defined]
+    for module in (package, suites, new, run, config):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    return fake
+
+
+@pytest.fixture
+def install_om(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeOceanMetrics]:
+    """Return a function that installs the fake package, with the API it is given."""
+
+    def install(*, limits: bool = False, checks: bool = False) -> FakeOceanMetrics:
+        return _install(monkeypatch, limits=limits, checks=checks)
+
+    return install
+
+
+@pytest.fixture
+def om(install_om: Callable[..., FakeOceanMetrics]) -> FakeOceanMetrics:
+    """Install the fake package of today's release: no limits, no check records."""
+    return install_om()
+
+
+@pytest.fixture(autouse=True)
+def _backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test on a backend that is not Agg, and restore it after."""
+    monkeypatch.setitem(matplotlib.rcParams, "backend", "pdf")
+
+
+@pytest.fixture
+def warnings_logged(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Collect what the application logs at warning level."""
+    lines: list[str] = []
+    monkeypatch.setattr(app.log, "warning", lambda msg, *a, **k: lines.append(msg))
+    return lines
+
+
+# ----------------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------------
+
+
+def _touch(path: Path, text: str = "") -> Path:
+    """Create a file, and its parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _make_segments(
+    run: Path, names: Sequence[str] = ("seg-01", "seg-02", "seg-0[3]")
+) -> list[Path]:
+    """Create segment directories, each holding two whole restarts in `output`."""
+    outputs = []
+    for i, name in enumerate(names):
+        output = run / "tasks" / name / "output"
+        for day in (2 * i + 1, 2 * i + 2):
+            _touch(output / f"output_rst.201201{day:02d}000000.nc")
+        outputs.append(output)
+    return outputs
+
+
+def _loc(path: Path) -> dict[str, str]:
+    return {"location": str(path)}
+
+
+def _make_bp(tmp_path: Path, **changes: Any) -> OceanMetricsBlueprint:
+    """Build a valid `mid-run-check` blueprint that runs in `<run>/tasks/check-01`.
+
+    Segment directories are created; `changes` replace or (set to None or an
+    empty list) drop fields.
+    """
+    run = tmp_path / "run"
+    outputs = _make_segments(run)
+    data: dict[str, Any] = {
+        "name": "check-bp",
+        "description": "A test check.",
+        "working_dir": str(run / "tasks" / "check-01"),
+        "suite": "mid-run-check",
+        "outputs": {out.parent.name: _loc(out) for out in outputs},
+        "grid": _loc(tmp_path / "grid.nc"),
+    }
+    data.update(changes)
+    return OceanMetricsBlueprint.model_validate(data)
+
+
+def _make_runner(bp: OceanMetricsBlueprint, step: str = "") -> OceanMetricsRunner:
+    """Construct an `OceanMetricsRunner` around an in-memory blueprint."""
+    request: RunnerRequest[OceanMetricsBlueprint] = RunnerRequest(
+        "unused://blueprint", OceanMetricsBlueprint, step=step
+    )
+    request._bp = bp
+    service_config = ServiceConfiguration(
+        as_service=False,
+        loop_delay=0,
+        health_check_frequency=None,
+        log_level=logging.DEBUG,
+        health_check_log_threshold=10,
+        name="test_ocean_metrics_runner",
+    )
+    return OceanMetricsRunner(request, service_config)
+
+
+def _step(bp: OceanMetricsBlueprint) -> Path:
+    return bp.effective_working_dir
+
+
+def _suite(bp: OceanMetricsBlueprint) -> dict[str, Any]:
+    """Load the suite the step wrote."""
+    return yaml.safe_load((_step(bp) / "work" / "suite.yaml").read_text())  # type: ignore[no-any-return]
+
+
+def _errors(runner: OceanMetricsRunner) -> str:
+    return "\n".join(runner.result.errors)
+
+
+def _write_record(step_root: Path, *paths: Path) -> None:
+    """Write the record of a step that listed `paths` as `restart` products."""
+    record = StepRecord(
+        step="producer",
+        application="ucla_roms",
+        blueprint=BlueprintIdentity(
+            kind="Blueprint", application="ucla_roms", name="bp"
+        ),
+        outcome="completed",
+        finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+        products=[
+            Product(
+                kind=ArtifactKind.restart,
+                path=path.relative_to(step_root).as_posix(),
+            )
+            for path in paths
+        ],
+    )
+    write_step_record(step_root, record)
+
+
+def _check(level: Any, ident: str = "c1", message: str = "boom") -> dict[str, Any]:
+    """Build a check record held as a mapping."""
+    return {"id": ident, "level": level, "message": message}
+
+
+# ----------------------------------------------------------------------------
+# 1. Registration
+# ----------------------------------------------------------------------------
+
+
+class TestRegistration:
+    """The application is registered and costs nothing to import."""
+
+    def test_the_application_is_registered(self) -> None:
+        """Verify the registry resolves the application name to its definition."""
+        definition = get_application("ocean_metrics")
+
+        assert isinstance(definition, OceanMetricsApplication)
+        assert definition.blueprint is OceanMetricsBlueprint
+        assert definition.runner is OceanMetricsRunner
+
+    def test_one_process_on_one_node_with_the_default_cpus(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify the blueprint asks for `DEFAULT_CPUS` tasks confined to one node."""
+        needs = _make_bp(tmp_path).compute_needs
+
+        assert DEFAULT_CPUS == 16
+        assert needs.tasks == DEFAULT_CPUS
+        assert needs.single_node is True
+
+    def test_importing_the_module_imports_no_heavy_package(self) -> None:
+        """Verify importing the module pulls in neither ocean-metrics nor the
+        plotting stack, which are only imported by a run.
+        """
+        code = (
+            "import sys\n"
+            "import cstar.applications.ocean_metrics\n"
+            "heavy = ('ocean_metrics', 'pint', 'cf_xarray', 'matplotlib')\n"
+            "print([name for name in heavy if name in sys.modules])\n"
+        )
+        root = Path(cstar.__file__).resolve().parents[1]
+
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            check=True,
+        )
+
+        assert done.stdout.strip() == "[]"
+
+
+# ----------------------------------------------------------------------------
+# 2. Blueprint validation
+# ----------------------------------------------------------------------------
+
+
+class TestBlueprintValidation:
+    """A blueprint names one suite and exactly the files that suite reads."""
+
+    @staticmethod
+    def _data(tmp_path: Path, **changes: Any) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "name": "bp",
+            "description": "d",
+            "working_dir": str(tmp_path / "w"),
+        }
+        data.update(changes)
+        return data
+
+    def _refused(self, tmp_path: Path, match: str, **changes: Any) -> None:
+        with pytest.raises(ValidationError, match=match):
+            OceanMetricsBlueprint.model_validate(self._data(tmp_path, **changes))
+
+    def test_suite_and_suite_file_together_are_refused(self, tmp_path: Path) -> None:
+        """Verify naming both a template and a suite file is refused."""
+        self._refused(
+            tmp_path,
+            "give `suite` or `suite_file`, not both",
+            suite="input-check",
+            suite_file=_loc(tmp_path / "s.yaml"),
+            inputs=_loc(tmp_path),
+            grid=_loc(tmp_path / "g.nc"),
+        )
+
+    def test_neither_suite_nor_suite_file_is_refused(self, tmp_path: Path) -> None:
+        """Verify naming no suite at all is refused."""
+        self._refused(tmp_path, "give `suite` .* or `suite_file`")
+
+    @pytest.mark.parametrize(
+        ("changes", "match"),
+        [
+            ({"grid": "g"}, "suite 'mid-run-check' needs outputs"),
+            ({"outputs": "o"}, "suite 'mid-run-check' needs grid"),
+            ({"outputs": "o", "grid": "g", "inputs": "i"}, "remove inputs"),
+        ],
+    )
+    def test_mid_run_check_needs_outputs_and_grid_only(
+        self, tmp_path: Path, changes: dict[str, str], match: str
+    ) -> None:
+        """Verify `mid-run-check` is refused without outputs or grid, and with inputs."""
+        values: dict[str, Any] = {"suite": "mid-run-check"}
+        if "outputs" in changes:
+            values["outputs"] = {"o": _loc(tmp_path / "o")}
+        if "grid" in changes:
+            values["grid"] = _loc(tmp_path / "g.nc")
+        if "inputs" in changes:
+            values["inputs"] = _loc(tmp_path / "i")
+
+        self._refused(tmp_path, match, **values)
+
+    @pytest.mark.parametrize(
+        ("changes", "match"),
+        [
+            ({"grid": "g"}, "suite 'input-check' needs inputs"),
+            ({"inputs": "i"}, "suite 'input-check' needs grid"),
+            ({"inputs": "i", "grid": "g", "outputs": "o"}, "remove outputs"),
+        ],
+    )
+    def test_input_check_needs_inputs_and_grid_only(
+        self, tmp_path: Path, changes: dict[str, str], match: str
+    ) -> None:
+        """Verify `input-check` is refused without inputs or grid, and with outputs."""
+        values: dict[str, Any] = {"suite": "input-check"}
+        if "outputs" in changes:
+            values["outputs"] = {"o": _loc(tmp_path / "o")}
+        if "grid" in changes:
+            values["grid"] = _loc(tmp_path / "g.nc")
+        if "inputs" in changes:
+            values["inputs"] = _loc(tmp_path / "i")
+
+        self._refused(tmp_path, match, **values)
+
+    @pytest.mark.parametrize("field", ["outputs", "inputs", "grid"])
+    def test_a_suite_file_takes_no_input_fields(
+        self, tmp_path: Path, field: str
+    ) -> None:
+        """Verify a suite file is refused with any of the fields a template reads."""
+        value: Any = (
+            {"x": _loc(tmp_path / "x")} if field == "outputs" else _loc(tmp_path)
+        )
+
+        self._refused(
+            tmp_path,
+            f"a suite_file reads the files its own refresh: block names; remove {field}",
+            suite_file=_loc(tmp_path / "s.yaml"),
+            **{field: value},
+        )
+
+    def test_an_unknown_template_is_refused(self, tmp_path: Path) -> None:
+        """Verify a template name ocean-metrics does not ship is refused."""
+        self._refused(tmp_path, "mid-run-check", suite="final-report")
+
+    @pytest.mark.parametrize("name", ["my logs", "1x", "a-b", ""])
+    def test_a_context_name_that_is_not_an_identifier_is_refused(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """Verify a context key must be an identifier, to be usable as ``{name}``."""
+        self._refused(
+            tmp_path,
+            "String should match pattern",
+            suite_file=_loc(tmp_path / "s.yaml"),
+            context={name: _loc(tmp_path)},
+        )
+
+    def test_valid_forms_pass(self, tmp_path: Path) -> None:
+        """Verify each valid form of the blueprint is accepted."""
+        forms: list[dict[str, Any]] = [
+            {
+                "suite": "mid-run-check",
+                "outputs": {"o": _loc(tmp_path / "o")},
+                "grid": _loc(tmp_path / "g.nc"),
+            },
+            {
+                "suite": "input-check",
+                "inputs": _loc(tmp_path / "i"),
+                "grid": _loc(tmp_path / "g.nc"),
+            },
+            {
+                "suite_file": _loc(tmp_path / "s.yaml"),
+                "limits": _loc(tmp_path / "l.yaml"),
+                "catalogs": {"c": _loc(tmp_path / "c")},
+                "check_paths": {"p": _loc(tmp_path / "p")},
+                "context": {"logs": _loc(tmp_path), "_x1": _loc(tmp_path)},
+                "gate": True,
+            },
+        ]
+
+        built = [
+            OceanMetricsBlueprint.model_validate(self._data(tmp_path, **form))
+            for form in forms
+        ]
+
+        assert [bp.suite for bp in built] == ["mid-run-check", "input-check", None]
+        assert built[2].gate is True
+        assert set(built[2].context) == {"logs", "_x1"}
+
+    def test_an_inline_step_can_set_every_path_field(self) -> None:
+        """Verify an inline workplan step sets the mapping fields through its
+        `blueprint_overrides`, which refuse a top-level list of mappings.
+        """
+        overrides: dict[str, Any] = {
+            "suite": "mid-run-check",
+            "outputs": {
+                "seg-02": {"location": "{{output_dir: seg-02}}"},
+                "seg-01": {"location": "{{output_dir: seg-01}}"},
+            },
+            "grid": {"location": "/data/grid.nc"},
+            "catalogs": {"obs": {"location": "/data/catalogs"}},
+            "check_paths": {"project": {"location": "/data/checks"}},
+            "context": {"logs": {"location": "{{root_dir: seg-02}}/logs"}},
+        }
+
+        step = Step.model_validate(
+            {
+                "name": "check-02",
+                "application": APP_NAME,
+                "blueprint": "inline",
+                "blueprint_overrides": overrides,
+            }
+        )
+        bp = OceanMetricsBlueprint(
+            name="check-02", description="d", **step.blueprint_overrides
+        )
+
+        assert list(bp.outputs) == ["seg-02", "seg-01"]
+        with pytest.raises(ValidationError):
+            Step.model_validate(
+                {
+                    "name": "check-02",
+                    "application": APP_NAME,
+                    "blueprint": "inline",
+                    "blueprint_overrides": {
+                        **overrides,
+                        "outputs": list(overrides["outputs"].values()),
+                    },
+                }
+            )
+
+
+# ----------------------------------------------------------------------------
+# 3. The suite written for each template
+# ----------------------------------------------------------------------------
+
+
+class TestTemplateSetup:
+    """The step writes a suite from a template and points it at the step."""
+
+    @pytest.mark.parametrize(
+        ("step", "name"), [("check-01", "check-01"), ("", "check-bp")]
+    )
+    async def test_mid_run_check_argv(
+        self, tmp_path: Path, om: FakeOceanMetrics, step: str, name: str
+    ) -> None:
+        """Verify `new` gets every path named, the step's name (else the
+        blueprint's), and the escaped restarts of each segment in segment order.
+        """
+        tmp_path = tmp_path.resolve()
+        bp = _make_bp(tmp_path)
+        runner = _make_runner(bp, step=step)
+        root = tmp_path / "run" / "tasks" / "check-01"
+        catalogs = str(root / "output" / "catalogs")
+        restarts = [
+            glob.escape(str(rst))
+            for seg in ("seg-01", "seg-02", "seg-0[3]")
+            for rst in sorted((tmp_path / "run" / "tasks" / seg / "output").iterdir())
+        ]
+
+        await runner.run()
+
+        assert om.argvs == [
+            [
+                "new",
+                "mid-run-check",
+                "--run",
+                str(tmp_path / "run"),
+                "--name",
+                name,
+                "--output-dir",
+                str(root / "output"),
+                "--catalog-dir",
+                catalogs,
+                "--shared-catalogs",
+                catalogs,
+                "--grid",
+                str(tmp_path / "grid.nc"),
+                "-o",
+                str(root / "work" / "suite.yaml"),
+                "--force",
+                "--files",
+                *restarts,
+            ]
+        ]
+        assert "[3]" not in "".join(restarts).replace("[[]3]", "")
+        assert any("seg-0[[]3]" in rst for rst in restarts)
+
+    async def test_outputs_are_read_in_mapping_order(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify restarts follow the order of the `outputs` mapping, not the
+        order of its labels or paths.
+        """
+        tmp_path = tmp_path.resolve()
+        out1, out2, _ = _make_segments(tmp_path / "run")
+        bp = _make_bp(tmp_path, outputs={"b-seg": _loc(out2), "a-seg": _loc(out1)})
+
+        await _make_runner(bp).run()
+
+        files = om.argvs[0][om.argvs[0].index("--files") + 1 :]
+        assert files == [
+            glob.escape(str(p)) for out in (out2, out1) for p in sorted(out.iterdir())
+        ]
+
+    async def test_input_check_argv(self, tmp_path: Path, om: FakeOceanMetrics) -> None:
+        """Verify `input-check` passes its inputs directory and no restart files."""
+        tmp_path = tmp_path.resolve()
+        bp = _make_bp(
+            tmp_path,
+            suite="input-check",
+            outputs={},
+            inputs=_loc(tmp_path / "inputs"),
+        )
+
+        await _make_runner(bp).run()
+
+        (argv,) = om.argvs
+        assert argv[:2] == ["new", "input-check"]
+        assert argv[-2:] == ["--inputs", str(tmp_path / "inputs")]
+        assert "--files" not in argv
+
+    async def test_the_suite_is_pointed_at_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the written suite takes the step's output and cache directories,
+        the blueprint's catalogs before the suite's own (without a repeat), the
+        context as defaults beside the template's, and keeps the template's keys.
+        """
+        tmp_path = tmp_path.resolve()
+        bp = _make_bp(
+            tmp_path,
+            catalogs={"one": _loc(tmp_path / "cat1"), "two": _loc(tmp_path / "cat2")},
+            context={"logs": _loc(tmp_path / "logs"), "obs": _loc(tmp_path / "obs")},
+        )
+
+        await _make_runner(bp, step="check-01").run()
+
+        root = _step(bp)
+        suite = _suite(bp)
+        assert suite["cache_dir"] == str(root / "work" / "cache")
+        assert suite["output_dir"] == str(root / "output")
+        assert suite["catalog_search_paths"] == [
+            str(tmp_path / "cat1"),
+            str(tmp_path / "cat2"),
+            str(root / "output" / "catalogs"),
+        ]
+        assert suite["defaults"] == {
+            "test": "check-01",
+            "period": {"min": "2012-01-01"},
+            "logs": str(tmp_path / "logs"),
+            "obs": str(tmp_path / "obs"),
+        }
+        assert suite["name"] == "mid-run-check"
+        assert suite["refresh"] == {"sources": [{"name": "model", "kind": "restarts"}]}
+        assert suite["pages"] == [{"title": "Map"}]
+        assert "limits" not in suite
+        assert om.run_paths == [root / "work" / "suite.yaml"]
+
+    async def test_limits_are_written_when_the_suite_reads_them(
+        self, tmp_path: Path, install_om: Callable[..., FakeOceanMetrics]
+    ) -> None:
+        """Verify a limits file is written to the suite as `limits: <path>`."""
+        install_om(limits=True)
+        bp = _make_bp(tmp_path, limits=_loc(tmp_path / "limits.yaml"))
+
+        await _make_runner(bp).run()
+
+        assert _suite(bp)["limits"] == str(tmp_path / "limits.yaml")
+
+    async def test_limits_fail_the_step_before_new_when_not_read(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a limits file fails the step, with no suite written, under an
+        ocean-metrics that does not read one.
+        """
+        bp = _make_bp(tmp_path, limits=_loc(tmp_path / "limits.yaml"))
+
+        with pytest.raises(CstarError, match="does not read a limits file"):
+            await _make_runner(bp).run()
+
+        assert om.argvs == []
+        assert om.run_paths == []
+
+    async def test_a_context_name_equal_to_a_default_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a context name that the suite already has as a default fails the
+        step and names it, rather than replacing the suite's value.
+        """
+        bp = _make_bp(tmp_path, context={"test": _loc(tmp_path)})
+
+        with pytest.raises(CstarError, match="context test would replace"):
+            await _make_runner(bp).run()
+
+        assert om.run_paths == []
+
+    async def test_the_suite_is_checked_against_the_suite_config(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the suite is validated by ocean-metrics' `SuiteConfig`, which
+        forbids keys it does not know, before it runs.
+        """
+        suite_file = _touch(tmp_path / "mine.yaml", "name: mine\nbogus: 1\n")
+        bp = _make_bp(
+            tmp_path,
+            suite=None,
+            outputs={},
+            grid=None,
+            suite_file=_loc(suite_file),
+        )
+
+        with pytest.raises(ValidationError, match="bogus"):
+            await _make_runner(bp).run()
+
+        assert om.run_paths == []
+
+
+# ----------------------------------------------------------------------------
+# 4. A suite file of the user's own
+# ----------------------------------------------------------------------------
+
+USER_SUITE = """\
+name: final-report
+output_dir: /somewhere/else
+cache_dir: /elsewhere
+catalog_search_paths:
+  - ../catalogs
+  - rel_cat
+refresh:
+  sources:
+    - name: model
+run_info:
+  note: hi
+defaults:
+  test: x
+pages:
+  - title: P
+"""
+
+
+class TestSuiteFile:
+    """A suite file is copied with the step's keys set, never edited."""
+
+    async def test_the_file_is_copied_with_the_step_keys(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the user's file is left as it was and the step's suite takes the
+        step's directories, the blueprint's catalogs first, and the file's
+        relative catalog paths made absolute against the file's own directory.
+        """
+        tmp_path = tmp_path.resolve()
+        suite_file = _touch(tmp_path / "suites" / "mine.yaml", USER_SUITE)
+        before = suite_file.read_bytes()
+        bp = _make_bp(
+            tmp_path,
+            suite=None,
+            outputs={},
+            grid=None,
+            suite_file=_loc(suite_file),
+            catalogs={"one": _loc(tmp_path / "cat1")},
+        )
+
+        await _make_runner(bp).run()
+
+        root = _step(bp)
+        suite = _suite(bp)
+        assert suite_file.read_bytes() == before
+        assert om.argvs == []
+        assert om.run_paths == [root / "work" / "suite.yaml"]
+        assert suite["output_dir"] == str(root / "output")
+        assert suite["cache_dir"] == str(root / "work" / "cache")
+        assert suite["catalog_search_paths"] == [
+            str(tmp_path / "cat1"),
+            str(suite_file.parent / "../catalogs"),
+            str(suite_file.parent / "rel_cat"),
+        ]
+        assert suite["name"] == "final-report"
+        assert suite["pages"] == [{"title": "P"}]
+        assert suite["refresh"] == {"sources": [{"name": "model"}]}
+        assert suite["run_info"] == {"note": "hi"}
+        assert suite["defaults"] == {"test": "x"}
+
+    async def test_a_file_that_is_not_a_mapping_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a suite file holding a list fails the step and names the file."""
+        suite_file = _touch(tmp_path / "list.yaml", "- a\n- b\n")
+        bp = _make_bp(
+            tmp_path, suite=None, outputs={}, grid=None, suite_file=_loc(suite_file)
+        )
+
+        with pytest.raises(CstarError, match="does not hold a mapping"):
+            await _make_runner(bp).run()
+
+
+# ----------------------------------------------------------------------------
+# 5. How the step ends
+# ----------------------------------------------------------------------------
+
+
+class TestJudge:
+    """`judge` decides the step's outcome from a suite's result."""
+
+    def test_a_clean_run_has_no_warnings(self, om: FakeOceanMetrics) -> None:
+        """Verify exit code 0 without check records neither fails nor warns."""
+        outcome = judge(om.make_result(), gate=False)
+
+        assert outcome == app.SuiteOutcome()
+
+    @pytest.mark.parametrize(
+        ("code", "meaning"),
+        [
+            (1, "no page drew"),
+            (3, "some pages were skipped or flagged"),
+            (4, "a page failed to draw"),
+        ],
+    )
+    def test_drawing_problems_warn_naming_the_pages(
+        self, om: FakeOceanMetrics, code: int, meaning: str
+    ) -> None:
+        """Verify exit codes 1, 3 and 4 complete with warnings naming the code,
+        its meaning and each problem page's title.
+        """
+        result = om.make_result(
+            exit_code=code,
+            problems=[
+                _Problem("Map", "failed", "no data"),
+                _Problem("Section", "skipped", "no file"),
+            ],
+        )
+
+        outcome = judge(result, gate=False)
+
+        assert not outcome.failed
+        assert outcome.errors == ()
+        assert outcome.warnings[0] == f"ocean-metrics exit code {code}: {meaning}"
+        assert "page 'Map' failed: no data" in outcome.warnings
+        assert "page 'Section' skipped: no file" in outcome.warnings
+
+    def test_an_unknown_exit_code_is_a_drawing_problem(
+        self, om: FakeOceanMetrics
+    ) -> None:
+        """Verify an exit code the application does not know is still reported."""
+        outcome = judge(om.make_result(exit_code=7), gate=False)
+
+        assert outcome.warnings == ("ocean-metrics exit code 7: drawing problems",)
+
+    def test_a_stop_with_the_gate_fails_the_step(self) -> None:
+        """Verify a stop record fails a gating step, naming the record and the way
+        to go on.
+        """
+        result = _ResultWithChecks(checks=[_check("stop")])
+
+        outcome = judge(result, gate=True)
+
+        assert outcome.failed
+        assert "gate: false" in outcome.errors[0]
+        assert "1 stop-level problem(s)" in outcome.errors[0]
+        assert outcome.errors[1:] == ("stop: c1: boom",)
+
+    def test_a_stop_without_the_gate_warns(self) -> None:
+        """Verify a stop record only warns when the step does not gate."""
+        outcome = judge(_ResultWithChecks(checks=[_check("stop")]), gate=False)
+
+        assert not outcome.failed
+        assert outcome.errors == ()
+        assert outcome.warnings == ("stop: c1: boom",)
+
+    def test_a_report_finding_warns_and_never_fails(self) -> None:
+        """Verify a report record warns even when the step gates."""
+        outcome = judge(
+            _ResultWithChecks(checks=[_check("report", "r1", "look")]), gate=True
+        )
+
+        assert not outcome.failed
+        assert outcome.warnings == ("report: r1: look",)
+
+    def test_pass_and_info_records_are_silent(self) -> None:
+        """Verify pass and info records produce nothing."""
+        result = _ResultWithChecks(checks=[_check("pass"), _check("info")])
+
+        assert judge(result, gate=True) == app.SuiteOutcome()
+
+    @pytest.mark.parametrize("level", [None, "unknown", "warn"])
+    def test_an_unknown_level_is_never_a_pass(self, level: Any) -> None:
+        """Verify a record with a level the application does not know is reported
+        as one that could not be evaluated, and does not fail a gating step.
+        """
+        outcome = judge(_ResultWithChecks(checks=[_check(level)]), gate=True)
+
+        assert not outcome.failed
+        assert outcome.warnings == ("could not evaluate: c1: boom",)
+
+    def test_records_may_be_mappings_or_objects(self) -> None:
+        """Verify records held as attributes are read like those held as mappings."""
+        as_object = types.SimpleNamespace(id="o1", level="stop", message="obj")
+        result = _ResultWithChecks(checks=[_check("stop", "m1", "map"), as_object])
+
+        outcome = judge(result, gate=True)
+
+        assert outcome.failed
+        assert outcome.errors[1:] == ("stop: m1: map", "stop: o1: obj")
+        assert "2 stop-level problem(s)" in outcome.errors[0]
+
+    def test_a_record_without_an_id_or_message_is_still_described(self) -> None:
+        """Verify a record that has neither id nor message is shown whole."""
+        outcome = judge(
+            _ResultWithChecks(checks=[{"level": "report", "extra": 1}]), gate=False
+        )
+
+        assert outcome.warnings == ("report: {'level': 'report', 'extra': 1}",)
+
+    def test_a_gate_without_a_verdict_warns_that_it_has_no_effect(
+        self, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a gating step under a release without check records says so."""
+        outcome = judge(om.make_result(), gate=True)
+
+        assert not outcome.failed
+        assert len(outcome.warnings) == 1
+        assert outcome.warnings[0].startswith("gate: true has no effect")
+
+    def test_no_gate_without_a_verdict_says_nothing(self, om: FakeOceanMetrics) -> None:
+        """Verify a step that does not gate gets no `no effect` warning."""
+        assert judge(om.make_result(), gate=False).warnings == ()
+
+    def test_drawing_warnings_come_before_findings(self) -> None:
+        """Verify drawing warnings and findings are both kept, drawing first."""
+        result = _ResultWithChecks(exit_code=3, checks=[_check("report", "r", "m")])
+
+        outcome = judge(result, gate=True)
+
+        assert outcome.warnings[0].startswith("ocean-metrics exit code 3")
+        assert outcome.warnings[-1] == "report: r: m"
+
+
+class TestRunnerOutcome:
+    """The runner ends the step as `judge` and the suite's writing say."""
+
+    async def _run(self, runner: OceanMetricsRunner) -> None:
+        await runner.run()
+        # what the base runner decides at shutdown
+        assert runner._decide_outcome() == runner.result.state.status
+
+    async def test_a_clean_run_completes_without_warnings(
+        self, tmp_path: Path, om: FakeOceanMetrics, warnings_logged: list[str]
+    ) -> None:
+        """Verify exit code 0 completes the step with no errors and no warnings."""
+        runner = _make_runner(_make_bp(tmp_path))
+
+        await self._run(runner)
+
+        assert runner.result.state.status == ExecutionStatus.COMPLETED
+        assert list(runner.result.errors) == []
+        assert warnings_logged == []
+
+    @pytest.mark.parametrize("code", [1, 3, 4])
+    async def test_drawing_problems_complete_with_warnings(
+        self,
+        tmp_path: Path,
+        om: FakeOceanMetrics,
+        warnings_logged: list[str],
+        code: int,
+    ) -> None:
+        """Verify a drawing problem completes the step, warns with the code and
+        the page titles, and leaves no error (which the base runner would turn
+        into a failure).
+        """
+        om.result = om.make_result(
+            exit_code=code, problems=[_Problem("Hovmoller", "failed", "boom")]
+        )
+        runner = _make_runner(_make_bp(tmp_path))
+
+        await self._run(runner)
+
+        assert runner.result.state.status == ExecutionStatus.COMPLETED
+        assert list(runner.result.errors) == []
+        assert any(f"exit code {code}" in line for line in warnings_logged)
+        assert any("Hovmoller" in line for line in warnings_logged)
+
+    @pytest.mark.parametrize("code", [1, 2])
+    async def test_a_suite_that_is_not_written_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics, code: int
+    ) -> None:
+        """Verify `new` returning 1 or 2 fails the step with its message and never
+        runs the suite.
+        """
+        om.new_code = code
+        om.new_stderr = "error: the grid has no points"
+        runner = _make_runner(_make_bp(tmp_path))
+
+        await runner._on_iteration()
+
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert "error: the grid has no points" in _errors(runner)
+        assert f"exit code {code}" in _errors(runner)
+        assert om.run_paths == []
+
+    async def test_a_run_that_raises_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify an exception from `run_suite` fails the step, with its message,
+        through the base runner's iteration.
+        """
+        om.run_error = RuntimeError("dask worker died")
+        runner = _make_runner(_make_bp(tmp_path))
+
+        await runner._on_iteration()
+
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert "dask worker died" in _errors(runner)
+
+    async def test_a_stop_with_the_gate_fails_the_step(
+        self, tmp_path: Path, install_om: Callable[..., FakeOceanMetrics]
+    ) -> None:
+        """Verify a stop record fails a gating step, and the errors give the
+        record and how to go on.
+        """
+        om = install_om(checks=True)
+        om.result = om.make_result(
+            checks=[_check("stop", "ohc-drift", "drift too big")]
+        )
+        runner = _make_runner(_make_bp(tmp_path, gate=True))
+
+        await runner.run()
+
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert "stop: ohc-drift: drift too big" in _errors(runner)
+        assert "gate: false" in _errors(runner)
+        assert runner._decide_outcome() == ExecutionStatus.FAILED
+
+    async def test_a_stop_without_the_gate_completes_with_a_warning(
+        self,
+        tmp_path: Path,
+        install_om: Callable[..., FakeOceanMetrics],
+        warnings_logged: list[str],
+    ) -> None:
+        """Verify a stop record completes a step that does not gate, with a warning
+        naming it.
+        """
+        om = install_om(checks=True)
+        om.result = om.make_result(checks=[_check("stop", "ohc-drift", "drift")])
+        runner = _make_runner(_make_bp(tmp_path, gate=False))
+
+        await self._run(runner)
+
+        assert runner.result.state.status == ExecutionStatus.COMPLETED
+        assert list(runner.result.errors) == []
+        assert warnings_logged == ["stop: ohc-drift: drift"]
+
+    async def test_report_pass_info_and_unknown_records(
+        self,
+        tmp_path: Path,
+        install_om: Callable[..., FakeOceanMetrics],
+        warnings_logged: list[str],
+    ) -> None:
+        """Verify report and unevaluated records warn, pass and info are silent,
+        and a gating step still completes without a stop.
+        """
+        om = install_om(checks=True)
+        om.result = om.make_result(
+            checks=[
+                _check("pass", "p"),
+                _check("info", "i"),
+                types.SimpleNamespace(id="r", level="report", message="look"),
+                _check("unknown", "u", "odd"),
+            ]
+        )
+        runner = _make_runner(_make_bp(tmp_path, gate=True))
+
+        await self._run(runner)
+
+        assert runner.result.state.status == ExecutionStatus.COMPLETED
+        assert warnings_logged == ["report: r: look", "could not evaluate: u: odd"]
+
+    @pytest.mark.parametrize("gate", [True, False])
+    async def test_a_gate_without_a_verdict_has_no_effect(
+        self,
+        tmp_path: Path,
+        om: FakeOceanMetrics,
+        warnings_logged: list[str],
+        gate: bool,
+    ) -> None:
+        """Verify a gating step under a release without check records completes and
+        says the gate has no effect, and a step that does not gate says nothing.
+        """
+        runner = _make_runner(_make_bp(tmp_path, gate=gate))
+
+        await self._run(runner)
+
+        assert runner.result.state.status == ExecutionStatus.COMPLETED
+        said = [line for line in warnings_logged if "gate: true has no effect" in line]
+        assert len(said) == (1 if gate else 0)
+
+
+# ----------------------------------------------------------------------------
+# 6. Locating restart files
+# ----------------------------------------------------------------------------
+
+
+class TestRestarts:
+    """`segment_restarts` and `find_restarts` locate whole restart files."""
+
+    @staticmethod
+    def _step_output(tmp_path: Path, name: str = "seg-01") -> Path:
+        output = tmp_path / name / "output"
+        output.mkdir(parents=True)
+        return output
+
+    def test_recorded_files_are_used_and_unrecorded_ones_are_not(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify the restarts the step record lists are used, not every restart
+        beside them.
+        """
+        output = self._step_output(tmp_path)
+        recorded = _touch(output / "output_rst.20120101000000.nc")
+        _touch(output / "output_rst.20120102000000.nc")
+        _write_record(output.parent, recorded)
+
+        found = segment_restarts(output)
+
+        assert [f.path for f in found] == [recorded.resolve()]
+
+    def test_a_recorded_file_missing_on_disk_is_refused(self, tmp_path: Path) -> None:
+        """Verify a restart the record lists but that is gone is refused, naming it."""
+        output = self._step_output(tmp_path)
+        _write_record(output.parent, output / "output_rst.20120101000000.nc")
+
+        with pytest.raises(CstarError, match=r"output_rst\.20120101000000\.nc"):
+            segment_restarts(output)
+
+    def test_a_directory_without_a_record_is_searched_recursively(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify a directory with no record is searched below, ordered by path,
+        skipping what is not a whole restart.
+        """
+        output = self._step_output(tmp_path)
+        late = _touch(output / "sub" / "output_rst.20120102000000.nc")
+        early = _touch(output / "output_rst.20120101000000.nc")
+        _touch(output / "output_his.20120101000000.nc")
+        _touch(output / "output_rst.20120101000000.000.nc")
+
+        found = segment_restarts(output)
+
+        assert [f.path for f in found] == sorted([late.resolve(), early.resolve()])
+
+    def test_a_directory_without_restarts_is_refused(self, tmp_path: Path) -> None:
+        """Verify a searched directory holding no whole restarts is refused."""
+        output = self._step_output(tmp_path)
+        _touch(output / "output_rst.20120101000000.000.nc")
+
+        with pytest.raises(FileNotFoundError, match="No restart files"):
+            segment_restarts(output)
+
+    def test_a_single_file_is_taken_as_it_is(self, tmp_path: Path) -> None:
+        """Verify a restart file given as the source is its own result."""
+        rst = _touch(tmp_path / "output_rst.20120101000000.nc")
+
+        assert [f.path for f in segment_restarts(rst)] == [rst.resolve()]
+
+    def test_a_partitioned_piece_is_refused(self, tmp_path: Path) -> None:
+        """Verify a piece of a partitioned restart is refused, not read as a whole."""
+        piece = _touch(tmp_path / "output_rst.20120101000000.000.nc")
+
+        with pytest.raises(ValueError, match="partitioned piece"):
+            segment_restarts(piece)
+
+    def test_a_recorded_partitioned_piece_is_refused(self, tmp_path: Path) -> None:
+        """Verify a piece the record lists is refused as well."""
+        output = self._step_output(tmp_path)
+        piece = _touch(output / "output_rst.20120101000000.000.nc")
+        _write_record(output.parent, piece)
+
+        with pytest.raises(ValueError, match="partitioned piece"):
+            segment_restarts(output)
+
+    def test_a_file_that_is_not_a_restart_is_refused(self, tmp_path: Path) -> None:
+        """Verify a file that is not a restart is refused."""
+        other = _touch(tmp_path / "output_his.20120101000000.nc")
+
+        with pytest.raises(ValueError, match="naming convention"):
+            segment_restarts(other)
+
+    def test_the_label_appears_in_find_restarts_errors(self, tmp_path: Path) -> None:
+        """Verify a refused source is named by its `outputs` label, keeping the
+        error type.
+        """
+        piece = _touch(tmp_path / "output_rst.20120101000000.000.nc")
+
+        with pytest.raises(FileNotFoundError, match="outputs 'gone': "):
+            find_restarts({"gone": PathLocation(location=tmp_path / "nope")})
+        with pytest.raises(ValueError, match="outputs 'piece': "):
+            find_restarts({"piece": PathLocation(location=piece)})
+
+    def test_a_missing_source_is_refused(self, tmp_path: Path) -> None:
+        """Verify a source that does not exist is refused."""
+        with pytest.raises(FileNotFoundError, match="No directory or file"):
+            segment_restarts(tmp_path / "nope")
+
+    def test_duplicates_are_removed_and_order_is_kept(self, tmp_path: Path) -> None:
+        """Verify `find_restarts` gives each file once, in the order of the sources."""
+        out1 = self._step_output(tmp_path, "seg-01")
+        out2 = self._step_output(tmp_path, "seg-02")
+        a = _touch(out1 / "output_rst.20120101000000.nc")
+        b = _touch(out1 / "output_rst.20120102000000.nc")
+        c = _touch(out2 / "output_rst.20120103000000.nc")
+        sources = {
+            str(i): PathLocation(location=p)
+            for i, p in enumerate((out2, out1, b, out2))
+        }
+
+        found = find_restarts(sources)
+
+        assert found == [c.resolve(), a.resolve(), b.resolve()]
+
+
+# ----------------------------------------------------------------------------
+# 7. ocean-metrics is not installed, or not usable
+# ----------------------------------------------------------------------------
+
+
+class TestPackageMissing:
+    """A missing or unusable ocean-metrics is refused with what to do."""
+
+    def test_blueprint_problems_gives_the_install_hint(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a missing package is reported as the install hint."""
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+
+        problems = OceanMetricsApplication().blueprint_problems(_make_bp(tmp_path))
+
+        assert problems == [MISSING_PACKAGE_MESSAGE]
+        assert "pip install ocean-metrics" in MISSING_PACKAGE_MESSAGE
+
+    async def test_the_runner_fails_with_the_install_hint(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify the step fails with the install hint, before writing anything."""
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        bp = _make_bp(tmp_path)
+        runner = _make_runner(bp)
+
+        with pytest.raises(CstarError, match="pip install ocean-metrics"):
+            await runner.run()
+        await runner._on_iteration()
+
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert MISSING_PACKAGE_MESSAGE in _errors(runner)
+        assert not (_step(bp) / "work").exists()
+
+    def test_scheduling_refuses_the_step_before_any_compute(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a workplan step is refused at schedule time, naming the step."""
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        bp_path = tmp_path / "check.yaml"
+        serialize(bp_path, _make_bp(tmp_path))
+        wp = Workplan(
+            name="wp",
+            description="A one-step workplan.",
+            steps=[
+                Step(
+                    name="check",
+                    application="ocean_metrics",
+                    blueprint=bp_path.as_posix(),
+                )
+            ],
+        )
+
+        with pytest.raises(ValueError, match="Step 'check' cannot run") as excinfo:
+            WorkplanTransformer(wp).apply()
+
+        assert "pip install ocean-metrics" in str(excinfo.value)
+
+    def test_nothing_is_wrong_with_the_fake_package_present(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify an installed package that reads what the blueprint asks has no
+        problems.
+        """
+        assert OceanMetricsApplication().blueprint_problems(_make_bp(tmp_path)) == ()
+
+    def test_limits_the_package_does_not_read_are_a_problem(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a limits file is refused under a release that does not read one."""
+        bp = _make_bp(tmp_path, limits=_loc(tmp_path / "limits.yaml"))
+
+        problems = OceanMetricsApplication().blueprint_problems(bp)
+
+        assert len(problems) == 1
+        assert "limits" in problems[0]
+        assert "does not read" in problems[0]
+
+    def test_limits_the_package_reads_are_no_problem(
+        self, tmp_path: Path, install_om: Callable[..., FakeOceanMetrics]
+    ) -> None:
+        """Verify a limits file is accepted under a release that reads one."""
+        install_om(limits=True)
+        bp = _make_bp(tmp_path, limits=_loc(tmp_path / "limits.yaml"))
+
+        assert OceanMetricsApplication().blueprint_problems(bp) == ()
+
+    def test_a_package_that_does_not_import_is_a_problem_not_a_traceback(
+        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify an installed package whose `suites.run` fails to import is
+        reported as one that does not import.
+        """
+        monkeypatch.setitem(sys.modules, "ocean_metrics.suites.run", None)
+
+        problems = OceanMetricsApplication().blueprint_problems(_make_bp(tmp_path))
+
+        assert len(problems) == 1
+        assert "does not import" in problems[0]
+
+
+class TestBlueprintWarnings:
+    """A gate that cannot stop the run is warned about before it runs."""
+
+    def test_a_gate_without_a_verdict_warns(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `gate: true` warns under a release without check records."""
+        warnings = OceanMetricsApplication().blueprint_warnings(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert len(warnings) == 1
+        assert warnings[0].startswith("gate: true has no effect")
+
+    def test_a_gate_with_a_verdict_does_not_warn(
+        self, tmp_path: Path, install_om: Callable[..., FakeOceanMetrics]
+    ) -> None:
+        """Verify `gate: true` is fine under a release that returns check records."""
+        install_om(checks=True)
+
+        warnings = OceanMetricsApplication().blueprint_warnings(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert warnings == ()
+
+    def test_no_gate_does_not_warn_and_does_not_import(
+        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a step that does not gate gets no warning even from a release
+        without check records, and does not look at the package.
+        """
+        bp = _make_bp(tmp_path, gate=False)
+        assert OceanMetricsApplication().blueprint_warnings(bp) == ()
+
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        assert OceanMetricsApplication().blueprint_warnings(bp) == ()
+
+    def test_a_missing_package_is_not_a_warning(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a missing package is left to `blueprint_problems`."""
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+
+        warnings = OceanMetricsApplication().blueprint_warnings(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert warnings == ()
+
+
+# ----------------------------------------------------------------------------
+# 9. The environment the suite runs in
+# ----------------------------------------------------------------------------
+
+
+class TestRuntimeEnvironment:
+    """The suite runs on the step's CPUs, headless, with the check paths importable."""
+
+    async def test_workers_backend_and_sys_path_during_the_run(
+        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify during `run_suite` dask has the available CPUs as workers, the
+        backend is Agg, and each check path is first on `sys.path`, in order;
+        afterwards `sys.path` and dask's setting are as they were.
+        """
+        monkeypatch.setattr(app, "cpus_available", lambda: 3)
+        first, second = tmp_path / "checks-a", tmp_path / "checks-b"
+        first.mkdir()
+        second.mkdir()
+        bp = _make_bp(tmp_path, check_paths={"a": _loc(first), "b": _loc(second)})
+        before = list(sys.path)
+        workers_before = dask.config.get("num_workers", None)
+
+        await _make_runner(bp).run()
+
+        (seen,) = om.seen
+        assert seen["workers"] == 3
+        assert seen["backend"].lower() == "agg"
+        assert seen["sys_path"][:2] == [str(first.resolve()), str(second.resolve())]
+        assert seen["sys_path"][2:] == before
+        assert sys.path == before
+        assert dask.config.get("num_workers", None) == workers_before
+
+    async def test_sys_path_is_restored_when_the_run_raises(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `sys.path` is restored when `run_suite` raises."""
+        folder = tmp_path / "checks"
+        folder.mkdir()
+        om.run_error = RuntimeError("boom")
+        bp = _make_bp(tmp_path, check_paths={"proj": _loc(folder)})
+        before = list(sys.path)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await _make_runner(bp).run()
+
+        assert om.seen[0]["sys_path"][0] == str(folder.resolve())
+        assert sys.path == before
+
+    async def test_a_missing_check_path_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a check path that is not a directory fails the step, naming it,
+        before the suite runs.
+        """
+        missing = tmp_path / "no-such-checks"
+        bp = _make_bp(tmp_path, check_paths={"proj": _loc(missing)})
+        runner = _make_runner(bp)
+
+        await runner._on_iteration()
+
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert str(missing) in _errors(runner)
+        assert "proj" in _errors(runner)
+        assert om.run_paths == []
+
+
+# ----------------------------------------------------------------------------
+# 10. Products
+# ----------------------------------------------------------------------------
+
+
+class TestProducts:
+    """The report's files are recorded from the suite's result."""
+
+    async def test_the_reports_files_are_recorded_by_kind_and_role(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the files the result names under the step are recorded with
+        their kind, role, relative path and size; a file outside the step or
+        absent from disk is not.
+        """
+        tmp_path = tmp_path.resolve()
+        bp = _make_bp(tmp_path)
+        report = _step(bp) / "output" / "mid-run-check"
+        files = {
+            "report.pdf": "pdf-bytes",
+            "figures/p1.png": "p1",
+            "figures/p2.png": "p2-longer",
+            "metrics.csv": "a,b\n",
+            "checks.json": "[]",
+            "manifest.json": "{}",
+            "run.log": "log line\n",
+        }
+        for name, text in files.items():
+            _touch(report / name, text)
+        outside = _touch(tmp_path / "outside.png", "x")
+        om.result = om.make_result(
+            report_dir=report,
+            pdf=report / "report.pdf",
+            figures=[
+                report / "figures" / "p1.png",
+                outside,
+                report / "figures" / "gone.png",
+                report / "figures" / "p2.png",
+            ],
+            metrics=report / "metrics.csv",
+            manifest=report / "manifest.json",
+            log=report / "run.log",
+        )
+        runner = _make_runner(bp)
+
+        await runner.run()
+
+        base = "output/mid-run-check/"
+        expected = [
+            ("figure", "report.pdf", "report"),
+            ("figure", "figures/p1.png", "page"),
+            ("figure", "figures/p2.png", "page"),
+            ("analysis", "metrics.csv", "metrics"),
+            ("analysis", "checks.json", "checks"),
+            ("analysis", "manifest.json", "manifest"),
+            ("log", "run.log", "suite"),
+        ]
+        assert [
+            (p.kind, p.path, p.metadata["role"], p.size_bytes) for p in runner.products
+        ] == [
+            (kind, base + name, role, len(files[name])) for kind, name, role in expected
+        ]
+
+    def test_no_report_dir_means_no_checks_product(self, tmp_path: Path) -> None:
+        """Verify a result without a report directory records no checks file."""
+        step = tmp_path / "step"
+        pdf = _touch(step / "output" / "r.pdf", "x")
+
+        products = app.suite_products(_ResultToday(report_dir=None, pdf=pdf), step)
+
+        assert [(p.kind, p.path) for p in products] == [("figure", "output/r.pdf")]
+
+    def test_the_suite_is_declared_as_a_config_artifact(self, tmp_path: Path) -> None:
+        """Verify the application declares `work/suite.yaml` as the suite, listing
+        the blueprint's check paths.
+        """
+        bp = _make_bp(
+            tmp_path,
+            check_paths={"a": _loc(tmp_path / "pa"), "b": _loc(tmp_path / "pb")},
+        )
+
+        (spec,) = OceanMetricsApplication().artifacts(bp)
+
+        assert spec.kind == ArtifactKind.config
+        assert spec.pattern == "work/suite.yaml"
+        assert spec.metadata == {
+            "role": "suite",
+            "check_paths": [str(tmp_path / "pa"), str(tmp_path / "pb")],
+        }
+
+    def test_the_suite_declares_no_check_paths_when_there_are_none(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify the declared suite has no `check_paths` key without check paths."""
+        (spec,) = OceanMetricsApplication().artifacts(_make_bp(tmp_path))
+
+        assert spec.metadata == {"role": "suite"}
+
+    def test_the_declared_suite_is_found_in_a_step_root(self, tmp_path: Path) -> None:
+        """Verify expanding the declaration on a step root finds the suite."""
+        suite = _touch(tmp_path / "step" / "work" / "suite.yaml", "name: x\n")
+        specs = OceanMetricsApplication().artifacts(_make_bp(tmp_path))
+
+        products = expand_artifacts(tmp_path / "step", specs)
+
+        assert [(p.kind, p.path, p.metadata["role"]) for p in products] == [
+            ("config", "work/suite.yaml", "suite")
+        ]
+        assert products[0].size_bytes == suite.stat().st_size

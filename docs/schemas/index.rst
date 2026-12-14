@@ -142,6 +142,14 @@ UCLA-ROMS runs with MARBL.
   declares the optional ``$schema`` key that names the schema a blueprint follows.
 
 
+ocean-metrics Blueprint
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The `ocean_metrics` blueprint checks a run with an ocean-metrics suite.
+
+- :download:`ocean-metrics Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ocean_metrics/ocean_metrics_schema.1.0.0.json>`
+
+
 Nesting Initial Conditions Blueprint
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
