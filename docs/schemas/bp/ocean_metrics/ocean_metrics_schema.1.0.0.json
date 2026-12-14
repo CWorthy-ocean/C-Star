@@ -298,13 +298,25 @@
                 }
             ],
             "default": null,
-            "description": "A suite of one's own; give this or `suite`. Its `refresh:` block names the\nfiles it reads, unless `outputs` and `grid` fill its one source."
+            "description": "A suite of one's own; give this or `suite`. Its `refresh:` block names the\nfiles it reads, unless `outputs` and `grid` fill its one source, or its sources\nnamed in `streams`."
+        },
+        "streams": {
+            "additionalProperties": {
+                "pattern": "^[A-Za-z0-9_]+$",
+                "type": "string"
+            },
+            "description": "For a `suite_file` read from `outputs`: the ROMS output stream each of its\n`refresh:` sources reads from every `outputs` source, as a mapping of source name\nto stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ``his``, and so on), in mapping\norder. The suite's sources must be named exactly as the keys are. A step's\n`output` directory reads the files of that stream the step recorded; any other\ndirectory is searched, not recursively, for them. Without `streams`, the suite's\none source reads the restarts.",
+            "propertyNames": {
+                "minLength": 1
+            },
+            "title": "Streams",
+            "type": "object"
         },
         "outputs": {
             "additionalProperties": {
                 "$ref": "#/$defs/PathLocation"
             },
-            "description": "For `mid-run-check`, or a `suite_file` with one `refresh:` source: the sources\nof the restarts to check, by label (the segment's step name reads best), in\nmapping order, typically one ``{{output_dir: <segment>}}`` per segment. A step's\n`output` directory reads the restart files the step recorded; any other directory\nis searched recursively, and a file is taken as it is.",
+            "description": "For `mid-run-check`, or a `suite_file` whose `refresh:` sources are filled from\nthem (one source, or the sources named in `streams`): the sources of the output\nto check, by label (the segment's step name reads best), in mapping order,\ntypically one ``{{output_dir: <segment>}}`` per segment. Without `streams` the\nfiles are the restarts. A step's `output` directory reads the files the step\nrecorded; for restarts, any other directory is searched recursively, and a file is\ntaken as it is.",
             "propertyNames": {
                 "minLength": 1
             },
@@ -333,7 +345,7 @@
                 }
             ],
             "default": null,
-            "description": "The domain's ROMS grid file: for a template, and for a `suite_file` together\nwith `outputs`."
+            "description": "The domain's ROMS grid file: for a template, and for a `suite_file` together\nwith `outputs`, on which every `refresh:` source it fills reads."
         },
         "limits": {
             "anyOf": [

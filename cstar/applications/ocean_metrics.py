@@ -46,6 +46,17 @@ its own::
   under ``output/``, so the suite need not name the run's paths. Its other settings,
   such as the source's ``subchunk`` and the dates under ``defaults:``, stay as the file
   has them. ``inputs`` is not given with a suite file.
+- ``streams`` lets a suite file read other output than restarts, such as the daily
+  means of ``output_avg.*.nc``. It maps each ``refresh:`` source of the suite to the
+  ROMS output stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ...) that source reads
+  from every ``outputs`` source, so the suite's sources must be named exactly as
+  ``streams`` names them. A step's ``output`` directory reads the files of that
+  stream the step's record lists in it, and a directory without such a record is
+  searched (not recursively) for them. ``streams`` needs ``outputs`` and ``grid``,
+  written out or filled by an ``outputs-from`` directive::
+
+      suite_file: {location: /path/to/averages-check.yaml}
+      streams: {physics_avg: avg, bgc_avg: bgc_avg, cdr_avg: cdr}
 
 Every form also takes ``limits`` (a limits file, read by ocean-metrics releases that
 judge findings against limits), ``catalogs`` (observation catalog directories),
@@ -131,7 +142,7 @@ from cstar.orchestration.transforms import (
     OverrideTransform,
     lookup_step,
 )
-from cstar.roms.outputs import RestartFile
+from cstar.roms.outputs import OUTPUT_FILE_PATTERN, RestartFile
 
 if t.TYPE_CHECKING:
     from types import ModuleType
@@ -162,6 +173,12 @@ NO_RESTARTS_MESSAGE: t.Final[str] = (
     "add an `outputs-from` directive"
 )
 """What a `mid-run-check` that starts with no `outputs` says."""
+
+NO_OUTPUTS_FOR_STREAMS_MESSAGE: t.Final[str] = (
+    "streams fills the suite's refresh: sources from outputs: set `outputs` and "
+    "`grid`, or add an `outputs-from` directive"
+)
+"""What a suite file with `streams` that starts with no `outputs` says."""
 
 ROMS_APPLICATIONS: t.Final[frozenset[str]] = frozenset({"ucla_roms", "ucla_roms_gpu"})
 """The applications whose steps write ROMS restarts on a `grid` dataset, which the
@@ -228,6 +245,10 @@ ContextName: t.TypeAlias = t.Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 ]
 """A name a suite's pages can refer to as ``{name}``."""
+StreamName: t.TypeAlias = t.Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_]+$")
+]
+"""A ROMS output stream: the ``avg`` of ``output_avg.<timestamp>.nc``."""
 
 log = get_logger(__name__)
 
@@ -243,18 +264,29 @@ class OceanMetricsBlueprint(Blueprint):
     """The shipped template to write the suite from; give this or `suite_file`."""
     suite_file: PathLocation | None = Field(default=None)
     """A suite of one's own; give this or `suite`. Its `refresh:` block names the
-    files it reads, unless `outputs` and `grid` fill its one source."""
+    files it reads, unless `outputs` and `grid` fill its one source, or its sources
+    named in `streams`."""
+    streams: dict[RequiredString, StreamName] = Field(default_factory=dict)
+    """For a `suite_file` read from `outputs`: the ROMS output stream each of its
+    `refresh:` sources reads from every `outputs` source, as a mapping of source name
+    to stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ``his``, and so on), in mapping
+    order. The suite's sources must be named exactly as the keys are. A step's
+    `output` directory reads the files of that stream the step recorded; any other
+    directory is searched, not recursively, for them. Without `streams`, the suite's
+    one source reads the restarts."""
     outputs: dict[RequiredString, PathLocation] = Field(default_factory=dict)
-    """For `mid-run-check`, or a `suite_file` with one `refresh:` source: the sources
-    of the restarts to check, by label (the segment's step name reads best), in
-    mapping order, typically one ``{{output_dir: <segment>}}`` per segment. A step's
-    `output` directory reads the restart files the step recorded; any other directory
-    is searched recursively, and a file is taken as it is."""
+    """For `mid-run-check`, or a `suite_file` whose `refresh:` sources are filled from
+    them (one source, or the sources named in `streams`): the sources of the output
+    to check, by label (the segment's step name reads best), in mapping order,
+    typically one ``{{output_dir: <segment>}}`` per segment. Without `streams` the
+    files are the restarts. A step's `output` directory reads the files the step
+    recorded; for restarts, any other directory is searched recursively, and a file is
+    taken as it is."""
     inputs: PathLocation | None = Field(default=None)
     """For `input-check`: the directory holding the run's input files."""
     grid: PathLocation | None = Field(default=None)
     """The domain's ROMS grid file: for a template, and for a `suite_file` together
-    with `outputs`."""
+    with `outputs`, on which every `refresh:` source it fills reads."""
     limits: PathLocation | None = Field(default=None)
     """A limits file the suite judges its findings against; needs an ocean-metrics
     release that reads one."""
@@ -302,6 +334,10 @@ class OceanMetricsBlueprint(Blueprint):
             fills = ", to fill its one refresh: source" if self.suite_file else ""
             problems.append(
                 f"{form} takes outputs and grid together{fills}; add {absent}"
+            )
+        if self.streams and self.suite_file is None:
+            problems.append(
+                "streams names the refresh: sources of a suite_file; remove streams"
             )
         if problems:
             raise ValueError("; ".join(problems))
@@ -572,6 +608,126 @@ def find_restarts(sources: Mapping[str, PathLocation]) -> list[Path]:
     return list(found)
 
 
+def _stream_of(name: str) -> str | None:
+    """Return the ROMS output stream a file name is of, or `None` for any other name."""
+    match = OUTPUT_FILE_PATTERN.match(name)
+    return match["stream"] if match else None
+
+
+def segment_stream_files(source: Path, stream: str) -> list[Path]:
+    """Locate the files of one ROMS output stream in one source.
+
+    Files are told apart by the stream in their name (``output_avg.<timestamp>.nc``
+    is of ``avg``), not by the kind the record gives them. When the record beside a
+    directory lists any product in it, the record decides: the files of the stream it
+    lists are used, so that a stray file beside them is not. A directory without such a
+    record (none, or one a C-Star 0.17.0 step wrote) is searched, not recursively. A
+    file is taken if it is of the stream. A partitioned piece is never of a stream.
+
+    Parameters
+    ----------
+    source : Path
+        A directory, such as a step's `output` directory, or an output file.
+    stream : str
+        The stream, such as ``avg`` or ``bgc_avg``.
+
+    Returns
+    -------
+    list[Path]
+        The source's files of the stream, ordered by path; empty for a file that is
+        of another stream.
+
+    Raises
+    ------
+    CstarError
+        If the record cannot be read, or a file it lists is missing.
+    FileNotFoundError
+        If the source does not exist, or a directory holds no files of the stream.
+    """
+    source = source.expanduser().resolve()
+    if source.is_file():
+        return [source] if _stream_of(source.name) == stream else []
+    if not source.is_dir():
+        msg = f"No directory or file at {source}"
+        raise FileNotFoundError(msg)
+
+    step_root = source.parent
+    record = read_step_record(step_root)
+    listed = (
+        [
+            path
+            for path in (step_root / product.path for product in record.products)
+            if path.parent == source
+        ]
+        if record
+        else []
+    )
+    if listed:
+        files = sorted(path for path in listed if _stream_of(path.name) == stream)
+        if not files:
+            streams = sorted(
+                {s for s in map(_stream_of, (p.name for p in listed)) if s}
+            )
+            msg = (
+                f"the record lists no `{stream}` files in {source}; it lists: "
+                f"{', '.join(streams) or 'no output files'}"
+            )
+            raise FileNotFoundError(msg)
+        require_recorded_files(step_root, files)
+        return files
+
+    log.debug(f"No recorded files in {source}; searching it for `{stream}` files")
+    files = sorted(
+        path
+        for path in source.iterdir()
+        if path.is_file() and _stream_of(path.name) == stream
+    )
+    if not files:
+        msg = f"No `{stream}` files in {source}"
+        raise FileNotFoundError(msg)
+    return files
+
+
+def find_stream_files(sources: Mapping[str, PathLocation], stream: str) -> list[Path]:
+    """Locate the files of one output stream in every source, in order, without
+    duplicates.
+
+    Parameters
+    ----------
+    sources : Mapping[str, PathLocation]
+        The directories or files to read (see `segment_stream_files`), by label.
+    stream : str
+        The stream, such as ``avg`` or ``bgc_avg``.
+
+    Returns
+    -------
+    list[Path]
+        The files of each source in mapping order.
+
+    Raises
+    ------
+    CstarError, FileNotFoundError
+        As `segment_stream_files` does, with the source's label prefixed; also if a
+        source has no file of the stream.
+    """
+    found: dict[Path, None] = {}
+    for label, source in sources.items():
+        prefix = f"outputs {label!r}: "
+        try:
+            files = segment_stream_files(source.location, stream)
+            if not files:
+                msg = f"{source.location} is not a `{stream}` output file"
+                raise FileNotFoundError(msg)
+        except FileNotFoundError as err:
+            raise FileNotFoundError(f"{prefix}{err}") from err
+        except CstarError as err:
+            raise CstarError(f"{prefix}{err}") from err
+        for file in files:
+            found.setdefault(file)
+    log.debug(f"Found {len(found)} `{stream}` files in {len(sources)} sources")
+    return list(found)
+
+
 def _run_root(step_root: Path) -> Path:
     """Return the run folder a workplan step's root lies in, else the step root.
 
@@ -691,7 +847,9 @@ def _load_suite_file(path: Path) -> dict[str, t.Any]:
     return raw
 
 
-def _single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
+def _source_problem(
+    raw: Mapping[str, t.Any], path: Path, streams: Mapping[str, str]
+) -> str | None:
     """Say why a suite's `refresh:` block cannot be filled from `outputs`, if it cannot.
 
     Parameters
@@ -700,45 +858,78 @@ def _single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
         The suite, as loaded.
     path : Path
         The suite file, for the message.
+    streams : Mapping[str, str]
+        The blueprint's `streams`; empty when the suite's one source reads restarts.
 
     Returns
     -------
     str | None
-        The problem, or `None` when the suite has one named `refresh:` source.
+        The problem, or `None` when the suite has one named `refresh:` source (no
+        `streams`), or named sources exactly those `streams` names.
     """
     refresh = raw.get("refresh")
     sources = refresh.get("sources") if isinstance(refresh, Mapping) else None
-    if not isinstance(sources, list) or len(sources) != 1:
-        count = len(sources) if isinstance(sources, list) else 0
+    if not streams:
+        if not isinstance(sources, list) or len(sources) != 1:
+            count = len(sources) if isinstance(sources, list) else 0
+            return (
+                f"outputs fill one refresh: source, and the suite file {path} has "
+                f"{count}; give a suite with one source, or remove outputs and name "
+                "the files in the suite"
+            )
+        (source,) = sources
+        if not isinstance(source, Mapping) or not source.get("name"):
+            return f"the refresh: source of the suite file {path} has no name"
+        return None
+
+    if not isinstance(sources, list) or not all(
+        isinstance(source, Mapping) and source.get("name") for source in sources
+    ):
         return (
-            f"outputs fill one refresh: source, and the suite file {path} has "
-            f"{count}; give a suite with one source, or remove outputs and name the "
-            "files in the suite"
+            f"streams names the refresh: sources of the suite file {path}, and every "
+            "source there needs a name"
         )
-    (source,) = sources
-    if not isinstance(source, Mapping) or not source.get("name"):
-        return f"the refresh: source of the suite file {path} has no name"
-    return None
+    names = [str(source["name"]) for source in sources]
+    if repeated := sorted({name for name in names if names.count(name) > 1}):
+        return (
+            f"the refresh: sources of the suite file {path} repeat the names "
+            f"{', '.join(repeated)}; name each source once"
+        )
+    missing = sorted(set(streams) - set(names))
+    extra = sorted(set(names) - set(streams))
+    if not missing and not extra:
+        return None
+    found = []
+    if missing:
+        found.append(f"has no source named {', '.join(missing)}")
+    if extra:
+        found.append(f"has the source {', '.join(extra)}, which streams does not name")
+    return (
+        f"the suite file {path} {' and '.join(found)}; name every source in streams "
+        "or remove it from the suite"
+    )
 
 
-def _suite_file_problem(path: Path) -> str | None:
-    """Say why a suite file that exists cannot have its one `refresh:` source filled.
+def _suite_file_problem(path: Path, streams: Mapping[str, str]) -> str | None:
+    """Say why a suite file that exists cannot have its `refresh:` sources filled.
 
     Parameters
     ----------
     path : Path
         The suite file.
+    streams : Mapping[str, str]
+        The blueprint's `streams`.
 
     Returns
     -------
     str | None
         The problem, or `None` when the file is missing (found at run time, as every
-        other path is) or has one named `refresh:` source.
+        other path is) or its `refresh:` sources are as `_source_problem` needs.
     """
     if not path.is_file():
         return None
     try:
-        return _single_source_problem(_load_suite_file(path), path)
+        return _source_problem(_load_suite_file(path), path, streams)
     except (CstarError, OSError, yaml.YAMLError) as ex:
         return f"the suite file {path} cannot be read: {ex}"
 
@@ -747,41 +938,58 @@ def _fill_source(
     raw: dict[str, t.Any],
     blueprint: OceanMetricsBlueprint,
     *,
-    restarts: Sequence[Path],
+    files: Mapping[str, Sequence[Path]] | Sequence[Path],
     step_root: Path,
 ) -> dict[str, t.Any]:
-    """Point a suite file's one `refresh:` source at the restarts to check.
+    """Point a suite file's `refresh:` sources at the files to check.
 
-    The source reads the restarts, passed as globs escaped to match only
-    themselves, on the blueprint's grid. Its reference and the catalog the refresh
-    writes go under the step's `output` directory, where ``ocean-metrics-suite new``
-    puts a template's. That catalog directory is the last of the suite's
-    `catalog_search_paths`, so this run's entry shadows one of the same name in the
-    others (though not one in the user's or the project's own ocean-metrics
-    catalogs, which ocean-metrics searches after them). The source's other keys, such
-    as `subchunk`, are kept.
+    Each source reads its files, passed as globs escaped to match only themselves,
+    on the blueprint's grid. Its reference and the catalog the refresh writes go
+    under the step's `output` directory, where ``ocean-metrics-suite new`` puts a
+    template's; the catalog is named after the first source. That catalog directory
+    is the last of the suite's `catalog_search_paths`, so this run's entry shadows one
+    of the same name in the others (though not one in the user's or the project's own
+    ocean-metrics catalogs, which ocean-metrics searches after them). The sources'
+    other keys, such as `subchunk`, are kept, in the suite's order.
+
+    Parameters
+    ----------
+    raw : dict[str, Any]
+        The suite, as loaded.
+    blueprint : OceanMetricsBlueprint
+        A blueprint naming a suite file, with its grid.
+    files : Mapping[str, Sequence[Path]] | Sequence[Path]
+        The files of each source by the source's name; or, for a suite with one
+        source and no `streams`, that source's files.
+    step_root : Path
+        The step's working directory.
 
     Raises
     ------
     CstarError
-        If the suite does not have one named `refresh:` source.
+        If the suite's sources are not what the blueprint fills.
     """
     if blueprint.suite_file is None or blueprint.grid is None:
         msg = "a suite file's source is filled only for a suite file, with its grid"
         raise ValueError(msg)
     path = blueprint.suite_file.location
-    if problem := _single_source_problem(raw, path):
+    if problem := _source_problem(raw, path, blueprint.streams):
         raise CstarError(problem)
     fs = JobFileSystemManager(step_root)
     catalog_dir = fs.output_dir / CATALOG_DIRNAME
     refresh = dict(raw["refresh"])
-    source = dict(refresh["sources"][0])
-    name = str(source["name"])
-    source["files"] = [glob.escape(str(file)) for file in restarts]
-    source["ref"] = str(fs.output_dir / REFS_DIRNAME / f"{name}.parquet")
-    source["grid"] = str(blueprint.grid.location)
-    refresh["sources"] = [source]
-    refresh["catalog"] = str(catalog_dir / f"{name}.yaml")
+    sources = [dict(source) for source in refresh["sources"]]
+    by_name = files if isinstance(files, Mapping) else {str(sources[0]["name"]): files}
+    if set(by_name) != {str(source["name"]) for source in sources}:
+        msg = "files must be given for each of the suite's refresh: sources"
+        raise ValueError(msg)
+    for source in sources:
+        name = str(source["name"])
+        source["files"] = [glob.escape(str(file)) for file in by_name[name]]
+        source["ref"] = str(fs.output_dir / REFS_DIRNAME / f"{name}.parquet")
+        source["grid"] = str(blueprint.grid.location)
+    refresh["sources"] = sources
+    refresh["catalog"] = str(catalog_dir / f"{sources[0]['name']}.yaml")
     return {
         **raw,
         "refresh": refresh,
@@ -925,6 +1133,8 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
         bp = self.blueprint
         if bp.suite == MID_RUN_CHECK and not bp.outputs:
             raise CstarError(NO_RESTARTS_MESSAGE)
+        if bp.streams and not bp.outputs:
+            raise CstarError(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
         om = _import_ocean_metrics()
         if bp.limits is not None and not om.reads_limits:
             msg = "the installed ocean-metrics does not read a limits file"
@@ -941,9 +1151,15 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
         if bp.suite_file is not None:
             raw = _load_suite_file(bp.suite_file.location)
             if bp.outputs:
-                raw = _fill_source(
-                    raw, bp, restarts=find_restarts(bp.outputs), step_root=fs.root_dir
+                files = (
+                    {
+                        name: find_stream_files(bp.outputs, stream)
+                        for name, stream in bp.streams.items()
+                    }
+                    if bp.streams
+                    else find_restarts(bp.outputs)
                 )
+                raw = _fill_source(raw, bp, files=files, step_root=fs.root_dir)
         else:
             restarts = find_restarts(bp.outputs) if bp.suite == MID_RUN_CHECK else []
             argv = suite_new_argv(
@@ -1110,7 +1326,9 @@ class OutputsFromDirective(OverrideDirective):
                 f"for suite {MID_RUN_CHECK!r} or a suite_file"
             )
         if blueprint.suite_file is not None and (
-            problem := _suite_file_problem(blueprint.suite_file.location)
+            problem := _suite_file_problem(
+                blueprint.suite_file.location, blueprint.streams
+            )
         ):
             problems.append(problem)
         return problems
@@ -1381,7 +1599,11 @@ class OceanMetricsApplication(
         if (
             blueprint.suite_file is not None
             and blueprint.outputs
-            and (problem := _suite_file_problem(blueprint.suite_file.location))
+            and (
+                problem := _suite_file_problem(
+                    blueprint.suite_file.location, blueprint.streams
+                )
+            )
         ):
             problems.append(problem)
         if blueprint.limits is not None and not om.reads_limits:
