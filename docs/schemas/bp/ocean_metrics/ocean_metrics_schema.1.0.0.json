@@ -333,7 +333,7 @@
                 }
             ],
             "default": null,
-            "description": "For a template, or a `suite_file` given `outputs`: the domain's ROMS grid file."
+            "description": "The domain's ROMS grid file: for a template, and for a `suite_file` together\nwith `outputs`."
         },
         "limits": {
             "anyOf": [
