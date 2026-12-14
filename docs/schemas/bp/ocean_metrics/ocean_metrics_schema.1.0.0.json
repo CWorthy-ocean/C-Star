@@ -305,7 +305,7 @@
                 "pattern": "^[A-Za-z0-9_]+$",
                 "type": "string"
             },
-            "description": "For a `suite_file` read from `outputs`: the ROMS output stream each of its\n`refresh:` sources reads from every `outputs` source, as a mapping of source name\nto stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ``his``, and so on), in mapping\norder. The suite's sources must be named exactly as the keys are. A step's\n`output` directory reads the files of that stream the step recorded; any other\ndirectory is searched, not recursively, for them. Without `streams`, the suite's\none source reads the restarts.",
+            "description": "For a `suite_file` read from `outputs`: the ROMS output stream each of its\n`refresh:` sources reads from every `outputs` source, by source name: ``avg``,\n``bgc_avg``, ``cdr``, ``rst``, ``his`` and so on. The suite's sources must be\nnamed exactly as the keys are. Without `streams`, the suite's one source reads\nthe restarts.",
             "propertyNames": {
                 "minLength": 1
             },
