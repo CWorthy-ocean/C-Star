@@ -595,15 +595,25 @@ class TestBlueprintValidation:
             inputs=_loc(tmp_path),
         )
 
-    def test_a_suite_file_takes_grid_only_with_outputs(self, tmp_path: Path) -> None:
-        """Verify a suite file is refused with a grid but no outputs, since the
-        grid goes only into a source filled from outputs.
+    @pytest.mark.parametrize(
+        ("given", "absent"), [("grid", "outputs"), ("outputs", "grid")]
+    )
+    def test_a_suite_file_takes_outputs_and_grid_together(
+        self, tmp_path: Path, given: str, absent: str
+    ) -> None:
+        """Verify a suite file is refused with outputs but no grid, or a grid but no
+        outputs, so that a filled source never keeps another run's grid.
         """
+        value: Any = (
+            {"o": _loc(tmp_path / "o")} if given == "outputs" else _loc(tmp_path / "g")
+        )
+
         self._refused(
             tmp_path,
-            "a suite_file takes grid only with outputs",
+            "a suite_file takes outputs and grid together, to fill its one refresh: "
+            f"source; add {absent}",
             suite_file=_loc(tmp_path / "s.yaml"),
-            grid=_loc(tmp_path / "g.nc"),
+            **{given: value},
         )
 
     def test_an_unknown_template_is_refused(self, tmp_path: Path) -> None:
@@ -646,10 +656,6 @@ class TestBlueprintValidation:
             {
                 "suite_file": _loc(tmp_path / "s.yaml"),
                 "outputs": {"o": _loc(tmp_path / "o")},
-            },
-            {
-                "suite_file": _loc(tmp_path / "s.yaml"),
-                "outputs": {"o": _loc(tmp_path / "o")},
                 "grid": _loc(tmp_path / "g.nc"),
             },
         ]
@@ -664,12 +670,11 @@ class TestBlueprintValidation:
             "input-check",
             None,
             None,
-            None,
         ]
         assert built[2].gate is True
         assert set(built[2].context) == {"logs", "_x1"}
-        assert list(built[4].outputs) == ["o"]
-        assert built[4].grid == PathLocation(location=tmp_path / "g.nc")
+        assert list(built[3].outputs) == ["o"]
+        assert built[3].grid == PathLocation(location=tmp_path / "g.nc")
 
     def test_an_inline_step_can_set_every_path_field(
         self, om: FakeOceanMetrics
@@ -1062,20 +1067,6 @@ class TestSuiteFileFromOutputs:
         assert suite_file.read_bytes() == before
         assert om.argvs == []
         assert om.run_paths == [_step(bp) / "work" / "suite.yaml"]
-
-    async def test_without_a_grid_the_source_keeps_its_own(
-        self, tmp_path: Path, om: FakeOceanMetrics
-    ) -> None:
-        """Verify a blueprint without `grid` leaves the source's grid as the suite
-        file has it, while its files still come from `outputs`.
-        """
-        bp, _ = self._bp(tmp_path, grid=None)
-
-        await _make_runner(bp).run()
-
-        (source,) = _suite(bp)["refresh"]["sources"]
-        assert source["grid"] == "/their/run/grid.nc"
-        assert len(source["files"]) == 6
 
     async def test_without_outputs_the_source_is_left_alone(
         self, tmp_path: Path, om: FakeOceanMetrics
@@ -2066,9 +2057,8 @@ def test_the_real_final_report_takes_its_source_from_outputs(tmp_path: Path) -> 
 
     raw = app._fill_source(
         app._load_suite_file(suite_file),
-        path=suite_file,
+        bp,
         restarts=app.find_restarts(bp.outputs),
-        grid=bp.grid,
         step_root=step_root,
     )
     config = om_api.config.SuiteConfig.model_validate(

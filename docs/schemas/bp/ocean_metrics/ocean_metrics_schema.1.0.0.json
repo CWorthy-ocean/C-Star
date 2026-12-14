@@ -298,7 +298,7 @@
                 }
             ],
             "default": null,
-            "description": "A suite of one's own, whose `refresh:` block names the files it reads; give\nthis or `suite`."
+            "description": "A suite of one's own; give this or `suite`. Its `refresh:` block names the\nfiles it reads, unless `outputs` and `grid` fill its one source."
         },
         "outputs": {
             "additionalProperties": {

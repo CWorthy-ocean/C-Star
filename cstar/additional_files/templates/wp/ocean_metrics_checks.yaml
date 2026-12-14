@@ -7,7 +7,8 @@
 #             check-01                                check-03
 #
 # - check-01 and check-03 are advisory: each waits for its segment, and no step
-#   waits for it, so the run goes on while it checks.
+#   waits for it, so the run goes on while it checks. One that fails shows as
+#   Failed in `cstar run status`; the segments are not affected.
 # - check-02 is in series: segment-03 lists it in depends_on and waits for it.
 #   That adds the check's queue wait and run time to the run, at every check in
 #   series. If the check fails, for any reason (ocean-metrics missing, a path
@@ -18,12 +19,18 @@
 #   To make check-02 advisory, remove it from segment-03's depends_on.
 # - final-report waits for every segment, not for the checks.
 #
+# The ocean_metrics application is experimental: its blueprint fields may change
+# in any release without a deprecation period.
+#
 # Before you check or submit it:
 # - Install ocean-metrics where the steps run: `pip install ocean-metrics`, or
 #   C-Star's extra, `pip install 'cstar-ocean[ocean-metrics]'`. Without it,
 #   `cstar workplan check` refuses the check steps.
 # - Replace every value marked "yours". `my-domain` in the grid paths is the
-#   `name` of your Forge blueprint, with any `.` written `_`.
+#   `name` of your Forge blueprint, with any `.` written `_`. `cstar workplan
+#   check` does not look for most of these files: a wrong path fails its step
+#   only when that step runs. A wrong grid name fails check-02, which holds back
+#   segment-03.
 # - `gate: true` needs an ocean-metrics release that reports verdicts. A check
 #   also takes `limits` (a limits file, `location:` as for `grid`), which needs a
 #   release that reads one. `cstar workplan check` refuses either until then.
@@ -154,9 +161,14 @@ steps:
   # A report on the whole run: a copy of ocean-metrics' final-report suite with
   # the pages you want. Its one refresh: source reads the restarts of every
   # segment, in this order, and the grid; its reference and catalog go into this
-  # step. In your copy, remove the paths of the run it was written for:
-  # run_info (the cover page then finds this run's workplan from the restarts)
-  # and catalog_search_paths (name the observation catalogs under catalogs here).
+  # step. In your copy, edit the block between the "setup" markers, which was
+  # written for another run:
+  # - remove run_info, and the cover page finds this run's workplan from the
+  #   restarts;
+  # - remove catalog_search_paths, and name the observation catalogs under
+  #   catalogs here;
+  # - set the source's subchunk for your grid, or remove it;
+  # - set the dates under defaults: for your run.
   - name: final-report
     application: ocean_metrics
     blueprint: inline

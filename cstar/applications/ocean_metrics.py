@@ -38,11 +38,12 @@ its own::
   changed. Its relative ``catalog_search_paths`` stay relative to the file, but
   ocean-metrics reads other relative paths from the step's working directory, so give
   those absolute. Its ``refresh:`` block names the files it reads, unless the
-  blueprint gives ``outputs``: then the suite must have one ``refresh:`` source, which
-  reads the restarts of every ``outputs`` source as ``mid-run-check`` does, and
-  ``grid`` when given. That source's reference and the catalog the refresh writes go
-  under ``output/``, so the suite names no path of the run's. ``inputs`` is not given
-  with a suite file.
+  blueprint gives ``outputs`` and ``grid``: then the suite must have one ``refresh:``
+  source, which reads the restarts of every ``outputs`` source, as ``mid-run-check``
+  does, on that grid. The source's reference and the catalog the refresh writes go
+  under ``output/``, so the suite need not name the run's paths. Its other settings,
+  such as the source's ``subchunk`` and the dates under ``defaults:``, stay as the file
+  has them. ``inputs`` is not given with a suite file.
 
 Every form also takes ``limits`` (a limits file, read by ocean-metrics releases that
 judge findings against limits), ``catalogs`` (observation catalog directories),
@@ -186,8 +187,8 @@ _SUITE_INPUTS: t.Final[Mapping[str, frozenset[str]]] = {
 }
 """The blueprint fields naming files that each template needs."""
 _SUITE_FILE_INPUTS: t.Final[frozenset[str]] = frozenset({"outputs", "grid"})
-"""The blueprint fields naming files that a suite file may take, to fill its one
-`refresh:` source; neither is needed."""
+"""The blueprint fields naming files that a suite file takes together, or not at all,
+to fill its one `refresh:` source."""
 _INPUT_FIELDS: t.Final[tuple[str, ...]] = ("outputs", "inputs", "grid")
 """The blueprint fields naming the files a template reads."""
 
@@ -209,8 +210,8 @@ class OceanMetricsBlueprint(Blueprint):
     suite: SuiteTemplate | None = Field(default=None)
     """The shipped template to write the suite from; give this or `suite_file`."""
     suite_file: PathLocation | None = Field(default=None)
-    """A suite of one's own, whose `refresh:` block names the files it reads; give
-    this or `suite`."""
+    """A suite of one's own; give this or `suite`. Its `refresh:` block names the
+    files it reads, unless `outputs` and `grid` fill its one source."""
     outputs: dict[RequiredString, PathLocation] = Field(default_factory=dict)
     """For `mid-run-check`, or a `suite_file` with one `refresh:` source: the sources
     of the restarts to check, by label (the segment's step name reads best), in
@@ -261,10 +262,12 @@ class OceanMetricsBlueprint(Blueprint):
                 else "does not read them"
             )
             problems.append(f"{form} {reads}; remove {' and '.join(extra)}")
-        if self.suite_file and self.grid and not self.outputs:
+        pair = given & _SUITE_FILE_INPUTS
+        if self.suite_file and pair and pair != _SUITE_FILE_INPUTS:
+            (absent,) = _SUITE_FILE_INPUTS - pair
             problems.append(
-                "a suite_file takes grid only with outputs; add outputs, or remove "
-                "grid and name the grid in the suite's refresh: source"
+                "a suite_file takes outputs and grid together, to fill its one "
+                f"refresh: source; add {absent}"
             )
         if problems:
             raise ValueError("; ".join(problems))
@@ -654,7 +657,7 @@ def _load_suite_file(path: Path) -> dict[str, t.Any]:
     return raw
 
 
-def single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
+def _single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
     """Say why a suite's `refresh:` block cannot be filled from `outputs`, if it cannot.
 
     Parameters
@@ -686,26 +689,32 @@ def single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
 
 def _fill_source(
     raw: dict[str, t.Any],
+    blueprint: OceanMetricsBlueprint,
     *,
-    path: Path,
     restarts: Sequence[Path],
-    grid: PathLocation | None,
     step_root: Path,
 ) -> dict[str, t.Any]:
     """Point a suite file's one `refresh:` source at the restarts to check.
 
     The source reads the restarts, passed as globs escaped to match only
-    themselves, and the grid when one is given. Its reference and the catalog the
-    refresh writes go under the step's `output` directory, where
-    ``ocean-metrics-suite new`` puts a template's, and that catalog directory is
-    searched last, so this run's entry shadows one of the same name elsewhere.
+    themselves, on the blueprint's grid. Its reference and the catalog the refresh
+    writes go under the step's `output` directory, where ``ocean-metrics-suite new``
+    puts a template's. That catalog directory is the last of the suite's
+    `catalog_search_paths`, so this run's entry shadows one of the same name in the
+    others (though not one in the user's or the project's own ocean-metrics
+    catalogs, which ocean-metrics searches after them). The source's other keys, such
+    as `subchunk`, are kept.
 
     Raises
     ------
     CstarError
         If the suite does not have one named `refresh:` source.
     """
-    if problem := single_source_problem(raw, path):
+    if blueprint.suite_file is None or blueprint.grid is None:
+        msg = "a suite file's source is filled only for a suite file, with its grid"
+        raise ValueError(msg)
+    path = blueprint.suite_file.location
+    if problem := _single_source_problem(raw, path):
         raise CstarError(problem)
     fs = JobFileSystemManager(step_root)
     catalog_dir = fs.output_dir / CATALOG_DIRNAME
@@ -714,8 +723,7 @@ def _fill_source(
     name = str(source["name"])
     source["files"] = [glob.escape(str(file)) for file in restarts]
     source["ref"] = str(fs.output_dir / REFS_DIRNAME / f"{name}.parquet")
-    if grid is not None:
-        source["grid"] = str(grid.location)
+    source["grid"] = str(blueprint.grid.location)
     refresh["sources"] = [source]
     refresh["catalog"] = str(catalog_dir / f"{name}.yaml")
     return {
@@ -876,11 +884,7 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
             raw = _load_suite_file(bp.suite_file.location)
             if bp.outputs:
                 raw = _fill_source(
-                    raw,
-                    path=bp.suite_file.location,
-                    restarts=find_restarts(bp.outputs),
-                    grid=bp.grid,
-                    step_root=fs.root_dir,
+                    raw, bp, restarts=find_restarts(bp.outputs), step_root=fs.root_dir
                 )
         else:
             restarts = find_restarts(bp.outputs) if bp.suite == MID_RUN_CHECK else []
@@ -952,7 +956,7 @@ class OceanMetricsApplication(
             and (path := blueprint.suite_file.location).is_file()
         ):
             try:
-                if problem := single_source_problem(_load_suite_file(path), path):
+                if problem := _single_source_problem(_load_suite_file(path), path):
                     problems.append(problem)
             except (CstarError, OSError, yaml.YAMLError) as ex:
                 problems.append(f"the suite file {path} cannot be read: {ex}")
