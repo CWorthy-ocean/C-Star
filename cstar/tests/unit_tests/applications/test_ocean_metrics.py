@@ -47,6 +47,7 @@ from cstar.orchestration.manifest import (
     write_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity, PathLocation, Step, Workplan
+from cstar.orchestration.orchestration import synthesize_blueprint
 from cstar.orchestration.serialization import serialize
 from cstar.orchestration.transforms import WorkplanTransformer
 
@@ -564,22 +565,24 @@ class TestBlueprintValidation:
         assert built[2].gate is True
         assert set(built[2].context) == {"logs", "_x1"}
 
-    def test_an_inline_step_can_set_every_path_field(self) -> None:
+    def test_an_inline_step_can_set_every_path_field(
+        self, om: FakeOceanMetrics
+    ) -> None:
         """Verify an inline workplan step sets the mapping fields through its
-        `blueprint_overrides`, which refuse a top-level list of mappings.
+        `blueprint_overrides`, which refuse a top-level list of mappings, and is
+        scheduled on one node with the default CPUs.
         """
         overrides: dict[str, Any] = {
             "suite": "mid-run-check",
             "outputs": {
-                "seg-02": {"location": "{{output_dir: seg-02}}"},
-                "seg-01": {"location": "{{output_dir: seg-01}}"},
+                "seg-02": {"location": "/data/run/tasks/seg-02/output"},
+                "seg-01": {"location": "/data/run/tasks/seg-01/output"},
             },
             "grid": {"location": "/data/grid.nc"},
             "catalogs": {"obs": {"location": "/data/catalogs"}},
             "check_paths": {"project": {"location": "/data/checks"}},
-            "context": {"logs": {"location": "{{root_dir: seg-02}}/logs"}},
+            "context": {"logs": {"location": "/data/run/tasks/seg-02/logs"}},
         }
-
         step = Step.model_validate(
             {
                 "name": "check-02",
@@ -588,10 +591,15 @@ class TestBlueprintValidation:
                 "blueprint_overrides": overrides,
             }
         )
-        bp = OceanMetricsBlueprint(
-            name="check-02", description="d", **step.blueprint_overrides
-        )
+        wp = Workplan(name="wp", description="A check.", steps=[step])
 
+        (scheduled,) = WorkplanTransformer(wp).apply().steps
+        bp = synthesize_blueprint(scheduled, overrides)
+
+        assert scheduled.compute_overrides == {
+            "scheduler": {"num_cpus": DEFAULT_CPUS, "single_node": True}
+        }
+        assert isinstance(bp, OceanMetricsBlueprint)
         assert list(bp.outputs) == ["seg-02", "seg-01"]
         with pytest.raises(ValidationError):
             Step.model_validate(
@@ -1359,7 +1367,9 @@ class TestPackageMissing:
         """Verify an installed package that reads what the blueprint asks has no
         problems.
         """
-        assert OceanMetricsApplication().blueprint_problems(_make_bp(tmp_path)) == ()
+        assert (
+            list(OceanMetricsApplication().blueprint_problems(_make_bp(tmp_path))) == []
+        )
 
     def test_limits_the_package_does_not_read_are_a_problem(
         self, tmp_path: Path, om: FakeOceanMetrics
@@ -1380,7 +1390,86 @@ class TestPackageMissing:
         install_om(limits=True)
         bp = _make_bp(tmp_path, limits=_loc(tmp_path / "limits.yaml"))
 
-        assert OceanMetricsApplication().blueprint_problems(bp) == ()
+        assert list(OceanMetricsApplication().blueprint_problems(bp)) == []
+
+    def test_a_gate_without_a_verdict_is_a_problem(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `gate: true` is refused under a release without check records,
+        since the check could never stop the run.
+        """
+        problems = OceanMetricsApplication().blueprint_problems(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert len(problems) == 1
+        assert problems[0].startswith("gate: true needs a verdict")
+
+    @pytest.mark.parametrize("kind", ["dataclass", "pydantic", "property"])
+    def test_a_gate_with_a_verdict_is_no_problem(
+        self,
+        tmp_path: Path,
+        install_om: Callable[..., FakeOceanMetrics],
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+    ) -> None:
+        """Verify `gate: true` is accepted under a release whose result carries
+        check records, whatever kind of class the result is.
+        """
+        install_om(checks=True)
+        if kind == "pydantic":
+            result: type = type(
+                "SuiteResult", (BaseModel,), {"__annotations__": {"checks": list}}
+            )
+        elif kind == "property":
+            result = type("SuiteResult", (), {"checks": property(lambda self: [])})
+        else:
+            result = _ResultWithChecks
+        monkeypatch.setattr(
+            sys.modules["ocean_metrics.suites.run"], "SuiteResult", result
+        )
+
+        problems = OceanMetricsApplication().blueprint_problems(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert list(problems) == []
+
+    def test_a_method_of_the_same_name_is_not_a_verdict(
+        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a result class with a `checks` method, not a field, is read as
+        one without check records.
+        """
+        monkeypatch.setattr(
+            sys.modules["ocean_metrics.suites.run"],
+            "SuiteResult",
+            type("R", (), {"checks": lambda self: []}),
+        )
+
+        problems = OceanMetricsApplication().blueprint_problems(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert len(problems) == 1
+        assert problems[0].startswith("gate: true needs a verdict")
+
+    def test_a_result_of_another_kind_is_no_traceback(
+        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a result class that is neither a dataclass nor a pydantic model
+        is read as one without check records, not a crash.
+        """
+        monkeypatch.setattr(
+            sys.modules["ocean_metrics.suites.run"], "SuiteResult", type("R", (), {})
+        )
+
+        problems = OceanMetricsApplication().blueprint_problems(
+            _make_bp(tmp_path, gate=True)
+        )
+
+        assert len(problems) == 1
+        assert problems[0].startswith("gate: true needs a verdict")
 
     def test_a_package_that_does_not_import_is_a_problem_not_a_traceback(
         self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
@@ -1394,57 +1483,6 @@ class TestPackageMissing:
 
         assert len(problems) == 1
         assert "does not import" in problems[0]
-
-
-class TestBlueprintWarnings:
-    """A gate that cannot stop the run is warned about before it runs."""
-
-    def test_a_gate_without_a_verdict_warns(
-        self, tmp_path: Path, om: FakeOceanMetrics
-    ) -> None:
-        """Verify `gate: true` warns under a release without check records."""
-        warnings = OceanMetricsApplication().blueprint_warnings(
-            _make_bp(tmp_path, gate=True)
-        )
-
-        assert len(warnings) == 1
-        assert warnings[0].startswith("gate: true has no effect")
-
-    def test_a_gate_with_a_verdict_does_not_warn(
-        self, tmp_path: Path, install_om: Callable[..., FakeOceanMetrics]
-    ) -> None:
-        """Verify `gate: true` is fine under a release that returns check records."""
-        install_om(checks=True)
-
-        warnings = OceanMetricsApplication().blueprint_warnings(
-            _make_bp(tmp_path, gate=True)
-        )
-
-        assert warnings == ()
-
-    def test_no_gate_does_not_warn_and_does_not_import(
-        self, tmp_path: Path, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Verify a step that does not gate gets no warning even from a release
-        without check records, and does not look at the package.
-        """
-        bp = _make_bp(tmp_path, gate=False)
-        assert OceanMetricsApplication().blueprint_warnings(bp) == ()
-
-        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
-        assert OceanMetricsApplication().blueprint_warnings(bp) == ()
-
-    def test_a_missing_package_is_not_a_warning(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Verify a missing package is left to `blueprint_problems`."""
-        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
-
-        warnings = OceanMetricsApplication().blueprint_warnings(
-            _make_bp(tmp_path, gate=True)
-        )
-
-        assert warnings == ()
 
 
 # ----------------------------------------------------------------------------
@@ -1623,3 +1661,80 @@ class TestProducts:
             ("config", "work/suite.yaml", "suite")
         ]
         assert products[0].size_bytes == suite.stat().st_size
+
+
+# ----------------------------------------------------------------------------
+# 11. The contract with the real ocean-metrics, where it is installed
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("template", ["mid-run-check", "input-check"])
+def test_the_real_new_writes_a_suite_the_step_can_finish(
+    tmp_path: Path, template: str
+) -> None:
+    """Verify the argv C-Star builds is one the installed `ocean-metrics-suite new`
+    accepts, and that its suite, with the step's keys set, is a valid `SuiteConfig`.
+
+    Skipped where ocean-metrics is not installed, as in CI.
+    """
+    pytest.importorskip("ocean_metrics")
+    import numpy as np
+    import xarray as xr
+
+    om_api = app._import_ocean_metrics()
+    tmp_path = tmp_path.resolve()
+    run = tmp_path / "run"
+    inputs = run / "tasks" / "forge" / "output"
+    inputs.mkdir(parents=True)
+    lat, lon = np.meshgrid(
+        np.linspace(-5, 5, 64), np.linspace(140, 150, 40), indexing="ij"
+    )
+    dims = ("eta_rho", "xi_rho")
+    grid = inputs / "dom_grid.nc"
+    xr.Dataset(
+        {
+            "lon_rho": (dims, lon),
+            "lat_rho": (dims, lat),
+            "mask_rho": (dims, lat * 0 + 1),
+        }
+    ).to_netcdf(grid)
+    xr.Dataset(attrs={"ini_time": "2012-01-01T00:00:00"}).to_netcdf(
+        inputs / "dom_initial_conditions.nc"
+    )
+    xr.Dataset({"temp_south": (("bry_time", "xi_rho"), np.zeros((1, 40)))}).to_netcdf(
+        inputs / "dom_boundary-physics_201201.nc"
+    )
+    (segment,) = _make_segments(run, ("seg [1]",))
+    fields: dict[str, Any] = (
+        {"outputs": {"seg": _loc(segment)}}
+        if template == "mid-run-check"
+        else {"inputs": _loc(inputs)}
+    )
+    bp = OceanMetricsBlueprint.model_validate(
+        {
+            "name": "check-bp",
+            "description": "A test check.",
+            "working_dir": str(run / "tasks" / "check-01"),
+            "suite": template,
+            "grid": _loc(grid),
+            "context": {"logs": _loc(tmp_path)},
+            **fields,
+        }
+    )
+    step_root = bp.effective_working_dir
+    (step_root / "work").mkdir(parents=True)
+    suite_path = step_root / "work" / "suite.yaml"
+    restarts = app.find_restarts(bp.outputs) if bp.outputs else []
+
+    argv = app.suite_new_argv(
+        bp,
+        name="check-01",
+        step_root=step_root,
+        suite_path=suite_path,
+        restarts=restarts,
+    )
+    raw = app._write_template_suite(om_api, argv, suite_path)
+    raw = app._set_step_keys(raw, bp, step_root)
+
+    om_api.config.SuiteConfig.model_validate(raw)
+    assert raw["defaults"]["logs"] == str(tmp_path)
