@@ -992,7 +992,10 @@ def _fill_source(
     Raises
     ------
     CstarError
-        If the suite's sources are not what the blueprint fills.
+        If the suite's sources are not what the blueprint fills, or as `files_for`
+        raises.
+    FileNotFoundError, ValueError
+        As `files_for` raises, for a source whose files cannot be found.
     """
     if blueprint.suite_file is None or blueprint.grid is None:
         msg = "a suite file's source is filled only for a suite file, with its grid"
