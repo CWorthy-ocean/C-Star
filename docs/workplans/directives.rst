@@ -128,6 +128,19 @@ entries already in the blueprint.
     such a run fails during setup with a message naming the missing
     variables.
 
+outputs-from
+````````````
+
+Fills in an ``ocean_metrics`` step's ``outputs`` and ``grid`` from the ROMS
+segments it checks: ``steps`` lists them, in order. See
+:ref:`blueprints-ocean-metrics`.
+
+.. code-block:: yaml
+
+    directives:
+      outputs-from:
+        steps: [segment-02]
+
 Ordering
 --------
 
