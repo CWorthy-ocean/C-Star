@@ -479,6 +479,8 @@ class CStarEnvironment:
 
         - Resets the current module environment by executing `module reset`.
         - Loads each of the toolchain's modules, in order.
+        - Restores ``LMOD_SYSTEM_DEFAULT_MODULES`` to the value it held before the
+          reset, should a loaded module have changed it.
 
         Raises
         ------
@@ -492,14 +494,24 @@ class CStarEnvironment:
                 "Your system does not appear to use Linux Environment Modules"
             )
 
+        var_name = LmodEnvSettings.variable("SYSTEM_DEFAULT_MODULES")
         if not self._lmod_settings.SYSTEM_DEFAULT_MODULES:
-            var_name = LmodEnvSettings.variable("SYSTEM_DEFAULT_MODULES")
             os.environ[var_name] = LmodEnvSettings.no_default_modules
 
-        self._call_lmod("reset")
+        # A module the toolchain loads can point `module reset` at defaults of its
+        # own (NCAR's ncarenv/23.09 pushes an older list, with a cray-mpich that no
+        # longer loads). The site's defaults are put back afterwards, so that a
+        # later reset, in this process or in a batch job that inherits its
+        # environment (`#PBS -V`), returns to them.
+        site_defaults = os.environ.get(var_name)
+        try:
+            self._call_lmod("reset")
 
-        for module in self._modules:
-            self._call_lmod(f"load {module}")
+            for module in self._modules:
+                self._call_lmod(f"load {module}")
+        finally:
+            if site_defaults is not None:
+                os.environ[var_name] = site_defaults
 
     @staticmethod
     def set_env_var(key: str, value: str) -> None:

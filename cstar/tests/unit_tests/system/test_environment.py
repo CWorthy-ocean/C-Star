@@ -586,6 +586,43 @@ class TestExceptions:
             # confirm the env var is set after the call completes
             assert os.environ[modules_var] == modules_exp_value
 
+    @pytest.mark.parametrize("fail_on", [None, "load toolchain/2"])
+    def test_load_lmod_modules_restores_site_default_modules(
+        self, fail_on: str | None
+    ) -> None:
+        """A module that changes LMOD_SYSTEM_DEFAULT_MODULES (NCAR's ncarenv/23.09
+        pushes its own list) does not change what a later `module reset` returns
+        to: a second load, or a batch job inheriting the environment, resets to
+        the site's defaults. They are restored even when a load fails.
+        """
+        modules_var: t.Final[str] = "LMOD_SYSTEM_DEFAULT_MODULES"
+        site_defaults: t.Final[str] = "ncarenv/25.10:cray-mpich/8.1.32"
+        seen_at_reset: list[str] = []
+
+        def fake_lmod(command: str) -> None:
+            if command == "reset":
+                seen_at_reset.append(os.environ[modules_var])
+            elif command == "load toolchain/1":
+                os.environ[modules_var] = "ncarenv/23.09:cray-mpich/8.1.27"
+            if command == fail_on:
+                raise RuntimeError(f"module {command} failed")
+
+        with (
+            mock.patch.dict(os.environ, {modules_var: site_defaults}, clear=True),
+            mock.patch.object(MockEnvironment, "_call_lmod", side_effect=fake_lmod),
+        ):
+            # building the environment loads it; a second load resets again
+            if fail_on:
+                with pytest.raises(RuntimeError):
+                    MockEnvironment(modules=["toolchain/1", "toolchain/2"])
+            else:
+                env = MockEnvironment(modules=["toolchain/1", "toolchain/2"])
+                env.load_lmod_modules()
+                assert len(seen_at_reset) == 2
+
+            assert os.environ[modules_var] == site_defaults
+            assert seen_at_reset and set(seen_at_reset) == {site_defaults}
+
     @patch.dict(
         "cstar.system.environment.os.environ", {"LMOD_CMD": "/mock/lmod"}, clear=True
     )
