@@ -40,7 +40,11 @@ import yaml
 
 from cstar.applications.core import ArtifactKind
 from cstar.orchestration.manifest import product_paths
-from cstar.tests.integration_tests.cases import MARBL_CDR_FORCING, RUN_START
+from cstar.tests.integration_tests.cases import (
+    MARBL_CDR_FORCING,
+    MODEL_REFERENCE_DATE,
+    RUN_START,
+)
 from cstar.tests.integration_tests.cli_harness import (
     DONE,
     TERMINAL,
@@ -75,17 +79,26 @@ FORGE, SEG_1, CHECK_1, SEG_2, CHECK_2, CHECK_AVG = (
 STEPS = (FORGE, SEG_1, CHECK_1, SEG_2, CHECK_2, CHECK_AVG)
 SPLIT = RUN_START + timedelta(minutes=30)
 """Where seg-1 ends and seg-2 continues."""
+RESTART_PERIOD = 900
 AVERAGE_PERIOD = 300.0
+RECORDS_PER_FILE = 3
+SEGMENT_SECONDS = (SPLIT - RUN_START).total_seconds()
+RESTARTS_PER_SEGMENT = round(SEGMENT_SECONDS / RESTART_PERIOD)
+AVERAGE_FILES_PER_SEGMENT = round(SEGMENT_SECONDS / (AVERAGE_PERIOD * RECORDS_PER_FILE))
 OUTPUT_OVERRIDES = {
     "ocean_vars": {
-        "output_period_rst": 900,
+        "output_period_rst": RESTART_PERIOD,
         "nrpf_rst": 1,
         "wrt_file_avg": True,
         "output_period_avg": AVERAGE_PERIOD,
-        "nrpf_avg": 3,
+        "nrpf_avg": RECORDS_PER_FILE,
     },
-    "bgc": {"wrt_avg": True, "output_period_avg": AVERAGE_PERIOD, "nrpf_avg": 3},
-    "cdr_output": {"output_period": AVERAGE_PERIOD, "nrpf": 3},
+    "bgc": {
+        "wrt_avg": True,
+        "output_period_avg": AVERAGE_PERIOD,
+        "nrpf_avg": RECORDS_PER_FILE,
+    },
+    "cdr_output": {"output_period": AVERAGE_PERIOD, "nrpf": RECORDS_PER_FILE},
     "marbl_bgc": {"marbl_timestep": AVERAGE_PERIOD},
 }
 """Restarts every 15 minutes, one per file, and 5-minute averages, three per file: every
@@ -328,14 +341,13 @@ def roms_run(
     state_home = root / "state"
     try:
         proc = run_cstar(env, "workplan", "submit", "--run-id", RUN_ID, str(workplan))
+        submitted = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        if proc.returncode != 0 or SCHEDULED_MESSAGE not in proc.stdout:
+            pytest.fail(f"workplan submit exited {proc.returncode}\n{submitted}")
         statuses = wait_for_terminal(
             state_home, RUN_ID, STEPS, timeout=RUN_TIMEOUT, poll_interval=POLL_INTERVAL
         )
-        output = (
-            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}\n"
-            f"{run_log_tails(data_home, RUN_ID, lines=80)}"
-        )
-        assert SCHEDULED_MESSAGE in proc.stdout, output
+        output = f"{submitted}\n{run_log_tails(data_home, RUN_ID, lines=80)}"
         if not all(status in TERMINAL for status in statuses.values()):
             pytest.fail(
                 f"the run did not end within {RUN_TIMEOUT}s: {statuses}\n{output}"
@@ -382,7 +394,7 @@ def test_the_gating_check_reads_the_restarts_seg1_recorded(
     wrote, and its run-health verdict on real output does not stop the run.
     """
     recorded = product_paths(roms_run.root(SEG_1), ArtifactKind.restart)
-    assert len(recorded) == 2, recorded
+    assert len(recorded) == RESTARTS_PER_SEGMENT, recorded
     (source,) = roms_run.suite(CHECK_1)["refresh"]["sources"]
     assert source["files"] == [str(path) for path in sorted(recorded)], source
     assert source["grid"] == str(roms_run.grid), source
@@ -404,12 +416,12 @@ def test_the_template_runs_on_both_segments(roms_run: RomsCheckRun) -> None:
         for seg in (SEG_1, SEG_2)
         for path in sorted(product_paths(roms_run.root(seg), ArtifactKind.restart))
     ]
-    assert len(recorded) == 4, recorded
+    assert len(recorded) == 2 * RESTARTS_PER_SEGMENT, recorded
     assert source["files"] == [str(path) for path in recorded], source
 
     checks = roms_run.checks(CHECK_2, "mid-run-check")
     assert checks["complete"] is True, checks
-    assert_finite(checks, CHECK_2.replace("-", "_"))
+    assert_finite(checks, source["name"])
     manifest = json.loads(
         (
             roms_run.root(CHECK_2) / "output" / "mid-run-check" / "manifest.json"
@@ -442,27 +454,35 @@ def test_averaged_records_sit_mid_window(
     for name, finite in FINITE_AVERAGES.items():
         assert_finite(checks, name, finite)
 
+    # the catalog is read as check-avg built it; a user's own catalogs rank above it
+    user_catalogs = Path.home() / ".ocean-metrics" / "catalogs"
+    if user_catalogs.exists():
+        pytest.skip(f"{user_catalogs} could shadow the catalog check-avg built")
     catalogs = roms_run.root(CHECK_AVG) / "output" / "catalogs"
     monkeypatch.setenv("OCEAN_METRICS_CATALOGS", str(catalogs))
     monkeypatch.chdir(roms_run.root(CHECK_AVG))
+    epoch = np.datetime64(MODEL_REFERENCE_DATE, "s")
     sources.read.cache_clear()
-    epoch = np.datetime64("2000-01-01T00:00:00")
-    for name, stem in AVERAGE_STREAMS.items():
-        files = sorted(
-            path
-            for seg in (SEG_1, SEG_2)
-            for path in (roms_run.root(seg) / "output").glob(f"{stem}.*.nc")
-        )
-        assert len(files) == 4, (name, files)
-        middles = []
-        for path in files:
-            with xr.open_dataset(path, decode_times=False) as ds:
-                begin = ds["avg_begin_time"].values
-                end = ds["avg_end_time"].values
-            assert np.allclose(end - begin, AVERAGE_PERIOD), (path, begin, end)
-            middles.extend(epoch + np.round((begin + end) / 2).astype("timedelta64[s]"))
-        ds = sources.read(f"averages:{name}")
-        times = ds["time"].values.astype("datetime64[s]")
-        assert list(times) == middles, (name, times, middles)
-        assert ds["time"].attrs[align.STAMP_ATTR] == "center", ds["time"].attrs
-    sources.read.cache_clear()
+    try:
+        for name, stem in AVERAGE_STREAMS.items():
+            files = sorted(
+                path
+                for seg in (SEG_1, SEG_2)
+                for path in (roms_run.root(seg) / "output").glob(f"{stem}.*.nc")
+            )
+            assert len(files) == 2 * AVERAGE_FILES_PER_SEGMENT, (name, files)
+            middles = []
+            for path in files:
+                with xr.open_dataset(path, decode_times=False) as ds:
+                    begin = ds["avg_begin_time"].values
+                    end = ds["avg_end_time"].values
+                assert np.allclose(end - begin, AVERAGE_PERIOD), (path, begin, end)
+                middles.extend(
+                    epoch + np.round((begin + end) / 2).astype("timedelta64[s]")
+                )
+            ds = sources.read(f"averages:{name}")
+            times = ds["time"].values.astype("datetime64[s]")
+            assert list(times) == middles, (name, times, middles)
+            assert ds["time"].attrs[align.STAMP_ATTR] == "center", ds["time"].attrs
+    finally:
+        sources.read.cache_clear()
