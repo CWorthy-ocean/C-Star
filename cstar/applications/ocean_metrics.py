@@ -721,6 +721,28 @@ def _single_source_problem(raw: Mapping[str, t.Any], path: Path) -> str | None:
     return None
 
 
+def _suite_file_problem(path: Path) -> str | None:
+    """Say why a suite file that exists cannot have its one `refresh:` source filled.
+
+    Parameters
+    ----------
+    path : Path
+        The suite file.
+
+    Returns
+    -------
+    str | None
+        The problem, or `None` when the file is missing (found at run time, as every
+        other path is) or has one named `refresh:` source.
+    """
+    if not path.is_file():
+        return None
+    try:
+        return _single_source_problem(_load_suite_file(path), path)
+    except (CstarError, OSError, yaml.YAMLError) as ex:
+        return f"the suite file {path} cannot be read: {ex}"
+
+
 def _fill_source(
     raw: dict[str, t.Any],
     blueprint: OceanMetricsBlueprint,
@@ -1080,31 +1102,48 @@ class OutputsFromDirective(OverrideDirective):
         ):
             return []
 
-        found: list[str] = []
-        if blueprint.outputs:
-            found.append("outputs")
-        if blueprint.grid is not None:
-            found.append("grid")
-        if found:
-            problems.append(
-                f"the blueprint sets {' and '.join(found)} by hand, which outputs-from "
-                "fills; remove them, or remove the directive"
-            )
+        if problem := cls._hand_set_problem(blueprint):
+            problems.append(problem)
         if blueprint.suite == INPUT_CHECK:
             problems.append(
                 f"suite {INPUT_CHECK!r} reads inputs, not restarts; outputs-from is "
                 f"for suite {MID_RUN_CHECK!r} or a suite_file"
             )
-        if (
-            blueprint.suite_file is not None
-            and (path := blueprint.suite_file.location).is_file()
+        if blueprint.suite_file is not None and (
+            problem := _suite_file_problem(blueprint.suite_file.location)
         ):
-            try:
-                if problem := _single_source_problem(_load_suite_file(path), path):
-                    problems.append(problem)
-            except (CstarError, OSError, yaml.YAMLError) as ex:
-                problems.append(f"the suite file {path} cannot be read: {ex}")
+            problems.append(problem)
         return problems
+
+    @staticmethod
+    def _hand_set_problem(blueprint: "OceanMetricsBlueprint") -> str | None:
+        """Say which of the fields the directive fills a blueprint already sets.
+
+        Parameters
+        ----------
+        blueprint : OceanMetricsBlueprint
+            The check step's blueprint, before the directive fills it.
+
+        Returns
+        -------
+        str | None
+            The problem, or `None` when the blueprint sets neither `outputs` nor
+            `grid`.
+        """
+        found = [
+            name
+            for name, value in (
+                ("outputs", blueprint.outputs),
+                ("grid", blueprint.grid),
+            )
+            if value
+        ]
+        if not found:
+            return None
+        return (
+            f"the blueprint sets {' and '.join(found)} by hand, which outputs-from "
+            "fills; remove them, or remove the directive"
+        )
 
     @classmethod
     def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
@@ -1129,7 +1168,6 @@ class OutputsFromDirective(OverrideDirective):
     def referenced_step_problems(
         cls,
         config: Mapping[str, t.Any],
-        step: LiveStep,
         referenced: Mapping[str, LiveStep],
     ) -> Sequence[str]:
         """Refuse a named step that does not run a ROMS application.
@@ -1138,8 +1176,6 @@ class OutputsFromDirective(OverrideDirective):
         ----------
         config : Mapping[str, t.Any]
             This directive's own configuration mapping.
-        step : LiveStep
-            The step the directive is configured on.
         referenced : Mapping[str, LiveStep]
             The steps of this workplan that the directive names, by name.
 
@@ -1196,7 +1232,14 @@ class OutputsFromDirective(OverrideDirective):
             raise CstarError(msg)
 
         path = root / record.blueprint_file
-        ran = load_blueprint(path, get_application(producer.application).blueprint)
+        try:
+            ran = load_blueprint(path, get_application(producer.application).blueprint)
+        except (OSError, ValueError) as ex:
+            msg = (
+                f"outputs-from cannot read the grid of step {name!r}: the blueprint "
+                f"its record names, {path}, cannot be loaded: {ex}{remedy}"
+            )
+            raise CstarError(msg) from ex
         grid = getattr(ran, "grid", None)
         if grid is None or not grid.data:
             msg = (
@@ -1214,6 +1257,33 @@ class OutputsFromDirective(OverrideDirective):
             )
             raise CstarError(msg)
         return Path(location)
+
+    @t.override
+    def __call__(self, step: LiveStep) -> Sequence[LiveStep]:
+        """Refuse a blueprint that sets what the directive fills, then fill it.
+
+        Schedule-time validation cannot see a blueprint that exists only once the
+        step starts, so the check is repeated here.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The check step, with its blueprint as it stands before the directive.
+
+        Returns
+        -------
+        Sequence[LiveStep]
+            The step with its blueprint filled.
+
+        Raises
+        ------
+        CstarError
+            If the blueprint already sets `outputs` or `grid`.
+        """
+        blueprint = t.cast("OceanMetricsBlueprint", step.blueprint)
+        if problem := self._hand_set_problem(blueprint):
+            raise CstarError(problem)
+        return super().__call__(step)
 
     def _generate_overrides(self) -> dict[str, t.Any]:
         """Create the overrides that fill `outputs` and `grid`.
@@ -1308,17 +1378,12 @@ class OceanMetricsApplication(
         except CstarError as ex:
             return [str(ex)]
         problems: list[str] = []
-        # a suite file not there yet is found at run time, as every other path is
         if (
             blueprint.suite_file is not None
             and blueprint.outputs
-            and (path := blueprint.suite_file.location).is_file()
+            and (problem := _suite_file_problem(blueprint.suite_file.location))
         ):
-            try:
-                if problem := _single_source_problem(_load_suite_file(path), path):
-                    problems.append(problem)
-            except (CstarError, OSError, yaml.YAMLError) as ex:
-                problems.append(f"the suite file {path} cannot be read: {ex}")
+            problems.append(problem)
         if blueprint.limits is not None and not om.reads_limits:
             problems.append(
                 "limits names a limits file, which the installed ocean-metrics "
