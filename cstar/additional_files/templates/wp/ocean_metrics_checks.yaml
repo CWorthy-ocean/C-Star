@@ -1,0 +1,181 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/wp/workplan_schema.1.3.0.json
+#
+# Run a simulation in segments and check each segment with an ocean-metrics suite:
+#
+#   forge -> segment-01 -> segment-02 -> check-02 -> segment-03 -> final-report
+#                |                                       |
+#             check-01                                check-03
+#
+# - check-01 and check-03 are advisory: each waits for its segment, and no step
+#   waits for it, so the run goes on while it checks.
+# - check-02 is in series: segment-03 lists it in depends_on and waits for it.
+#   That adds the check's queue wait and run time to the run, at every check in
+#   series. If the check fails, for any reason (ocean-metrics missing, a path
+#   that does not exist, an error in a page), segment-03 and every step after it
+#   do not run. `gate` decides only whether a `stop` verdict also fails the
+#   check. With `gate: true`, to go on after a stop, change the limits file or
+#   set `gate: false`, and resubmit the run.
+#   To make check-02 advisory, remove it from segment-03's depends_on.
+# - final-report waits for every segment, not for the checks.
+#
+# Before you check or submit it:
+# - Install ocean-metrics where the steps run: `pip install ocean-metrics`, or
+#   C-Star's extra, `pip install 'cstar-ocean[ocean-metrics]'`. Without it,
+#   `cstar workplan check` refuses the check steps.
+# - Replace every value marked "yours". `my-domain` in the grid paths is the
+#   `name` of your Forge blueprint, with any `.` written `_`.
+# - `gate: true` needs an ocean-metrics release that reports verdicts. A check
+#   also takes `limits` (a limits file, `location:` as for `grid`), which needs a
+#   release that reads one. `cstar workplan check` refuses either until then.
+# - A check asks for 16 CPUs on one node. To change that, give the step
+#   `compute_overrides: {scheduler: {num_cpus: ...}}`.
+# - Paths of your own files under `blueprint_overrides` are absolute.
+schema_version: '1.3.0'
+name: ocean-metrics-checks  # yours: the run ID
+description: Run Forge and three segments, check each segment with ocean-metrics, and report on the whole run.
+state: draft
+compute_environment:
+  scheduler:
+    max_walltime: "02:00:00"  # yours, with your cluster's account_name and queue_name
+
+steps:
+  - name: forge
+    application: forge
+    blueprint: ./forge_blueprint.yaml  # yours, relative to this file
+
+  # The simulation, in three segments. Each runs to its end_date, and segment-02
+  # and segment-03 continue from the restart the segment before wrote. The last
+  # end_date is the end of the Forge blueprint's run. A segment's blueprint comes
+  # from Forge, so num_cpus is not known when the workplan is submitted: give
+  # n_procs_x times n_procs_y of the Forge blueprint's partitioning.
+  - name: segment-01
+    application: ucla_roms
+    blueprint:
+      from_step: forge
+    depends_on:
+      - forge
+    blueprint_overrides:
+      runtime_params:
+        end_date: "2012-01-11 00:00:00"  # yours
+    compute_overrides:
+      scheduler:
+        num_cpus: 16  # yours
+
+  # Advisory: ocean-metrics' own mid-run-check suite, on segment-01's restarts.
+  - name: check-01
+    application: ocean_metrics
+    blueprint: inline
+    depends_on:
+      - segment-01
+    blueprint_overrides:
+      suite: mid-run-check
+      outputs:
+        segment-01:
+          location: "{{output_dir: segment-01}}"
+      grid:
+        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
+
+  - name: segment-02
+    application: ucla_roms
+    blueprint:
+      from_step: forge
+    depends_on:
+      - forge
+      - segment-01
+    directives:
+      continue-from:
+        step: segment-01
+    blueprint_overrides:
+      runtime_params:
+        end_date: "2012-01-21 00:00:00"  # yours
+    compute_overrides:
+      scheduler:
+        num_cpus: 16  # yours
+
+  # In series: segment-03 waits for this check.
+  - name: check-02
+    application: ocean_metrics
+    blueprint: inline
+    depends_on:
+      - segment-02
+    blueprint_overrides:
+      suite: mid-run-check
+      outputs:
+        segment-02:
+          location: "{{output_dir: segment-02}}"
+      grid:
+        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
+      gate: false  # true: a stop verdict fails this check, so segment-03 does not run
+
+  - name: segment-03
+    application: ucla_roms
+    blueprint:
+      from_step: forge
+    depends_on:
+      - forge
+      - segment-02
+      - check-02  # puts check-02 in series
+    directives:
+      continue-from:
+        step: segment-02
+    blueprint_overrides:
+      runtime_params:
+        end_date: "2012-01-31 00:00:00"  # yours
+    compute_overrides:
+      scheduler:
+        num_cpus: 16  # yours
+
+  # Advisory, with a suite of your own: ocean-metrics `check:` pages that call
+  # your project's check functions. The suite has one refresh: source, which
+  # reads segment-03's restarts and the grid. check_paths are the directories of
+  # your check modules, put on sys.path while the suite runs. context names the
+  # paths your checks read; the suite's pages and checks refer to them as {logs}
+  # and so on.
+  - name: check-03
+    application: ocean_metrics
+    blueprint: inline
+    depends_on:
+      - segment-03
+    blueprint_overrides:
+      suite_file:
+        location: /path/to/your/segment-check.yaml  # yours
+      outputs:
+        segment-03:
+          location: "{{output_dir: segment-03}}"
+      grid:
+        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
+      check_paths:
+        project:
+          location: /path/to/your/checks  # yours
+      context:
+        logs:
+          location: "{{logs_dir: segment-03}}"
+
+  # A report on the whole run: a copy of ocean-metrics' final-report suite with
+  # the pages you want. Its one refresh: source reads the restarts of every
+  # segment, in this order, and the grid; its reference and catalog go into this
+  # step. In your copy, remove the paths of the run it was written for:
+  # run_info (the cover page then finds this run's workplan from the restarts)
+  # and catalog_search_paths (name the observation catalogs under catalogs here).
+  - name: final-report
+    application: ocean_metrics
+    blueprint: inline
+    depends_on:
+      - segment-01
+      - segment-02
+      - segment-03
+    blueprint_overrides:
+      suite_file:
+        location: /path/to/your/final-report.yaml  # yours
+      outputs:
+        segment-01:
+          location: "{{output_dir: segment-01}}"
+        segment-02:
+          location: "{{output_dir: segment-02}}"
+        segment-03:
+          location: "{{output_dir: segment-03}}"
+      grid:
+        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
+      catalogs:
+        observations:
+          location: /path/to/your/catalogs  # yours
