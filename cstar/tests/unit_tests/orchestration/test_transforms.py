@@ -31,6 +31,7 @@ from cstar.applications.ucla_roms.transforms import (
 from cstar.base.env import ENV_CSTAR_PROJECT_HOME, ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
+from cstar.orchestration import transforms
 from cstar.orchestration.adapter import DIRECTIVES_FILENAME, prepare_directive_file
 from cstar.orchestration.check import deep_check
 from cstar.orchestration.compute_environment import (
@@ -4260,6 +4261,78 @@ def test_collect_directive_problems_sibling_not_ancestor(
 
     assert len(problems) == 1
     assert "not an upstream dependency" in problems[0]
+
+
+def test_collect_directive_problems_gives_the_hook_the_local_referenced_steps(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `referenced_step_problems` receives exactly the steps of this
+    workplan the directive names, not a step of an external run, and that what it
+    returns comes out prefixed with the step and directive.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The pytest-provided temporary directory.
+    hello_world_bp_path : Path
+        Fixture returning the path to a hello-world blueprint file.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture used to make the test directive one the step may declare.
+    """
+    received: list[tuple[str, list[str]]] = []
+
+    class HookDirective(OverrideDirective):
+        """Directive that names two local steps and one external one."""
+
+        @classmethod
+        def key(cls) -> str:
+            return "hook-test"
+
+        @classmethod
+        def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
+            return ("a", "b", "far@run")
+
+        @classmethod
+        def referenced_step_problems(
+            cls,
+            config: Mapping[str, t.Any],
+            step: LiveStep,
+            referenced: Mapping[str, LiveStep],
+        ) -> Sequence[str]:
+            received.append((step.name, list(referenced)))
+            return [f"saw {sorted(referenced)}"]
+
+    def live(name: str, *depends_on: str, **extra: t.Any) -> LiveStep:
+        return LiveStep(
+            name=name,
+            application="hello_world",
+            blueprint=hello_world_bp_path.as_posix(),
+            working_dir=tmp_path / name,
+            depends_on=list(depends_on),
+            **extra,
+        )
+
+    steps = [
+        live("a"),
+        live("b"),
+        live("c", "a", "b", directives={HookDirective.key(): {"x": 1}}),
+    ]
+    monkeypatch.setattr(
+        transforms,
+        "allowed_directives",
+        lambda application: {HookDirective.key(): HookDirective},
+    )
+    DirectiveConfig.register(HookDirective.key(), HookDirective)
+    try:
+        problems = collect_directive_problems(steps)
+    finally:
+        DirectiveConfig.directive_map.pop(HookDirective.key(), None)
+
+    assert received == [("c", ["a", "b"])]
+    assert "step 'c' directive 'hook-test': saw ['a', 'b']" in problems
+    assert any("far@run" in problem for problem in problems)
 
 
 def test_collect_directive_problems_accepts_transitive_ancestor(

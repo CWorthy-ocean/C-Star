@@ -26,11 +26,13 @@
 # - Install ocean-metrics where the steps run: `pip install ocean-metrics`, or
 #   C-Star's extra, `pip install 'cstar-ocean[ocean-metrics]'`. Without it,
 #   `cstar workplan check` refuses the check steps.
-# - Replace every value marked "yours". `my-domain` in the grid paths is the
-#   `name` of your Forge blueprint, with any `.` written `_`. `cstar workplan
+# - Replace every value marked "yours". `my-domain` in check-01's grid path is
+#   the `name` of your Forge blueprint, with any `.` written `_`. `cstar workplan
 #   check` does not look for most of these files: a wrong path fails its step
-#   only when that step runs. A wrong grid name fails check-02, which holds back
-#   segment-03.
+#   only when that step runs.
+# - The other checks name the segments they read with the `outputs-from`
+#   directive, which fills `outputs` and `grid` when the step starts: each named
+#   segment's output directory, in order, and the grid the first one ran on.
 # - `gate: true` needs an ocean-metrics release that reports verdicts. A check
 #   also takes `limits` (a limits file, `location:` as for `grid`), which needs a
 #   release that reads one. `cstar workplan check` refuses either until then.
@@ -69,6 +71,8 @@ steps:
         num_cpus: 16  # yours
 
   # Advisory: ocean-metrics' own mid-run-check suite, on segment-01's restarts.
+  # outputs and grid are written out here; this is the same as
+  # `directives: {outputs-from: {steps: [segment-01]}}`, as the other checks use.
   - name: check-01
     application: ocean_metrics
     blueprint: inline
@@ -105,13 +109,11 @@ steps:
     blueprint: inline
     depends_on:
       - segment-02
+    directives:
+      outputs-from:
+        steps: [segment-02]
     blueprint_overrides:
       suite: mid-run-check
-      outputs:
-        segment-02:
-          location: "{{output_dir: segment-02}}"
-      grid:
-        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
       gate: false  # true: a stop verdict fails this check, so segment-03 does not run
 
   - name: segment-03
@@ -134,23 +136,21 @@ steps:
 
   # Advisory, with a suite of your own: ocean-metrics `check:` pages that call
   # your project's check functions. The suite has one refresh: source, which
-  # reads segment-03's restarts and the grid. check_paths are the directories of
-  # your check modules, put on sys.path while the suite runs. context names the
-  # paths your checks read; the suite's pages and checks refer to them as {logs}
-  # and so on.
+  # outputs-from fills with segment-03's restarts and grid. check_paths are the
+  # directories of your check modules, put on sys.path while the suite runs.
+  # context names the paths your checks read; the suite's pages and checks refer
+  # to them as {logs} and so on.
   - name: check-03
     application: ocean_metrics
     blueprint: inline
     depends_on:
       - segment-03
+    directives:
+      outputs-from:
+        steps: [segment-03]
     blueprint_overrides:
       suite_file:
         location: /path/to/your/segment-check.yaml  # yours
-      outputs:
-        segment-03:
-          location: "{{output_dir: segment-03}}"
-      grid:
-        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
       check_paths:
         project:
           location: /path/to/your/checks  # yours
@@ -159,9 +159,9 @@ steps:
           location: "{{logs_dir: segment-03}}"
 
   # A report on the whole run: a copy of ocean-metrics' final-report suite with
-  # the pages you want. Its one refresh: source reads the restarts of every
-  # segment, in this order, and the grid; its reference and catalog go into this
-  # step. In your copy, edit the block between the "setup" markers, which was
+  # the pages you want. outputs-from fills its one refresh: source with the
+  # restarts of every segment, in this order, and the grid; its reference and
+  # catalog go into this step. In your copy, edit the block between the "setup" markers, which was
   # written for another run:
   # - remove run_info, and the cover page finds this run's workplan from the
   #   restarts;
@@ -176,18 +176,12 @@ steps:
       - segment-01
       - segment-02
       - segment-03
+    directives:
+      outputs-from:
+        steps: [segment-01, segment-02, segment-03]
     blueprint_overrides:
       suite_file:
         location: /path/to/your/final-report.yaml  # yours
-      outputs:
-        segment-01:
-          location: "{{output_dir: segment-01}}"
-        segment-02:
-          location: "{{output_dir: segment-02}}"
-        segment-03:
-          location: "{{output_dir: segment-03}}"
-      grid:
-        location: "{{root_dir: forge}}/input_data/my-domain_grid.nc"
       catalogs:
         observations:
           location: /path/to/your/catalogs  # yours

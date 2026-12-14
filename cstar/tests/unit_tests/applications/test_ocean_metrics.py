@@ -10,6 +10,7 @@ import enum
 import glob
 import importlib.machinery
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -38,16 +39,19 @@ from cstar.applications.ocean_metrics import (
     OceanMetricsApplication,
     OceanMetricsBlueprint,
     OceanMetricsRunner,
+    OutputsFromDirective,
     find_restarts,
     judge,
     segment_restarts,
 )
+from cstar.base.env import ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarError
 from cstar.cli.blueprint.check import app as blueprint_check
 from cstar.cli.workplan.check import app as check_app
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration import transforms
+from cstar.orchestration.adapter import prepare_directive_file
 from cstar.orchestration.manifest import (
     Product,
     StepRecord,
@@ -55,9 +59,19 @@ from cstar.orchestration.manifest import (
     write_step_record,
 )
 from cstar.orchestration.models import BlueprintIdentity, PathLocation, Step, Workplan
-from cstar.orchestration.orchestration import synthesize_blueprint
+from cstar.orchestration.orchestration import (
+    LiveStep,
+    LiveWorkplan,
+    synthesize_blueprint,
+)
 from cstar.orchestration.serialization import deserialize, serialize
-from cstar.orchestration.transforms import WorkplanTransformer
+from cstar.orchestration.transforms import (
+    DirectiveConfig,
+    WorkplanTransformer,
+    collect_directive_problems,
+    fsm_resolver,
+    materialize_inline_blueprints,
+)
 
 SUITE_KEYS = {
     "name",
@@ -541,15 +555,17 @@ class TestBlueprintValidation:
     @pytest.mark.parametrize(
         ("changes", "match"),
         [
-            ({"grid": "g"}, "suite 'mid-run-check' needs outputs"),
-            ({"outputs": "o"}, "suite 'mid-run-check' needs grid"),
+            ({"grid": "g"}, "suite 'mid-run-check' takes outputs and grid together; "),
+            ({"outputs": "o"}, "suite 'mid-run-check' takes outputs and grid together"),
             ({"outputs": "o", "grid": "g", "inputs": "i"}, "remove inputs"),
         ],
     )
-    def test_mid_run_check_needs_outputs_and_grid_only(
+    def test_mid_run_check_takes_outputs_and_grid_together_only(
         self, tmp_path: Path, changes: dict[str, str], match: str
     ) -> None:
-        """Verify `mid-run-check` is refused without outputs or grid, and with inputs."""
+        """Verify `mid-run-check` is refused with outputs or grid alone, and with
+        inputs.
+        """
         values: dict[str, Any] = {"suite": "mid-run-check"}
         if "outputs" in changes:
             values["outputs"] = {"o": _loc(tmp_path / "o")}
@@ -559,6 +575,28 @@ class TestBlueprintValidation:
             values["inputs"] = _loc(tmp_path / "i")
 
         self._refused(tmp_path, match, **values)
+
+    def test_mid_run_check_names_what_to_add(self, tmp_path: Path) -> None:
+        """Verify the refusal names the missing half of the pair."""
+        self._refused(
+            tmp_path,
+            "suite 'mid-run-check' takes outputs and grid together; add grid",
+            suite="mid-run-check",
+            outputs={"o": _loc(tmp_path / "o")},
+        )
+
+    def test_mid_run_check_accepts_neither_outputs_nor_grid(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify `mid-run-check` with neither is a valid blueprint, for an
+        `outputs-from` directive to fill.
+        """
+        bp = OceanMetricsBlueprint.model_validate(
+            self._data(tmp_path, suite="mid-run-check")
+        )
+
+        assert not bp.outputs
+        assert bp.grid is None
 
     @pytest.mark.parametrize(
         ("changes", "match"),
@@ -2138,7 +2176,8 @@ class TestWorkplanTemplate:
 
     def test_each_check_reads_its_own_segment(self, wp_templates_dir: Path) -> None:
         """Verify each check waits for its segment only and reads only that
-        segment's output, on the Forge step's grid, with `gate` off.
+        segment's output, with `gate` off: check-01 written out, on the Forge
+        step's grid, and the others through `outputs-from`.
         """
         steps = self._steps(wp_templates_dir)
         checks = {f"check-0{i}": f"segment-0{i}" for i in (1, 2, 3)}
@@ -2148,12 +2187,20 @@ class TestWorkplanTemplate:
             assert steps[check].application == APP_NAME
             assert steps[check].is_inline
             assert steps[check].depends_on == [segment]
-            assert overrides["outputs"] == {
-                segment: {"location": f"{{{{output_dir: {segment}}}}}"}
-            }
-            grid = t.cast("dict[str, str]", overrides["grid"])
-            assert grid["location"].startswith("{{root_dir: forge}}/input_data/")
             assert overrides.get("gate", False) is False
+
+        written_out = steps["check-01"].blueprint_overrides
+        assert written_out["outputs"] == {
+            "segment-01": {"location": "{{output_dir: segment-01}}"}
+        }
+        grid = t.cast("dict[str, str]", written_out["grid"])
+        assert grid["location"].startswith("{{root_dir: forge}}/input_data/")
+        assert not steps["check-01"].directives
+
+        for check in ("check-02", "check-03"):
+            segment = checks[check]
+            assert steps[check].directives == {"outputs-from": {"steps": [segment]}}
+            assert not {"outputs", "grid"} & set(steps[check].blueprint_overrides)
 
     def test_advisory_checks_hold_nothing_back(self, wp_templates_dir: Path) -> None:
         """Verify no step waits for an advisory check, so the run goes on while it
@@ -2194,7 +2241,558 @@ class TestWorkplanTemplate:
 
         assert final.depends_on == segments
         assert "suite_file" in final.blueprint_overrides
-        assert final.blueprint_overrides["outputs"] == {
-            segment: {"location": f"{{{{output_dir: {segment}}}}}"}
-            for segment in segments
-        }
+        assert final.directives == {"outputs-from": {"steps": segments}}
+        assert not {"outputs", "grid"} & set(final.blueprint_overrides)
+
+
+# ----------------------------------------------------------------------------
+# 13. The outputs-from directive
+# ----------------------------------------------------------------------------
+
+_ROMS_TEMPLATE = "ucla_roms/blueprint.4.0.0.yaml"
+"""The ucla_roms blueprint the segments' records name, in the templates directory."""
+
+
+def _roms_blueprint(bp_templates_dir: Path, path: Path, grid: str) -> Path:
+    """Write a ucla_roms blueprint, as a segment ran it, with its grid at `grid`."""
+    data = yaml.safe_load((bp_templates_dir / _ROMS_TEMPLATE).read_text())
+    data["grid"]["data"][0]["location"] = grid
+    _touch(path, yaml.safe_dump(data, sort_keys=False))
+    return path
+
+
+def _record_for(
+    step: LiveStep, blueprint_file: str, application: str = "ucla_roms"
+) -> None:
+    """Write the record of a completed step that ran `blueprint_file`."""
+    write_step_record(
+        step.fsm.root_dir,
+        StepRecord(
+            step=step.name,
+            application=application,
+            blueprint=BlueprintIdentity(
+                kind="Blueprint", application=application, name="bp"
+            ),
+            blueprint_file=blueprint_file,
+            outcome="completed",
+            finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+        ),
+    )
+
+
+def _segment(
+    root: Path,
+    bp_templates_dir: Path,
+    name: str,
+    grid: str,
+    *,
+    record: str | None = "work/blueprint.yaml",
+    deferred: bool = False,
+    depends_on: Sequence[str] = (),
+) -> LiveStep:
+    """Build a ROMS step that ran, with a record naming a blueprint on `grid`.
+
+    A `record` of `None` writes no record, and `""` a record with no blueprint file.
+    """
+    step = LiveStep(
+        name=name,
+        application="ucla_roms",
+        blueprint=({"from_step": "forge"} if deferred else "unused.yaml"),  # type: ignore[arg-type]
+        working_dir=root / name,
+        depends_on=list(depends_on),
+    )
+    _roms_blueprint(bp_templates_dir, step.fsm.root_dir / "work/blueprint.yaml", grid)
+    if record is not None:
+        _record_for(step, record)
+    return step
+
+
+def _check_step(tmp_path: Path, steps: Sequence[str], **blueprint: Any) -> LiveStep:
+    """Build a `mid-run-check` step that reads `steps` through `outputs-from`."""
+    root = tmp_path / "check"
+    path = tmp_path / "check_bp.yaml"
+    data = {
+        "name": "check",
+        "description": "A check.",
+        "working_dir": str(root),
+        "suite": "mid-run-check",
+        **blueprint,
+    }
+    serialize(path, OceanMetricsBlueprint.model_validate(data))
+    return LiveStep(
+        name="check",
+        application="ocean_metrics",
+        blueprint=path.as_posix(),
+        working_dir=root,
+        depends_on=list(steps),
+        directives={"outputs-from": {"steps": list(steps)}},
+    )
+
+
+def _plan(*steps: LiveStep) -> LiveWorkplan:
+    return LiveWorkplan(name="wp", description="A workplan.", steps=list(steps))
+
+
+def _filled(check: LiveStep, plan: LiveWorkplan) -> OceanMetricsBlueprint:
+    """Apply the check's directive and read the blueprint it wrote."""
+    config = t.cast("dict[str, Any]", check.directives["outputs-from"])
+    (filled,) = OutputsFromDirective(config, workplan=plan)(check)
+    return deserialize(filled.blueprint_path, OceanMetricsBlueprint)
+
+
+class TestOutputsFromDirective:
+    """The directive fills `outputs` and `grid` from the steps it names."""
+
+    def test_the_application_lists_and_registers_it(self) -> None:
+        """Verify the application may declare the directive, and the run finds it."""
+        assert OceanMetricsApplication.directives == (OutputsFromDirective,)
+        assert DirectiveConfig.directive_map["outputs-from"] is OutputsFromDirective
+        assert OutputsFromDirective.suffix() == "ofrom"
+
+    def test_it_fills_outputs_by_step_name_and_the_first_steps_grid(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify `outputs` holds each step's `output` directory under its name, in
+        the order given, not sorted, and `grid` is the first named step's.
+        """
+        nine = _segment(tmp_path, bp_templates_dir, "segment-9", "/grids/nine.nc")
+        ten = _segment(tmp_path, bp_templates_dir, "segment-10", "/grids/ten.nc")
+        check = _check_step(tmp_path, ["segment-10", "segment-9"])
+
+        bp = _filled(check, _plan(nine, ten, check))
+
+        assert list(bp.outputs) == ["segment-10", "segment-9"]
+        assert bp.outputs["segment-10"].location == ten.fsm.output_dir
+        assert bp.outputs["segment-9"].location == nine.fsm.output_dir
+        assert bp.grid is not None
+        assert bp.grid.location == Path("/grids/ten.nc")
+
+    def test_a_deferred_segment_gives_its_grid_from_its_record(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify a segment whose blueprint came from a Forge step gives the grid
+        from its record, with no output of the Forge step in sight.
+        """
+        segment = _segment(
+            tmp_path,
+            bp_templates_dir,
+            "segment-01",
+            "/grids/g.nc",
+            deferred=True,
+            depends_on=["forge"],
+        )
+        check = _check_step(tmp_path, ["segment-01"])
+        forge = LiveStep(
+            name="forge",
+            application="forge",
+            blueprint="unused.yaml",
+            working_dir=tmp_path / "forge",
+        )
+
+        bp = _filled(check, _plan(forge, segment, check))
+
+        assert segment.is_deferred
+        assert bp.grid is not None
+        assert bp.grid.location == Path("/grids/g.nc")
+        assert not (tmp_path / "forge").exists()
+
+    def test_the_output_dir_is_what_the_placeholder_resolves_to(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify the directory is the one `{{output_dir: <step>}}` fills in."""
+        segment = _segment(tmp_path, bp_templates_dir, "segment-01", "/grids/g.nc")
+        check = _check_step(tmp_path, ["segment-01"])
+        fsms = {step.name: step.fsm for step in (segment, check)}
+
+        bp = _filled(check, _plan(segment, check))
+
+        assert str(bp.outputs["segment-01"].location) == fsm_resolver(
+            fsms.__getitem__, "segment-01", "output_dir"
+        )
+
+    @pytest.mark.parametrize(
+        ("config", "match"),
+        [
+            ({}, "supported configuration: steps"),
+            ({"steps": ["a"], "path": "x"}, "supported configuration: steps"),
+            ({"steps": "a"}, "must be a list of step names, not the string 'a'"),
+            ({"steps": {"a": 1}}, "must be a list of step names, got dict"),
+            ({"steps": []}, "at least one step"),
+            ({"steps": [""]}, "non-empty step names"),
+            ({"steps": ["  "]}, "non-empty step names"),
+            ({"steps": [3]}, "non-empty step names"),
+            ({"steps": ["a", "a"]}, "step 'a' is listed twice"),
+            ({"steps": ["a@b@c"]}, "Invalid step reference"),
+            ({"steps": ["a@spinup"]}, "reads steps of this workplan"),
+        ],
+    )
+    def test_a_bad_config_is_refused(
+        self, tmp_path: Path, config: dict[str, Any], match: str
+    ) -> None:
+        """Verify each config problem is reported at schedule time with its own
+        message, by `validate_directives`, and at run time as `NotImplementedError`.
+        """
+        check = _check_step(tmp_path, [])
+
+        problems = OutputsFromDirective.validate_directives(config, check)
+
+        assert any(re.search(match, problem) for problem in problems), problems
+        assert OutputsFromDirective.referenced_steps(config) == ()
+        if config:
+            with pytest.raises(NotImplementedError, match=match):
+                OutputsFromDirective(config, workplan=_plan(check))
+
+    def test_referenced_steps_are_stripped_and_ordered(self) -> None:
+        """Verify the names come back as written, stripped, in order."""
+        config = {"steps": [" segment-10 ", "segment-9"]}
+
+        assert OutputsFromDirective.referenced_steps(config) == (
+            "segment-10",
+            "segment-9",
+        )
+
+    def test_a_step_that_is_not_a_roms_step_is_refused(self, tmp_path: Path) -> None:
+        """Verify a named step that runs another application is reported, and a
+        ROMS step beside it is not.
+        """
+        other = LiveStep(
+            name="other",
+            application="hello_world",
+            blueprint="unused.yaml",
+            working_dir=tmp_path / "other",
+        )
+        roms = LiveStep(
+            name="roms",
+            application="ucla_roms",
+            blueprint="unused.yaml",
+            working_dir=tmp_path / "roms",
+        )
+        check = _check_step(tmp_path, ["other", "roms"])
+
+        problems = collect_directive_problems([other, roms, check])
+
+        assert len(problems) == 1
+        assert "step 'check' directive 'outputs-from'" in problems[0]
+        assert "step 'other' runs application 'hello_world'" in problems[0]
+        assert "ucla_roms, ucla_roms_gpu" in problems[0]
+
+    def test_a_step_that_is_not_upstream_is_refused(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify a named step the check does not depend on is reported."""
+        segment = _segment(tmp_path, bp_templates_dir, "segment-01", "/g.nc")
+        check = _check_step(tmp_path, ["segment-01"])
+        check = LiveStep.from_step(check, update={"depends_on": []})
+
+        problems = collect_directive_problems([segment, check])
+
+        assert any("not an upstream dependency" in problem for problem in problems)
+
+    def test_it_is_refused_on_another_application(self, tmp_path: Path) -> None:
+        """Verify only `ocean_metrics` steps may declare it."""
+        step = LiveStep(
+            name="s",
+            application="hello_world",
+            blueprint="unused.yaml",
+            working_dir=tmp_path / "s",
+            directives={"outputs-from": {"steps": ["x"]}},
+        )
+
+        (problem,) = collect_directive_problems([step])
+
+        assert "not a directive of application 'hello_world'" in problem
+
+    def test_a_clean_step_has_no_problem(self, tmp_path: Path) -> None:
+        """Verify a check with neither `outputs` nor `grid` passes."""
+        check = _check_step(tmp_path, ["segment-01"])
+
+        assert (
+            OutputsFromDirective.validate_directives({"steps": ["segment-01"]}, check)
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        ("blueprint", "match"),
+        [
+            pytest.param(
+                lambda tmp: {
+                    "outputs": {"s": _loc(tmp / "o")},
+                    "grid": _loc(tmp / "g.nc"),
+                },
+                "sets outputs and grid by hand, which outputs-from fills",
+                id="hand-set outputs and grid",
+            ),
+            pytest.param(
+                lambda tmp: {
+                    "suite": "input-check",
+                    "inputs": _loc(tmp / "i"),
+                    "grid": _loc(tmp / "g.nc"),
+                },
+                "reads inputs, not restarts",
+                id="input-check",
+            ),
+            pytest.param(
+                lambda tmp: {
+                    "suite": None,
+                    "suite_file": _loc(
+                        _touch(
+                            tmp / "two.yaml",
+                            yaml.safe_dump(
+                                {"refresh": {"sources": [{"name": "a"}, {"name": "b"}]}}
+                            ),
+                        )
+                    ),
+                },
+                "outputs fill one refresh: source, and the suite file",
+                id="two-source suite file",
+            ),
+            pytest.param(
+                lambda tmp: {
+                    "suite": None,
+                    "suite_file": _loc(_touch(tmp / "bad.yaml", "- a\n- b\n")),
+                },
+                "cannot be read",
+                id="unreadable suite file",
+            ),
+        ],
+    )
+    def test_a_blueprint_the_directive_cannot_fill_is_refused(
+        self, tmp_path: Path, blueprint: Callable[[Path], dict[str, Any]], match: str
+    ) -> None:
+        """Verify the step's blueprint is checked at schedule time."""
+        check = _check_step(tmp_path, ["segment-01"], **blueprint(tmp_path))
+
+        problems = OutputsFromDirective.validate_directives(
+            {"steps": ["segment-01"]}, check
+        )
+
+        assert any(match in problem for problem in problems), problems
+
+    def test_a_blueprint_that_does_not_build_is_left_to_preflight(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify a blueprint that cannot be built adds no problem of its own."""
+        check = _check_step(tmp_path, ["segment-01"])
+        check = LiveStep.from_step(
+            check, update={"blueprint_overrides": {"outputs": {"s": _loc(tmp_path)}}}
+        )
+
+        assert (
+            OutputsFromDirective.validate_directives({"steps": ["segment-01"]}, check)
+            == []
+        )
+
+    def test_a_deferred_check_blueprint_is_not_inspected(self, tmp_path: Path) -> None:
+        """Verify a check whose own blueprint is deferred is not read at schedule time."""
+        check = LiveStep(
+            name="check",
+            application="ocean_metrics",
+            blueprint={"from_step": "forge"},  # type: ignore[arg-type]
+            working_dir=tmp_path / "check",
+        )
+
+        assert (
+            OutputsFromDirective.validate_directives({"steps": ["segment-01"]}, check)
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        ("record", "match"),
+        [
+            pytest.param(None, "has no record", id="no record"),
+            pytest.param("", "does not name the blueprint it ran", id="no file named"),
+        ],
+    )
+    def test_a_step_without_a_usable_record_is_refused(
+        self,
+        tmp_path: Path,
+        bp_templates_dir: Path,
+        record: str | None,
+        match: str,
+    ) -> None:
+        """Verify a missing record, or one naming no blueprint, says what to do."""
+        segment = _segment(
+            tmp_path, bp_templates_dir, "segment-01", "/g.nc", record=record
+        )
+        check = _check_step(tmp_path, ["segment-01"])
+
+        with pytest.raises(CstarError, match=match) as raised:
+            _filled(check, _plan(segment, check))
+
+        assert "segment-01" in str(raised.value)
+        assert "set `outputs` and `grid` on the check step" in str(raised.value)
+
+    def test_a_remote_grid_is_refused(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify a grid that is not a local file is refused."""
+        segment = _segment(
+            tmp_path, bp_templates_dir, "segment-01", "https://example.org/g.nc"
+        )
+        check = _check_step(tmp_path, ["segment-01"])
+
+        with pytest.raises(CstarError, match="reads one local grid file"):
+            _filled(check, _plan(segment, check))
+
+    def test_steps_on_different_grids_are_refused_before_the_run(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify `verify` lists each step with its grid, and says what to do."""
+        parent = _segment(tmp_path, bp_templates_dir, "parent", "/grids/parent.nc")
+        child = _segment(tmp_path, bp_templates_dir, "child", "/grids/child.nc")
+        check = _check_step(tmp_path, ["parent", "child"])
+        directive = OutputsFromDirective(
+            {"steps": ["parent", "child"]}, workplan=_plan(parent, child, check)
+        )
+
+        with pytest.raises(CstarError, match="different grids") as raised:
+            directive.verify(check)
+
+        message = str(raised.value)
+        assert "parent: /grids/parent.nc" in message
+        assert "child: /grids/child.nc" in message
+        assert "give each grid its own check step" in message
+
+    def test_steps_on_one_grid_pass_verification(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify one grid, spelled two ways, is one grid."""
+        (tmp_path / "grids").mkdir()
+        a = _segment(tmp_path, bp_templates_dir, "a", str(tmp_path / "grids/g.nc"))
+        b = _segment(
+            tmp_path, bp_templates_dir, "b", str(tmp_path / "grids/../grids/g.nc")
+        )
+        check = _check_step(tmp_path, ["a", "b"])
+
+        OutputsFromDirective({"steps": ["a", "b"]}, workplan=_plan(a, b, check)).verify(
+            check
+        )
+
+
+class TestNoRestartsToCheck:
+    """A `mid-run-check` that starts without `outputs` is refused."""
+
+    async def test_it_is_refused_before_ocean_metrics_is_imported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify the step fails naming both fixes, even where ocean-metrics is
+        not installed, and writes nothing.
+        """
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        bp = OceanMetricsBlueprint.model_validate(
+            {
+                "name": "bp",
+                "description": "d",
+                "working_dir": str(tmp_path / "check"),
+                "suite": "mid-run-check",
+            }
+        )
+        runner = _make_runner(bp)
+
+        with pytest.raises(CstarError, match="no restarts to check") as raised:
+            await runner.run()
+        await runner._on_iteration()
+
+        assert str(raised.value) == app.NO_RESTARTS_MESSAGE
+        assert "`outputs` and `grid`" in app.NO_RESTARTS_MESSAGE
+        assert "`outputs-from` directive" in app.NO_RESTARTS_MESSAGE
+        assert runner.result.state.status == ExecutionStatus.FAILED
+        assert app.NO_RESTARTS_MESSAGE in _errors(runner)
+        assert not (_step(bp) / "work").exists()
+
+
+class TestOutputsFromThroughScheduling:
+    """A workplan check step goes from the workplan file to the suite's argv."""
+
+    WORKPLAN = """\
+schema_version: '1.3.0'
+name: checks
+description: One segment, checked.
+state: draft
+steps:
+  - name: forge
+    application: forge
+    blueprint: FORGE_BLUEPRINT
+  - name: segment-01
+    application: ucla_roms
+    blueprint:
+      from_step: forge
+    depends_on: [forge]
+    compute_overrides:
+      scheduler:
+        num_cpus: 16
+  - name: check-01
+    application: ocean_metrics
+    blueprint: inline
+    depends_on: [segment-01]
+    directives:
+      outputs-from:
+        steps: [segment-01]
+    blueprint_overrides:
+      suite: mid-run-check
+"""
+
+    def _host(self, tmp_path: Path) -> Path:
+        wp_path = tmp_path / "checks.yaml"
+        forge = shutil.copy(FORGE_BLUEPRINT, tmp_path / "forge_blueprint.yaml")
+        wp_path.write_text(self.WORKPLAN.replace("FORGE_BLUEPRINT", str(forge)))
+        return wp_path
+
+    def test_workplan_check_accepts_a_step_with_neither_outputs_nor_grid(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `cstar workplan check` accepts the step."""
+        wp_path = self._host(tmp_path)
+
+        result = CliRunner().invoke(check_app, [wp_path.as_posix()], color=False)
+
+        assert result.exit_code == 0, result.output
+        assert "resolved for 3 step(s)" in result.stdout
+
+    async def test_the_directive_fills_the_suite_the_step_runs(
+        self,
+        tmp_path: Path,
+        bp_templates_dir: Path,
+        om: FakeOceanMetrics,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify the transformed, materialized step has no `outputs` or `grid`;
+        applying its directives on the compute node fills them from the segment's
+        record; and the suite is written for that segment's restarts on its grid.
+        """
+        monkeypatch.setenv(ENV_CSTAR_DATA_HOME, str(tmp_path / "home"))
+        wp_path = self._host(tmp_path)
+        transformed = WorkplanTransformer(deserialize(wp_path, Workplan)).apply()
+        steps = materialize_inline_blueprints(
+            [t.cast("LiveStep", step) for step in transformed.steps]
+        )
+        plan = LiveWorkplan.model_validate({**transformed.model_dump(), "steps": steps})
+        segment, check = plan["segment-01"], plan["check-01"]
+
+        scheduled = deserialize(check.blueprint_path, OceanMetricsBlueprint)
+        assert not scheduled.outputs
+        assert scheduled.grid is None
+
+        grid = tmp_path / "forge_input" / "grid.nc"
+        _roms_blueprint(
+            bp_templates_dir, segment.fsm.root_dir / "work/blueprint.yaml", str(grid)
+        )
+        _record_for(segment, "work/blueprint.yaml")
+        restart = _touch(segment.fsm.output_dir / "output_rst.20120101000000.nc")
+        directive_file = prepare_directive_file(check)
+        monkeypatch.setenv(ENV_CSTAR_RUNID, "run")
+        monkeypatch.setattr(
+            DirectiveConfig, "load_workplan", classmethod(lambda cls: plan)
+        )
+
+        filled = DirectiveConfig.apply_directives(
+            str(directive_file), str(check.blueprint_path)
+        )
+
+        bp = deserialize(Path(filled), OceanMetricsBlueprint)
+        assert list(bp.outputs) == ["segment-01"]
+        runner = _make_runner(bp, step="check-01")
+        await runner.run()
+        argv = om.argvs[0]
+        assert _flag(argv, "--grid") == str(grid)
+        assert argv[argv.index("--files") + 1 :] == [glob.escape(str(restart))]
