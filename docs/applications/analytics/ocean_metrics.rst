@@ -53,15 +53,12 @@ Check the workplan, then submit it:
 
 .. code-block:: console
 
-   $ cstar workplan check ocean_metrics_checks.yaml
+   $ cstar workplan check advisory_checks.yaml
    ... [WARNING] - ... - Step 'check-01': The ocean_metrics application is experimental and may change or be removed without notice.
    ...
    The workplan `om-advisory-checks` is valid
    Applications, blueprints, overrides and directives resolved for 7 step(s)
-   $ cstar workplan submit ocean_metrics_checks.yaml
-
-``cstar workplan check`` does not look for most of the files you name, so a
-wrong path fails its step when that step runs.
+   $ cstar workplan submit advisory_checks.yaml
 
 What a check writes
 -------------------

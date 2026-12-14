@@ -1739,7 +1739,7 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
             problems.extend(
                 f"step {step.name!r} directive {key!r}: {problem}"
                 for problem in directive_cls.referenced_step_problems(
-                    config, step, referenced
+                    config, referenced
                 )
             )
 
@@ -1836,7 +1836,6 @@ class Directive(Transform[LiveStep], t.Protocol):
     def referenced_step_problems(
         cls,
         config: Mapping[str, t.Any],
-        step: LiveStep,
         referenced: Mapping[str, LiveStep],
     ) -> Sequence[str]:
         """Check what the steps this directive references are, at schedule time.
@@ -1850,8 +1849,6 @@ class Directive(Transform[LiveStep], t.Protocol):
         ----------
         config : Mapping[str, t.Any]
             This directive's own configuration mapping.
-        step : LiveStep
-            The step the directive is configured on.
         referenced : Mapping[str, LiveStep]
             The steps of this workplan that `referenced_steps` names, by name.
 

@@ -71,8 +71,9 @@ steps:
         num_cpus: 16  # yours
 
   # Advisory: ocean-metrics' own mid-run-check suite, on segment-01's restarts.
-  # outputs and grid are written out here; this is the same as
-  # `directives: {outputs-from: {steps: [segment-01]}}`, as the other checks use.
+  # outputs and grid are written out here. Since the segments run on Forge's
+  # grid, this is the same as `directives: {outputs-from: {steps: [segment-01]}}`,
+  # which the other checks use.
   - name: check-01
     application: ocean_metrics
     blueprint: inline
@@ -161,8 +162,8 @@ steps:
   # A report on the whole run: a copy of ocean-metrics' final-report suite with
   # the pages you want. outputs-from fills its one refresh: source with the
   # restarts of every segment, in this order, and the grid; its reference and
-  # catalog go into this step. In your copy, edit the block between the "setup" markers, which was
-  # written for another run:
+  # catalog go into this step. In your copy, edit the block between the "setup"
+  # markers, which was written for another run:
   # - remove run_info, and the cover page finds this run's workplan from the
   #   restarts;
   # - remove catalog_search_paths, and name the observation catalogs under

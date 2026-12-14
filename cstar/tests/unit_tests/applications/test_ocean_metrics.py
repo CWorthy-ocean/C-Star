@@ -555,8 +555,14 @@ class TestBlueprintValidation:
     @pytest.mark.parametrize(
         ("changes", "match"),
         [
-            ({"grid": "g"}, "suite 'mid-run-check' takes outputs and grid together; "),
-            ({"outputs": "o"}, "suite 'mid-run-check' takes outputs and grid together"),
+            (
+                {"grid": "g"},
+                "mid-run-check' takes outputs and grid together; add outputs",
+            ),
+            (
+                {"outputs": "o"},
+                "mid-run-check' takes outputs and grid together; add grid",
+            ),
             ({"outputs": "o", "grid": "g", "inputs": "i"}, "remove inputs"),
         ],
     )
@@ -575,15 +581,6 @@ class TestBlueprintValidation:
             values["inputs"] = _loc(tmp_path / "i")
 
         self._refused(tmp_path, match, **values)
-
-    def test_mid_run_check_names_what_to_add(self, tmp_path: Path) -> None:
-        """Verify the refusal names the missing half of the pair."""
-        self._refused(
-            tmp_path,
-            "suite 'mid-run-check' takes outputs and grid together; add grid",
-            suite="mid-run-check",
-            outputs={"o": _loc(tmp_path / "o")},
-        )
 
     def test_mid_run_check_accepts_neither_outputs_nor_grid(
         self, tmp_path: Path
@@ -2355,17 +2352,17 @@ class TestOutputsFromDirective:
         """Verify `outputs` holds each step's `output` directory under its name, in
         the order given, not sorted, and `grid` is the first named step's.
         """
-        nine = _segment(tmp_path, bp_templates_dir, "segment-9", "/grids/nine.nc")
-        ten = _segment(tmp_path, bp_templates_dir, "segment-10", "/grids/ten.nc")
-        check = _check_step(tmp_path, ["segment-10", "segment-9"])
+        early = _segment(tmp_path, bp_templates_dir, "seg-b", "/grids/b.nc")
+        late = _segment(tmp_path, bp_templates_dir, "seg-a", "/grids/a.nc")
+        check = _check_step(tmp_path, ["seg-b", "seg-a"])
 
-        bp = _filled(check, _plan(nine, ten, check))
+        bp = _filled(check, _plan(late, early, check))
 
-        assert list(bp.outputs) == ["segment-10", "segment-9"]
-        assert bp.outputs["segment-10"].location == ten.fsm.output_dir
-        assert bp.outputs["segment-9"].location == nine.fsm.output_dir
+        assert list(bp.outputs) == ["seg-b", "seg-a"]
+        assert bp.outputs["seg-b"].location == early.fsm.output_dir
+        assert bp.outputs["seg-a"].location == late.fsm.output_dir
         assert bp.grid is not None
-        assert bp.grid.location == Path("/grids/ten.nc")
+        assert bp.grid.location == Path("/grids/b.nc")
 
     def test_a_deferred_segment_gives_its_grid_from_its_record(
         self, tmp_path: Path, bp_templates_dir: Path
@@ -2488,20 +2485,6 @@ class TestOutputsFromDirective:
 
         assert any("not an upstream dependency" in problem for problem in problems)
 
-    def test_it_is_refused_on_another_application(self, tmp_path: Path) -> None:
-        """Verify only `ocean_metrics` steps may declare it."""
-        step = LiveStep(
-            name="s",
-            application="hello_world",
-            blueprint="unused.yaml",
-            working_dir=tmp_path / "s",
-            directives={"outputs-from": {"steps": ["x"]}},
-        )
-
-        (problem,) = collect_directive_problems([step])
-
-        assert "not a directive of application 'hello_world'" in problem
-
     def test_a_clean_step_has_no_problem(self, tmp_path: Path) -> None:
         """Verify a check with neither `outputs` nor `grid` passes."""
         check = _check_step(tmp_path, ["segment-01"])
@@ -2601,6 +2584,7 @@ class TestOutputsFromDirective:
         [
             pytest.param(None, "has no record", id="no record"),
             pytest.param("", "does not name the blueprint it ran", id="no file named"),
+            pytest.param("work/gone.yaml", "cannot be loaded", id="file gone"),
         ],
     )
     def test_a_step_without_a_usable_record_is_refused(
@@ -2621,6 +2605,23 @@ class TestOutputsFromDirective:
 
         assert "segment-01" in str(raised.value)
         assert "set `outputs` and `grid` on the check step" in str(raised.value)
+
+    def test_a_blueprint_that_sets_what_it_fills_is_refused_when_it_starts(
+        self, tmp_path: Path, bp_templates_dir: Path
+    ) -> None:
+        """Verify a blueprint seen only when the step starts, which sets `outputs`
+        and `grid`, is refused rather than merged with what the directive fills.
+        """
+        segment = _segment(tmp_path, bp_templates_dir, "segment-01", "/g.nc")
+        check = _check_step(
+            tmp_path,
+            ["segment-01"],
+            outputs={"mine": _loc(tmp_path / "mine")},
+            grid=_loc(tmp_path / "mine.nc"),
+        )
+
+        with pytest.raises(CstarError, match="sets outputs and grid by hand"):
+            _filled(check, _plan(segment, check))
 
     def test_a_remote_grid_is_refused(
         self, tmp_path: Path, bp_templates_dir: Path

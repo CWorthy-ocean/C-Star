@@ -4281,7 +4281,7 @@ def test_collect_directive_problems_gives_the_hook_the_local_referenced_steps(
     monkeypatch : pytest.MonkeyPatch
         Fixture used to make the test directive one the step may declare.
     """
-    received: list[tuple[str, list[str]]] = []
+    received: list[list[str]] = []
 
     class HookDirective(OverrideDirective):
         """Directive that names two local steps and one external one."""
@@ -4298,10 +4298,9 @@ def test_collect_directive_problems_gives_the_hook_the_local_referenced_steps(
         def referenced_step_problems(
             cls,
             config: Mapping[str, t.Any],
-            step: LiveStep,
             referenced: Mapping[str, LiveStep],
         ) -> Sequence[str]:
-            received.append((step.name, list(referenced)))
+            received.append(list(referenced))
             return [f"saw {sorted(referenced)}"]
 
     def live(name: str, *depends_on: str, **extra: t.Any) -> LiveStep:
@@ -4330,7 +4329,7 @@ def test_collect_directive_problems_gives_the_hook_the_local_referenced_steps(
     finally:
         DirectiveConfig.directive_map.pop(HookDirective.key(), None)
 
-    assert received == [("c", ["a", "b"])]
+    assert received == [["a", "b"]]
     assert "step 'c' directive 'hook-test': saw ['a', 'b']" in problems
     assert any("far@run" in problem for problem in problems)
 
