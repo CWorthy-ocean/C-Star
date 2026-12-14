@@ -366,15 +366,16 @@ hidden. Unhiding it makes it an ordinary option that follows this rule from
 then on, with a release note.
 
 **Experimental applications.** An application marked experimental warns so
-on every check, submit and run; today that is ``carbonate_process_model``. While
-it is experimental, its
+on every check, submit and run; today those are ``carbonate_process_model``
+and ``ocean_metrics``. While it is experimental, its
 blueprint fields and behavior can change in any release without a deprecation,
 and a schema change needs no migration: a breaking change still bumps the major
 ``schema_version`` but registers no ``SchemaAdapter``, so an older blueprint is
 refused with guidance for updating it by hand (see "Versioning the Blueprint
-Schema" in :doc:`developers/custom_applications`). Each change still gets a
-release note. Declaring the application stable brings it under these rules
-from then on.
+Schema" in :doc:`developers/custom_applications`), and an inline workplan step
+whose overrides name a changed field fails ``cstar workplan check``. Each change
+still gets a release note. Declaring the application stable brings it under
+these rules from then on.
 
 Renaming or restructuring a field of a catalog spec (ModelSpec, DomainSpec,
 ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a

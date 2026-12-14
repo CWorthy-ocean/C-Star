@@ -217,7 +217,7 @@
         }
     },
     "additionalProperties": false,
-    "description": "A blueprint for checking a run with an ocean-metrics suite.",
+    "description": "An experimental blueprint for checking a run with an ocean-metrics suite; its\nfields may change in any release without a deprecation period.",
     "properties": {
         "$schema": {
             "description": "The URL of the published JSON schema the blueprint follows.",
