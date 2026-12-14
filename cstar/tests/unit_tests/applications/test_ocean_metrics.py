@@ -10,9 +10,11 @@ import enum
 import glob
 import importlib.machinery
 import logging
+import shutil
 import subprocess
 import sys
 import types
+import typing as t
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +44,7 @@ from cstar.applications.ocean_metrics import (
 )
 from cstar.base.exceptions import CstarError
 from cstar.cli.blueprint.check import app as blueprint_check
+from cstar.cli.workplan.check import app as check_app
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration import transforms
@@ -53,7 +56,7 @@ from cstar.orchestration.manifest import (
 )
 from cstar.orchestration.models import BlueprintIdentity, PathLocation, Step, Workplan
 from cstar.orchestration.orchestration import synthesize_blueprint
-from cstar.orchestration.serialization import serialize
+from cstar.orchestration.serialization import deserialize, serialize
 from cstar.orchestration.transforms import WorkplanTransformer
 
 SUITE_KEYS = {
@@ -579,20 +582,28 @@ class TestBlueprintValidation:
 
         self._refused(tmp_path, match, **values)
 
-    @pytest.mark.parametrize("field", ["outputs", "inputs", "grid"])
-    def test_a_suite_file_takes_no_input_fields(
-        self, tmp_path: Path, field: str
-    ) -> None:
-        """Verify a suite file is refused with any of the fields a template reads."""
-        value: Any = (
-            {"x": _loc(tmp_path / "x")} if field == "outputs" else _loc(tmp_path)
-        )
-
+    def test_a_suite_file_takes_no_inputs(self, tmp_path: Path) -> None:
+        """Verify a suite file is refused with `inputs`, which only `input-check`
+        reads.
+        """
         self._refused(
             tmp_path,
-            f"a suite_file reads the files its own refresh: block names; remove {field}",
+            "a suite_file takes only outputs and grid, which fill its one refresh: "
+            "source; remove inputs",
             suite_file=_loc(tmp_path / "s.yaml"),
-            **{field: value},
+            outputs={"x": _loc(tmp_path / "x")},
+            inputs=_loc(tmp_path),
+        )
+
+    def test_a_suite_file_takes_grid_only_with_outputs(self, tmp_path: Path) -> None:
+        """Verify a suite file is refused with a grid but no outputs, since the
+        grid goes only into a source filled from outputs.
+        """
+        self._refused(
+            tmp_path,
+            "a suite_file takes grid only with outputs",
+            suite_file=_loc(tmp_path / "s.yaml"),
+            grid=_loc(tmp_path / "g.nc"),
         )
 
     def test_an_unknown_template_is_refused(self, tmp_path: Path) -> None:
@@ -632,6 +643,15 @@ class TestBlueprintValidation:
                 "context": {"logs": _loc(tmp_path), "_x1": _loc(tmp_path)},
                 "gate": True,
             },
+            {
+                "suite_file": _loc(tmp_path / "s.yaml"),
+                "outputs": {"o": _loc(tmp_path / "o")},
+            },
+            {
+                "suite_file": _loc(tmp_path / "s.yaml"),
+                "outputs": {"o": _loc(tmp_path / "o")},
+                "grid": _loc(tmp_path / "g.nc"),
+            },
         ]
 
         built = [
@@ -639,9 +659,17 @@ class TestBlueprintValidation:
             for form in forms
         ]
 
-        assert [bp.suite for bp in built] == ["mid-run-check", "input-check", None]
+        assert [bp.suite for bp in built] == [
+            "mid-run-check",
+            "input-check",
+            None,
+            None,
+            None,
+        ]
         assert built[2].gate is True
         assert set(built[2].context) == {"logs", "_x1"}
+        assert list(built[4].outputs) == ["o"]
+        assert built[4].grid == PathLocation(location=tmp_path / "g.nc")
 
     def test_an_inline_step_can_set_every_path_field(
         self, om: FakeOceanMetrics
@@ -955,6 +983,186 @@ class TestSuiteFile:
 
         with pytest.raises(CstarError, match="does not hold a mapping"):
             await _make_runner(bp).run()
+
+
+SOURCE_SUITE = """\
+name: final-report
+catalog_search_paths:
+  - rel_cat
+refresh:
+  catalog: /their/run/catalogs/model.yaml
+  sources:
+    - name: model
+      files: /their/run/output_rst.*.nc
+      grid: /their/run/grid.nc
+      ref: /their/run/refs/model.parquet
+      keep: latest-per-file
+  forcing:
+    - name: bry
+defaults:
+  test: model
+pages:
+  - title: P
+"""
+"""A suite file with one `refresh:` source, written for another run's paths."""
+
+
+class TestSuiteFileFromOutputs:
+    """A suite file given `outputs` reads them through its one `refresh:` source."""
+
+    @staticmethod
+    def _bp(
+        tmp_path: Path, text: str = SOURCE_SUITE, **changes: Any
+    ) -> tuple[OceanMetricsBlueprint, Path]:
+        suite_file = _touch(tmp_path / "suites" / "mine.yaml", text)
+        bp = _make_bp(tmp_path, suite=None, suite_file=_loc(suite_file), **changes)
+        return bp, suite_file
+
+    async def test_outputs_fill_the_source_and_its_paths_go_in_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the source reads each segment's escaped restarts in segment order
+        and the blueprint's grid, its reference and the refresh's catalog go
+        under the step, that catalog is searched last, and the rest of the suite
+        and the user's file are left as they were.
+        """
+        tmp_path = tmp_path.resolve()
+        bp, suite_file = self._bp(tmp_path, catalogs={"obs": _loc(tmp_path / "obs")})
+        before = suite_file.read_bytes()
+        restarts = [
+            glob.escape(str(rst))
+            for seg in ("seg-01", "seg-02", "seg-0[3]")
+            for rst in sorted((tmp_path / "run" / "tasks" / seg / "output").iterdir())
+        ]
+
+        await _make_runner(bp).run()
+
+        output = _step(bp) / "output"
+        suite = _suite(bp)
+        assert suite["refresh"] == {
+            "catalog": str(output / "catalogs" / "model.yaml"),
+            "sources": [
+                {
+                    "name": "model",
+                    "files": restarts,
+                    "grid": str(tmp_path / "grid.nc"),
+                    "ref": str(output / "refs" / "model.parquet"),
+                    "keep": "latest-per-file",
+                }
+            ],
+            "forcing": [{"name": "bry"}],
+        }
+        assert suite["catalog_search_paths"] == [
+            str(tmp_path / "obs"),
+            str(suite_file.parent / "rel_cat"),
+            str(output / "catalogs"),
+        ]
+        assert suite["defaults"] == {"test": "model"}
+        assert suite["pages"] == [{"title": "P"}]
+        assert suite_file.read_bytes() == before
+        assert om.argvs == []
+        assert om.run_paths == [_step(bp) / "work" / "suite.yaml"]
+
+    async def test_without_a_grid_the_source_keeps_its_own(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a blueprint without `grid` leaves the source's grid as the suite
+        file has it, while its files still come from `outputs`.
+        """
+        bp, _ = self._bp(tmp_path, grid=None)
+
+        await _make_runner(bp).run()
+
+        (source,) = _suite(bp)["refresh"]["sources"]
+        assert source["grid"] == "/their/run/grid.nc"
+        assert len(source["files"]) == 6
+
+    async def test_without_outputs_the_source_is_left_alone(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify a suite file without `outputs` keeps the files, reference and
+        catalog its own refresh: block names.
+        """
+        bp, _ = self._bp(tmp_path, outputs={}, grid=None)
+
+        await _make_runner(bp).run()
+
+        suite = _suite(bp)
+        assert suite["refresh"] == yaml.safe_load(SOURCE_SUITE)["refresh"]
+        assert suite["catalog_search_paths"] == [str(tmp_path / "suites" / "rel_cat")]
+
+    @pytest.mark.parametrize(
+        ("refresh", "match"),
+        [
+            ("", "has 0"),
+            ("refresh:\n  catalog: c.yaml\n", "has 0"),
+            (
+                "refresh:\n  catalog: c.yaml\n  sources:\n    - name: a\n    - name: b\n",
+                "has 2",
+            ),
+            ("refresh:\n  catalog: c.yaml\n  sources:\n    - files: x\n", "no name"),
+        ],
+    )
+    async def test_a_suite_without_one_named_source_fails_the_step(
+        self, tmp_path: Path, om: FakeOceanMetrics, refresh: str, match: str
+    ) -> None:
+        """Verify `outputs` with a suite file that has no source, several, or one
+        without a name fails the step, naming the file, before the suite runs.
+        """
+        bp, suite_file = self._bp(tmp_path, text=f"name: mine\n{refresh}")
+
+        with pytest.raises(CstarError, match=match) as excinfo:
+            await _make_runner(bp).run()
+
+        assert str(suite_file) in str(excinfo.value)
+        assert om.run_paths == []
+
+    def test_check_refuses_a_suite_file_without_one_source(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `workplan check` refuses a suite file that exists and has two
+        sources, before any step runs.
+        """
+        two = "refresh:\n  catalog: c.yaml\n  sources:\n    - name: a\n    - name: b\n"
+        bp, suite_file = self._bp(tmp_path, text=two)
+
+        problems = OceanMetricsApplication().blueprint_problems(bp)
+
+        assert len(problems) == 1
+        assert "has 2" in problems[0]
+        assert str(suite_file) in problems[0]
+
+    def test_check_reports_a_suite_file_it_cannot_read(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `workplan check` reports a suite file that is not YAML, rather
+        than raising.
+        """
+        bp, suite_file = self._bp(tmp_path, text="name: [unclosed\n")
+
+        problems = OceanMetricsApplication().blueprint_problems(bp)
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"the suite file {suite_file} cannot be read")
+
+    @pytest.mark.parametrize("form", ["missing", "no outputs", "one source"])
+    def test_check_passes_what_it_cannot_or_need_not_judge(
+        self, tmp_path: Path, om: FakeOceanMetrics, form: str
+    ) -> None:
+        """Verify `workplan check` passes a suite file that is not there yet, a
+        two-source suite read without `outputs`, and a one-source suite.
+        """
+        two = "refresh:\n  catalog: c.yaml\n  sources:\n    - name: a\n    - name: b\n"
+        if form == "missing":
+            bp = _make_bp(
+                tmp_path, suite=None, suite_file=_loc(tmp_path / "later.yaml")
+            )
+        elif form == "no outputs":
+            bp, _ = self._bp(tmp_path, text=two, outputs={}, grid=None)
+        else:
+            bp, _ = self._bp(tmp_path)
+
+        assert list(OceanMetricsApplication().blueprint_problems(bp)) == []
 
 
 # ----------------------------------------------------------------------------
@@ -1840,3 +2048,163 @@ def test_the_real_new_writes_a_suite_the_step_can_finish(
 
     om_api.config.SuiteConfig.model_validate(raw)
     assert raw["defaults"]["logs"] == str(tmp_path)
+
+
+def test_the_real_final_report_takes_its_source_from_outputs(tmp_path: Path) -> None:
+    """Verify ocean-metrics' shipped final-report suite, filled from `outputs` with
+    the step's keys set, is a valid `SuiteConfig` that reads the segments' restarts.
+
+    Skipped where ocean-metrics is not installed, as in CI.
+    """
+    pytest.importorskip("ocean_metrics")
+    om_api = app._import_ocean_metrics()
+    tmp_path = tmp_path.resolve()
+    suite_file = tmp_path / "final-report.yaml"
+    shutil.copy(Path(om_api.new.TEMPLATE).with_name("final-report.yaml"), suite_file)
+    bp = _make_bp(tmp_path, suite=None, suite_file=_loc(suite_file))
+    step_root = bp.effective_working_dir
+
+    raw = app._fill_source(
+        app._load_suite_file(suite_file),
+        path=suite_file,
+        restarts=app.find_restarts(bp.outputs),
+        grid=bp.grid,
+        step_root=step_root,
+    )
+    config = om_api.config.SuiteConfig.model_validate(
+        app._set_step_keys(raw, bp, step_root)
+    )
+
+    assert config.refresh is not None
+    (source,) = config.refresh.sources
+    assert source.files == [
+        glob.escape(str(rst))
+        for seg in ("seg-01", "seg-02", "seg-0[3]")
+        for rst in sorted((tmp_path / "run" / "tasks" / seg / "output").iterdir())
+    ]
+    assert source.grid == str(tmp_path / "grid.nc")
+    assert Path(source.ref).is_relative_to(step_root / "output")
+    assert Path(config.refresh.catalog).is_relative_to(step_root / "output")
+
+
+# ----------------------------------------------------------------------------
+# 12. The bundled workplan template
+# ----------------------------------------------------------------------------
+
+TEMPLATE_NAME = "ocean_metrics_checks.yaml"
+"""The bundled workplan template that checks a run between its segments."""
+FORGE_BLUEPRINT = (
+    Path(cstar.__file__).resolve().parents[1]
+    / "docs"
+    / "tutorials"
+    / "forge_blueprint_wio_spinup.yaml"
+)
+"""A Forge blueprint to stand in for the user's in the template."""
+
+
+class TestWorkplanTemplate:
+    """The template runs a check after each segment, advisory or in series."""
+
+    @staticmethod
+    def _host(tmp_path: Path, wp_templates_dir: Path) -> Path:
+        """Copy the template beside a Forge blueprint, as a user would fill it."""
+        wp_path = tmp_path / TEMPLATE_NAME
+        shutil.copy(wp_templates_dir / TEMPLATE_NAME, wp_path)
+        shutil.copy(FORGE_BLUEPRINT, tmp_path / "forge_blueprint.yaml")
+        return wp_path
+
+    @staticmethod
+    def _steps(wp_templates_dir: Path) -> dict[str, Step]:
+        wp = deserialize(wp_templates_dir / TEMPLATE_NAME, Workplan)
+        return {step.name: step for step in wp.steps}
+
+    def test_workplan_check_accepts_it(
+        self, tmp_path: Path, wp_templates_dir: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `cstar workplan check` resolves every step of the template, its
+        check steps included, with ocean-metrics installed.
+        """
+        wp_path = self._host(tmp_path, wp_templates_dir)
+
+        result = CliRunner().invoke(check_app, [wp_path.as_posix()], color=False)
+
+        assert result.exit_code == 0, result.output
+        assert "resolved for 8 step(s)" in result.stdout
+
+    def test_workplan_check_refuses_it_without_ocean_metrics(
+        self, tmp_path: Path, wp_templates_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify the check steps are refused, with the install hint, where
+        ocean-metrics is not installed.
+        """
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        wp_path = self._host(tmp_path, wp_templates_dir)
+
+        result = CliRunner().invoke(check_app, [wp_path.as_posix()], color=False)
+
+        assert result.exit_code == 1
+        assert "cannot run" in result.output
+        assert "pip install ocean-metrics" in result.output
+
+    def test_each_check_reads_its_own_segment(self, wp_templates_dir: Path) -> None:
+        """Verify each check waits for its segment only and reads only that
+        segment's output, on the Forge step's grid, with `gate` off.
+        """
+        steps = self._steps(wp_templates_dir)
+        checks = {f"check-0{i}": f"segment-0{i}" for i in (1, 2, 3)}
+
+        for check, segment in checks.items():
+            overrides = steps[check].blueprint_overrides
+            assert steps[check].application == APP_NAME
+            assert steps[check].is_inline
+            assert steps[check].depends_on == [segment]
+            assert overrides["outputs"] == {
+                segment: {"location": f"{{{{output_dir: {segment}}}}}"}
+            }
+            grid = t.cast("dict[str, str]", overrides["grid"])
+            assert grid["location"].startswith("{{root_dir: forge}}/input_data/")
+            assert overrides.get("gate", False) is False
+
+    def test_advisory_checks_hold_nothing_back(self, wp_templates_dir: Path) -> None:
+        """Verify no step waits for an advisory check, so the run goes on while it
+        checks.
+        """
+        steps = self._steps(wp_templates_dir)
+
+        waited_for = {dep for step in steps.values() for dep in step.depends_on}
+
+        assert {"check-01", "check-03"}.isdisjoint(waited_for)
+        assert steps["segment-02"].depends_on == ["forge", "segment-01"]
+
+    def test_a_check_in_series_holds_back_the_next_segment(
+        self, wp_templates_dir: Path
+    ) -> None:
+        """Verify the next segment waits for the check in series, and still
+        continues from the segment before it.
+        """
+        steps = self._steps(wp_templates_dir)
+
+        waiting = [
+            name for name, step in steps.items() if "check-02" in step.depends_on
+        ]
+
+        assert waiting == ["segment-03"]
+        assert steps["segment-03"].depends_on == ["forge", "segment-02", "check-02"]
+        assert steps["segment-03"].directives == {
+            "continue-from": {"step": "segment-02"}
+        }
+        assert steps["check-02"].blueprint_overrides["gate"] is False
+
+    def test_the_final_report_reads_every_segment(self, wp_templates_dir: Path) -> None:
+        """Verify the final report waits for every segment, not for the checks,
+        and reads their outputs in order through a suite file.
+        """
+        segments = ["segment-01", "segment-02", "segment-03"]
+        final = self._steps(wp_templates_dir)["final-report"]
+
+        assert final.depends_on == segments
+        assert "suite_file" in final.blueprint_overrides
+        assert final.blueprint_overrides["outputs"] == {
+            segment: {"location": f"{{{{output_dir: {segment}}}}}"}
+            for segment in segments
+        }
