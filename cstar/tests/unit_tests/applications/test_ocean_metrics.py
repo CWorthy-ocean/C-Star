@@ -41,8 +41,10 @@ from cstar.applications.ocean_metrics import (
     OceanMetricsRunner,
     OutputsFromDirective,
     find_restarts,
+    find_stream_files,
     judge,
     segment_restarts,
+    segment_stream_files,
 )
 from cstar.base.env import ENV_CSTAR_DATA_HOME, ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarError
@@ -2093,7 +2095,7 @@ def test_the_real_final_report_takes_its_source_from_outputs(tmp_path: Path) -> 
     raw = app._fill_source(
         app._load_suite_file(suite_file),
         bp,
-        restarts=app.find_restarts(bp.outputs),
+        files=app.find_restarts(bp.outputs),
         step_root=step_root,
     )
     config = om_api.config.SuiteConfig.model_validate(
@@ -2110,6 +2112,390 @@ def test_the_real_final_report_takes_its_source_from_outputs(tmp_path: Path) -> 
     assert source.grid == str(tmp_path / "grid.nc")
     assert Path(source.ref).is_relative_to(step_root / "output")
     assert Path(config.refresh.catalog).is_relative_to(step_root / "output")
+
+
+# ----------------------------------------------------------------------------
+# 11b. Suite sources filled from output streams
+# ----------------------------------------------------------------------------
+
+STREAM_KINDS = {
+    "rst": ArtifactKind.restart,
+    "avg": ArtifactKind.average,
+    "bgc_avg": ArtifactKind.output,
+    "cdr": ArtifactKind.cdr_output,
+}
+"""The kind a ucla_roms step's record gives each stream's files."""
+
+STREAMS_SUITE = """\
+name: averages
+catalog_search_paths:
+  - rel_cat
+refresh:
+  catalog: /their/run/catalogs/model.yaml
+  sources:
+    - name: bgc_avg
+      files: /their/bgc.nc
+      subchunk: {ocean_time: 4}
+    - name: model
+      keep: latest-per-file
+    - name: physics_avg
+      files: /their/phys.nc
+pages:
+  - title: P
+    section: A section.
+"""
+"""A suite file with three sources, in an order that is not `STREAMS` order."""
+STREAMS = {"model": "rst", "physics_avg": "avg", "bgc_avg": "bgc_avg"}
+"""A mixed suite: restarts beside two averaged streams."""
+
+
+def _stream_segment(
+    run: Path, name: str, days: Sequence[int], *, record: bool = True
+) -> Path:
+    """Create a step's `output` with each stream's files, and a record listing them.
+
+    Beside them lie an unrecorded `avg` file and a partitioned piece of one.
+    """
+    root = run / "tasks" / name
+    output = root / "output"
+    listed: list[Product] = []
+    for stream, kind in STREAM_KINDS.items():
+        for day in days:
+            file = _touch(output / f"output_{stream}.201201{day:02d}000000.nc")
+            listed.append(Product(kind=kind, path=file.relative_to(root).as_posix()))
+    _touch(output / "output_avg.20991231000000.nc")
+    _touch(output / "output_avg.20120101000000.0.nc")
+    if record:
+        write_step_record(
+            root,
+            StepRecord(
+                step=name,
+                application="ucla_roms",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="ucla_roms", name="bp"
+                ),
+                outcome="completed",
+                finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+                products=listed,
+            ),
+        )
+    return output
+
+
+def _outputs(*dirs: Path) -> dict[str, PathLocation]:
+    return {d.parent.name: PathLocation(location=d) for d in dirs}
+
+
+def _names(files: Sequence[Path]) -> list[str]:
+    return [f"{f.parent.parent.name}/{f.name}" for f in files]
+
+
+class TestStreamFiles:
+    """`segment_stream_files` and `find_stream_files` locate one stream's files."""
+
+    @pytest.mark.parametrize("stream", list(STREAM_KINDS))
+    def test_the_record_gives_each_stream_its_own_files(
+        self, tmp_path: Path, stream: str
+    ) -> None:
+        """Verify a stream, whatever kind the record gives it, gets exactly its
+        recorded files: not another stream's, an unrecorded file, or a piece.
+        """
+        output = _stream_segment(tmp_path, "seg-01", (1, 2))
+
+        found = segment_stream_files(output, stream)
+
+        assert [f.name for f in found] == [
+            f"output_{stream}.20120101000000.nc",
+            f"output_{stream}.20120102000000.nc",
+        ]
+
+    def test_files_come_in_outputs_order(self, tmp_path: Path) -> None:
+        """Verify each stream's files follow `outputs`, not the sorted order."""
+        seg_b = _stream_segment(tmp_path, "seg-b", (3, 4))
+        seg_a = _stream_segment(tmp_path, "seg-a", (1, 2))
+
+        for stream in STREAM_KINDS:
+            found = find_stream_files(_outputs(seg_b, seg_a), stream)
+            assert _names(found) == [
+                f"{seg}/output_{stream}.201201{day:02d}000000.nc"
+                for seg, days in (("seg-b", (3, 4)), ("seg-a", (1, 2)))
+                for day in days
+            ]
+
+    def test_a_stream_the_record_does_not_list_is_refused(self, tmp_path: Path) -> None:
+        """Verify the message names the source, the stream and what is listed."""
+        output = _stream_segment(tmp_path, "seg-01", (1,))
+        record = tmp_path / "tasks" / "seg-01"
+        write_step_record(
+            record,
+            StepRecord(
+                step="seg-01",
+                application="ucla_roms",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="ucla_roms", name="bp"
+                ),
+                outcome="completed",
+                finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+                products=[
+                    Product(kind=kind, path=f"output/output_{stream}.20120101000000.nc")
+                    for stream, kind in STREAM_KINDS.items()
+                    if stream != "cdr"
+                ],
+            ),
+        )
+        _touch(output / "output_cdr.20120101000000.nc")
+
+        with pytest.raises(FileNotFoundError) as raised:
+            find_stream_files(_outputs(output), "cdr")
+
+        message = str(raised.value)
+        assert message.startswith("outputs 'seg-01': ")
+        assert f"no `cdr` files in {output.resolve()}" in message
+        assert "it lists: avg, bgc_avg, rst" in message
+
+    def test_a_recorded_file_missing_on_disk_is_refused(self, tmp_path: Path) -> None:
+        """Verify a recorded file that is gone is refused, naming it."""
+        output = _stream_segment(tmp_path, "seg-01", (1,))
+        (output / "output_avg.20120101000000.nc").unlink()
+
+        with pytest.raises(CstarError, match=r"output_avg\.20120101000000\.nc"):
+            segment_stream_files(output, "avg")
+
+    def test_a_directory_without_a_record_is_searched_by_name(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify with no record the directory itself is searched, not below it, and
+        only whole files of the stream are taken.
+        """
+        output = _stream_segment(tmp_path, "seg-01", (1, 2), record=False)
+        _touch(output / "sub" / "output_avg.20130101000000.nc")
+
+        found = segment_stream_files(output, "avg")
+
+        assert [f.name for f in found] == [
+            "output_avg.20120101000000.nc",
+            "output_avg.20120102000000.nc",
+            "output_avg.20991231000000.nc",
+        ]
+
+    def test_a_directory_without_the_stream_or_a_record_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify a searched directory with no file of the stream says so."""
+        output = _stream_segment(tmp_path, "seg-01", (1,), record=False)
+
+        with pytest.raises(FileNotFoundError, match="outputs 'seg-01': No `his` files"):
+            find_stream_files(_outputs(output), "his")
+
+    def test_a_file_is_taken_only_for_its_own_stream(self, tmp_path: Path) -> None:
+        """Verify a file source gives its file for its stream, and is refused for
+        another stream.
+        """
+        avg = _touch(tmp_path / "output_avg.20120101000000.nc")
+        sources = {"one": PathLocation(location=avg)}
+
+        assert segment_stream_files(avg, "bgc_avg") == []
+        assert find_stream_files(sources, "avg") == [avg.resolve()]
+        with pytest.raises(FileNotFoundError, match="not a `bgc_avg` output file"):
+            find_stream_files(sources, "bgc_avg")
+
+
+class TestStreamsBlueprint:
+    """`streams` is a suite file's, and names are refused before the run."""
+
+    @staticmethod
+    def _bp(tmp_path: Path, text: str = STREAMS_SUITE, **changes: Any) -> Any:
+        suite_file = _touch(tmp_path / "suites" / "mine.yaml", text)
+        data = {"suite": None, "suite_file": _loc(suite_file), "streams": STREAMS}
+        return _make_bp(tmp_path, **{**data, **changes})
+
+    def test_streams_without_a_suite_file_are_refused(self, tmp_path: Path) -> None:
+        """Verify a template with `streams` is refused."""
+        with pytest.raises(ValidationError, match="remove streams"):
+            _make_bp(tmp_path, streams=STREAMS)
+
+    @pytest.mark.parametrize("name", ["", "a b", "bgc-avg", "avg.nc"])
+    def test_a_stream_that_is_not_a_roms_stream_is_refused(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """Verify a stream name must be letters, digits and underscores."""
+        with pytest.raises(ValidationError, match="streams"):
+            self._bp(tmp_path, streams={"model": name})
+
+    def test_matching_sources_are_no_problem(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify the suite's sources named as `streams` names them pass."""
+        bp = self._bp(tmp_path)
+
+        assert list(OceanMetricsApplication().blueprint_problems(bp)) == []
+
+    @pytest.mark.parametrize(
+        ("streams", "match"),
+        [
+            ({"model": "rst", "bgc_avg": "bgc_avg"}, "has the source physics_avg"),
+            (
+                {**STREAMS, "cdr_avg": "cdr", "his": "his"},
+                "has no source named cdr_avg, his",
+            ),
+        ],
+    )
+    def test_check_refuses_sources_that_do_not_match(
+        self, tmp_path: Path, om: FakeOceanMetrics, streams: dict[str, str], match: str
+    ) -> None:
+        """Verify `workplan check` lists the missing and the extra source names."""
+        bp = self._bp(tmp_path, streams=streams)
+
+        (problem,) = OceanMetricsApplication().blueprint_problems(bp)
+
+        assert match in problem
+        assert "name every source in streams or remove it from the suite" in problem
+
+    @pytest.mark.parametrize(
+        ("text", "match"),
+        [
+            ("refresh:\n  sources:\n    - files: x\n", "needs a name"),
+            ("name: x\n", "needs a name"),
+            (
+                "refresh:\n  sources:\n    - name: a\n    - name: a\n",
+                "repeat the names a",
+            ),
+        ],
+    )
+    def test_check_refuses_unnamed_or_repeated_sources(
+        self, tmp_path: Path, om: FakeOceanMetrics, text: str, match: str
+    ) -> None:
+        """Verify a source without a name, or a name twice, is refused."""
+        bp = self._bp(tmp_path, text=text)
+
+        (problem,) = OceanMetricsApplication().blueprint_problems(bp)
+
+        assert match in problem
+
+    def test_the_directive_refuses_sources_that_do_not_match(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify `outputs-from` checks the suite's sources against `streams`."""
+        suite_file = _touch(tmp_path / "two.yaml", STREAMS_SUITE)
+        check = _check_step(
+            tmp_path,
+            ["segment-01"],
+            suite=None,
+            suite_file=_loc(suite_file),
+            streams={"model": "rst"},
+        )
+
+        problems = OutputsFromDirective.validate_directives(
+            {"steps": ["segment-01"]}, check
+        )
+
+        assert any("has the source bgc_avg, physics_avg" in p for p in problems)
+
+    async def test_streams_without_outputs_are_refused_when_the_step_starts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify the step fails with the message, before ocean-metrics is imported."""
+        monkeypatch.setitem(sys.modules, "ocean_metrics", None)
+        bp = self._bp(tmp_path, outputs={}, grid=None)
+        runner = _make_runner(bp)
+
+        with pytest.raises(CstarError) as raised:
+            await runner.run()
+
+        assert str(raised.value) == app.NO_OUTPUTS_FOR_STREAMS_MESSAGE
+        assert not (_step(bp) / "work").exists()
+
+    async def test_the_runner_fills_each_source_from_its_stream(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify each source reads its stream's recorded files, escaped, in
+        `outputs` order, whatever order the suite lists its sources in; the sources
+        keep their other keys and get their own reference; the `rst` source reads
+        exactly the restarts beside averaged streams; one catalog is named after
+        the first source.
+        """
+        tmp_path = tmp_path.resolve()
+        seg_b = _stream_segment(tmp_path, "seg-b", (3, 4))
+        seg_a = _stream_segment(tmp_path, "seg-a", (1, 2))
+        bp = self._bp(
+            tmp_path,
+            outputs={d.parent.name: _loc(d) for d in (seg_b, seg_a)},
+        )
+
+        await _make_runner(bp).run()
+
+        output = _step(bp) / "output"
+        suite = _suite(bp)
+
+        def files(stream: str) -> list[str]:
+            return [
+                glob.escape(str(d / f"output_{stream}.201201{day:02d}000000.nc"))
+                for d, days in ((seg_b, (3, 4)), (seg_a, (1, 2)))
+                for day in days
+            ]
+
+        def source(name: str, stream: str, **other: Any) -> dict[str, Any]:
+            return {
+                "name": name,
+                **other,
+                "files": files(stream),
+                "ref": str(output / "refs" / f"{name}.parquet"),
+                "grid": str(tmp_path / "grid.nc"),
+            }
+
+        assert suite["refresh"] == {
+            "catalog": str(output / "catalogs" / "bgc_avg.yaml"),
+            "sources": [
+                source("bgc_avg", "bgc_avg", subchunk={"ocean_time": 4}),
+                source("model", "rst", keep="latest-per-file"),
+                source("physics_avg", "avg"),
+            ],
+        }
+        assert suite["catalog_search_paths"][-1] == str(output / "catalogs")
+        assert om.run_paths == [_step(bp) / "work" / "suite.yaml"]
+
+
+def test_the_real_suite_config_takes_three_filled_sources(tmp_path: Path) -> None:
+    """Verify a suite whose three sources are filled from streams is a valid
+    `SuiteConfig` with each source reading its stream's files.
+
+    Skipped where ocean-metrics is not installed, as in CI.
+    """
+    pytest.importorskip("ocean_metrics")
+    om_api = app._import_ocean_metrics()
+    tmp_path = tmp_path.resolve()
+    seg = _stream_segment(tmp_path, "seg-01", (1, 2))
+    suite_file = _touch(tmp_path / "mine.yaml", STREAMS_SUITE)
+    bp = _make_bp(
+        tmp_path,
+        suite=None,
+        suite_file=_loc(suite_file),
+        streams=STREAMS,
+        outputs={"seg-01": _loc(seg)},
+    )
+    step_root = bp.effective_working_dir
+
+    raw = app._fill_source(
+        app._load_suite_file(suite_file),
+        bp,
+        files={
+            name: find_stream_files(bp.outputs, stream)
+            for name, stream in bp.streams.items()
+        },
+        step_root=step_root,
+    )
+    config = om_api.config.SuiteConfig.model_validate(
+        app._set_step_keys(raw, bp, step_root)
+    )
+
+    assert config.refresh is not None
+    by_name = {source.name: source for source in config.refresh.sources}
+    for name, stream in STREAMS.items():
+        assert by_name[name].files == [
+            glob.escape(str(seg / f"output_{stream}.201201{day:02d}000000.nc"))
+            for day in (1, 2)
+        ]
+        assert by_name[name].grid == str(tmp_path / "grid.nc")
 
 
 # ----------------------------------------------------------------------------
