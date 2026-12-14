@@ -6,6 +6,7 @@ application calls into `sys.modules` (see `FakeOceanMetrics`).
 """
 
 import dataclasses
+import enum
 import glob
 import importlib.machinery
 import logging
@@ -987,6 +988,24 @@ class TestJudge:
         assert outcome.failed
         assert outcome.errors[1:] == ("stop: m1: map", "stop: o1: obj")
         assert "2 stop-level problem(s)" in outcome.errors[0]
+
+    def test_an_enum_level_reads_as_its_value(self) -> None:
+        """Verify a level held as an enum member is judged by its value, so a
+        `stop` member still gates.
+        """
+        Level = enum.Enum("Level", {"STOP": "stop", "REPORT": "report"})
+        result = _ResultWithChecks(
+            checks=[
+                {"id": "c1", "level": Level.STOP, "message": "drift"},
+                {"id": "c2", "level": Level.REPORT, "message": "warm"},
+            ]
+        )
+
+        outcome = judge(result, gate=True)
+
+        assert outcome.failed
+        assert outcome.errors[1:] == ("stop: c1: drift",)
+        assert outcome.warnings == ("report: c2: warm",)
 
     def test_a_record_without_an_id_or_message_is_still_described(self) -> None:
         """Verify a record that has neither id nor message is shown whole."""
