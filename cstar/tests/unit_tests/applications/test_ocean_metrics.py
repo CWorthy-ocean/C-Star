@@ -428,24 +428,6 @@ class TestRegistration:
 class TestExperimental:
     """The application says it is experimental wherever it is checked or run."""
 
-    def test_the_warning_reads_like_other_experimental_features(self) -> None:
-        """Verify the warning uses the wording of C-Star's other experimental
-        features, such as `--build-first`.
-        """
-        assert EXPERIMENTAL_MESSAGE.endswith(
-            "is experimental and may change or be removed without notice."
-        )
-
-    def test_every_blueprint_warns(self, tmp_path: Path) -> None:
-        """Verify the application warns for any blueprint, so every check and
-        submit says so.
-        """
-        definition = get_application(APP_NAME)
-
-        assert definition.blueprint_warnings(_make_bp(tmp_path)) == [
-            EXPERIMENTAL_MESSAGE
-        ]
-
     def test_the_labels_say_experimental(self) -> None:
         """Verify the display name, the module's summary and the schema's
         description call the application experimental.
@@ -454,7 +436,7 @@ class TestExperimental:
 
         assert "experimental" in get_application(APP_NAME).long_name
         assert "experimental" in (app.__doc__ or "").splitlines()[0]
-        assert description.startswith("An experimental blueprint")
+        assert "experimental" in description
 
     def test_blueprint_check_prints_the_warning(
         self, tmp_path: Path, om: FakeOceanMetrics

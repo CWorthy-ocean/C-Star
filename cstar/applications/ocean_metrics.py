@@ -8,10 +8,9 @@ into the environment the step runs in (``pip install ocean-metrics``, or C-Star'
 
 The application is experimental: its blueprint fields and behavior may change in any
 release without a deprecation period, and every check, submit and run warns so. A
-breaking change bumps the schema's major version with no ``SchemaAdapter``: a blueprint
-file of the older major is refused, not migrated, by ``cstar blueprint check`` and
-``cstar workplan submit``, with the steps to update it by hand, and an inline workplan
-step whose overrides name a field that changed fails ``cstar workplan check``.
+breaking change bumps the schema's major version with no ``SchemaAdapter``, so a
+blueprint of the older major is refused with the steps to update it by hand rather than
+migrated.
 
 A blueprint names a shipped suite template and the files it reads, or a suite file of
 its own::
@@ -190,9 +189,7 @@ log = get_logger(__name__)
 
 
 class OceanMetricsBlueprint(Blueprint):
-    """An experimental blueprint for checking a run with an ocean-metrics suite; its
-    fields may change in any release without a deprecation period.
-    """
+    """An experimental blueprint for checking a run with an ocean-metrics suite."""
 
     application: str = APP_NAME
     """The application identifier."""
