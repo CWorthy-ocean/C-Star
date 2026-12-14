@@ -498,6 +498,11 @@ class CheckRun:
         proc = run_cstar(
             self.env, "workplan", "submit", "--run-id", self.run_id, str(self.workplan)
         )
+        if SCHEDULED_MESSAGE not in proc.stdout:
+            pytest.fail(
+                f"workplan submit exited {proc.returncode}\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
         for step, finished in before.items():
             while self.finished_at(step) in (None, finished):
                 if time.monotonic() > deadline:
