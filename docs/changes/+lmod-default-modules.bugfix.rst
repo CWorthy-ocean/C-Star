@@ -1,0 +1,1 @@
+On Derecho, steps run by ``cstar workplan submit`` or ``cstar blueprint submit`` no longer stop with a module error about ``cray-mpich/8.1.27``, whether they run with the ``local`` launcher or as PBS jobs.
