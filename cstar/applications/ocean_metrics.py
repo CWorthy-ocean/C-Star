@@ -221,7 +221,8 @@ class OceanMetricsBlueprint(Blueprint):
     inputs: PathLocation | None = Field(default=None)
     """For `input-check`: the directory holding the run's input files."""
     grid: PathLocation | None = Field(default=None)
-    """For a template, or a `suite_file` given `outputs`: the domain's ROMS grid file."""
+    """The domain's ROMS grid file: for a template, and for a `suite_file` together
+    with `outputs`."""
     limits: PathLocation | None = Field(default=None)
     """A limits file the suite judges its findings against; needs an ocean-metrics
     release that reads one."""
