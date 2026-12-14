@@ -28,7 +28,10 @@ its own::
   required.
 - ``suite_file`` is a suite of the user's own (``final-report``, ``model-comparison``),
   whose ``refresh:`` block names the files it reads, so ``outputs``, ``inputs`` and
-  ``grid`` are not given with it. The file is copied, never edited.
+  ``grid`` are not given with it. It is copied to ``work/suite.yaml`` (without its
+  comments), and the copy gets the step's keys; the file itself is not changed. Its
+  relative ``catalog_search_paths`` stay relative to the file, but ocean-metrics reads
+  other relative paths from the step's working directory, so give those absolute.
 
 Every form also takes ``limits`` (a limits file, read by ocean-metrics releases that
 judge findings against limits), ``catalogs`` (observation catalog directories),
@@ -53,8 +56,8 @@ How the step ends:
 - With ``gate: true``, a ``stop`` verdict fails the step, so the steps that depend on
   it are cancelled. To go on, change the limits file or set ``gate: false``, and
   resubmit the run. Other findings are logged and complete the step; a check that
-  could not be evaluated is never a pass. ocean-metrics releases without a verdict
-  report only drawing problems, and ``gate`` then has no effect.
+  could not be evaluated is never a pass. ``cstar workplan check`` refuses
+  ``gate: true`` while the installed ocean-metrics reports no verdict.
 """
 
 import contextlib
@@ -134,9 +137,9 @@ CATALOG_DIRNAME: t.Final[str] = "catalogs"
 CHECKS_FILENAME: t.Final[str] = "checks.json"
 """The file of check records ocean-metrics writes beside its report."""
 
-# What C-Star reads of ocean-metrics' verdict. These follow the check record the
-# integration plan gives ocean-metrics (a `checks` list on `SuiteResult`, each record
-# with a `level`); `judge` is the one place that reads them.
+# What C-Star reads of ocean-metrics' verdict: a `checks` list on `SuiteResult`, each
+# record with a `level`, which ocean-metrics 0.1.1 does not have yet. The names are
+# provisional until a release has them; `judge` is the one place that reads them.
 CHECKS_FIELD: t.Final[str] = "checks"
 """The `SuiteResult` field holding the check records."""
 PASSING_LEVELS: t.Final[frozenset[str]] = frozenset({"pass", "info"})
@@ -240,7 +243,7 @@ class OceanMetricsBlueprint(Blueprint):
 
     @property
     def compute_needs(self) -> ComputeNeeds:
-        """One process on one node: ocean-metrics runs on dask's threads."""
+        """One process on one node, given `DEFAULT_CPUS` CPUs for dask's threads."""
         return ComputeNeeds(tasks=DEFAULT_CPUS, single_node=True)
 
 
@@ -321,6 +324,7 @@ def judge(result: t.Any, *, gate: bool) -> SuiteOutcome:
     findings: list[str] = []
     for record in checks:
         level = _record_field(record, "level")
+        level = getattr(level, "value", level)  # an enum member reads as its value
         if level in PASSING_LEVELS:
             continue
         if level == STOP_LEVEL:
@@ -354,6 +358,17 @@ def ocean_metrics_installed() -> bool:
         return False
 
 
+def _has_field(cls: type, name: str) -> bool:
+    """Whether a class of ocean-metrics declares a field: a dataclass or pydantic
+    field, or a property. Never raises, whatever the class's kind.
+    """
+    return (
+        name in getattr(cls, "__dataclass_fields__", {})
+        or name in getattr(cls, "model_fields", {})
+        or isinstance(getattr(cls, name, None), property)
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class _OceanMetrics:
     """The modules of ocean-metrics the application calls."""
@@ -368,14 +383,12 @@ class _OceanMetrics:
     @property
     def reads_limits(self) -> bool:
         """Whether a suite can name a limits file."""
-        return LIMITS_KEY in self.config.SuiteConfig.model_fields
+        return _has_field(self.config.SuiteConfig, LIMITS_KEY)
 
     @property
     def gives_verdict(self) -> bool:
         """Whether `run_suite` returns check records."""
-        return CHECKS_FIELD in {
-            field.name for field in dataclasses.fields(self.run.SuiteResult)
-        }
+        return _has_field(self.run.SuiteResult, CHECKS_FIELD)
 
 
 def _import_ocean_metrics() -> _OceanMetrics:
@@ -551,7 +564,8 @@ def suite_new_argv(
         str(fs.output_dir),
         "--catalog-dir",
         str(catalog_dir),
-        # replaced below by the blueprint's catalogs; given so that no default lands
+        # given so that ocean-metrics' own default never lands; the blueprint's
+        # catalogs are put before it afterwards (`_set_step_keys`)
         "--shared-catalogs",
         str(catalog_dir),
         "--grid",
@@ -809,45 +823,27 @@ class OceanMetricsApplication(
         Returns
         -------
         Sequence[str]
-            Why ocean-metrics cannot run it: not installed, not importable, or
-            unable to read the blueprint's limits file.
+            Why ocean-metrics cannot run it: not installed, not importable, unable
+            to read the blueprint's limits file, or giving no verdict for `gate`
+            to act on.
         """
         try:
             om = _import_ocean_metrics()
         except CstarError as ex:
             return [str(ex)]
+        problems: list[str] = []
         if blueprint.limits is not None and not om.reads_limits:
-            return [
+            problems.append(
                 "limits names a limits file, which the installed ocean-metrics "
                 "does not read; remove limits or install a release that reads them"
-            ]
-        return ()
-
-    @t.override
-    def blueprint_warnings(self, blueprint: OceanMetricsBlueprint) -> Sequence[str]:
-        """Warn when the check gates but ocean-metrics gives no verdict to gate on.
-
-        Parameters
-        ----------
-        blueprint : OceanMetricsBlueprint
-            The blueprint of the check.
-
-        Returns
-        -------
-        Sequence[str]
-        """
-        if not blueprint.gate:
-            return ()
-        try:
-            om = _import_ocean_metrics()
-        except CstarError:
-            return ()  # a problem, reported by `blueprint_problems`
-        if om.gives_verdict:
-            return ()
-        return [
-            "gate: true has no effect: the installed ocean-metrics reports no "
-            "verdict, so this check cannot stop the run"
-        ]
+            )
+        if blueprint.gate and not om.gives_verdict:
+            problems.append(
+                "gate: true needs a verdict, which the installed ocean-metrics does "
+                "not report, so the check could never stop the run; set gate: false "
+                "or install a release that reports verdicts"
+            )
+        return problems
 
     @t.override
     def artifacts(self, blueprint: OceanMetricsBlueprint) -> Sequence[ArtifactSpec]:
