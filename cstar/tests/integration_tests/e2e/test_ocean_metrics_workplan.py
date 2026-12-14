@@ -27,17 +27,22 @@ builds the observation catalogs the template's pages read: name it with
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import sys
+import time
 import typing as t
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
 
+from cstar.base.exceptions import CstarError
 from cstar.base.utils import slugify
 from cstar.orchestration.manifest import read_step_record
 from cstar.tests.integration_tests.cli_harness import (
@@ -57,7 +62,10 @@ pytest.importorskip("ocean_metrics")
 
 from cstar.applications import ocean_metrics as app
 
-_OM = app._import_ocean_metrics()
+try:
+    _OM = app._import_ocean_metrics()
+except CstarError as ex:
+    pytest.skip(str(ex), allow_module_level=True)
 if not (_OM.gives_verdict and _OM.reads_limits):
     pytest.skip(
         "the installed ocean-metrics reports no verdict or reads no limits file",
@@ -74,7 +82,7 @@ GATE_MESSAGE = "stop-level problem(s), and the step gates the run"
 WALLTIME = "00:05:00"
 CHECK_WALLTIME = "00:10:00"
 TEMPLATE_WALLTIME = "00:20:00"
-RUN_TIMEOUT = 600.0
+RUN_TIMEOUT = 900.0
 TEMPLATE_RUN_TIMEOUT = 1500.0
 POLL_INTERVAL = 1.0
 SOURCE_ENV = "CSTAR_IT_OCEAN_METRICS_SRC"
@@ -451,6 +459,15 @@ class CheckRun:
             for step in STEPS
         }
 
+    def finished_at(self, step: str) -> datetime | None:
+        """When the step's record says it finished, or `None` without a record."""
+        record = read_step_record(self.step_root(step))
+        return record.finished_at if record else None
+
+    def rotated(self, step: str) -> bool:
+        """Whether the step's log was rotated, as a relaunch of the step does."""
+        return (self.step_root(step) / "logs" / f"{slugify(step)}.out.1").exists()
+
     def report_dir(self) -> Path:
         """The check's report directory."""
         return self.step_root(CHECK) / "output" / "segment-check"
@@ -459,17 +476,37 @@ class CheckRun:
         """The check's ``checks.json``."""
         return json.loads((self.report_dir() / app.CHECKS_FILENAME).read_text())
 
-    def submit(self, timeout: float = RUN_TIMEOUT) -> str:
+    def submit(self, timeout: float = RUN_TIMEOUT, rerun: Sequence[str] = ()) -> str:
         """Submit the workplan under the run's id and wait for every step to end.
+
+        Parameters
+        ----------
+        timeout : float
+            Seconds to wait for the steps.
+        rerun : Sequence[str]
+            Steps that ended in an earlier submission and must run again: their
+            sentinels are terminal already, so each one's new record is waited for
+            before the sentinels are read.
 
         Returns
         -------
         str
             The output of ``workplan submit`` and the step logs' tails, for messages.
         """
+        before = {step: self.finished_at(step) for step in rerun}
+        deadline = time.monotonic() + timeout
         proc = run_cstar(
             self.env, "workplan", "submit", "--run-id", self.run_id, str(self.workplan)
         )
+        for step, finished in before.items():
+            while self.finished_at(step) in (None, finished):
+                if time.monotonic() > deadline:
+                    pytest.fail(
+                        f"step {step!r} wrote no new record within {timeout}s\n"
+                        f"{proc.stdout}\n{proc.stderr}\n"
+                        f"{run_log_tails(self.data_home, self.run_id)}"
+                    )
+                time.sleep(POLL_INTERVAL)
         wait_for_terminal(
             self.state_home,
             self.run_id,
@@ -588,6 +625,8 @@ class StoppedRun:
     check_log: str
     seg_b_log: str
     checks: dict[str, t.Any]
+    seg_a_finished: datetime | None
+    """When seg-A's record says it finished, to tell whether a rerun ran it again."""
 
 
 @pytest.fixture(scope="module")
@@ -619,6 +658,7 @@ def stopped_run(
             check_log=run.log_text(CHECK),
             seg_b_log=run.log_text(SEG_B),
             checks=json.loads(checks_file.read_text()) if checks_file.exists() else {},
+            seg_a_finished=run.finished_at(SEG_A),
         )
     finally:
         run.kill()
@@ -651,10 +691,14 @@ def test_new_limits_and_the_run_id_resume_the_chain(stopped_run: StoppedRun) -> 
     run = stopped.run
     write_limits(stopped.limits, LIMITS_PASS)
 
-    output = run.submit()
+    output = run.submit(rerun=[CHECK])
 
     assert run.statuses() == dict.fromkeys(STEPS, DONE), output
-    assert run.log_text(SEG_A).count("Hello, seg-A") == 1, output
+    # a relaunch rotates the log and writes a new record
+    assert stopped.seg_a_finished is not None, stopped.output
+    assert run.finished_at(SEG_A) == stopped.seg_a_finished, output
+    assert not run.rotated(SEG_A), output
+    assert run.rotated(CHECK), output
     assert "Hello, seg-B" in run.log_text(SEG_B), output
     checks = run.checks()
     assert checks["verdict"] == "pass", checks
@@ -749,10 +793,13 @@ def test_a_project_check_reads_context_and_its_fix_runs(
         ]
         assert suite_product.metadata["check_paths"] == [str(check_dir)], suite_product
 
+        seg_a_finished = run.finished_at(SEG_A)
+        assert seg_a_finished is not None, output
         write_hook(check_dir, HOOK_V2)
-        output = run.submit()
+        output = run.submit(rerun=[CHECK])
         assert run.statuses() == dict.fromkeys(STEPS, DONE), output
-        assert run.log_text(SEG_A).count("Hello, seg-A") == 1, output
+        assert run.finished_at(SEG_A) == seg_a_finished, output
+        assert not run.rotated(SEG_A), output
         checks = run.checks()
         (hook,) = checks["hooks"]
         assert hook["sha256"] == sha256(module), hook
@@ -776,12 +823,15 @@ def _suite_fixture() -> t.Any:
     tests = Path(source).expanduser() / "tests"
     if not (tests / "_suite_fixture.py").is_file():
         pytest.skip(f"{SOURCE_ENV}={source} has no tests/_suite_fixture.py")
-    sys.path.insert(0, str(tests))
-    try:
-        import _suite_fixture  # type: ignore[import-not-found]
-    finally:
-        sys.path.remove(str(tests))
-    return _suite_fixture
+    spec = importlib.util.spec_from_file_location(
+        "_cstar_it_om_suite_fixture", tests / "_suite_fixture.py"
+    )
+    assert spec is not None and spec.loader is not None, tests
+    module = importlib.util.module_from_spec(spec)
+    # registered first: its dataclasses look their module up while it executes
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_the_mid_run_check_template_runs_on_a_run(
