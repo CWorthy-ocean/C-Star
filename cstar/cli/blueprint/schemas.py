@@ -82,6 +82,7 @@ def all_applications() -> list[str]:
         "upscaler",
         "cdr_metrics",
         "carbonate_process_model",
+        "ocean_metrics",
         "compress",
     ]
 

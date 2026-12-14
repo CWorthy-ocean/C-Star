@@ -21,6 +21,7 @@ from cstar.applications.compress.blueprint import (
 )
 from cstar.applications.hello_world import HelloWorldBlueprint
 from cstar.applications.nest_ic import NestIcBlueprint
+from cstar.applications.ocean_metrics import OceanMetricsBlueprint
 from cstar.applications.plotter import PlotterBlueprint
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms_gpu.models import UclaRomsGpuBlueprint
@@ -148,6 +149,19 @@ def _carbonate_process_model(tmp_path: Path) -> Blueprint:
     )
 
 
+def _ocean_metrics(tmp_path: Path) -> Blueprint:
+    return OceanMetricsBlueprint.model_validate(
+        {
+            "name": "test-ocean-metrics",
+            "description": "A test ocean_metrics blueprint.",
+            "working_dir": str(tmp_path / "work"),
+            "suite": "mid-run-check",
+            "outputs": {"seg-01": {"location": str(tmp_path / "seg-01" / "output")}},
+            "grid": {"location": str(tmp_path / "grid.nc")},
+        }
+    )
+
+
 def _compress(tmp_path: Path) -> Blueprint:
     run = tmp_path / "run"
     run.mkdir()
@@ -176,6 +190,7 @@ FACTORIES: dict[str, Callable[[Path], Blueprint]] = {
     "upscaler": _upscaler,
     "cdr_metrics": _cdr_metrics,
     "carbonate_process_model": _carbonate_process_model,
+    "ocean_metrics": _ocean_metrics,
     "compress": _compress,
 }
 """Factories building a minimal valid blueprint at its current schema version."""

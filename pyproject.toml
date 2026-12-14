@@ -125,6 +125,10 @@ docs = [
     "sphinx-book-theme",
     "sphinx-design",
 ]
+# the `ocean_metrics` application's check suites (optional until ocean-metrics is on conda-forge)
+ocean-metrics = [
+    "ocean-metrics>=0.1.1",
+]
 
 [project.scripts]
 cstar = "cstar.cli.cli:main"
