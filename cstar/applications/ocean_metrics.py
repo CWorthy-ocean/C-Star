@@ -1,10 +1,17 @@
-"""Check a run with an ocean-metrics suite, as a workplan step.
+"""Check a run with an ocean-metrics suite, as a workplan step (experimental).
 
 The application runs an `ocean-metrics <https://github.com/CWorthy-ocean/ocean-metrics>`_
 check suite on a run's output or inputs, writes its report to ``<working_dir>/output``,
 and reports what the suite found. ocean-metrics is an optional dependency: install it
 into the environment the step runs in (``pip install ocean-metrics``, or C-Star's
 ``ocean-metrics`` extra).
+
+The application is experimental: its blueprint fields and behavior may change in any
+release without a deprecation period, and every check, submit and run warns so. A
+breaking change bumps the schema's major version with no ``SchemaAdapter``: a blueprint
+file of the older major is refused, not migrated, by ``cstar blueprint check`` and
+``cstar workplan submit``, with the steps to update it by hand, and an inline workplan
+step whose overrides name a field that changed fails ``cstar workplan check``.
 
 A blueprint names a shipped suite template and the files it reads, or a suite file of
 its own::
@@ -105,7 +112,7 @@ if t.TYPE_CHECKING:
 
 APP_NAME: t.Final[str] = "ocean_metrics"
 """The unique identifier for the ocean-metrics application type."""
-_APP_NAME_LONG: t.Final[str] = "ocean-metrics checks"
+_APP_NAME_LONG: t.Final[str] = "ocean-metrics checks (experimental)"
 """The long-form application name."""
 
 PACKAGE: t.Final[str] = "ocean_metrics"
@@ -117,6 +124,12 @@ MISSING_PACKAGE_MESSAGE: t.Final[str] = (
     "or install C-Star with its extra, `pip install 'cstar-ocean[ocean-metrics]'`."
 )
 """How a run or a check that cannot import ocean-metrics says what to do."""
+
+EXPERIMENTAL_MESSAGE: t.Final[str] = (
+    "The ocean_metrics application is experimental and may change or be removed "
+    "without notice."
+)
+"""What every check, submit and run of the application warns."""
 
 MID_RUN_CHECK: t.Final = "mid-run-check"
 """The template that checks a run's restarts."""
@@ -177,7 +190,9 @@ log = get_logger(__name__)
 
 
 class OceanMetricsBlueprint(Blueprint):
-    """A blueprint for checking a run with an ocean-metrics suite."""
+    """An experimental blueprint for checking a run with an ocean-metrics suite; its
+    fields may change in any release without a deprecation period.
+    """
 
     application: str = APP_NAME
     """The application identifier."""
@@ -754,6 +769,7 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
         import dask
         import matplotlib
 
+        log.warning(EXPERIMENTAL_MESSAGE)
         bp = self.blueprint
         om = _import_ocean_metrics()
         if bp.limits is not None and not om.reads_limits:
@@ -844,6 +860,22 @@ class OceanMetricsApplication(
                 "or install a release that reports verdicts"
             )
         return problems
+
+    @t.override
+    def blueprint_warnings(self, blueprint: OceanMetricsBlueprint) -> Sequence[str]:
+        """Warn that the application is experimental.
+
+        Parameters
+        ----------
+        blueprint : OceanMetricsBlueprint
+            The blueprint of the check.
+
+        Returns
+        -------
+        Sequence[str]
+            The experimental warning, for every blueprint.
+        """
+        return [EXPERIMENTAL_MESSAGE]
 
     @t.override
     def artifacts(self, blueprint: OceanMetricsBlueprint) -> Sequence[ArtifactSpec]:

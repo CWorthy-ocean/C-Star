@@ -23,6 +23,7 @@ import matplotlib
 import pytest
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
+from typer.testing import CliRunner
 
 import cstar
 from cstar.applications import ocean_metrics as app
@@ -30,6 +31,7 @@ from cstar.applications.core import ArtifactKind, RunnerRequest, get_application
 from cstar.applications.ocean_metrics import (
     APP_NAME,
     DEFAULT_CPUS,
+    EXPERIMENTAL_MESSAGE,
     MISSING_PACKAGE_MESSAGE,
     OceanMetricsApplication,
     OceanMetricsBlueprint,
@@ -39,8 +41,10 @@ from cstar.applications.ocean_metrics import (
     segment_restarts,
 )
 from cstar.base.exceptions import CstarError
+from cstar.cli.blueprint.check import app as blueprint_check
 from cstar.entrypoint.config import ServiceConfiguration
 from cstar.execution.handler import ExecutionStatus
+from cstar.orchestration import transforms
 from cstar.orchestration.manifest import (
     Product,
     StepRecord,
@@ -419,6 +423,97 @@ class TestRegistration:
         )
 
         assert done.stdout.strip() == "[]"
+
+
+class TestExperimental:
+    """The application says it is experimental wherever it is checked or run."""
+
+    def test_the_warning_reads_like_other_experimental_features(self) -> None:
+        """Verify the warning uses the wording of C-Star's other experimental
+        features, such as `--build-first`.
+        """
+        assert EXPERIMENTAL_MESSAGE.endswith(
+            "is experimental and may change or be removed without notice."
+        )
+
+    def test_every_blueprint_warns(self, tmp_path: Path) -> None:
+        """Verify the application warns for any blueprint, so every check and
+        submit says so.
+        """
+        definition = get_application(APP_NAME)
+
+        assert definition.blueprint_warnings(_make_bp(tmp_path)) == [
+            EXPERIMENTAL_MESSAGE
+        ]
+
+    def test_the_labels_say_experimental(self) -> None:
+        """Verify the display name, the module's summary and the schema's
+        description call the application experimental.
+        """
+        description = OceanMetricsBlueprint.model_json_schema()["description"]
+
+        assert "experimental" in get_application(APP_NAME).long_name
+        assert "experimental" in (app.__doc__ or "").splitlines()[0]
+        assert description.startswith("An experimental blueprint")
+
+    def test_blueprint_check_prints_the_warning(
+        self, tmp_path: Path, om: FakeOceanMetrics
+    ) -> None:
+        """Verify `cstar blueprint check` passes the blueprint and warns on stderr."""
+        path = tmp_path / "check.yaml"
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "application": APP_NAME,
+                    "name": "check-bp",
+                    "description": "A test check.",
+                    "suite": "input-check",
+                    "inputs": {"location": str(tmp_path / "input")},
+                    "grid": {"location": str(tmp_path / "grid.nc")},
+                }
+            )
+        )
+
+        result = CliRunner().invoke(blueprint_check, [str(path)], color=False)
+
+        assert result.exit_code == 0, result.output
+        assert f"Warning: {EXPERIMENTAL_MESSAGE}" in result.stderr
+
+    def test_scheduling_warns_for_each_step(
+        self, om: FakeOceanMetrics, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify scheduling a workplan (`cstar workplan check` and `submit`) logs
+        the warning once for each step that uses the application, by name.
+        """
+        lines: list[str] = []
+        monkeypatch.setattr(
+            transforms.log, "warning", lambda msg, *a, **k: lines.append(msg % a)
+        )
+        overrides = {
+            "suite": "input-check",
+            "inputs": {"location": "/data/run/input"},
+            "grid": {"location": "/data/grid.nc"},
+        }
+        steps = [
+            Step.model_validate(
+                {
+                    "name": name,
+                    "application": APP_NAME,
+                    "blueprint": "inline",
+                    "blueprint_overrides": overrides,
+                }
+            )
+            for name in ("check-01", "check-02")
+        ]
+
+        WorkplanTransformer(
+            Workplan(name="wp", description="Two checks.", steps=steps)
+        ).apply()
+
+        assert lines == [
+            f"Step 'check-01': {EXPERIMENTAL_MESSAGE}",
+            f"Step 'check-02': {EXPERIMENTAL_MESSAGE}",
+        ]
 
 
 # ----------------------------------------------------------------------------
@@ -1047,17 +1142,19 @@ class TestRunnerOutcome:
         # what the base runner decides at shutdown
         assert runner._decide_outcome() == runner.result.state.status
 
-    async def test_a_clean_run_completes_without_warnings(
+    async def test_a_clean_run_completes_with_only_the_experimental_warning(
         self, tmp_path: Path, om: FakeOceanMetrics, warnings_logged: list[str]
     ) -> None:
-        """Verify exit code 0 completes the step with no errors and no warnings."""
+        """Verify exit code 0 completes the step with no errors, and the step's log
+        warns once that the application is experimental and nothing else.
+        """
         runner = _make_runner(_make_bp(tmp_path))
 
         await self._run(runner)
 
         assert runner.result.state.status == ExecutionStatus.COMPLETED
         assert list(runner.result.errors) == []
-        assert warnings_logged == []
+        assert warnings_logged == [EXPERIMENTAL_MESSAGE]
 
     @pytest.mark.parametrize("code", [1, 3, 4])
     async def test_drawing_problems_complete_with_warnings(
@@ -1151,7 +1248,7 @@ class TestRunnerOutcome:
 
         assert runner.result.state.status == ExecutionStatus.COMPLETED
         assert list(runner.result.errors) == []
-        assert warnings_logged == ["stop: ohc-drift: drift"]
+        assert warnings_logged == [EXPERIMENTAL_MESSAGE, "stop: ohc-drift: drift"]
 
     async def test_report_pass_info_and_unknown_records(
         self,
@@ -1176,7 +1273,11 @@ class TestRunnerOutcome:
         await self._run(runner)
 
         assert runner.result.state.status == ExecutionStatus.COMPLETED
-        assert warnings_logged == ["report: r: look", "could not evaluate: u: odd"]
+        assert warnings_logged == [
+            EXPERIMENTAL_MESSAGE,
+            "report: r: look",
+            "could not evaluate: u: odd",
+        ]
 
     @pytest.mark.parametrize("gate", [True, False])
     async def test_a_gate_without_a_verdict_has_no_effect(

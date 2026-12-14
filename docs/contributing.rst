@@ -360,6 +360,17 @@ any release without a deprecation, and it gets no release note while it stays
 hidden. Unhiding it makes it an ordinary option that follows this rule from
 then on, with a release note.
 
+**Experimental applications.** The ``ocean_metrics`` application is
+experimental, and its checks, submits and runs warn so. While it is, its
+blueprint fields and behavior can change in any release without a deprecation,
+and its schema changes need no migration: a breaking change still bumps the
+major ``schema_version``, but registers no ``SchemaAdapter``, so a blueprint
+file of the older major is refused by ``cstar blueprint check`` and
+``cstar workplan submit`` with the steps to update it by hand, and an inline
+workplan step whose overrides name a changed field fails
+``cstar workplan check``. Each change still gets a release note. Declaring the
+application stable brings it under these rules from then on.
+
 Renaming or restructuring a field of a catalog spec (ModelSpec, DomainSpec,
 ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a
 ``SchemaAdapter`` added to ``SPEC_MIGRATIONS`` in
