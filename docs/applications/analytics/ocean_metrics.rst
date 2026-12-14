@@ -137,6 +137,39 @@ project. ``check_paths`` names the directories of your check modules, and
    :language: yaml
    :start-at: - name: project-check
 
+Checks on daily means
+---------------------
+
+A suite file of your own can read the segments' averaged output as well as
+their restarts. ``streams`` maps each ``refresh:`` source of your suite file,
+by the source's own name, to the ROMS output stream it reads: ``rst`` for the
+restarts, ``avg``, ``bgc_avg`` and ``cdr`` for the averaged physics,
+biogeochemistry and CDR output. Each source then reads that stream from every
+segment, in order:
+
+.. literalinclude:: ocean_metrics/daily_means.yaml
+   :language: yaml
+   :start-at: # Each key under streams
+
+The suite file names the same sources, and C-Star fills in their files, their
+references and the grid:
+
+.. code-block:: yaml
+
+   refresh:
+     sources:
+       - name: model
+       - name: physics_avg
+       - name: bgc_avg
+   pages:
+     - title: Run health of the restarts
+       health: {source: model, draw: summary}
+     - title: Run health of the daily means
+       health: {source: physics_avg, draw: summary}
+
+A segment writes the averaged streams its Forge blueprint's output settings
+turn on (see :ref:`forge-specs`).
+
 A report on the whole run
 -------------------------
 
@@ -165,6 +198,9 @@ takes:
 ``outputs`` and ``grid``
    The segments to read, keyed by name, and the grid they ran on. The
    ``outputs-from`` directive fills them in.
+``streams``
+   For a suite file: the ROMS output stream each of its ``refresh:`` sources
+   reads, by source name.
 ``inputs``
    For ``input-check``, the directory of Forge's input files.
 ``limits``
