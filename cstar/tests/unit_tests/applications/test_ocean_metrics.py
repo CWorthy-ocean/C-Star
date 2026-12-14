@@ -2095,7 +2095,7 @@ def test_the_real_final_report_takes_its_source_from_outputs(tmp_path: Path) -> 
     raw = app._fill_source(
         app._load_suite_file(suite_file),
         bp,
-        files=app.find_restarts(bp.outputs),
+        files_for=app._files_for(bp),
         step_root=step_root,
     )
     config = om_api.config.SuiteConfig.model_validate(
@@ -2478,10 +2478,7 @@ def test_the_real_suite_config_takes_three_filled_sources(tmp_path: Path) -> Non
     raw = app._fill_source(
         app._load_suite_file(suite_file),
         bp,
-        files={
-            name: find_stream_files(bp.outputs, stream)
-            for name, stream in bp.streams.items()
-        },
+        files_for=app._files_for(bp),
         step_root=step_root,
     )
     config = om_api.config.SuiteConfig.model_validate(

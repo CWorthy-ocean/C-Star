@@ -100,7 +100,7 @@ import importlib.util
 import io
 import sys
 import typing as t
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import yaml
@@ -268,12 +268,10 @@ class OceanMetricsBlueprint(Blueprint):
     named in `streams`."""
     streams: dict[RequiredString, StreamName] = Field(default_factory=dict)
     """For a `suite_file` read from `outputs`: the ROMS output stream each of its
-    `refresh:` sources reads from every `outputs` source, as a mapping of source name
-    to stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ``his``, and so on), in mapping
-    order. The suite's sources must be named exactly as the keys are. A step's
-    `output` directory reads the files of that stream the step recorded; any other
-    directory is searched, not recursively, for them. Without `streams`, the suite's
-    one source reads the restarts."""
+    `refresh:` sources reads from every `outputs` source, by source name: ``avg``,
+    ``bgc_avg``, ``cdr``, ``rst``, ``his`` and so on. The suite's sources must be
+    named exactly as the keys are. Without `streams`, the suite's one source reads
+    the restarts."""
     outputs: dict[RequiredString, PathLocation] = Field(default_factory=dict)
     """For `mid-run-check`, or a `suite_file` whose `refresh:` sources are filled from
     them (one source, or the sources named in `streams`): the sources of the output
@@ -934,11 +932,38 @@ def _suite_file_problem(path: Path, streams: Mapping[str, str]) -> str | None:
         return f"the suite file {path} cannot be read: {ex}"
 
 
+def _files_for(blueprint: OceanMetricsBlueprint) -> Callable[[str], Sequence[Path]]:
+    """Say how a suite file's `refresh:` source, by name, finds the files it reads.
+
+    Parameters
+    ----------
+    blueprint : OceanMetricsBlueprint
+        A blueprint naming a suite file, with its `outputs`.
+
+    Returns
+    -------
+    Callable[[str], Sequence[Path]]
+        With `streams`, the files of the stream the named source reads, from every
+        `outputs` source; without, the restarts of every `outputs` source.
+
+    Raises
+    ------
+    CstarError, FileNotFoundError, ValueError
+        Without `streams`, as `find_restarts` does; with them, the returned function
+        raises as `find_stream_files` does.
+    """
+    if blueprint.streams:
+        streams, outputs = blueprint.streams, blueprint.outputs
+        return lambda name: find_stream_files(outputs, streams[name])
+    restarts = find_restarts(blueprint.outputs)
+    return lambda _name: restarts
+
+
 def _fill_source(
     raw: dict[str, t.Any],
     blueprint: OceanMetricsBlueprint,
     *,
-    files: Mapping[str, Sequence[Path]] | Sequence[Path],
+    files_for: Callable[[str], Sequence[Path]],
     step_root: Path,
 ) -> dict[str, t.Any]:
     """Point a suite file's `refresh:` sources at the files to check.
@@ -958,9 +983,9 @@ def _fill_source(
         The suite, as loaded.
     blueprint : OceanMetricsBlueprint
         A blueprint naming a suite file, with its grid.
-    files : Mapping[str, Sequence[Path]] | Sequence[Path]
-        The files of each source by the source's name; or, for a suite with one
-        source and no `streams`, that source's files.
+    files_for : Callable[[str], Sequence[Path]]
+        The files a source reads, given its name (see `_files_for`); called only
+        once the suite's sources are known to be the ones the blueprint fills.
     step_root : Path
         The step's working directory.
 
@@ -979,13 +1004,9 @@ def _fill_source(
     catalog_dir = fs.output_dir / CATALOG_DIRNAME
     refresh = dict(raw["refresh"])
     sources = [dict(source) for source in refresh["sources"]]
-    by_name = files if isinstance(files, Mapping) else {str(sources[0]["name"]): files}
-    if set(by_name) != {str(source["name"]) for source in sources}:
-        msg = "files must be given for each of the suite's refresh: sources"
-        raise ValueError(msg)
     for source in sources:
         name = str(source["name"])
-        source["files"] = [glob.escape(str(file)) for file in by_name[name]]
+        source["files"] = [glob.escape(str(file)) for file in files_for(name)]
         source["ref"] = str(fs.output_dir / REFS_DIRNAME / f"{name}.parquet")
         source["grid"] = str(blueprint.grid.location)
     refresh["sources"] = sources
@@ -1151,15 +1172,9 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
         if bp.suite_file is not None:
             raw = _load_suite_file(bp.suite_file.location)
             if bp.outputs:
-                files = (
-                    {
-                        name: find_stream_files(bp.outputs, stream)
-                        for name, stream in bp.streams.items()
-                    }
-                    if bp.streams
-                    else find_restarts(bp.outputs)
+                raw = _fill_source(
+                    raw, bp, files_for=_files_for(bp), step_root=fs.root_dir
                 )
-                raw = _fill_source(raw, bp, files=files, step_root=fs.root_dir)
         else:
             restarts = find_restarts(bp.outputs) if bp.suite == MID_RUN_CHECK else []
             argv = suite_new_argv(
