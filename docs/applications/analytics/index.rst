@@ -12,9 +12,12 @@ its own on output from anywhere.
    :maxdepth: 1
 
    CDR metrics <cdr_metrics>
+   Checking a run with ocean-metrics <ocean_metrics>
    Plotter <plotter>
 
 :doc:`cdr_metrics` computes the CO2 uptake and the CDR efficiency of a carbon
-dioxide removal release, across one domain or a nested set. :doc:`plotter` is
+dioxide removal release, across one domain or a nested set.
+:doc:`ocean_metrics` (experimental) runs an ocean-metrics check suite on a run's
+restarts or inputs, usually between the segments of a long run. :doc:`plotter` is
 a small demonstration of a plotting step, kept as an example of how an
 analysis application is put together.
