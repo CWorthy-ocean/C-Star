@@ -9,24 +9,22 @@ every 15 minutes and 5-minute physics, BGC and CDR averages::
                                    |
                                    +----> check-avg
 
-- ``check-1`` gates, in series: it reads seg-1's restarts through seg-1's step
-  record, and seg-2 waits for it.
+Every check names the segments it reads with an ``outputs-from`` directive, which
+fills its ``outputs`` and ``grid`` from those steps' records, and judges by the limits
+ocean-metrics ships.
+
+- ``check-1`` gates, in series: its suite file's one ``refresh:`` source reads
+  seg-1's restarts, and seg-2 waits for it.
 - ``check-2`` runs the shipped ``mid-run-check`` template on both segments' restarts,
   with no observation catalogs, so the observation pages are skipped.
-- ``check-avg`` runs run health on the averaged files of both segments. **A
-  workaround:** a check's ``outputs`` name only restart files, so its suite file names
-  the averaged files with absolute globs into this run's directory.
-
-**A second workaround:** every check judges by a limits file that reports, rather than
-stops on, NaN in a variable other than the ones asserted finite here. ocean-metrics
-reads the ParallelIO (CDF-5) output through a reference that gives every variable a
-fill value of 0, so an exact zero in an ocean cell (MARBL's pH on the domain's edge,
-a CDR source where nothing is released) reads as NaN, which the shipped limits stop on.
+- ``check-avg`` runs run health on both segments' restarts and averaged files: its
+  ``streams`` name the output stream each source of its suite file reads.
 
 It compiles ROMS twice, so it takes a few minutes. The module skips where
 ocean-metrics is not installed, as in CI.
 """
 
+import glob
 import json
 import typing as t
 from collections.abc import Callable, Iterator, Sequence
@@ -40,6 +38,7 @@ import yaml
 
 from cstar.applications.core import ArtifactKind
 from cstar.orchestration.manifest import product_paths
+from cstar.roms.outputs import OUTPUT_ROOT_NAME
 from cstar.tests.integration_tests.cases import (
     MARBL_CDR_FORCING,
     MODEL_REFERENCE_DATE,
@@ -104,26 +103,14 @@ OUTPUT_OVERRIDES = {
 """Restarts every 15 minutes, one per file, and 5-minute averages, three per file: every
 stream's file covers a whole number of restart periods (ucla-roms' precheck), and the
 ``_cdr`` average ends on a MARBL step."""
-AVERAGE_STREAMS = {
-    "physics_avg": "output_avg",
-    "bgc_avg": "output_bgc_avg",
-    "cdr_avg": "output_cdr",
-}
-"""The averaged sources ``check-avg`` reads, and the stem of their files."""
-CDF5_ZERO_LIMITS = {
-    "checks": {
-        "health.nonfinite": {
-            "report": {"above": 0},
-            "basis": (
-                "WORKAROUND: ocean-metrics reads CDF-5 output with a fill value of 0, "
-                "so an exact zero reads as NaN; report it until that is fixed."
-            ),
-        }
-    }
-}
-"""The limits every check judges by: see the module's second workaround."""
+RESTART_SOURCE = "model"
+"""The source of ``check-avg``'s suite that reads the restarts."""
+AVERAGE_STREAMS = {"physics_avg": "avg", "bgc_avg": "bgc_avg", "cdr_avg": "cdr"}
+"""The averaged sources of ``check-avg``'s suite, and the stream each reads."""
+STREAMS = {RESTART_SOURCE: "rst", **AVERAGE_STREAMS}
+"""``check-avg``'s ``streams``."""
 FINITE = ("temp", "salt", "zeta", "ALK", "DIC")
-"""Variables of the restarts the checks must find no NaN in, whatever the limits."""
+"""Variables of the restarts each check must find free of NaN."""
 FINITE_AVERAGES = {
     "physics_avg": ("zeta", "u", "v"),
     "bgc_avg": ("ALK", "DIC"),
@@ -143,7 +130,6 @@ class RomsCheckRun:
     data_home: Path
     state_home: Path
     grid: Path
-    limits: Path
     statuses: dict[str, int | None]
     output: str
 
@@ -167,20 +153,10 @@ class RomsCheckRun:
 
 
 def write_segment_suite(path: Path) -> Path:
-    """A run-health check of one segment; ``outputs`` and ``grid`` fill its source."""
+    """A run-health check of one segment; ``outputs-from`` fills its one source."""
     suite = {
         "name": "segment-check",
-        "refresh": {
-            "catalog": "replaced.yaml",
-            "sources": [
-                {
-                    "name": "segment",
-                    "files": "replaced_rst.*.nc",
-                    "ref": "replaced.parquet",
-                    "keep": "latest-per-file",
-                }
-            ],
-        },
+        "refresh": {"sources": [{"name": "segment", "keep": "latest-per-file"}]},
         "defaults": {"test": "segment"},
         "pages": [{"title": "Run health", "health": {"draw": "summary"}}],
     }
@@ -188,69 +164,40 @@ def write_segment_suite(path: Path) -> Path:
     return path
 
 
-def write_averages_suite(path: Path, data_home: Path, grid: Path) -> Path:
-    """A run-health check of both segments' averaged files.
-
-    The workaround: the files are named by absolute globs into this run's step
-    directories, which the step's ``outputs`` cannot name.
+def write_averages_suite(path: Path) -> Path:
+    """A run-health check of both segments' restarts and averaged files, one source
+    per stream, named as ``check-avg``'s ``streams`` names them.
     """
-    check_output = step_root(data_home, RUN_ID, CHECK_AVG) / "output"
-    sources = [
-        {
-            "name": name,
-            "files": [
-                str(step_root(data_home, RUN_ID, seg) / "output" / f"{stem}.*.nc")
-                for seg in (SEG_1, SEG_2)
-            ],
-            "grid": str(grid),
-            "ref": str(check_output / "refs" / f"{name}.parquet"),
-        }
-        for name, stem in AVERAGE_STREAMS.items()
-    ]
     suite = {
         "name": "averages-check",
-        "refresh": {
-            "catalog": str(check_output / "catalogs" / "averages.yaml"),
-            "sources": sources,
-        },
-        "catalog_search_paths": [str(check_output / "catalogs")],
+        "refresh": {"sources": [{"name": name} for name in STREAMS]},
         "pages": [
             {
                 "title": f"Run health of {name}",
                 "health": {"source": name, "draw": "summary"},
             }
-            for name in AVERAGE_STREAMS
+            for name in STREAMS
         ],
     }
     path.write_text(yaml.safe_dump(suite, sort_keys=False))
     return path
 
 
-def write_workplan(
-    root: Path, forge_blueprint: Path, grid_filename: str, data_home: Path
-) -> Path:
+def write_workplan(root: Path, forge_blueprint: Path) -> Path:
     """Write the six-step workplan beside its suites."""
-    grid = f"{{{{root_dir: {FORGE}}}}}/input_data/{grid_filename}"
-    grid_path = step_root(data_home, RUN_ID, FORGE) / "input_data" / grid_filename
     segment_suite = write_segment_suite(root / "segment-check.yaml")
-    averages_suite = write_averages_suite(
-        root / "averages-check.yaml", data_home, grid_path
-    )
-    limits = root / "limits.yaml"
-    limits.write_text(yaml.safe_dump(CDF5_ZERO_LIMITS, sort_keys=False))
-
-    def output_of(*segments: str) -> dict[str, t.Any]:
-        return {seg: {"location": f"{{{{output_dir: {seg}}}}}"} for seg in segments}
+    averages_suite = write_averages_suite(root / "averages-check.yaml")
 
     def check(
-        name: str, depends_on: list[str], overrides: dict[str, t.Any]
+        name: str, segments: list[str], overrides: dict[str, t.Any]
     ) -> dict[str, t.Any]:
         return {
             "name": name,
             "application": "ocean_metrics",
             "blueprint": "inline",
-            "depends_on": depends_on,
-            "blueprint_overrides": {**overrides, "limits": {"location": str(limits)}},
+            "depends_on": list(segments),
+            "directives": {"outputs-from": {"steps": list(segments)}},
+            "blueprint_overrides": overrides,
             "compute_overrides": {"local": {"max_walltime": "00:20:00"}},
         }
 
@@ -272,12 +219,7 @@ def write_workplan(
         check(
             CHECK_1,
             [SEG_1],
-            {
-                "suite_file": {"location": str(segment_suite)},
-                "outputs": output_of(SEG_1),
-                "grid": {"location": grid},
-                "gate": True,
-            },
+            {"suite_file": {"location": str(segment_suite)}, "gate": True},
         ),
         {
             "name": SEG_2,
@@ -290,16 +232,12 @@ def write_workplan(
         check(
             CHECK_2,
             [SEG_1, SEG_2],
-            {
-                "suite": "mid-run-check",
-                "outputs": output_of(SEG_1, SEG_2),
-                "grid": {"location": grid},
-            },
+            {"suite": "mid-run-check"},
         ),
         check(
             CHECK_AVG,
             [SEG_1, SEG_2],
-            {"suite_file": {"location": str(averages_suite)}},
+            {"suite_file": {"location": str(averages_suite)}, "streams": STREAMS},
         ),
     ]
     workplan = root / "workplan.yaml"
@@ -335,7 +273,7 @@ def roms_run(
 
     grid_filename = netcdf_basename(blueprint.name, "grid")
     data_home = root / "data"
-    workplan = write_workplan(root, blueprint_path, grid_filename, data_home)
+    workplan = write_workplan(root, blueprint_path)
     env = make_cli_env(root, cstar_shim)
     env.pop("OCEAN_METRICS_CATALOGS", None)
     state_home = root / "state"
@@ -357,7 +295,6 @@ def roms_run(
             data_home=data_home,
             state_home=state_home,
             grid=step_root(data_home, RUN_ID, FORGE) / "input_data" / grid_filename,
-            limits=root / "limits.yaml",
             statuses={
                 step: read_status(sentinel_path(state_home, RUN_ID, step))
                 for step in STEPS
@@ -371,15 +308,27 @@ def roms_run(
 def assert_finite(
     checks: dict[str, t.Any], source: str, names: Sequence[str] = FINITE
 ) -> None:
-    """Assert run health found each of ``names`` in ``source`` free of NaN."""
-    levels = {
-        c["quantity"]: c["level"]
+    """Assert run health checked each of ``names`` in ``source`` and found no NaN in
+    any variable of the source.
+    """
+    found = [
+        (c["quantity"], c["level"])
         for c in checks["checks"]
         if c["id"] == "health.nonfinite" and c["source"] == source
-    }
-    assert {name: levels.get(name) for name in names} == dict.fromkeys(names, "pass"), (
-        levels
-    )
+    ]
+    assert set(names) <= {quantity for quantity, _ in found}, (names, found)
+    assert {level for _, level in found} == {"pass"}, found
+
+
+def recorded_restarts(roms_run: RomsCheckRun, *segments: str) -> list[str]:
+    """The restarts each segment's step record lists, in segment order, as a suite's
+    ``refresh:`` source names them.
+    """
+    return [
+        glob.escape(str(path))
+        for seg in segments
+        for path in sorted(product_paths(roms_run.root(seg), ArtifactKind.restart))
+    ]
 
 
 def test_every_step_is_done(roms_run: RomsCheckRun) -> None:
@@ -391,18 +340,18 @@ def test_the_gating_check_reads_the_restarts_seg1_recorded(
     roms_run: RomsCheckRun,
 ) -> None:
     """check-1 reads exactly the restarts seg-1's step record lists, on the grid Forge
-    wrote, and its run-health verdict on real output does not stop the run.
+    wrote, and the shipped limits' verdict on real output does not stop the run.
     """
-    recorded = product_paths(roms_run.root(SEG_1), ArtifactKind.restart)
+    recorded = recorded_restarts(roms_run, SEG_1)
     assert len(recorded) == RESTARTS_PER_SEGMENT, recorded
     (source,) = roms_run.suite(CHECK_1)["refresh"]["sources"]
-    assert source["files"] == [str(path) for path in sorted(recorded)], source
-    assert source["grid"] == str(roms_run.grid), source
+    assert source["files"] == recorded, source
+    assert Path(source["grid"]).resolve() == roms_run.grid.resolve(), source
 
     checks = roms_run.checks(CHECK_1, "segment-check")
     assert checks["complete"] is True, checks
     assert checks["verdict"] != "stop", checks
-    assert checks["limits"]["file"] == str(roms_run.limits), checks["limits"]
+    assert checks["limits"]["file"] is None, checks["limits"]
     assert_finite(checks, "segment")
 
 
@@ -411,16 +360,13 @@ def test_the_template_runs_on_both_segments(roms_run: RomsCheckRun) -> None:
     run-health pages draw, and the observation pages without catalogs are skipped.
     """
     (source,) = roms_run.suite(CHECK_2)["refresh"]["sources"]
-    recorded = [
-        path
-        for seg in (SEG_1, SEG_2)
-        for path in sorted(product_paths(roms_run.root(seg), ArtifactKind.restart))
-    ]
+    recorded = recorded_restarts(roms_run, SEG_1, SEG_2)
     assert len(recorded) == 2 * RESTARTS_PER_SEGMENT, recorded
-    assert source["files"] == [str(path) for path in recorded], source
+    assert source["files"] == recorded, source
 
     checks = roms_run.checks(CHECK_2, "mid-run-check")
     assert checks["complete"] is True, checks
+    assert checks["verdict"] != "stop", checks
     assert_finite(checks, source["name"])
     manifest = json.loads(
         (
@@ -435,22 +381,26 @@ def test_the_template_runs_on_both_segments(roms_run: RomsCheckRun) -> None:
     assert "failed" not in statuses.values(), statuses
 
 
-def test_averaged_records_sit_mid_window(
+def test_streams_read_each_segments_averages(
     roms_run: RomsCheckRun, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every averaged stream carries its windows, and ocean-metrics reads each record
-    at the middle of its window from the catalog check-avg built (OM-4); run health
-    on the averages finishes.
+    """check-avg reads each stream from both segments, and ocean-metrics reads each
+    averaged record at the middle of its window from the catalog check-avg built
+    (OM-4).
     """
     import xarray as xr
     from ocean_metrics import align, sources
 
+    suite = roms_run.suite(CHECK_AVG)
+    files = {source["name"]: source["files"] for source in suite["refresh"]["sources"]}
+    assert list(files) == list(STREAMS), files
+    assert files[RESTART_SOURCE] == recorded_restarts(roms_run, SEG_1, SEG_2)
+
     checks = roms_run.checks(CHECK_AVG, "averages-check")
     assert checks["complete"] is True, checks
     assert checks["verdict"] != "stop", checks
-    assert {c["source"] for c in checks["checks"]} >= set(AVERAGE_STREAMS), checks[
-        "counts"
-    ]
+    assert {c["source"] for c in checks["checks"]} >= set(STREAMS), checks["counts"]
+    assert_finite(checks, RESTART_SOURCE)
     for name, finite in FINITE_AVERAGES.items():
         assert_finite(checks, name, finite)
 
@@ -458,21 +408,26 @@ def test_averaged_records_sit_mid_window(
     user_catalogs = Path.home() / ".ocean-metrics" / "catalogs"
     if user_catalogs.exists():
         pytest.skip(f"{user_catalogs} could shadow the catalog check-avg built")
-    catalogs = roms_run.root(CHECK_AVG) / "output" / "catalogs"
-    monkeypatch.setenv("OCEAN_METRICS_CATALOGS", str(catalogs))
+    catalog = Path(suite["refresh"]["catalog"])
+    monkeypatch.setenv("OCEAN_METRICS_CATALOGS", str(catalog.parent))
     monkeypatch.chdir(roms_run.root(CHECK_AVG))
     epoch = np.datetime64(MODEL_REFERENCE_DATE, "s")
     sources.read.cache_clear()
     try:
-        for name, stem in AVERAGE_STREAMS.items():
-            files = sorted(
+        for name, stream in AVERAGE_STREAMS.items():
+            stem = f"{OUTPUT_ROOT_NAME}_{stream}"
+            raw = sorted(
                 path
                 for seg in (SEG_1, SEG_2)
                 for path in (roms_run.root(seg) / "output").glob(f"{stem}.*.nc")
             )
-            assert len(files) == 2 * AVERAGE_FILES_PER_SEGMENT, (name, files)
+            assert len(raw) == 2 * AVERAGE_FILES_PER_SEGMENT, (name, raw)
+            assert files[name] == [glob.escape(str(path)) for path in raw], (
+                name,
+                files[name],
+            )
             middles = []
-            for path in files:
+            for path in raw:
                 with xr.open_dataset(path, decode_times=False) as ds:
                     begin = ds["avg_begin_time"].values
                     end = ds["avg_end_time"].values
@@ -480,7 +435,7 @@ def test_averaged_records_sit_mid_window(
                 middles.extend(
                     epoch + np.round((begin + end) / 2).astype("timedelta64[s]")
                 )
-            ds = sources.read(f"averages:{name}")
+            ds = sources.read(f"{catalog.stem}:{name}")
             times = ds["time"].values.astype("datetime64[s]")
             assert list(times) == middles, (name, times, middles)
             assert ds["time"].attrs[align.STAMP_ATTR] == "center", ds["time"].attrs
