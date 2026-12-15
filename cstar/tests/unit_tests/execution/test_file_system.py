@@ -1911,11 +1911,16 @@ def test_wait_reports_a_holder_that_has_exited(
 ) -> None:
     """Verify a recorded PID that is gone is called exited, pointing at `lsof`."""
     lock_path = tmp_path / "entry.lock"
+    # a time just after this process started, so only `pid_exists` calls it gone
+    began = datetime.fromtimestamp(psutil.Process().create_time(), UTC)
+    planted = _record(
+        since=(began + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
 
     with mock.patch(
         "cstar.execution.file_system.psutil.pid_exists", return_value=False
     ):
-        line, error = _wait_on(lock_path, _record(), caplog)
+        line, error = _wait_on(lock_path, planted, caplog)
 
     for text in (line, str(error)):
         assert "has exited, so the record is out of date" in text
