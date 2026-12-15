@@ -1140,6 +1140,39 @@ def suite_products(result: t.Any, step_root: Path) -> list[Product]:
     return products
 
 
+def unfilled_outputs(
+    blueprint: OceanMetricsBlueprint, filled: frozenset[str]
+) -> list[str]:
+    """Say why a check that needs `outputs` cannot run without them, if it cannot.
+
+    A `mid-run-check`, and a suite file with `streams`, read `outputs`, which the
+    blueprint may leave to an `outputs-from` directive. Scheduling asks with the
+    fields the step's directives fill; the runner asks once they have run.
+
+    Parameters
+    ----------
+    blueprint : OceanMetricsBlueprint
+        The blueprint of the check.
+    filled : frozenset[str]
+        The top-level fields a directive of the step still sets.
+
+    Returns
+    -------
+    list[str]
+        `NO_RESTARTS_MESSAGE` for a `mid-run-check` and `NO_OUTPUTS_FOR_STREAMS_MESSAGE`
+        for `streams`, when the blueprint has no `outputs` and `filled` does not name
+        them; empty otherwise.
+    """
+    if blueprint.outputs or "outputs" in filled:
+        return []
+    problems: list[str] = []
+    if blueprint.suite == MID_RUN_CHECK:
+        problems.append(NO_RESTARTS_MESSAGE)
+    if blueprint.streams:
+        problems.append(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
+    return problems
+
+
 class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
     """Worker class that runs an ocean-metrics check suite."""
 
@@ -1157,10 +1190,9 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
 
         log.warning(EXPERIMENTAL_MESSAGE)
         bp = self.blueprint
-        if bp.suite == MID_RUN_CHECK and not bp.outputs:
-            raise CstarError(NO_RESTARTS_MESSAGE)
-        if bp.streams and not bp.outputs:
-            raise CstarError(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
+        # a directive that fills `outputs` has run by now, so nothing else will
+        if problems := unfilled_outputs(bp, frozenset()):
+            raise CstarError("; ".join(problems))
         om = _import_ocean_metrics()
         if bp.limits is not None and not om.reads_limits:
             msg = "the installed ocean-metrics does not read a limits file"
@@ -1618,14 +1650,7 @@ class OceanMetricsApplication(
             `NO_RESTARTS_MESSAGE` for a `mid-run-check` with no `outputs`, and
             `NO_OUTPUTS_FOR_STREAMS_MESSAGE` for `streams` with no `outputs`.
         """
-        if blueprint.outputs or "outputs" in filled:
-            return []
-        problems: list[str] = []
-        if blueprint.suite == MID_RUN_CHECK:
-            problems.append(NO_RESTARTS_MESSAGE)
-        if blueprint.streams:
-            problems.append(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
-        return problems
+        return unfilled_outputs(blueprint, filled)
 
     @t.override
     def blueprint_problems(self, blueprint: OceanMetricsBlueprint) -> Sequence[str]:

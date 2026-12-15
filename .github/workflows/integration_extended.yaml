@@ -54,9 +54,7 @@ jobs:
           conda info
           printenv
 
-      # The ocean-metrics extra, so the ocean_metrics application's tests that need the
-      # real package run instead of skipping. Those that need features of a later
-      # release skip by what the installed release can do.
+      # the ocean-metrics extra: the ocean_metrics e2e tests run once it installs 0.2.0
       - name: Install C-Star
         shell: micromamba-shell {0}
         run: |

@@ -635,6 +635,7 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         its producer runs, so it is not checked at schedule time. Check what the
         blueprint decides and what this machine must provide for it (a library
         location the build reads, for example); no data is staged or generated.
+        Both callers also ask `unfilled_problems`, for fields a directive may fill.
 
         Parameters
         ----------
