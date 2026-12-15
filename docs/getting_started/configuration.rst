@@ -120,8 +120,10 @@ the step's own ``compute_overrides.scheduler``.
 Two things to know when running workplans:
 
 - ``cstar workplan submit --resume`` re-exports the settings recorded when the
-  run started, except the data and state homes, so a resumed run keeps its
-  original settings even if your shell or configuration file changed since.
+  run started, except the data and state homes and the scheduler settings, so a
+  resumed run keeps its original settings even if your shell or configuration
+  file changed since. The scheduler settings are read from your shell and
+  configuration file at every resume; see :ref:`resume_scheduler_settings`.
 - On a system that requires a SLURM account and queue, C-Star asks for them
   from the environment only when neither the workplan's ``compute_environment``
   nor every step's ``compute_overrides`` supplies them.
