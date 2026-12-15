@@ -9,7 +9,11 @@ import typing as t
 
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
-from cstar.execution.scheduler_job import PBSJobInfo, get_pbs_jobs
+from cstar.execution.scheduler_job import (
+    PBSJobInfo,
+    get_pbs_jobs,
+    within_unknown_job_grace,
+)
 from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
 from cstar.system.scheduler import SCHEDULER_PBS
@@ -86,10 +90,12 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
 
         PBS forgets only jobs that have ended. A status recorded once the job
         ended is kept. Otherwise the job ended where C-Star did not see it, and
-        the step's own record says how, when it is the record of this job;
-        without one the job ended before the step could write it (deleted while
-        queued, removed when a dependency failed, killed), and it reads as
-        `Cancelled`.
+        the step's own record says how, when it is the record of this job.
+        Without one, a job submitted less than `PBS_UNKNOWN_JOB_GRACE` ago has
+        not been seen yet by a lagging `qstat` (NCAR's caching one), and keeps
+        its recorded status, at least `Submitted`. Any other job ended before the
+        step could write its record (deleted while queued, removed when a
+        dependency failed, killed), and it reads as `Cancelled`.
 
         Parameters
         ----------
@@ -110,6 +116,15 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
             if outcome is not None and ExecutionStatus.is_terminal(outcome):
                 if (status := cls._map_status(outcome)) is not None:
                     return status
+
+        if within_unknown_job_grace(handle.submitted_at):
+            log.debug(
+                "qstat does not know job %s of step %r yet, submitted at %s.",
+                handle.pid,
+                handle.name,
+                handle.submitted_at,
+            )
+            return max(handle.status, Status.Submitted)
 
         log.warning(
             "PBS no longer reports job %s of step %r, which has ended, and the step "
