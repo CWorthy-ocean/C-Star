@@ -1876,10 +1876,16 @@ def test_wait_names_a_holder_on_another_host(
     line, error = _wait_on(lock_path, planted, caplog)
 
     for text in (line, str(error), error.holder):
-        assert "PID 41233 on c-17" in text
-        assert "job 98765" in text
-        assert "may be stale" in text
+        assert "PID 41233 on c-17 (job 98765)" in text
+        assert "a hint, not proof" in text
+        assert "that job has ended, the record is out of date" in text
+        assert "another process holds the lock" in text
+        assert f"`lsof {lock_path}` lists any on this host" in text
+        assert "NFS server still keeps one for a node that went away" in text
+        assert "stale" not in text
     assert "\n" not in error.holder
+    # callers embed the message mid-sentence, so it ends without a full stop
+    assert not str(error).endswith(".")
     assert str(error).startswith(f"Another holder kept the lock at {lock_path} for ")
     assert line.startswith(f"Waiting for the lock at {lock_path} (")
 
@@ -1892,8 +1898,11 @@ def test_wait_for_a_holder_on_another_host_without_a_job(
         tmp_path / "entry.lock", _record(host="c-17", pid=41233), caplog
     )
 
-    assert "`ps -p 41233` on c-17 shows nothing, or c-17 has gone away" in error.holder
-    assert "a node that rebooted" in error.holder
+    assert "`ps -p 41233` on c-17 shows nothing, the record is out of date" in (
+        error.holder
+    )
+    assert "a hint, not proof" in error.holder
+    assert "stale" not in error.holder
     assert "job" not in error.holder
 
 
@@ -1909,9 +1918,10 @@ def test_wait_reports_a_holder_that_has_exited(
         line, error = _wait_on(lock_path, _record(), caplog)
 
     for text in (line, str(error)):
-        assert "has exited" in text
+        assert "has exited, so the record is out of date" in text
         assert f"lsof {lock_path}" in text
-    assert "delete" not in error.holder
+    for word in ("stale", "delete", "remove"):
+        assert word not in error.holder
 
 
 def test_wait_quotes_the_path_in_the_lsof_hint(
@@ -1940,8 +1950,10 @@ def test_wait_reports_a_running_holder_whose_start_time_is_out_of_reach(
     with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
         _, error = _wait_on(tmp_path / "entry.lock", _record(), caplog)
 
-    assert f"`ps -p {os.getpid()}` shows it" in error.holder
+    assert f"`ps -p {os.getpid()}` shows that process" in error.holder
+    assert "a hint" in error.holder
     assert "has exited" not in error.holder
+    assert "stale" not in error.holder
 
 
 def test_wait_reports_a_holder_that_is_running(
@@ -1955,8 +1967,10 @@ def test_wait_reports_a_holder_that_is_running(
 
     _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
 
-    assert f"`ps -p {os.getpid()}` shows it" in error.holder
+    assert f"`ps -p {os.getpid()}` shows that process" in error.holder
+    assert "a hint" in error.holder
     assert "has exited" not in error.holder
+    assert "stale" not in error.holder
     assert 'for "cstar blueprint run"' in error.holder
 
 
@@ -1974,7 +1988,7 @@ def test_wait_reports_a_reused_pid_as_exited(
     with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
         _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
 
-    assert "has exited" in error.holder
+    assert "has exited, so the record is out of date" in error.holder
 
 
 @pytest.mark.parametrize(
@@ -1996,22 +2010,75 @@ def test_wait_ignores_a_garbled_record(
     """Verify a record that is not valid adds nothing and raises nothing."""
     line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
 
-    assert "The lock file says" not in line
-    assert "The lock file says" not in str(error)
+    assert "The lock file names" not in line
+    assert "The lock file names" not in str(error)
     assert error.holder == ""
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [{"host": "c-17\nfake"}, {"host": "\x1b[31mc-17"}, {"job": "9\n8"}],
+    ids=["host-newline", "host-escape", "job-newline"],
+)
+def test_wait_ignores_a_record_with_control_characters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, fields: dict[str, str]
+) -> None:
+    """Verify a host or job with control characters adds no holder text."""
+    planted = _record(**{"pid": 41233, **fields})
+
+    line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "The lock file names" not in line
+    assert error.holder == ""
+
+
+def test_wait_escapes_control_characters_in_the_command(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a command with a newline or escape shows as one line of escapes."""
+    planted = _record(host="c-17", pid=41233, command="run\nfake \x1b[31m")
+
+    line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    for text in (line, str(error), error.holder):
+        assert "PID 41233 on c-17" in text
+        assert "\n" not in text
+        assert "\x1b" not in text
+        assert "\\n" in text
+        assert "\\u001b" in text
+
+
 def test_locked_survives_a_failing_record_write(tmp_path: Path) -> None:
-    """Verify a full quota stops the record, not the lock, and the write is synced."""
+    """Verify a failed record write (a full quota, say) does not fail the lock."""
     lock_path = tmp_path / "entry.lock"
     boom = OSError(errno.EDQUOT, "Disk quota exceeded")
 
     with (
-        mock.patch("cstar.execution.file_system.os.write", side_effect=boom),
+        mock.patch("cstar.execution.file_system.os.write", side_effect=boom) as write,
         locked(lock_path),
     ):
         assert _is_locked(lock_path)
 
+    write.assert_called_once()
+    assert not _is_locked(lock_path)
+
+
+def test_locked_releases_when_the_record_write_is_interrupted(
+    tmp_path: Path,
+) -> None:
+    """Verify an interrupt during the write leaves the file empty and unlocked."""
+    lock_path = tmp_path / "entry.lock"
+
+    with (
+        mock.patch(
+            "cstar.execution.file_system.os.fsync", side_effect=KeyboardInterrupt
+        ),
+        pytest.raises(KeyboardInterrupt),
+        locked(lock_path),
+    ):
+        pytest.fail("the body ran after an interrupted record write")
+
+    assert lock_path.read_bytes() == b""
     assert not _is_locked(lock_path)
 
 
