@@ -45,6 +45,8 @@ class TraceLogger(logging.Logger):
     ) -> None:
         """Emit a log entry at the `TRACE` log level."""
         if self.isEnabledFor(TRACE_LOG_LEVEL):
+            # one frame up: report the caller's file and line, not this method's
+            kwargs["stacklevel"] = kwargs.get("stacklevel", 1) + 1
             self._log(TRACE_LOG_LEVEL, message, args, **kwargs)
 
 
@@ -235,13 +237,15 @@ def get_logger(
     for handler in root.handlers:
         handler.setLevel(logging.WARNING)
 
-    # Create specific STDOUT handler for INFO and lower, unless an ancestor's
-    # handler already prints this logger's records (e.g. a LoggingMixin class
-    # logger under its module's logger):
+    # Create specific STDOUT handler for records below WARNING, unless an
+    # ancestor's handler already prints this logger's records (e.g. a
+    # LoggingMixin class logger under its module's logger):
     if logger is not root and not _reaches_stdout_handler(logger):
-        # Root logger defaults to STDERR, we want anything at INFO or lower in STDOUT
+        # Root logger defaults to STDERR, we want anything below WARNING in STDOUT.
+        # No level of its own: the logger's level decides what prints, so TRACE
+        # (below DEBUG) reaches STDOUT when the logger is set to it.
         stdout_handler = _StdoutHandler(sys.stdout)
-        stdout_handler.setLevel(logging.DEBUG)
+        stdout_handler.setLevel(logging.NOTSET)
 
         # Filter out any WARNING or higher (goes to STDERR):
         stdout_handler.addFilter(lambda record: record.levelno < logging.WARNING)
