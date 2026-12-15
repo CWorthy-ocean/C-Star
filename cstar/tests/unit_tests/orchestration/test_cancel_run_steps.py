@@ -364,6 +364,34 @@ async def test_a_queued_step_that_ended_other_than_cancelled_is_a_failure(
 
 
 @pytest.mark.usefixtures("state_home")
+async def test_a_queued_step_that_finished_keeps_its_final_record(
+    tmp_path: Path, launcher: type[_FakeLauncher], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a queued step that finished is never recorded as queued again
+    while it is cancelled again: a local step's final status is read back from
+    that record.
+    """
+    await _write(launcher, {"a": Status.Submitted})
+    launcher.ends_itself["a"] = Status.Done
+    recorded: list[Status] = []
+
+    async def _spy(handle: ProcessHandle) -> None:
+        recorded.append(handle.status)
+
+    monkeypatch.setattr(dag_runner, "on_status_changed", _spy)
+
+    await cancel_run_steps(
+        RUN_ID,
+        launcher,
+        _workplan(tmp_path, ["a"]),
+        include_running=True,
+        dry_run=False,
+    )
+
+    assert recorded == [Status.Done, Status.Done]
+
+
+@pytest.mark.usefixtures("state_home")
 async def test_a_step_missing_from_the_workplan_is_a_failure(
     tmp_path: Path, launcher: type[_FakeLauncher]
 ) -> None:

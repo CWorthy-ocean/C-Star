@@ -668,10 +668,13 @@ async def cancel_run_steps(
                 else f"Step {o.step!r} was queued and is read as {read}; "
                 "cancelling it again in case it is still queued."
             )
-            # an ended status is never asked about again: if this cancel fails,
-            # the sentinel must hold one that is
-            await _record(handle)
             final, error = await _end(steps[o.step], handle)
+            if final is None:
+                # an ended status is never asked about again: record the live
+                # one read. Never before the cancel, which would overwrite the
+                # final status a local step wrote when it finished.
+                handle.status = status or o.before
+                await _record(handle)
             o = outcomes[i] = replace(o, after=final, error=error)
         if o.before is Status.Submitted and o.after in (Status.Done, Status.Failed):
             outcomes[i] = replace(
