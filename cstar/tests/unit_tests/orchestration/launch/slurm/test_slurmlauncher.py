@@ -31,7 +31,7 @@ from cstar.orchestration.models import KEY_CLOBBER, KEY_PRE_RUN, ComputeNeeds, S
 from cstar.orchestration.orchestration import LiveStep, Status, Workplan
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.state import StateRepository
-from cstar.orchestration.transforms import _inject_compute, _inject_compute_defaults
+from cstar.orchestration.transforms import _inject_compute, inject_compute_defaults
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
     ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
@@ -608,7 +608,7 @@ def _scheduled_step(workplan_step: Step, needs: ComputeNeeds) -> LiveStep:
     env = ComputeEnvironment(
         scheduler=SchedulerComputeSpec(num_nodes=5, max_walltime="01:00:00")
     )
-    return _inject_compute_defaults(
+    return inject_compute_defaults(
         _inject_compute(LiveStep.from_step(workplan_step), needs), env
     )
 
@@ -1798,3 +1798,78 @@ def test_submission_problems_write_nothing(
     ):
         assert SlurmLauncher.submission_problems([step]) == []
     assert not working.exists()
+
+
+def test_setting_sources_name_cstars_default_for_an_unset_variable(
+    monkeypatch: pytest.MonkeyPatch, single_step: LiveStep
+) -> None:
+    """Verify a walltime that no step or shell sets is attributed to C-Star's
+    default for its variable, and a queue the shell sets to that variable.
+    """
+    monkeypatch.delenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, raising=False)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "any_cpu")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+
+    sources = SlurmLauncher._setting_sources(single_step)
+
+    assert (
+        f"max_walltime '48:00:00' (from C-Star's default for "
+        f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME})" in sources
+    )
+    assert f"queue_name 'any_cpu' (from {ENV_CSTAR_SCHEDULER_QUEUE})" in sources
+
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "05:00:00")
+    assert (
+        f"max_walltime '05:00:00' (from {ENV_CSTAR_SCHEDULER_MAX_WALLTIME})"
+        in SlurmLauncher._setting_sources(single_step)
+    )
+
+
+def test_submission_problems_log_no_warnings_and_restore_logging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, single_step: LiveStep
+) -> None:
+    """Verify building the job for the check logs none of the warnings building it
+    for submission logs (here, a queue whose walltime limit is unknown), and that
+    warnings are logged again afterwards.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "any_cpu")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    mock_mgr = _queue_manager(tmp_path, "any_cpu")
+    mock_mgr.scheduler.queues[0] = FakePartition(
+        "any_cpu", "cannot-query", lambda x: None
+    )
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logger = logging.getLogger("cstar.execution.scheduler_job")
+    handler = _Keep(logging.DEBUG)
+    logger.addHandler(handler)
+    level = logger.level
+    logger.setLevel(logging.DEBUG)
+    disabled = logging.root.manager.disable
+    try:
+        with (
+            mock.patch(
+                "cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr
+            ),
+            mock.patch(
+                "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+            ),
+        ):
+            # the warning is real: submission's own build logs it
+            SlurmLauncher.adapt_step(single_step, [])
+            assert [r for r in records if r.levelno == logging.WARNING]
+            records.clear()
+
+            assert SlurmLauncher.submission_problems([single_step]) == []
+            assert not [r for r in records if r.levelno >= logging.WARNING]
+
+        assert logging.root.manager.disable == disabled
+        logger.warning("after the check")
+        assert [r.getMessage() for r in records] == ["after the check"]
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)

@@ -14,10 +14,12 @@ it about jobs and how to cancel one.
 """
 
 import asyncio
+import logging
 import os
 import time
 import typing as t
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from cstar.applications.core import get_application
@@ -53,7 +55,7 @@ from cstar.orchestration.utils import (
 from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from datetime import datetime
 
     from cstar.orchestration.models import KeyValueStore, Workplan
@@ -235,6 +237,21 @@ async def prior_status(
     if Status.is_terminal(handle.status):
         return handle.status
     return await launcher.query_status(handle)
+
+
+@contextmanager
+def _warnings_withheld() -> "Iterator[None]":
+    """Keep log records of WARNING and below from being emitted, then restore.
+
+    For a dry pass over work that is done again for real, whose warnings would
+    otherwise be logged twice.
+    """
+    previous = logging.root.manager.disable
+    logging.disable(max(previous, logging.WARNING))
+    try:
+        yield
+    finally:
+        logging.disable(previous)
 
 
 def _clobbers_after_failure(application: str) -> bool:
@@ -952,30 +969,26 @@ class SchedulerLauncher(Launcher[_THandle]):
             return []
 
         declared = step.compute_overrides.get(KEY_SCHEDULER, {})
-        gpu = compute.num_gpus > 0
-        account_var = (
-            ENV_CSTAR_SCHEDULER_GPU_ACCOUNT
-            if gpu and cls.configured_gpu_account()
-            else ENV_CSTAR_SCHEDULER_ACCOUNT
-        )
-        env_names = {
-            "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
-            "queue_name": (
-                ENV_CSTAR_SCHEDULER_GPU_QUEUE if gpu else ENV_CSTAR_SCHEDULER_QUEUE
-            ),
-            "account_name": account_var,
-        }
+        env_names = dict(cls._SPEC_ENV)
+        if compute.num_gpus > 0:
+            # as `_get_compute_spec` resolves a GPU step's queue and account
+            env_names["queue_name"] = ENV_CSTAR_SCHEDULER_GPU_QUEUE
+            if cls.configured_gpu_account():
+                env_names["account_name"] = ENV_CSTAR_SCHEDULER_GPU_ACCOUNT
         entries: list[str] = []
         for key in ATTEMPT_COMPUTE_KEYS:
             if not (value := getattr(compute, key)):
                 continue
-            # a workplan-wide default is copied into each step's overrides
-            source = (
-                "the workplan (the step's compute_overrides.scheduler or "
-                "compute_environment.scheduler)"
-                if isinstance(declared, Mapping) and key in declared
-                else env_names[key]
-            )
+            if isinstance(declared, Mapping) and key in declared:
+                # a workplan-wide default is copied into each step's overrides
+                source = (
+                    "the workplan (the step's compute_overrides.scheduler or "
+                    "compute_environment.scheduler)"
+                )
+            elif env_names[key] in os.environ:
+                source = env_names[key]
+            else:
+                source = f"C-Star's default for {env_names[key]}"
             entries.append(f"{key} {value!r} (from {source})")
         return entries
 
@@ -988,6 +1001,8 @@ class SchedulerLauncher(Launcher[_THandle]):
         fits the queue, an account is given where required, the toolchain is
         there). Nothing is written or submitted: the step's directives, the only
         file `adapt_step` writes, do not bear on those rules and are left out.
+        The scheduler is asked for each step's queue limit, as submission asks it
+        again; the warnings building a job logs are left to submission.
 
         Parameters
         ----------
@@ -1003,7 +1018,8 @@ class SchedulerLauncher(Launcher[_THandle]):
         problems: list[str] = []
         for step in steps:
             try:
-                cls.adapt_step(step.model_copy(update={"directives": {}}), [])
+                with _warnings_withheld():
+                    cls.adapt_step(step.model_copy(update={"directives": {}}), [])
             except (CstarError, ValueError) as ex:
                 sources = cls._setting_sources(step)
                 used = f" Settings in use: {', '.join(sources)}." if sources else ""

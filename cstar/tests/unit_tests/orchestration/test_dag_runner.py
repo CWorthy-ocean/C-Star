@@ -32,6 +32,7 @@ from cstar.execution.file_system import (
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import resolve_compute_environment
 from cstar.orchestration.dag_runner import (
+    AttemptSettingChange,
     DagStatus,
     ExecutiveRunSummary,
     NoPreparableStepsError,
@@ -136,7 +137,7 @@ from cstar.orchestration.serialization import (
 )
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.tracking import KEY_RUN_UUID, TrackingRepository, WorkplanRun
-from cstar.orchestration.transforms import _inject_compute_defaults
+from cstar.orchestration.transforms import inject_compute_defaults
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
     ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
@@ -5771,9 +5772,7 @@ def _scheduled_workplan(
         compute_environment={"scheduler": dict(default)} if default else {},
     )
     env = resolve_compute_environment(authored.compute_environment)
-    live = [
-        _inject_compute_defaults(LiveStep.from_step(s), env) for s in authored.steps
-    ]
+    live = [inject_compute_defaults(LiveStep.from_step(s), env) for s in authored.steps]
     return authored, LiveWorkplan(**authored.model_dump(exclude={"steps"}), steps=live)
 
 
@@ -6051,3 +6050,139 @@ def test_record_attempt_settings_writes_nothing_without_changes(
     record_attempt_settings(trx_path, [])
 
     assert trx_path.stat().st_mtime_ns == stamp
+
+
+async def _reenter_with_settings(
+    wp_run: WorkplanRun, *, build_first: bool = False
+) -> WorkplanRun:
+    """Re-enter a recorded run handing `run_dag` a walltime taken from an edit."""
+    planner = build_planner(LiveWorkplan.load(wp_run.trx_workplan_path))
+    change = AttemptSettingChange("hello", "max_walltime", None, "02:00:00")
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_orchestrator"),
+        mock.patch("cstar.orchestration.dag_runner.process_plan", mock.AsyncMock()),
+    ):
+        return await run_dag(
+            wp_run.workplan_path,
+            wp_run.trx_workplan_path,
+            wp_run.run_id,
+            planner,
+            attempt_settings=[change],
+            build_first=build_first,
+        )
+
+
+def _recorded_walltime(trx_path: Path) -> t.Any:
+    """The `hello` step's walltime as the transformed workplan file holds it."""
+    step = yaml.safe_load(trx_path.read_text())["steps"][0]
+    return step.get("compute_overrides", {}).get("scheduler", {}).get("max_walltime")
+
+
+@pytest.mark.asyncio
+async def test_run_dag_records_the_attempt_settings_before_the_attempt(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify `run_dag` writes the settings it is handed into the transformed
+    workplan, and has done so by the time the attempt is recorded.
+    """
+    _, wp_run = await _schedule(tmp_path, mock_run_id, hello_world_bp_path)
+    assert _recorded_walltime(wp_run.trx_workplan_path) is None
+    seen: list[t.Any] = []
+
+    def _record(*args: t.Any, **kwargs: t.Any) -> str:
+        seen.append(_recorded_walltime(wp_run.trx_workplan_path))
+        return _record_attempt(*args, **kwargs)
+
+    with mock.patch("cstar.orchestration.dag_runner._record_attempt", _record):
+        await _reenter_with_settings(wp_run)
+
+    assert seen == ["02:00:00"]
+    assert _recorded_walltime(wp_run.trx_workplan_path) == "02:00:00"
+
+
+@pytest.mark.asyncio
+async def test_run_dag_leaves_the_plan_alone_when_the_build_first_fails(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify a failed `--build-first` build records no attempt and does not write
+    the settings into the transformed workplan.
+    """
+    _, wp_run = await _schedule(tmp_path, mock_run_id, hello_world_bp_path)
+    before = wp_run.trx_workplan_path.read_bytes()
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.build_steps_ahead",
+            mock.AsyncMock(side_effect=CstarError("build failed")),
+        ),
+        mock.patch("cstar.orchestration.dag_runner._record_attempt") as record,
+        pytest.raises(CstarError, match="build failed"),
+    ):
+        await _reenter_with_settings(wp_run, build_first=True)
+
+    record.assert_not_called()
+    assert wp_run.trx_workplan_path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_run_dag_only_warns_when_the_settings_cannot_be_written(
+    tmp_path: Path,
+    mock_run_id: str,
+    hello_world_bp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify an `OSError` writing the settings is a warning and the attempt is
+    still recorded and scheduled.
+    """
+    _, wp_run = await _schedule(tmp_path, mock_run_id, hello_world_bp_path)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.record_attempt_settings",
+            side_effect=OSError("disk full"),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        again = await _reenter_with_settings(wp_run)
+
+    assert again.run_id == mock_run_id
+    [warning] = [w for w in _warnings(caplog) if "edited scheduler settings" in w]
+    assert "disk full" in warning
+    manifest = read_run_manifest(wp_run.output_path)
+    assert manifest is not None
+    assert len(manifest.attempts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [ValueError("no such step"), yaml.YAMLError("bad file")],
+    ids=["ValueError", "YAMLError"],
+)
+async def test_run_dag_only_warns_when_the_plan_file_cannot_be_edited(
+    tmp_path: Path,
+    mock_run_id: str,
+    hello_world_bp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    """Verify a file that cannot be parsed or lacks the step (a `ValueError` or
+    `YAMLError` from the write) is a warning like a failed write, and the attempt
+    is still recorded.
+    """
+    _, wp_run = await _schedule(tmp_path, mock_run_id, hello_world_bp_path)
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.record_attempt_settings",
+            side_effect=error,
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        await _reenter_with_settings(wp_run)
+
+    [warning] = [w for w in _warnings(caplog) if "edited scheduler settings" in w]
+    assert str(error) in warning
+    manifest = read_run_manifest(wp_run.output_path)
+    assert manifest is not None
+    assert len(manifest.attempts) == 2

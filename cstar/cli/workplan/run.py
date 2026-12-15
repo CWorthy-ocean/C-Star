@@ -16,6 +16,7 @@ from cstar.base.env import (
     ENV_CSTAR_RUNID,
     ENV_CSTAR_STATE_HOME,
     REMOVED_SETTINGS,
+    get_env_item,
     with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
@@ -89,13 +90,13 @@ from cstar.orchestration.dag_runner import (
     get_launcher,
     load_external_runs,
     load_run_state,
-    record_attempt_settings,
     recorded_variables,
     recorded_workplan,
     refresh_run_manifest,
     run_dag,
     without_attempt_settings,
 )
+from cstar.orchestration.launch.common import waits_on_replaced_dependency
 from cstar.orchestration.launch.registry import SCHEDULER_LAUNCHERS
 from cstar.orchestration.models import BlueprintCore, Step, Workplan
 from cstar.orchestration.orchestration import (
@@ -877,13 +878,20 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
     os.environ.update(recorded)
 
     if kept := differing_attempt_settings(wp_run):
+
+        def said(name: str, value: str | None) -> str:
+            if value is not None:
+                return repr(value)
+            default = get_env_item(name).default
+            return f"unset, so C-Star's default {default!r}" if default else "unset"
+
         listing = ", ".join(
-            f"{name} (now {now!r}, recorded {was!r})"
+            f"{name} (now {said(name, now)}, recorded {said(name, was)})"
             for name, (now, was) in kept.items()
         )
         log.warning(
-            "Using this shell's scheduler settings, which differ from those run "
-            f"{run_id!r} recorded: {listing}"
+            "Using this shell's scheduler settings where the workplan sets none, "
+            f"which differ from those run {run_id!r} recorded: {listing}"
         )
 
     msg = f"Re-starting run-id {run_id!r} with workplan originating in {source!r}"
@@ -1054,10 +1062,13 @@ def check_attempt_settings(
 ) -> None:
     """Refuse a re-entry whose steps the launcher would refuse, before anything is queued.
 
-    Only the steps this re-entry submits are checked: those not Done and not
-    still queued or running (such a job is adopted, not submitted again), and
-    those it clobbers. When an attempt setting changed, the warning names the
-    steps that keep their jobs.
+    The steps checked are those the launch will submit (`resolve_prior_attempt`):
+    every step not Done, running or queued; a clobbered step; a Done pre-run step
+    it attaches to; and a queued step whose job is replaced because a step it
+    waits on is submitted now or was submitted after it
+    (`waits_on_replaced_dependency`). A running job, and any other queued one,
+    is adopted. When an attempt setting changed, the warning names the steps
+    that keep their jobs.
 
     Parameters
     ----------
@@ -1077,18 +1088,48 @@ def check_attempt_settings(
     typer.BadParameter
         If the launcher refuses any step; the message lists every problem.
     """
-    adopted = {
-        step.name
-        for step in wp.steps
-        if not step.clobber and Status.is_in_progress(status[step.name])
-    }
-    submitting = [
-        step
-        for step in wp.steps
-        if step.clobber
-        or not (status[step.name] is Status.Done or step.name in adopted)
-    ]
-    if problems := launcher.submission_problems(submitting):
+
+    def attaches(step: Step) -> bool:
+        handle = status.handles.get(step.name)
+        return bool(handle and handle.pre_run) and not wp.pre_run
+
+    running = {Status.Running, Status.Ending}
+    submitting: set[str] = set()
+    queued: set[str] = set()
+    for step in wp.steps:
+        state = status[step.name]
+        if step.clobber:
+            submitting.add(step.name)
+        elif state is Status.Done:
+            if attaches(step):
+                submitting.add(step.name)
+        elif state is Status.Submitted:
+            queued.add(step.name)
+        elif state not in running:
+            submitting.add(step.name)
+
+    # a queued job is replaced when a step it waits on is submitted again; that
+    # can follow from another replacement, so settle to a fixed point
+    by_name = {step.name: step for step in wp.steps}
+    settling = True
+    while settling:
+        settling = False
+        for name in sorted(queued - submitting):
+            waits_on = by_name[name].depends_on
+            earlier = [
+                handle
+                for dep in waits_on
+                if dep not in submitting and (handle := status.handles.get(dep))
+            ]
+            prior = status.handles.get(name)
+            if any(dep in submitting for dep in waits_on) or (
+                prior is not None and waits_on_replaced_dependency(prior, earlier)
+            ):
+                submitting.add(name)
+                settling = True
+
+    steps = [step for step in wp.steps if step.name in submitting]
+    if problems := launcher.submission_problems(steps):
         msg = (
             f"Run {run_id!r} cannot be continued: "
             f"{len(problems)} step(s) would be refused when submitted, so nothing "
@@ -1096,12 +1137,18 @@ def check_attempt_settings(
         )
         raise typer.BadParameter(msg)
 
-    if changed and adopted:
-        names = ", ".join(repr(name) for name in sorted(adopted))
+    kept = sorted(
+        step.name
+        for step in wp.steps
+        if step.name not in submitting
+        and (step.name in queued or status[step.name] in running)
+    )
+    if changed and kept:
         log.warning(
-            f"Step(s) {names} are still queued or running: they keep their jobs "
-            "and their old scheduler settings. To resubmit them with the new "
-            f"settings, cancel the run (`cstar run cancel {run_id}`) and resume it."
+            f"Step(s) {', '.join(map(repr, kept))} are still queued or running and "
+            "keep their jobs, with their old scheduler settings. To resubmit them "
+            f"with the new settings, cancel the run (`cstar run cancel {run_id}`) "
+            "and resume it."
         )
 
 
@@ -1216,15 +1263,10 @@ def submit_workplan(
                     run_id,
                     changed=bool(changes) or bool(differing_attempt_settings(wp_run)),
                 )
-                external = asyncio.run(
-                    load_external_runs(wp, get_launcher(wp, force_local=pre_run))
-                )
+                external = asyncio.run(load_external_runs(wp, launcher))
                 exit_on_external_problems(external, external_dependencies(wp))
                 planner = build_planner(wp, external.tasks())
                 report_orphans(wp_run.output_path, run_id, wp)
-
-                # after every refusal above, so a refused resume leaves the file as it was
-                record_attempt_settings(trx_path, changes)
 
                 wp_run = asyncio.run(
                     run_dag(
@@ -1233,6 +1275,7 @@ def submit_workplan(
                         run_id,
                         planner,
                         user_variables=user_vars,
+                        attempt_settings=changes,
                         build_first=build_first,
                         rebuild=rebuild,
                     ),

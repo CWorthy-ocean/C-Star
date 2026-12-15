@@ -118,10 +118,10 @@ from cstar.orchestration.transforms import (
     ExternalRuns,
     TemplateFillTransform,
     WorkplanTransformer,
-    _inject_compute_defaults,
     allowed_directives,
     effective_blueprint,
     external_dependencies,
+    inject_compute_defaults,
     materialize_inline_blueprints,
     resolve_external_runs,
 )
@@ -1564,7 +1564,7 @@ def apply_attempt_settings(
     step different `ATTEMPT_COMPUTE_KEYS` values, they replace the loaded step's:
     the step's own declared values, with placeholders filled from the run's
     recorded variables, then the workplan's defaults as the transform applies them
-    (`_inject_compute_defaults`). Nothing else in a step changes. Like
+    (`inject_compute_defaults`). Nothing else in a step changes. Like
     `apply_clobber_overrides`, this changes the in-memory workplan only; see
     `record_attempt_settings` to keep the edit.
 
@@ -1626,7 +1626,7 @@ def apply_attempt_settings(
                 "compute_overrides": {**step.compute_overrides, KEY_SCHEDULER: base}
             },
         )
-        resolved = _scheduler_block(_inject_compute_defaults(probe, env))
+        resolved = _scheduler_block(inject_compute_defaults(probe, env))
 
         # only the attempt keys move; everything else in the step stays as recorded
         new = {k: v for k, v in old.items() if k not in ATTEMPT_COMPUTE_KEYS}
@@ -2679,6 +2679,7 @@ async def run_dag(
     step_facts: Mapping[str, StepFacts] | None = None,
     carried: CarriedInputs | None = None,
     *,
+    attempt_settings: "Sequence[AttemptSettingChange]" = (),
     build_first: bool = False,
     rebuild: bool = False,
 ) -> WorkplanRun:
@@ -2707,6 +2708,11 @@ async def run_dag(
         What the attempt carried into its directory, from `build_dag`. `None`
         when re-entering a run, which replays the recorded plan and carries
         nothing.
+    attempt_settings : Sequence[AttemptSettingChange]
+        The walltime, queue and account a resume took from an edited workplan
+        (`apply_attempt_settings`), already applied to the planner's steps. They
+        are written into the transformed workplan when the attempt is recorded,
+        so a later re-entry keeps them; empty for any other attempt.
     build_first : bool
         Build each step that builds ahead into the shared build cache, here,
         before anything is recorded or queued (`--build-first`).
@@ -2756,6 +2762,15 @@ async def run_dag(
     # before the attempt is recorded: a failed build leaves no trace and queues nothing
     if build_first:
         await build_steps_ahead(steps, pre_run=planner.workplan.pre_run)
+
+    # with the attempt: a refused or failed build leaves the plan as it was
+    try:
+        await asyncio.to_thread(record_attempt_settings, trx_wp_path, attempt_settings)
+    except (OSError, ValueError, yaml.YAMLError) as ex:
+        log.warning(
+            f"Could not record the edited scheduler settings in {str(trx_wp_path)!r}: "
+            f"{ex}. This attempt uses them; a later re-entry by run-id does not."
+        )
 
     uuid = await asyncio.to_thread(
         _record_attempt,

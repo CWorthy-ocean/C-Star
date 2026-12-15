@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -60,6 +61,7 @@ from cstar.orchestration.dag_runner import (
     get_launcher,
     original_workplan_backup,
     prepare_workplan,
+    record_attempt_settings,
     run_dag,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
@@ -85,6 +87,7 @@ from cstar.orchestration.orchestration import (
     LiveStep,
     LiveWorkplan,
     Planner,
+    ProcessHandle,
     Status,
 )
 from cstar.orchestration.serialization import (
@@ -5149,7 +5152,9 @@ def _resume(
     record = asyncio.run(TrackingRepository().get_workplan_run(RESUME_RUN_ID))
     assert record is not None
 
-    async def _run_dag(*_args: t.Any, **_kwargs: t.Any) -> WorkplanRun:
+    async def _run_dag(*args: t.Any, **kwargs: t.Any) -> WorkplanRun:
+        # what the real `run_dag` records with the attempt
+        record_attempt_settings(args[1], kwargs.get("attempt_settings", ()))
         seen.update(
             {
                 name: os.environ.get(name)
@@ -5249,6 +5254,11 @@ def test_resume_with_an_edited_walltime_schedules_with_it(
 
     assert resumed.result.exit_code == 0, resumed.result.output
     roms = _planned(resumed)["roms"]
+    assert resumed.run_dag.await_args is not None
+    handed = resumed.run_dag.await_args.kwargs["attempt_settings"]
+    assert [(c.step, c.key, c.old, c.new) for c in handed] == [
+        ("roms", "max_walltime", "01:00:00", "02:00:00")
+    ]
     assert SlurmLauncher._get_compute_spec(roms).max_walltime == "02:00:00"
     assert _scheduler_of(roms)["queue_name"] == "q1"
     lines = [r.getMessage() for r in info_log if "edited workplan" in r.getMessage()]
@@ -5573,7 +5583,7 @@ def test_a_changed_shell_setting_warns_about_running_steps(
     """
     _scheduled_settings(tmp_path, hello_world_bp_path, monkeypatch)
     monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "20:00:00")
-    status = DagStatus({"roms": Status.Submitted})
+    status = DagStatus({"roms": Status.Running})
 
     with caplog.at_level("WARNING"):
         resumed = _resume([ARG_RUN_ID, RESUME_RUN_ID], status)
@@ -5611,3 +5621,277 @@ def test_resume_fills_placeholders_from_the_variables_the_run_was_prepared_with(
     edited = _resume([wp_path.as_posix(), ARG_RESUME])
     assert edited.result.exit_code == 0, edited.result.output
     assert _scheduler_of(_planned(edited)["roms"])["queue_name"] == "q1-2"
+
+
+def _scheduled_chain(
+    tmp_path: Path,
+    blueprint: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    names: "Sequence[str]" = ("a", "b", "c"),
+) -> None:
+    """Schedule a first attempt of a workplan whose steps `names` each depend on
+    the one before.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "10:00:00")
+    monkeypatch.setenv(ENV_CSTAR_RUNID, RESUME_RUN_ID)
+    previous: list[str] = []
+    steps = []
+    for name in names:
+        steps.append(
+            Step(
+                name=name,
+                application="hello_world",
+                blueprint=blueprint.as_posix(),
+                depends_on=list(previous),
+            )
+        )
+        previous = [name]
+    wp = Workplan(name=RESUME_RUN_ID, description="A chain of steps.", steps=steps)
+    wp_path = tmp_path / "chain" / "workplan.yaml"
+    wp_path.parent.mkdir()
+    assert serialize(wp_path, wp)
+    _schedule_settings_run(wp_path)
+
+
+def _handle(name: str, when: datetime | None = None, **kwargs: t.Any) -> ProcessHandle:
+    """A handle of step `name` submitted at `when`."""
+    return ProcessHandle(
+        pid=name, name=name, run_id=RESUME_RUN_ID, submitted_at=when, **kwargs
+    )
+
+
+def _refusing_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> "contextlib.AbstractContextManager[t.Any]":
+    """Make the shell's queue one the fake system does not list."""
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "128cpu_256mem")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    mock_mgr = _slurm_manager(tmp_path, "any_cpu")
+    stack = contextlib.ExitStack()
+    stack.enter_context(
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr)
+    )
+    stack.enter_context(
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        )
+    )
+    return stack
+
+
+def test_a_queued_step_nothing_replaces_is_not_checked(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a queued step and a running one, each with settings the system
+    refuses, are adopted by the launch and so not checked, while a step that
+    will be submitted with them is.
+    """
+    _scheduled_settings(tmp_path, hello_world_bp_path, monkeypatch)
+    status = DagStatus({"roms": Status.Submitted, "post": Status.Done})
+    running = DagStatus({"roms": Status.Running, "post": Status.Done})
+    failed = DagStatus({"roms": Status.Failed, "post": Status.Done})
+
+    with _refusing_system(tmp_path, monkeypatch):
+        queued = _resume([ARG_RUN_ID, RESUME_RUN_ID], status, SlurmLauncher())
+        kept = _resume([ARG_RUN_ID, RESUME_RUN_ID], running, SlurmLauncher())
+        resubmitted = _resume([ARG_RUN_ID, RESUME_RUN_ID], failed, SlurmLauncher())
+
+    assert queued.result.exit_code == 0, queued.result.output
+    assert kept.result.exit_code == 0, kept.result.output
+    assert resubmitted.result.exit_code == 2
+    assert "Step 'roms'" in _flat(resubmitted.result.output)
+    resubmitted.run_dag.assert_not_awaited()
+
+
+def test_the_warning_lists_queued_and_running_steps_that_keep_their_jobs(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a changed setting warns once, naming the queued and the running step
+    that keep their jobs, and neither is checked.
+    """
+    _scheduled_settings(tmp_path, hello_world_bp_path, monkeypatch)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "20:00:00")
+    launcher, asked = _checking_launcher()
+
+    with caplog.at_level("WARNING"):
+        resumed = _resume(
+            [ARG_RUN_ID, RESUME_RUN_ID],
+            DagStatus({"roms": Status.Running, "post": Status.Submitted}),
+            launcher,
+            asked,
+        )
+
+    assert resumed.result.exit_code == 0, resumed.result.output
+    [warning] = [
+        r.getMessage() for r in caplog.records if "keep their jobs" in r.getMessage()
+    ]
+    assert (
+        "Step(s) 'post', 'roms' are still queued or running and keep their jobs, "
+        "with their old scheduler settings" in warning
+    )
+    assert f"cstar run cancel {RESUME_RUN_ID}" in warning
+    assert asked == [[]]
+
+
+def test_a_queued_step_behind_a_failed_one_is_checked(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a queued step whose dependency failed, so is submitted again, is
+    replaced by the launch and so checked: its refused queue stops the re-entry.
+    """
+    _scheduled_chain(tmp_path, hello_world_bp_path, monkeypatch)
+    status = DagStatus(
+        {"a": Status.Failed, "b": Status.Submitted, "c": Status.Done},
+    )
+    launcher, asked = _checking_launcher()
+
+    assert (
+        _resume([ARG_RUN_ID, RESUME_RUN_ID], status, launcher, asked).result.exit_code
+        == 0
+    )
+    assert asked == [["a", "b"]]
+
+    with _refusing_system(tmp_path, monkeypatch):
+        refused = _resume([ARG_RUN_ID, RESUME_RUN_ID], status, SlurmLauncher())
+
+    assert refused.result.exit_code == 2
+    assert "Step 'b'" in _flat(refused.result.output)
+    refused.run_dag.assert_not_awaited()
+
+
+def test_a_queued_step_behind_a_running_one_is_kept_and_named(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a queued step behind a running dependency is not checked, even with
+    settings the system refuses, and the warning names it as keeping its job.
+    """
+    _scheduled_chain(tmp_path, hello_world_bp_path, monkeypatch)
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "20:00:00")
+    status = DagStatus({"a": Status.Running, "b": Status.Submitted, "c": Status.Done})
+
+    with _refusing_system(tmp_path, monkeypatch), caplog.at_level("WARNING"):
+        resumed = _resume([ARG_RUN_ID, RESUME_RUN_ID], status, SlurmLauncher())
+
+    assert resumed.result.exit_code == 0, resumed.result.output
+    [warning] = [
+        r.getMessage() for r in caplog.records if "keep their jobs" in r.getMessage()
+    ]
+    assert "Step(s) 'a', 'b' are still queued or running" in warning
+
+
+def test_a_replaced_queued_step_replaces_the_queued_steps_waiting_on_it(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a chain of a failed step and two queued ones is checked as far as it
+    reaches: the second queued step waits on a step that is replaced too.
+    """
+    # `b` sorts before the step it waits on, so one pass over the names is not enough
+    _scheduled_chain(tmp_path, hello_world_bp_path, monkeypatch, ("a", "c", "b"))
+    status = DagStatus(
+        {"a": Status.Failed, "c": Status.Submitted, "b": Status.Submitted}
+    )
+    launcher, asked = _checking_launcher()
+
+    resumed = _resume([ARG_RUN_ID, RESUME_RUN_ID], status, launcher, asked)
+
+    assert resumed.result.exit_code == 0, resumed.result.output
+    assert asked == [["a", "c", "b"]]
+
+
+def test_a_queued_step_behind_a_dependency_submitted_after_it_is_checked(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a queued step whose Done dependency was submitted after its own job
+    is checked (its job waits on a job that was replaced), and one whose
+    dependency was submitted before it is not.
+    """
+    _scheduled_chain(tmp_path, hello_world_bp_path, monkeypatch)
+    early = datetime(2026, 12, 1, tzinfo=UTC)
+    late = early + timedelta(hours=1)
+    launcher, asked = _checking_launcher()
+
+    def statuses(dependency_at: datetime) -> DagStatus:
+        return DagStatus(
+            {"a": Status.Done, "b": Status.Submitted, "c": Status.Done},
+            handles={"a": _handle("a", dependency_at), "b": _handle("b", early)},
+        )
+
+    replaced = _resume([ARG_RUN_ID, RESUME_RUN_ID], statuses(late), launcher, asked)
+    adopted = _resume(
+        [ARG_RUN_ID, RESUME_RUN_ID],
+        statuses(early - timedelta(hours=1)),
+        launcher,
+        asked,
+    )
+
+    assert replaced.result.exit_code == 0, replaced.result.output
+    assert adopted.result.exit_code == 0, adopted.result.output
+    assert asked == [["b"], []]
+
+
+def test_a_done_step_attached_from_a_pre_run_is_checked(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a Done step whose prior handle is a pre-run is checked when the
+    workplan is not a pre-run (the launch attaches to it), and a Done step that
+    ran for real is not.
+    """
+    _scheduled_settings(tmp_path, hello_world_bp_path, monkeypatch)
+    prepared = ProcessHandle(pid="1", name="roms", run_id=RESUME_RUN_ID, pre_run=True)
+    status = DagStatus(
+        {"roms": Status.Done, "post": Status.Done}, handles={"roms": prepared}
+    )
+    launcher, asked = _checking_launcher()
+
+    resumed = _resume([ARG_RUN_ID, RESUME_RUN_ID], status, launcher, asked)
+
+    assert resumed.result.exit_code == 0, resumed.result.output
+    assert asked == [["roms"]]
+
+
+def test_the_shell_warning_says_what_an_unset_setting_means(
+    tmp_path: Path, mock_run_id: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a recorded walltime the shell lacks is reported with C-Star's default
+    that applies instead, a setting with no default as plain `unset`, and neither
+    as `None`.
+    """
+    _record_run_with_environment(
+        tmp_path,
+        mock_run_id,
+        {
+            ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "10:00:00",
+            ENV_CSTAR_SCHEDULER_QUEUE: "q1",
+        },
+    )
+
+    with mock.patch.dict(os.environ):
+        os.environ.pop(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, None)
+        os.environ.pop(ENV_CSTAR_SCHEDULER_QUEUE, None)
+        with caplog.at_level("WARNING"):
+            asyncio.run(handle_run_reloading(mock_run_id))
+
+    [warning] = [r.getMessage() for r in caplog.records if "shell's" in r.getMessage()]
+    assert (
+        f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME} (now unset, so C-Star's default "
+        "'48:00:00', recorded '10:00:00')" in warning
+    )
+    assert f"{ENV_CSTAR_SCHEDULER_QUEUE} (now unset, recorded 'q1')" in warning
+    assert "None" not in warning
+    assert "where the workplan sets none" in warning
