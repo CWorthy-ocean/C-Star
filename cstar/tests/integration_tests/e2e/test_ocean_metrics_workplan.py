@@ -20,7 +20,9 @@ The segments are stand-ins, so the restarts are read from a directory the test
 writes, not from a step's record (``outputs`` is a static path). A real segment's
 record lookup, and averaged output, are covered by runs of ROMS, not here.
 
-The module skips where ocean-metrics is not installed, as in CI, or reports no verdict.
+The module skips where ocean-metrics is not installed, or where the installed release
+reports no verdict or reads no limits file, which ocean-metrics 0.2.0 adds (CI installs
+the release C-Star's ``ocean-metrics`` extra names).
 The ``mid-run-check`` case also needs a checkout of ocean-metrics, whose test fixture
 builds the observation catalogs the template's pages read: name it with
 ``CSTAR_IT_OCEAN_METRICS_SRC``.
@@ -68,7 +70,8 @@ except CstarError as ex:
     pytest.skip(str(ex), allow_module_level=True)
 if not (_OM.gives_verdict and _OM.reads_limits):
     pytest.skip(
-        "the installed ocean-metrics reports no verdict or reads no limits file",
+        "the installed ocean-metrics reports no verdict or reads no limits file; "
+        "these tests need ocean-metrics 0.2.0",
         allow_module_level=True,
     )
 

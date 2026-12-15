@@ -21,7 +21,9 @@ ocean-metrics ships.
   ``streams`` name the output stream each source of its suite file reads.
 
 It compiles ROMS twice, so it takes a few minutes. The module skips where
-ocean-metrics is not installed, as in CI.
+ocean-metrics is not installed, or where the installed release reports no verdict or
+reads no limits file, which ocean-metrics 0.2.0 adds (CI installs the release C-Star's
+``ocean-metrics`` extra names).
 """
 
 import glob
@@ -37,6 +39,7 @@ import pytest
 import yaml
 
 from cstar.applications.core import ArtifactKind
+from cstar.base.exceptions import CstarError
 from cstar.orchestration.manifest import product_paths
 from cstar.roms.outputs import OUTPUT_ROOT_NAME
 from cstar.tests.integration_tests.cases import (
@@ -63,6 +66,17 @@ if t.TYPE_CHECKING:
 pytest.importorskip("ocean_metrics")
 
 from cstar.applications import ocean_metrics as app
+
+try:
+    _OM = app._import_ocean_metrics()
+except CstarError as ex:
+    pytest.skip(str(ex), allow_module_level=True)
+if not (_OM.gives_verdict and _OM.reads_limits):
+    pytest.skip(
+        "the installed ocean-metrics reports no verdict or reads no limits file; "
+        "these tests need ocean-metrics 0.2.0",
+        allow_module_level=True,
+    )
 
 pytestmark = pytest.mark.requires_tools("nccopy", "mpirun", "mpifort or gfortran")
 
