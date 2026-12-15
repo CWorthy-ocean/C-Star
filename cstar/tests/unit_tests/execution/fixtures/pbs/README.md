@@ -1,7 +1,7 @@
 # PBS command output (best guesses, not captured)
 
 The files here stand in for the output of PBS Pro commands on NCAR's Derecho.
-None of them came from a PBS machine: they were written from PBS Pro's
+Except the two captured `qstat_cache_*` files, none of them came from a PBS machine: they were written from PBS Pro's
 documentation and the OpenPBS source (`src/include/job.h`,
 `src/cmds/qstat.c`, `src/server/req_delete.c`, `src/server/svr_jobfunc.c`,
 `src/resmom/mom_main.c`). `jobs.json` says so with `"captured": false`.
@@ -19,6 +19,9 @@ guess in `pbs_status_map` (`cstar/execution/scheduler_job.py`) was wrong.
 | `qstat_finished.txt` | `qstat -x -f <ids>` (plain output) of the same finished jobs, read when the JSON cannot be parsed |
 | `qstat_forgotten.stderr` | stderr of `qstat -x -f -F json 1`, an id the server does not know (exit code in `jobs.json`) |
 | `qstat_server_down.stderr` | stderr of `qstat` when the server cannot be reached (exit code in `jobs.json`) |
+| `qstat_cache_just_submitted.stdout` | Captured on Derecho (2026-12-14): stdout of NCAR's caching `qstat -x -f -F json <11 ids>` moments after `qsub`. Each id is `Unknown Job Id`, the first glued to the JSON header; exit 153, empty stderr |
+| `qstat_cache_deleted_held.stdout` | Captured on Derecho: the same wrapper for a held job just deleted with `qdel` |
+| `qstat_cache_mixed.stdout` | Not captured: what the wrapper prints for two unknown ids around a known one, written from `print_job` in NCAR's qstat-cache source (`src/qscache/qscache.py`) |
 
 The guesses to check against a capture:
 
@@ -29,3 +32,9 @@ The guesses to check against a capture:
 - An unknown id prints `qstat: Unknown Job Id <id>` on stderr and exits 153,
   and the JSON still lists the ids the server knows.
 - `qsub` prints only the job id.
+
+On Derecho `qstat` on `PATH` is NCAR's caching wrapper (qstat-cache), not PBS's
+own. C-Star sets `QSCACHE_BYPASS` for its `qstat` calls so the wrapper calls the
+real one; the `qstat_cache_*` files are what the wrapper prints without it. The
+pre-commit whitespace hooks removed the trailing spaces of the captured header
+lines.

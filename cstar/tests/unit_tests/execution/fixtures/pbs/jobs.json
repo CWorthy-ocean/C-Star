@@ -33,5 +33,37 @@
     "server_down": {
         "stderr_file": "qstat_server_down.stderr",
         "exit_code": 170
+    },
+    "qstat_cache": {
+        "about": "Standard output of NCAR's caching qstat on Derecho (stderr empty), for `qstat -x -f -F json <ids>`. See README.md.",
+        "exit_code": 153,
+        "just_submitted": {
+            "captured": true,
+            "file": "qstat_cache_just_submitted.stdout",
+            "unknown": [
+                "8521669.desched1",
+                "8521670.desched1",
+                "8521671.desched1",
+                "8521672.desched1",
+                "8521673.desched1",
+                "8521674.desched1",
+                "8521675.desched1",
+                "8521676.desched1",
+                "8521677.desched1",
+                "8521678.desched1",
+                "8521679.desched1"
+            ]
+        },
+        "deleted_held": {
+            "captured": true,
+            "file": "qstat_cache_deleted_held.stdout",
+            "unknown": ["8521672.desched1"]
+        },
+        "mixed": {
+            "captured": false,
+            "file": "qstat_cache_mixed.stdout",
+            "known": {"8521671.desched1": "R"},
+            "unknown": ["8521669.desched1", "8521670.desched1"]
+        }
     }
 }

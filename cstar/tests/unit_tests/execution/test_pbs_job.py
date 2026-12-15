@@ -8,6 +8,8 @@ the README there), and every job id is read through `jobs.json`.
 
 import json
 import logging
+import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -16,6 +18,8 @@ import pytest
 
 from cstar.execution import scheduler_job
 from cstar.execution.scheduler_job import (
+    PBS_UNKNOWN_JOB_GRACE,
+    QSTAT_CACHE_BYPASS,
     ExecutionStatus,
     PBSJob,
     get_pbs_jobs,
@@ -319,6 +323,34 @@ class TestPBSJob:
         assert job.status == ExecutionStatus.UNKNOWN
         assert mock_subprocess.call_count == 1
 
+    def test_status_of_a_job_qstat_has_not_seen_yet(
+        self, tmp_path: Path, pbs_fixtures_dir: Path, pbs_jobs_index: dict
+    ) -> None:
+        """A job submitted here that a caching `qstat` names unknown is PENDING and
+        asked about again, until `PBS_UNKNOWN_JOB_GRACE` has passed.
+        """
+        cache = pbs_jobs_index["qstat_cache"]
+        job_id = cache["deleted_held"]["unknown"][0]
+        job = self.make_job(tmp_path)
+        with patch("subprocess.run") as run:
+            run.return_value = completed(f"{job_id}\n")
+            job.submit()
+            run.return_value = completed(
+                read_fixture(pbs_fixtures_dir, cache["deleted_held"]["file"]),
+                "",
+                cache["exit_code"],
+            )
+
+            assert job.status == ExecutionStatus.PENDING
+            assert job.status == ExecutionStatus.PENDING
+            assert run.call_count == 3
+
+            assert job._submitted_at is not None
+            job._submitted_at -= PBS_UNKNOWN_JOB_GRACE + timedelta(seconds=1)
+            assert job.status == ExecutionStatus.UNKNOWN
+            assert job.status == ExecutionStatus.UNKNOWN
+            assert run.call_count == 4
+
 
 @pytest.mark.parametrize("scenario", list(LIVE_EXPECTED))
 def test_live_jobs(
@@ -447,6 +479,74 @@ def test_server_down(pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, Any]) -> 
         )
         with pytest.raises(RuntimeError, match="Failed to retrieve job status using"):
             get_pbs_jobs_sync(["1.desched1"])
+
+
+@pytest.mark.parametrize("scenario", ["just_submitted", "deleted_held"])
+def test_caching_qstat_unknown_ids_on_stdout(
+    scenario: str, pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, Any]
+) -> None:
+    """NCAR's caching `qstat` names unknown ids on stdout, inside the JSON, with
+    exit 153 and empty stderr (captured on Derecho): each id reads as unknown,
+    not as a failed query, and the JSON left parses without the plain fallback.
+    """
+    cache = pbs_jobs_index["qstat_cache"]
+    ids = cache[scenario]["unknown"]
+    with patch("subprocess.run") as run:
+        run.return_value = completed(
+            read_fixture(pbs_fixtures_dir, cache[scenario]["file"]),
+            "",
+            cache["exit_code"],
+        )
+        jobs = get_pbs_jobs_sync(ids)
+
+    assert run.call_count == 1
+    assert list(jobs) == ids
+    assert all(jobs[job_id].forgotten for job_id in ids)
+
+
+def test_caching_qstat_known_and_unknown_ids(
+    pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, Any]
+) -> None:
+    """With known and unknown ids in one call, the wrapper's unknown-id lines are
+    taken out of the JSON around the record it prints.
+    """
+    mixed = pbs_jobs_index["qstat_cache"]["mixed"]
+    (known, state), *_ = mixed["known"].items()
+    ids = [mixed["unknown"][0], known, mixed["unknown"][1]]
+    with patch("subprocess.run") as run:
+        run.return_value = completed(
+            read_fixture(pbs_fixtures_dir, mixed["file"]),
+            "",
+            pbs_jobs_index["qstat_cache"]["exit_code"],
+        )
+        jobs = get_pbs_jobs_sync(ids)
+
+    assert run.call_count == 1
+    assert jobs[known].forgotten is False
+    assert jobs[known].job_state == state
+    assert jobs[known].status == ExecutionStatus.RUNNING
+    assert all(jobs[job_id].forgotten for job_id in mixed["unknown"])
+
+
+def test_qstat_bypasses_a_caching_qstat(
+    pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, Any]
+) -> None:
+    """`qstat` runs with `QSTAT_CACHE_BYPASS` in its own environment only, never
+    in C-Star's, which `#PBS -V` would copy into every job.
+    """
+    finished = pbs_jobs_index["finished"]
+    with (
+        patch.dict(os.environ, {"CSTAR_TEST_MARKER": "kept"}),
+        patch("subprocess.run") as run,
+    ):
+        os.environ.pop(QSTAT_CACHE_BYPASS, None)
+        run.return_value = completed(read_fixture(pbs_fixtures_dir, finished["file"]))
+        get_pbs_jobs_sync([finished["jobs"]["exit_0"]])
+
+        env = run.call_args.kwargs["env"]
+        assert env[QSTAT_CACHE_BYPASS] == "1"
+        assert env["CSTAR_TEST_MARKER"] == "kept"
+        assert QSTAT_CACHE_BYPASS not in os.environ
 
 
 def test_generic_qstat_failure() -> None:
