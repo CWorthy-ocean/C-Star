@@ -544,9 +544,9 @@ async def cancel_run_steps(
     Once both phases are done, the steps are made sure of, since a dependency
     that ended on its own releases its dependents: every step that ended is
     asked about again in one query, and a step in progress again, or a queued
-    step read as Done or Failed, is cancelled again. A queued step that still
-    ended other than `Cancelled` started before its cancel took effect, and is
-    a failure.
+    step read as Done or Failed, is cancelled again. A queued step still read
+    as ended other than `Cancelled` is a failure: it started before its cancel
+    took effect, or the scheduler's answer cannot be trusted.
 
     Parameters
     ----------
@@ -676,8 +676,9 @@ async def cancel_run_steps(
         if o.before is Status.Submitted and o.after in (Status.Done, Status.Failed):
             outcomes[i] = replace(
                 o,
-                error=f"Job {o.job_id} of step {o.step!r} started before it could "
-                f"be cancelled and ended {o.after.name}",
+                error=f"Job {o.job_id} of step {o.step!r} was queued and is reported "
+                f"{o.after.name}, not cancelled; check that the scheduler no "
+                "longer holds it",
             )
     return outcomes
 

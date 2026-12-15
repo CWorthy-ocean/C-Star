@@ -274,8 +274,8 @@ async def test_a_dependent_that_ran_after_the_cancel_is_a_failure(
     assert second.failed
     assert second.after is Status.Failed
     assert second.error == (
-        f"Job {SECOND} of step 'second' started before it could be cancelled "
-        "and ended Failed"
+        f"Job {SECOND} of step 'second' was queued and is reported Failed, not "
+        "cancelled; check that the scheduler no longer holds it"
     )
     assert not outcomes["first"].failed
 

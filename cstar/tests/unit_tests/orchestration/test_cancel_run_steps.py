@@ -358,8 +358,8 @@ async def test_a_queued_step_that_ended_other_than_cancelled_is_a_failure(
 
     assert [(o.failed, o.after) for o in outcomes] == [(True, ended)]
     assert outcomes[0].error == (
-        f"Job job-a of step 'a' started before it could be cancelled and ended "
-        f"{ended.name}"
+        f"Job job-a of step 'a' was queued and is reported {ended.name}, not "
+        "cancelled; check that the scheduler no longer holds it"
     )
 
 
