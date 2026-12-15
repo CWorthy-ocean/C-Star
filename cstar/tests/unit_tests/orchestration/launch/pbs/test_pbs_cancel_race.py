@@ -333,3 +333,31 @@ async def test_a_dependent_held_again_whose_cancel_is_refused_is_recorded_held(
     assert outcomes["second"].failed
     assert "which is still Submitted" in outcomes["second"].error
     assert (await _sentinels())["second"] is Status.Submitted
+
+
+@pytest.mark.usefixtures("state_home")
+async def test_a_dependent_read_as_ended_whose_cancel_again_fails_is_recorded_queued(
+    tmp_path: Path,
+) -> None:
+    """Verify a queued step read as ended, whose second `qdel` is refused while
+    PBS holds it, is recorded as queued, which is asked about again, and not
+    as the ended status, which never is.
+    """
+    pbs = _FakePBS(
+        {
+            FIRST: _first_exiting(),
+            SECOND: _Job(
+                answers=["second_held"],
+                qdels=[
+                    (0, ["second_killed", "second_killed", "second_held"]),
+                    (CAPTURE["qdel_exiting"]["returncode"], []),
+                ],
+            ),
+        }
+    )
+
+    outcomes = await _cancel(tmp_path, pbs)
+
+    assert outcomes["second"].failed
+    assert "which is still Submitted" in outcomes["second"].error
+    assert (await _sentinels())["second"] is Status.Submitted

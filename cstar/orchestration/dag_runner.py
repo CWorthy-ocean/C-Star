@@ -581,6 +581,12 @@ async def cancel_run_steps(
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     steps = {s.name: s for s in workplan.steps}
 
+    async def _record(handle: ProcessHandle) -> None:
+        try:
+            await on_status_changed(handle)
+        except Exception as ex:
+            log.warning(f"Could not record the status of step {handle.name!r}: {ex}")
+
     async def _end(step: LiveStep, handle: ProcessHandle) -> tuple[Status | None, str]:
         """End one attempt and persist its final status: `(status, "")`, or
         `(None, why)` when it could not be ended.
@@ -596,12 +602,7 @@ async def cancel_run_steps(
                     f"Could not cancel job {handle.pid} of step {handle.name!r}: {ex}"
                 )
             handle.status = final
-            try:
-                await on_status_changed(handle)
-            except Exception as ex:
-                log.warning(
-                    f"Could not record the status of step {handle.name!r}: {ex}"
-                )
+            await _record(handle)
         return final, ""
 
     async def _cancel(handle: ProcessHandle) -> CancelOutcome:
@@ -651,26 +652,25 @@ async def cancel_run_steps(
 
     for i, o in enumerate(outcomes):
         # a queued step read as finished may be a false read of a job still
-        # held (as on Derecho): a cancel deletes it, or is refused if it ended
+        # held: a cancel deletes it, or is refused if it ended
         suspect = o.before is Status.Submitted and o.after in (
             Status.Done,
             Status.Failed,
         )
         if (status := again.get(o.step)) is not None or suspect:
             handle = by_name[o.step]
-            if status is not None:
-                log.warning(
-                    f"Step {o.step!r} is {status.name} again after it was read as "
-                    f"{o.after.name if o.after else 'ended'}; cancelling it again."
-                )
-                # the sentinel must not keep the stale ended status if this fails
-                handle.status = status
-                try:
-                    await on_status_changed(handle)
-                except Exception as ex:
-                    log.warning(f"Could not record the status of step {o.step!r}: {ex}")
-            else:
-                handle.status = o.before
+            handle.status = status or o.before
+            read = o.after.name if o.after else "ended"
+            log.warning(
+                f"Step {o.step!r} is {status.name} again after it was read as "
+                f"{read}; cancelling it again."
+                if status is not None
+                else f"Step {o.step!r} was queued and is read as {read}; "
+                "cancelling it again in case it is still queued."
+            )
+            # an ended status is never asked about again: if this cancel fails,
+            # the sentinel must hold one that is
+            await _record(handle)
             final, error = await _end(steps[o.step], handle)
             o = outcomes[i] = replace(o, after=final, error=error)
         if o.before is Status.Submitted and o.after in (Status.Done, Status.Failed):
