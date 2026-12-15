@@ -648,6 +648,34 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         """
         return ()
 
+    def unfilled_problems(
+        self, blueprint: TBlueprint, filled: frozenset[str]
+    ) -> Sequence[str]:
+        """Name what `blueprint` needs before its run that nothing sets.
+
+        A blueprint may leave a field to a directive that fills it when the step
+        starts (`Directive.FILLS`), so its model accepts it without the field.
+        Scheduling a workplan (`cstar workplan submit`, `cstar blueprint submit`,
+        `cstar workplan check`) calls this with the fields the step's directives
+        fill, next to `blueprint_problems`; `cstar blueprint check` calls it with
+        none, since a blueprint file has no directives. Return a problem for a
+        field the run needs that the blueprint leaves unset and `filled` does not
+        name.
+
+        Parameters
+        ----------
+        blueprint : TBlueprint
+            A blueprint that passed schema validation.
+        filled : frozenset[str]
+            The top-level fields the step's directives set when it starts.
+
+        Returns
+        -------
+        Sequence[str]
+            One message per problem; empty when the application finds none.
+        """
+        return ()
+
     def blueprint_warnings(self, blueprint: TBlueprint) -> Sequence[str]:
         """Name what a user should see before a run of `blueprint` that does not refuse it.
 

@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 from pydantic import ValidationError
 
-from cstar.applications.core import ArtifactKind
+from cstar.applications.core import ArtifactKind, get_application
 from cstar.applications.hello_world import HelloWorldBlueprint
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import (
@@ -6346,6 +6346,66 @@ def test_preflight_overrides_refuses_what_the_application_refuses(
         _ = WorkplanTransformer(wp).apply()
 
     assert "Cannot build ParallelIO: PNETCDFHOME not set" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("with_directive", [True, False])
+def test_preflight_overrides_gives_the_hook_what_the_directives_fill(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_directive: bool,
+) -> None:
+    """Verify `preflight_overrides` passes the `FILLS` of the step's directives
+    (none for a step without directives) to `unfilled_problems`, and refuses the
+    step with what it returns.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The pytest-provided temporary directory.
+    hello_world_bp_path : Path
+        Fixture returning the path to a hello-world blueprint file.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture used to patch the hook and the directives the step may declare.
+    with_directive : bool
+        Whether the step declares the test directive.
+    """
+    received: list[frozenset[str]] = []
+
+    class FillingDirective(OverrideDirective):
+        """Directive that fills two fields."""
+
+        FILLS = frozenset({"a", "b"})
+
+        @classmethod
+        def key(cls) -> str:
+            return "fills-test"
+
+    def unfilled(self: object, blueprint: object, filled: frozenset[str]) -> list[str]:
+        received.append(filled)
+        return ["nothing sets c"]
+
+    monkeypatch.setattr(
+        type(get_application("hello_world")), "unfilled_problems", unfilled
+    )
+    monkeypatch.setattr(
+        transforms,
+        "allowed_directives",
+        lambda application: {FillingDirective.key(): FillingDirective},
+    )
+    step = LiveStep(
+        name="s",
+        application="hello_world",
+        blueprint=hello_world_bp_path.as_posix(),
+        working_dir=tmp_path / "s",
+        directives={FillingDirective.key(): {"x": 1}} if with_directive else {},
+    )
+
+    with pytest.raises(ValueError, match="Step 's' cannot run") as excinfo:
+        transforms.preflight_overrides(step)
+
+    assert "- nothing sets c" in str(excinfo.value)
+    assert received == [frozenset({"a", "b"}) if with_directive else frozenset()]
 
 
 @pytest.mark.usefixtures("no_pnetcdf")

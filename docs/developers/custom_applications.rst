@@ -191,6 +191,16 @@ will see. Forge returns the settings problems its runner refuses before staging
 source data; ``ucla_roms`` returns a missing ``NETCDFHOME`` or ``PNETCDFHOME`` when
 ``partitioning.use_pio`` is true.
 
+A blueprint may leave a field to a directive that sets it when the step starts, so its
+model accepts the blueprint without the field, since a blueprint is validated before
+any directive runs. A directive names the top-level fields it sets in its ``FILLS``
+class attribute, empty by default. An application overrides
+``unfilled_problems(blueprint, filled)`` to refuse a blueprint that leaves a field
+unset that its run needs: scheduling passes ``filled``, the ``FILLS`` of the step's
+directives, and ``cstar blueprint check`` passes none. ``ocean_metrics`` refuses a
+``mid-run-check`` with no ``outputs`` this way unless an ``outputs-from`` directive
+fills them; the runner still refuses one when the step starts.
+
 Declaring Products
 ------------------
 

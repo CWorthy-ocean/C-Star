@@ -1302,7 +1302,10 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     merged blueprint validates it, preserving schedule-time fail-fast
     behavior for bad overrides. The merged blueprint is then checked as its
     application checks it before a run
-    (`ApplicationDefinition.blueprint_problems`), so a run this machine would
+    (`ApplicationDefinition.blueprint_problems`), and for what neither the
+    blueprint nor a directive of the step sets
+    (`ApplicationDefinition.unfilled_problems`, given the fields the step's
+    directives fill, `Directive.FILLS`), so a run this machine would
     refuse stops before any job is queued. Its warnings
     (`ApplicationDefinition.blueprint_warnings`) are logged, prefixed with the
     step name. A deferred step's blueprint is not
@@ -1342,7 +1345,14 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
         step.blueprint, dict(step.blueprint_overrides)
     )
     app_def = get_application(step.application)
-    if problems := app_def.blueprint_problems(merged):
+    directives = allowed_directives(step.application)
+    filled = frozenset().union(
+        *(directives[key].FILLS for key in step.directives if key in directives)
+    )
+    if problems := [
+        *app_def.blueprint_problems(merged),
+        *app_def.unfilled_problems(merged, filled),
+    ]:
         msg = "\n".join(
             [
                 f"Step {step.name!r} cannot run:",
@@ -1751,6 +1761,15 @@ class Directive(Transform[LiveStep], t.Protocol):
     """Contract of a transform that can be used as a directive."""
     _workplan: LiveWorkplan | None = None
     """The workplan instance containing contextual information for the directive."""
+
+    FILLS: t.ClassVar[frozenset[str]] = frozenset()
+    """The top-level blueprint fields this directive sets when its step starts.
+
+    A blueprint is validated before any directive runs, so its model may accept a
+    field that only a directive fills. Scheduling passes these names to
+    `ApplicationDefinition.unfilled_problems`, so a step that leaves a field to a
+    directive is not refused for the gap. Default: none.
+    """
 
     def __init__(
         self,

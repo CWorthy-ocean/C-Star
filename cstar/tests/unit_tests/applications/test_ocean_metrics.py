@@ -36,6 +36,8 @@ from cstar.applications.ocean_metrics import (
     DEFAULT_CPUS,
     EXPERIMENTAL_MESSAGE,
     MISSING_PACKAGE_MESSAGE,
+    NO_OUTPUTS_FOR_STREAMS_MESSAGE,
+    NO_RESTARTS_MESSAGE,
     OceanMetricsApplication,
     OceanMetricsBlueprint,
     OceanMetricsRunner,
@@ -3180,3 +3182,136 @@ steps:
         argv = om.argvs[0]
         assert _flag(argv, "--grid") == str(grid)
         assert argv[argv.index("--files") + 1 :] == [glob.escape(str(restart))]
+
+
+class TestUnfilledFields:
+    """A step that leaves `outputs` to nothing is refused before any segment runs."""
+
+    SEGMENT = """\
+schema_version: '1.3.0'
+name: checks
+description: One segment, checked.
+state: draft
+steps:
+  - name: forge
+    application: forge
+    blueprint: FORGE_BLUEPRINT
+  - name: segment-01
+    application: ucla_roms
+    blueprint:
+      from_step: forge
+    depends_on: [forge]
+    compute_overrides:
+      scheduler:
+        num_cpus: 16
+  - name: check-01
+    application: ocean_metrics
+    blueprint: inline
+    depends_on: [segment-01]
+"""
+    CHECKS: t.ClassVar[dict[str, tuple[dict[str, Any], str]]] = {
+        "mid-run-check": ({"suite": "mid-run-check"}, NO_RESTARTS_MESSAGE),
+        "suite-file-streams": (
+            {"suite_file": {"location": "SUITE"}, "streams": {"model": "avg"}},
+            NO_OUTPUTS_FOR_STREAMS_MESSAGE,
+        ),
+    }
+
+    def _workplan(
+        self,
+        tmp_path: Path,
+        case: str,
+        *,
+        directive: bool = False,
+        written_out: bool = False,
+    ) -> Path:
+        overrides, _ = self.CHECKS[case]
+        suite = _touch(tmp_path / "suite.yaml", SOURCE_SUITE)
+        overrides = yaml.safe_load(
+            yaml.safe_dump(overrides).replace("SUITE", str(suite))
+        )
+        if written_out:
+            overrides |= {
+                "outputs": {"segment-01": {"location": "{{output_dir: segment-01}}"}},
+                "grid": _loc(tmp_path / "grid.nc"),
+            }
+        forge = shutil.copy(FORGE_BLUEPRINT, tmp_path / "forge_blueprint.yaml")
+        text = self.SEGMENT.replace("FORGE_BLUEPRINT", str(forge))
+        if directive:
+            text += (
+                "    directives:\n      outputs-from:\n        steps: [segment-01]\n"
+            )
+        text += "    blueprint_overrides:\n" + "".join(
+            f"      {line}\n" for line in yaml.safe_dump(overrides).splitlines()
+        )
+        path = tmp_path / "checks.yaml"
+        path.write_text(text)
+        return path
+
+    @pytest.mark.parametrize("case", list(CHECKS))
+    def test_workplan_check_refuses_a_step_nothing_fills(
+        self, tmp_path: Path, om: FakeOceanMetrics, case: str
+    ) -> None:
+        """Verify `cstar workplan check` refuses the step, naming why."""
+        wp_path = self._workplan(tmp_path, case)
+
+        result = CliRunner().invoke(check_app, [wp_path.as_posix()], color=False)
+
+        assert result.exit_code == 1
+        assert self.CHECKS[case][1] in result.output
+
+    @pytest.mark.parametrize("case", list(CHECKS))
+    @pytest.mark.parametrize("how", ["directive", "written_out"])
+    def test_workplan_check_accepts_a_step_something_fills(
+        self, tmp_path: Path, om: FakeOceanMetrics, case: str, how: str
+    ) -> None:
+        """Verify `cstar workplan check` accepts the step with an `outputs-from`
+        directive, or with `outputs` and `grid` written out.
+        """
+        wp_path = self._workplan(
+            tmp_path,
+            case,
+            directive=how == "directive",
+            written_out=how == "written_out",
+        )
+
+        result = CliRunner().invoke(check_app, [wp_path.as_posix()], color=False)
+
+        assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize("given", [False, True])
+    def test_blueprint_check_refuses_a_file_without_outputs(
+        self, tmp_path: Path, om: FakeOceanMetrics, given: bool
+    ) -> None:
+        """Verify `cstar blueprint check` refuses a `mid-run-check` blueprint file
+        with neither `outputs` nor `grid`, and passes one with both.
+        """
+        data: dict[str, Any] = {
+            "application": APP_NAME,
+            "name": "check-bp",
+            "description": "A test check.",
+            "suite": "mid-run-check",
+        }
+        if given:
+            outputs = _make_segments(tmp_path / "run")
+            data["outputs"] = {out.parent.name: _loc(out) for out in outputs}
+            data["grid"] = _loc(tmp_path / "grid.nc")
+        path = tmp_path / "check.yaml"
+        path.write_text(yaml.safe_dump(data))
+
+        result = CliRunner().invoke(blueprint_check, [str(path)], color=False)
+
+        assert (result.exit_code == 0) is given, result.output
+        assert (NO_RESTARTS_MESSAGE in result.stderr) is not given
+
+    def test_the_hook_asks_for_outputs_only_when_nothing_fills_them(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify `unfilled_problems` is empty once the directive's fields are
+        filled, and holds the message when none are.
+        """
+        bp = _make_bp(tmp_path, outputs={}, grid=None)
+        hook = OceanMetricsApplication().unfilled_problems
+
+        assert hook(bp, OutputsFromDirective.FILLS) == []
+        assert hook(bp, frozenset()) == [NO_RESTARTS_MESSAGE]

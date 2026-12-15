@@ -30,8 +30,9 @@ its own::
   order. A step's ``output`` directory reads the restart files the step's record lists
   in it; a directory without such a record is searched recursively, and a file is taken
   as it is. ``outputs`` and ``grid`` come together; a workplan step may leave both to
-  an ``outputs-from`` directive (below), and a step that starts with neither is
-  refused.
+  an ``outputs-from`` directive (below). ``cstar blueprint check``, ``cstar workplan
+  check`` and ``submit`` refuse a step with neither and no directive, and so does the
+  step when it starts.
 - ``suite: input-check`` reads the input files in the ``inputs`` directory. ``grid`` is
   required.
 - ``suite_file`` is a suite of the user's own (``final-report``, ``model-comparison``,
@@ -73,7 +74,8 @@ In a workplan, a check step can name the segments it reads instead of spelling p
 the ``outputs-from`` directive, ``steps: [segment-02]``, fills ``outputs`` with each
 named step's ``output`` directory, in the order given, and ``grid`` with the grid the
 first named step ran on, read from that step's record. The step's blueprint then sets
-neither; this suits segments whose blueprints a Forge step writes, so that the grid is
+neither (a step with neither, and no directive, is refused when the workplan is
+checked); this suits segments whose blueprints a Forge step writes, so that the grid is
 not known when the workplan is submitted.
 
 The suite is written to ``work/suite.yaml``: a template by ocean-metrics' own
@@ -1226,6 +1228,8 @@ class OutputsFromDirective(OverrideDirective):
     grids, since one suite reads one grid.
     """
 
+    FILLS = _SUITE_FILE_INPUTS
+
     KEY_STEPS: t.Final[str] = "steps"
     """Key listing the names of the steps whose restarts the check reads."""
 
@@ -1591,6 +1595,37 @@ class OceanMetricsApplication(
     runner = OceanMetricsRunner
     blueprint = OceanMetricsBlueprint
     directives = (OutputsFromDirective,)
+
+    @t.override
+    def unfilled_problems(
+        self, blueprint: OceanMetricsBlueprint, filled: frozenset[str]
+    ) -> Sequence[str]:
+        """Refuse a check with no `outputs` that no directive fills.
+
+        The blueprint model accepts a step without `outputs` and `grid`, since an
+        `outputs-from` directive fills them when the step starts.
+
+        Parameters
+        ----------
+        blueprint : OceanMetricsBlueprint
+            The blueprint of the check.
+        filled : frozenset[str]
+            The top-level fields the step's directives set when it starts.
+
+        Returns
+        -------
+        Sequence[str]
+            `NO_RESTARTS_MESSAGE` for a `mid-run-check` with no `outputs`, and
+            `NO_OUTPUTS_FOR_STREAMS_MESSAGE` for `streams` with no `outputs`.
+        """
+        if blueprint.outputs or "outputs" in filled:
+            return []
+        problems: list[str] = []
+        if blueprint.suite == MID_RUN_CHECK:
+            problems.append(NO_RESTARTS_MESSAGE)
+        if blueprint.streams:
+            problems.append(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
+        return problems
 
     @t.override
     def blueprint_problems(self, blueprint: OceanMetricsBlueprint) -> Sequence[str]:
