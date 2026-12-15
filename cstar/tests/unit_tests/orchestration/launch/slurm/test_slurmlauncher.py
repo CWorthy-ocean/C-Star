@@ -1642,3 +1642,159 @@ async def test_slurmlauncher_launch_does_not_submit_again_a_done_step_that_left_
     sacct.assert_not_awaited()
     assert task.handle.pid == JOB
     assert task.handle.status is Status.Done
+
+
+def _queue_manager(tmp_path: Path, *queues: str) -> mock.Mock:
+    """A system manager whose SLURM scheduler lists `queues`, each allowing 48 hours."""
+    mock_mgr = mock.Mock()
+    mock_mgr.name = "fake-system"
+    mock_mgr.environment.package_root = tmp_path
+    mock_mgr.environment.settings_klass = EnvSettingsBase
+    mock_mgr.scheduler = SlurmScheduler(
+        queues=[FakePartition(q, "cannot-query", lambda x: "48:00:00") for q in queues],
+        primary_queue_name=queues[0],
+        other_scheduler_directives={},
+        requires_task_distribution=False,
+        documentation="fake slurm scheduduler",
+        max_cpus_per_node=128,
+    )
+    return mock_mgr
+
+
+def _step_with(single_step: LiveStep, **scheduler: t.Any) -> LiveStep:
+    """`single_step` with `scheduler` as its scheduler compute overrides."""
+    return LiveStep.from_step(
+        single_step, update={"compute_overrides": {"scheduler": scheduler}}
+    )
+
+
+def test_submission_problems_default_finds_none(single_step: LiveStep) -> None:
+    """Verify a launcher that does not override `submission_problems` (the local
+    one) reports nothing, whatever the step asks for.
+    """
+    step = _step_with(single_step, queue_name="no-such-queue")
+
+    assert LocalLauncher.submission_problems([step]) == []
+
+
+def test_submission_problems_name_an_unknown_queue_and_its_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, single_step: LiveStep
+) -> None:
+    """Verify a queue the system does not list is reported with the step, the
+    value, the setting it came from and how to change it, and a listed one is not.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "128cpu_256mem")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    mock_mgr = _queue_manager(tmp_path, "any_cpu")
+
+    with (
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        ),
+    ):
+        problems = SlurmLauncher.submission_problems([single_step])
+        fine = SlurmLauncher.submission_problems(
+            [_step_with(single_step, queue_name="any_cpu")]
+        )
+
+    assert fine == []
+    assert len(problems) == 1
+    problem = problems[0]
+    assert f"Step {single_step.name!r}" in problem
+    assert "'fake-system'" in problem
+    assert "128cpu_256mem not found in list of queues" in problem
+    assert f"queue_name '128cpu_256mem' (from {ENV_CSTAR_SCHEDULER_QUEUE})" in problem
+    assert "resume with that workplan" in problem
+
+
+def test_submission_problems_name_a_walltime_over_the_queue_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, single_step: LiveStep
+) -> None:
+    """Verify a walltime over the queue's limit is reported as coming from the
+    step's compute overrides when the step declares it, other steps untouched.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "any_cpu")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    over = _step_with(single_step, max_walltime="96:00:00")
+    mock_mgr = _queue_manager(tmp_path, "any_cpu")
+
+    with (
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        ),
+    ):
+        problems = SlurmLauncher.submission_problems([over, single_step])
+
+    assert len(problems) == 1
+    assert "exceeds maximum walltime" in problems[0]
+    assert "max_walltime '96:00:00' (from the workplan" in problems[0]
+
+
+def test_submission_problems_name_the_gpu_setting_of_a_gpu_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, single_step: LiveStep
+) -> None:
+    """Verify a GPU step's queue is attributed to the GPU queue setting."""
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "any_cpu")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_GPU_QUEUE, "no-such-gpu-queue")
+    gpu_step = _step_with(single_step, num_cpus=2, num_gpus=2)
+    mock_mgr = _queue_manager(tmp_path, "any_cpu")
+
+    with (
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        ),
+    ):
+        problems = SlurmLauncher.submission_problems([gpu_step])
+
+    assert len(problems) == 1
+    assert (
+        f"queue_name 'no-such-gpu-queue' (from {ENV_CSTAR_SCHEDULER_GPU_QUEUE})"
+        in problems[0]
+    )
+
+
+def test_submission_problems_write_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, single_step: LiveStep
+) -> None:
+    """Verify the check leaves the step's directory as it was, though the step
+    has directives that `adapt_step` would write to a file.
+    """
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_QUEUE, "any_cpu")
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_ACCOUNT, "acct")
+    working = tmp_path / "work"
+    step = LiveStep.from_step(
+        single_step,
+        update={
+            "directives": {"apply-overrides": {"overrides": {}}},
+            "working_dir": working,
+        },
+    )
+    mock_mgr = _queue_manager(tmp_path, "any_cpu")
+
+    with (
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        ),
+    ):
+        assert SlurmLauncher.submission_problems([step]) == []
+        # `adapt_step` itself does write the directives, so the check is not vacuous
+        SlurmLauncher.adapt_step(step, [])
+
+    assert any(working.rglob("*")), "adapt_step was expected to write the directives"
+    for path in sorted(working.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    working.rmdir()
+
+    with (
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+        mock.patch(
+            "cstar.orchestration.launch.common.get_sysmgr", return_value=mock_mgr
+        ),
+    ):
+        assert SlurmLauncher.submission_problems([step]) == []
+    assert not working.exists()

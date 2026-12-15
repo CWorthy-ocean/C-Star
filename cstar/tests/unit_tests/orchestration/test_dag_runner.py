@@ -30,6 +30,7 @@ from cstar.execution.file_system import (
     write_text_atomic,
 )
 from cstar.orchestration.adapter import StepToRunRequestAdapter
+from cstar.orchestration.compute_environment import resolve_compute_environment
 from cstar.orchestration.dag_runner import (
     DagStatus,
     ExecutiveRunSummary,
@@ -37,6 +38,7 @@ from cstar.orchestration.dag_runner import (
     PreRunFailedError,
     _carry_inputs,
     _record_attempt,
+    apply_attempt_settings,
     apply_clobber_overrides,
     apply_pre_run_overrides,
     apply_resume_overrides,
@@ -57,11 +59,13 @@ from cstar.orchestration.dag_runner import (
     original_workplan_backup,
     prepare_workplan,
     prune_unpreparable_steps,
+    record_attempt_settings,
     recorded_workplan,
     refresh_run_manifest,
     refuse_edited_steps,
     run_dag,
     unfinished_dependencies,
+    without_attempt_settings,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
 from cstar.orchestration.launch.pbs import PBSLauncher
@@ -132,6 +136,7 @@ from cstar.orchestration.serialization import (
 )
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.tracking import KEY_RUN_UUID, TrackingRepository, WorkplanRun
+from cstar.orchestration.transforms import _inject_compute_defaults
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
     ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
@@ -5733,3 +5738,316 @@ async def test_run_dag_raises_for_a_step_the_pre_run_did_not_prepare(
     assert str(excinfo.value) == (
         "The pre-run did not prepare steps 'built' (Failed), 'killed' (Running)"
     )
+
+
+def _scheduled_workplan(
+    tmp_path: Path,
+    *,
+    step: dict[str, t.Any] | None = None,
+    default: dict[str, t.Any] | None = None,
+    name: str = "roms",
+    **step_fields: t.Any,
+) -> tuple[Workplan, LiveWorkplan]:
+    """An authored one-step workplan and the transformed one a first attempt holds.
+
+    `step` is the step's own `compute_overrides.scheduler` and `default` the
+    workplan's `compute_environment.scheduler`; the transformed workplan has the
+    defaults recorded in the step as the first attempt does.
+    """
+    blueprint = tmp_path / "bp.yaml"
+    blueprint.touch()
+    authored = Workplan(
+        name="settings",
+        description="A workplan whose attempt settings are edited.",
+        steps=[
+            Step(
+                name=name,
+                application="hello_world",
+                blueprint=blueprint.as_posix(),
+                compute_overrides={"scheduler": dict(step)} if step else {},
+                **step_fields,
+            )
+        ],
+        compute_environment={"scheduler": dict(default)} if default else {},
+    )
+    env = resolve_compute_environment(authored.compute_environment)
+    live = [
+        _inject_compute_defaults(LiveStep.from_step(s), env) for s in authored.steps
+    ]
+    return authored, LiveWorkplan(**authored.model_dump(exclude={"steps"}), steps=live)
+
+
+def _edited(authored: Workplan, **changes: t.Any) -> Workplan:
+    """`authored` with its step's `compute_overrides.scheduler` replaced."""
+    (step,) = authored.steps
+    return authored.model_copy(
+        update={
+            "steps": [step.model_copy(update={"compute_overrides": changes})],
+        }
+    )
+
+
+def _scheduler(wp: Workplan) -> dict[str, t.Any]:
+    """The scheduler compute overrides of the workplan's only step."""
+    return dict(
+        t.cast("dict[str, t.Any]", wp.steps[0].compute_overrides.get("scheduler", {}))
+    )
+
+
+def test_apply_attempt_settings_replaces_only_the_edited_keys(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify an edited walltime replaces the recorded one, is reported and logged
+    with both values, and leaves the queue and the blueprint's compute needs as
+    recorded.
+    """
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00", "queue_name": "q1", "num_cpus": 4}
+    )
+    edited = _edited(
+        authored, scheduler={"max_walltime": "02:00:00", "queue_name": "q1"}
+    )
+
+    with caplog.at_level("INFO"):
+        changes = apply_attempt_settings(wp, edited, {})
+
+    assert [(c.step, c.key, c.old, c.new) for c in changes] == [
+        ("roms", "max_walltime", "01:00:00", "02:00:00")
+    ]
+    assert _scheduler(wp) == {
+        "max_walltime": "02:00:00",
+        "queue_name": "q1",
+        "num_cpus": 4,
+    }
+    [line] = [
+        r.getMessage() for r in caplog.records if "max_walltime" in r.getMessage()
+    ]
+    assert "'roms'" in line
+    assert "'01:00:00'" in line
+    assert "'02:00:00'" in line
+    assert "edited workplan" in line
+
+
+def test_apply_attempt_settings_is_quiet_when_nothing_changed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify resuming with the workplan the run started from changes nothing."""
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, default={"queue_name": "q1"}
+    )
+    before = _scheduler(wp)
+
+    with caplog.at_level("INFO"):
+        changes = apply_attempt_settings(wp, authored, {})
+
+    assert changes == []
+    assert _scheduler(wp) == before
+    assert not [r for r in caplog.records if "edited workplan" in r.getMessage()]
+
+
+def test_apply_attempt_settings_removing_a_setting_drops_it(tmp_path: Path) -> None:
+    """Verify a setting the edit no longer declares is removed, so the shell's value
+    applies again, and a step left with no scheduler block loses the block.
+    """
+    authored, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
+    edited = _edited(authored)
+
+    changes = apply_attempt_settings(wp, edited, {})
+
+    assert [(c.key, c.old, c.new) for c in changes] == [
+        ("max_walltime", "01:00:00", None)
+    ]
+    assert "scheduler" not in wp.steps[0].compute_overrides
+
+
+def test_apply_attempt_settings_takes_workplan_defaults_the_step_does_not_declare(
+    tmp_path: Path,
+) -> None:
+    """Verify an edited workplan-wide default reaches a step that declares no value
+    of its own, while a step's declared value still wins over it.
+    """
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"queue_name": "mine"}, default={"max_walltime": "01:00:00"}
+    )
+    edited = authored.model_copy(
+        update={
+            "compute_environment": {
+                "scheduler": {"max_walltime": "03:00:00", "queue_name": "other"}
+            }
+        }
+    )
+
+    changes = apply_attempt_settings(wp, edited, {})
+
+    assert [(c.key, c.old, c.new) for c in changes] == [
+        ("max_walltime", "01:00:00", "03:00:00")
+    ]
+    assert _scheduler(wp)["queue_name"] == "mine"
+
+
+def test_apply_attempt_settings_withholds_the_cpu_queue_from_a_gpu_step(
+    tmp_path: Path,
+) -> None:
+    """Verify an edited workplan-wide queue does not reach a GPU step, as at the
+    first attempt: the rule is the transform's, not a copy.
+    """
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"num_cpus": 2, "num_gpus": 2}, default={"queue_name": "cpu-q"}
+    )
+    assert "queue_name" not in _scheduler(wp)
+    edited = authored.model_copy(
+        update={"compute_environment": {"scheduler": {"queue_name": "cpu-q2"}}}
+    )
+
+    assert apply_attempt_settings(wp, edited, {}) == []
+    assert "queue_name" not in _scheduler(wp)
+
+
+def test_apply_attempt_settings_fills_placeholders_from_the_recorded_variables(
+    tmp_path: Path,
+) -> None:
+    """Verify `{{name}}` in an edited value is filled from the run's variables."""
+    authored, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
+    edited = _edited(authored, scheduler={"max_walltime": "{{hours}}:00:00"})
+    edited = edited.model_copy(update={"runtime_vars": ["hours"]})
+
+    changes = apply_attempt_settings(wp, edited, {"hours": "05"})
+
+    assert [(c.old, c.new) for c in changes] == [("01:00:00", "05:00:00")]
+
+
+def test_apply_attempt_settings_names_the_step_of_an_unfillable_value(
+    tmp_path: Path,
+) -> None:
+    """Verify a placeholder the run has no variable for is a `ValueError` naming
+    the step, and leaves the workplan as loaded.
+    """
+    authored, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
+    edited = _edited(authored, scheduler={"max_walltime": "{{hours}}:00:00"})
+
+    with pytest.raises(ValueError, match=r"Step 'roms'.*hours"):
+        apply_attempt_settings(wp, edited, {})
+
+    assert _scheduler(wp) == {"max_walltime": "01:00:00"}
+
+
+def test_apply_attempt_settings_refuses_an_invalid_walltime(tmp_path: Path) -> None:
+    """Verify a value that is not a valid walltime is a `ValueError` naming the
+    step, and the workplan is unchanged.
+    """
+    authored, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
+    edited = _edited(authored, scheduler={"max_walltime": "soon"})
+
+    with pytest.raises(ValueError, match="Step 'roms'"):
+        apply_attempt_settings(wp, edited, {})
+
+    assert _scheduler(wp) == {"max_walltime": "01:00:00"}
+
+
+def test_without_attempt_settings_ignores_only_the_attempt_keys(
+    tmp_path: Path,
+) -> None:
+    """Verify two workplans that differ only in walltime, queue and account compare
+    equal once masked, one that differs in another setting does not, and the input
+    is not changed.
+    """
+    authored, _ = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00", "num_cpus": 2}
+    )
+    edited = _edited(
+        authored,
+        scheduler={"max_walltime": "09:00:00", "queue_name": "q", "num_cpus": 2},
+    )
+    edited = edited.model_copy(
+        update={"compute_environment": {"scheduler": {"account_name": "acct"}}}
+    )
+    other = _edited(authored, scheduler={"max_walltime": "01:00:00", "num_cpus": 3})
+
+    assert authored != edited
+    assert without_attempt_settings(authored) == without_attempt_settings(edited)
+    assert without_attempt_settings(authored) != without_attempt_settings(other)
+    assert _scheduler(edited)["max_walltime"] == "09:00:00"
+
+
+def test_record_attempt_settings_edits_only_the_changed_keys(tmp_path: Path) -> None:
+    """Verify the file's parsed content differs only in the changed keys, its
+    schema comment is kept, it still loads, and a re-read finds the new value.
+    """
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00", "queue_name": "q1"}
+    )
+    trx_path = tmp_path / "settings_transformed.yaml"
+    trx_path.write_text(
+        "# yaml-language-server: $schema=https://example.test/schema.json\n"
+        + model_to_yaml(wp)
+    )
+    before = yaml.safe_load(trx_path.read_text())
+    changes = apply_attempt_settings(
+        wp,
+        _edited(authored, scheduler={"max_walltime": "04:00:00", "queue_name": "q1"}),
+        {},
+    )
+
+    record_attempt_settings(trx_path, changes)
+
+    after = yaml.safe_load(trx_path.read_text())
+    assert (
+        after["steps"][0]["compute_overrides"]["scheduler"]["max_walltime"]
+        == "04:00:00"
+    )
+    after["steps"][0]["compute_overrides"]["scheduler"]["max_walltime"] = "01:00:00"
+    assert after == before
+    assert trx_path.read_text().startswith("# yaml-language-server: $schema=")
+    reloaded = LiveWorkplan.load(trx_path)
+    assert _scheduler(reloaded)["max_walltime"] == "04:00:00"
+    assert (
+        apply_attempt_settings(
+            reloaded,
+            _edited(
+                authored, scheduler={"max_walltime": "04:00:00", "queue_name": "q1"}
+            ),
+            {},
+        )
+        == []
+    )
+
+
+def test_record_attempt_settings_removes_a_dropped_key_and_reads_legacy_blocks(
+    tmp_path: Path,
+) -> None:
+    """Verify a removed setting leaves the file, and a step whose block is the
+    legacy `slurm` key has the change written under `scheduler`.
+    """
+    authored, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00", "num_cpus": 2}
+    )
+    trx_path = tmp_path / "settings_transformed.yaml"
+    raw = yaml.safe_load(model_to_yaml(wp))
+    block = raw["steps"][0]["compute_overrides"]
+    block["slurm"] = block.pop("scheduler")
+    raw["schema_version"] = "1.2.0"  # the last schema that reads `slurm`
+    trx_path.write_text(yaml.dump(raw, sort_keys=False))
+    loaded = LiveWorkplan.load(trx_path)
+    changes = apply_attempt_settings(
+        loaded, _edited(authored, scheduler={"num_cpus": 2}), {}
+    )
+
+    record_attempt_settings(trx_path, changes)
+
+    scheduler = yaml.safe_load(trx_path.read_text())["steps"][0]["compute_overrides"]
+    assert scheduler == {"scheduler": {"num_cpus": 2}}
+    assert LiveWorkplan.load(trx_path).name == wp.name
+
+
+def test_record_attempt_settings_writes_nothing_without_changes(
+    tmp_path: Path,
+) -> None:
+    """Verify the file is not touched when nothing changed."""
+    _, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
+    trx_path = tmp_path / "settings_transformed.yaml"
+    trx_path.write_text(model_to_yaml(wp))
+    stamp = trx_path.stat().st_mtime_ns
+
+    record_attempt_settings(trx_path, [])
+
+    assert trx_path.stat().st_mtime_ns == stamp

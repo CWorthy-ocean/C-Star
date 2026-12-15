@@ -161,6 +161,16 @@ class SchedulerComputeSpec(BaseModel):
         return environment
 
 
+ATTEMPT_COMPUTE_KEYS: t.Final[tuple[str, ...]] = (
+    "max_walltime",
+    "queue_name",
+    "account_name",
+)
+"""The `SchedulerComputeSpec` fields that schedule one attempt without changing
+what the step computes: a resume may change them, and nothing else, in an edited
+workplan."""
+
+
 class SchedulerComputeAdapter(
     ConfiguredModelAdapter[KeyValueStore, SchedulerComputeSpec]
 ):

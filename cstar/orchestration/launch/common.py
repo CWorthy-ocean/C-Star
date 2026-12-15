@@ -17,6 +17,7 @@ import asyncio
 import os
 import time
 import typing as t
+from collections.abc import Mapping
 from pathlib import Path
 
 from cstar.applications.core import get_application
@@ -30,10 +31,11 @@ from cstar.execution.file_system import rotate_file
 from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
+    ATTEMPT_COMPUTE_KEYS,
     SchedulerComputeAdapter,
     SchedulerComputeSpec,
 )
-from cstar.orchestration.models import KEY_CLOBBER, KEY_RESUME
+from cstar.orchestration.models import KEY_CLOBBER, KEY_RESUME, KEY_SCHEDULER
 from cstar.orchestration.orchestration import (
     Launcher,
     RunRequestCommandFormatter,
@@ -928,6 +930,90 @@ class SchedulerLauncher(Launcher[_THandle]):
             walltime=compute.max_walltime,
             depends_on=job_dep_ids,
         )
+
+    @classmethod
+    def _setting_sources(cls, step: "LiveStep") -> list[str]:
+        """Say where each of a step's walltime, queue and account comes from.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step whose settings to describe.
+
+        Returns
+        -------
+        list[str]
+            One `<setting> <value> (from <source>)` entry per setting that is set;
+            empty when the step's compute spec cannot be built.
+        """
+        try:
+            compute = cls._get_compute_spec(step)
+        except CstarError:
+            return []
+
+        declared = step.compute_overrides.get(KEY_SCHEDULER, {})
+        gpu = compute.num_gpus > 0
+        account_var = (
+            ENV_CSTAR_SCHEDULER_GPU_ACCOUNT
+            if gpu and cls.configured_gpu_account()
+            else ENV_CSTAR_SCHEDULER_ACCOUNT
+        )
+        env_names = {
+            "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+            "queue_name": (
+                ENV_CSTAR_SCHEDULER_GPU_QUEUE if gpu else ENV_CSTAR_SCHEDULER_QUEUE
+            ),
+            "account_name": account_var,
+        }
+        entries: list[str] = []
+        for key in ATTEMPT_COMPUTE_KEYS:
+            if not (value := getattr(compute, key)):
+                continue
+            # a workplan-wide default is copied into each step's overrides
+            source = (
+                "the workplan (the step's compute_overrides.scheduler or "
+                "compute_environment.scheduler)"
+                if isinstance(declared, Mapping) and key in declared
+                else env_names[key]
+            )
+            entries.append(f"{key} {value!r} (from {source})")
+        return entries
+
+    @classmethod
+    def submission_problems(cls, steps: "Sequence[LiveStep]") -> list[str]:
+        """Name what would stop each step from being submitted as a job.
+
+        Each step goes through `adapt_step`, which builds its job object under
+        the rules submission applies (the queue exists on the system, the walltime
+        fits the queue, an account is given where required, the toolchain is
+        there). Nothing is written or submitted: the step's directives, the only
+        file `adapt_step` writes, do not bear on those rules and are left out.
+
+        Parameters
+        ----------
+        steps : Sequence[LiveStep]
+            The steps about to be submitted.
+
+        Returns
+        -------
+        list[str]
+            One message per refused step, naming where its settings come from and
+            how to change them.
+        """
+        problems: list[str] = []
+        for step in steps:
+            try:
+                cls.adapt_step(step.model_copy(update={"directives": {}}), [])
+            except (CstarError, ValueError) as ex:
+                sources = cls._setting_sources(step)
+                used = f" Settings in use: {', '.join(sources)}." if sources else ""
+                problems.append(
+                    f"Step {step.name!r} cannot be submitted on system "
+                    f"{get_sysmgr().name!r}: {str(ex).rstrip('.')}.{used} Edit the step's (or the "
+                    "workplan's) setting and resume with that workplan, or change "
+                    "the shell or config setting, then resume."
+                )
+        return problems
 
     @classmethod
     def _new_handle(

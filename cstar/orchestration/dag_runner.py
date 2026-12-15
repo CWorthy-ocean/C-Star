@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import yaml
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, ValidationError, computed_field
 
 from cstar.applications.core import BuildSupport, get_application
 from cstar.base.digest import digest_scheme
@@ -37,9 +37,12 @@ from cstar.execution.file_system import (
 )
 from cstar.io.build_cache import PINS_DIR_NAME
 from cstar.orchestration.compute_environment import (
+    ATTEMPT_COMPUTE_KEYS,
     ComputeEnvironment,
+    SchedulerComputeSpec,
     resolve_compute_environment,
 )
+from cstar.orchestration.formatting import format_validation_errors
 from cstar.orchestration.launch.common import end_attempt, untracked_location
 from cstar.orchestration.launch.local import LocalLauncher
 from cstar.orchestration.launch.registry import LAUNCHER_FOR_FAMILY
@@ -71,9 +74,11 @@ from cstar.orchestration.manifest import (
 from cstar.orchestration.models import (
     KEY_BUILD_PINS,
     KEY_CLOBBER,
+    KEY_LEGACY_SLURM,
     KEY_PRE_RUN,
     KEY_REBUILD,
     KEY_RESUME,
+    KEY_SCHEDULER,
     Step,
     StepRef,
     UserDefinedVariables,
@@ -96,6 +101,7 @@ from cstar.orchestration.run_check import report_orphans
 from cstar.orchestration.serialization import (
     deserialize,
     model_to_yaml,
+    read_yaml_to_raw,
     serialize,
     try_deserialize,
 )
@@ -112,6 +118,7 @@ from cstar.orchestration.transforms import (
     ExternalRuns,
     TemplateFillTransform,
     WorkplanTransformer,
+    _inject_compute_defaults,
     allowed_directives,
     effective_blueprint,
     external_dependencies,
@@ -1466,6 +1473,248 @@ async def drop_spent_clobbers(wp: Workplan, wp_run: WorkplanRun) -> list[str]:
     return spent
 
 
+class AttemptSettingChange(t.NamedTuple):
+    """One per-attempt scheduler setting of a step that a resume changed."""
+
+    step: str
+    """The name of the step."""
+    key: str
+    """The `SchedulerComputeSpec` field that changed."""
+    old: t.Any
+    """The value the run had recorded, or `None` when it set none."""
+    new: t.Any
+    """The value the edited workplan gives, or `None` when it sets none."""
+
+
+def without_attempt_settings(wp: Workplan) -> Workplan:
+    """Copy a workplan without the scheduler settings a resume may change.
+
+    The three `ATTEMPT_COMPUTE_KEYS` are removed from `compute_environment.scheduler`
+    and from every step's `compute_overrides.scheduler`, and a `scheduler` block
+    left empty is removed, so two workplans that differ only in those settings
+    compare equal.
+
+    Parameters
+    ----------
+    wp : Workplan
+        The workplan to mask; not changed.
+
+    Returns
+    -------
+    Workplan
+    """
+    masked = wp.model_copy(deep=True)
+    stores = [masked.compute_environment, *(s.compute_overrides for s in masked.steps)]
+    for store in stores:
+        block = store.get(KEY_SCHEDULER)
+        if not isinstance(block, dict):
+            continue
+        for key in ATTEMPT_COMPUTE_KEYS:
+            block.pop(key, None)
+        if not block:
+            del store[KEY_SCHEDULER]
+    return masked
+
+
+def recorded_variables(wp_run: WorkplanRun) -> Mapping[str, str]:
+    """The user-defined variables a recorded run was prepared with.
+
+    An attempt that re-entered the run was submitted without variables, so its
+    record holds none; those the preparing attempt carried are read then.
+
+    Parameters
+    ----------
+    wp_run : WorkplanRun
+        The recorded run.
+
+    Returns
+    -------
+    Mapping[str, str]
+        The variables; empty when the run had none, or they cannot be read.
+    """
+    if wp_run.user_variables:
+        return wp_run.user_variables
+    try:
+        manifest = read_run_manifest(wp_run.output_path)
+    except CstarError:
+        return {}
+    attempt_dir = latest_attempt_dir(manifest, wp_run.output_path) if manifest else None
+    if attempt_dir is None:
+        return {}
+    carried = try_deserialize(
+        attempt_dir / ATTEMPT_VARIABLES_NAME, UserDefinedVariables
+    )
+    return carried.mapping if carried else {}
+
+
+def _scheduler_block(step: Step) -> dict[str, t.Any]:
+    """The `compute_overrides.scheduler` mapping of a step; empty when it has none."""
+    return t.cast("dict[str, t.Any]", step.compute_overrides.get(KEY_SCHEDULER, {}))
+
+
+def apply_attempt_settings(
+    wp: Workplan,
+    supplied: Workplan,
+    user_variables: Mapping[str, str] | None,
+) -> list[AttemptSettingChange]:
+    """Take each step's walltime, queue and account from an edited workplan.
+
+    A resume re-enters the run's transformed workplan, which holds the values the
+    first attempt resolved. Where the edited authored workplan `supplied` gives a
+    step different `ATTEMPT_COMPUTE_KEYS` values, they replace the loaded step's:
+    the step's own declared values, with placeholders filled from the run's
+    recorded variables, then the workplan's defaults as the transform applies them
+    (`_inject_compute_defaults`). Nothing else in a step changes. Like
+    `apply_clobber_overrides`, this changes the in-memory workplan only; see
+    `record_attempt_settings` to keep the edit.
+
+    Parameters
+    ----------
+    wp : Workplan
+        The loaded transformed workplan; its steps are changed in place.
+    supplied : Workplan
+        The edited authored workplan. It holds the same steps as the one the run
+        was started from: only the attempt settings differ.
+    user_variables : Mapping[str, str] | None
+        The variables the run was started with, to fill placeholders in the
+        edited values.
+
+    Returns
+    -------
+    list[AttemptSettingChange]
+        What changed, in step order; empty when the edit changes nothing.
+
+    Raises
+    ------
+    ValueError
+        If an edited value fails to fill or is not a valid scheduler setting;
+        `wp` is then unchanged.
+    """
+    env = resolve_compute_environment(supplied.compute_environment)
+    fill = TemplateFillTransform(
+        variable_resolver=(
+            (lambda name: user_variables[name]) if user_variables is not None else None
+        )
+    )
+    authored = {step.name: step for step in supplied.steps}
+
+    changes: list[AttemptSettingChange] = []
+    updates: list[tuple[Step, dict[str, t.Any]]] = []
+    for step in wp.steps:
+        if (edited := authored.get(step.name)) is None:
+            continue
+        old = dict(_scheduler_block(step))
+        declared = _scheduler_block(edited)
+        base = {k: v for k, v in old.items() if k not in ATTEMPT_COMPUTE_KEYS}
+        for key in ATTEMPT_COMPUTE_KEYS:
+            if key in declared:
+                value = declared[key]
+                try:
+                    base[key] = (
+                        fill.fill_text(value) if isinstance(value, str) else value
+                    )
+                except (KeyError, CstarExpectationFailed, ValueError) as ex:
+                    msg = (
+                        f"Step {step.name!r}: cannot fill {key} {value!r} of the "
+                        f"edited workplan from the variables recorded for the run: {ex}"
+                    )
+                    raise ValueError(msg) from ex
+
+        probe = LiveStep.from_step(
+            step,
+            update={
+                "compute_overrides": {**step.compute_overrides, KEY_SCHEDULER: base}
+            },
+        )
+        resolved = _scheduler_block(_inject_compute_defaults(probe, env))
+
+        # only the attempt keys move; everything else in the step stays as recorded
+        new = {k: v for k, v in old.items() if k not in ATTEMPT_COMPUTE_KEYS}
+        new.update({k: resolved[k] for k in ATTEMPT_COMPUTE_KEYS if k in resolved})
+        try:
+            SchedulerComputeSpec.model_validate(new)
+        except ValidationError as ex:
+            msg = (
+                f"Step {step.name!r}: invalid scheduler setting in the edited "
+                f"workplan: {format_validation_errors(ex)}"
+            )
+            raise ValueError(msg) from ex
+
+        step_changes = [
+            AttemptSettingChange(step.name, key, old.get(key), new.get(key))
+            for key in ATTEMPT_COMPUTE_KEYS
+            if old.get(key) != new.get(key)
+        ]
+        if step_changes:
+            changes.extend(step_changes)
+            updates.append((step, new))
+
+    for step, new in updates:
+        if new:
+            step.compute_overrides[KEY_SCHEDULER] = new
+        else:
+            step.compute_overrides.pop(KEY_SCHEDULER, None)
+
+    for change in changes:
+        log.info(
+            f"Step {change.step!r}: {change.key} changes from {change.old!r} to "
+            f"{change.new!r}, as the edited workplan gives it"
+        )
+    return changes
+
+
+def record_attempt_settings(
+    trx_path: Path, changes: "Sequence[AttemptSettingChange]"
+) -> None:
+    """Write changed attempt settings into a run's transformed workplan.
+
+    The file's parsed content is edited and written back whole, so only the
+    changed keys under each step's `compute_overrides.scheduler` differ (a legacy
+    `slurm` block is renamed `scheduler`, as the models read it), and a later
+    re-entry of the run finds the edit. The in-memory selections of an attempt
+    (clobber, resume, build pins) are never part of it.
+
+    Parameters
+    ----------
+    trx_path : Path
+        The run's transformed workplan, replaced atomically.
+    changes : Sequence[AttemptSettingChange]
+        The changes `apply_attempt_settings` made; nothing is written when empty.
+
+    Raises
+    ------
+    ValueError
+        If a changed step is not in the file.
+    """
+    if not changes:
+        return
+
+    text = trx_path.read_text(encoding="utf-8")
+    raw = read_yaml_to_raw(trx_path)
+    by_name = {s.get("name"): s for s in raw.get("steps", []) if isinstance(s, dict)}
+    for change in changes:
+        if (step := by_name.get(change.step)) is None:
+            msg = f"Step {change.step!r} is not in {str(trx_path)!r}"
+            raise ValueError(msg)
+        overrides = step.setdefault("compute_overrides", {})
+        if KEY_LEGACY_SLURM in overrides and KEY_SCHEDULER not in overrides:
+            overrides = step["compute_overrides"] = {
+                (KEY_SCHEDULER if k == KEY_LEGACY_SLURM else k): v
+                for k, v in overrides.items()
+            }
+        block = overrides.setdefault(KEY_SCHEDULER, {})
+        if change.new is None:
+            block.pop(change.key, None)
+        else:
+            block[change.key] = change.new
+        if not block:
+            del overrides[KEY_SCHEDULER]
+
+    # the schema comment is not part of the parsed document
+    header = text.splitlines()[0] + "\n" if text.startswith("# yaml-language") else ""
+    write_text_atomic(trx_path, header + yaml.dump(raw, sort_keys=False))
+
+
 class NoPreparableStepsError(Exception):
     """Raised when pre-run mode leaves no step in the workplan to prepare."""
 
@@ -2492,8 +2741,9 @@ async def run_dag(
 
     # Every step whose application builds ahead is told where the run's build pins
     # are, deferred steps included: their blueprint resolves in the job. In memory
-    # only, like the clobber and resume selections: the transformed workplan on disk
-    # is never rewritten, and a re-entry sets it again from its own root.
+    # only, like the clobber and resume selections: a re-entry never writes these to
+    # the transformed workplan (a resume with edited attempt settings records those
+    # there, see `record_attempt_settings`), and sets them again from its own root.
     pins_dir = (root / PINS_DIR_NAME).as_posix()
     # one request per submit: the steps that build recognise the build it made
     rebuild_request = uuid4().hex if rebuild else ""
