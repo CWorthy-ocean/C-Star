@@ -1996,6 +1996,61 @@ def test_wait_reports_a_reused_pid_as_exited(
     assert "has exited, so the record is out of date" in error.holder
 
 
+def test_wait_allows_for_a_stepped_clock(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a holder whose start time reads 30 s after its record still runs:
+    a stepped wall clock moves the start time psutil reports.
+    """
+    since = datetime.now(UTC) - timedelta(hours=1)
+    process = mock.Mock()
+    process.create_time.return_value = since.timestamp() + 30
+    planted = _record(since=since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "shows that process" in error.holder
+
+
+def test_wait_reports_a_holder_gone_before_its_start_time_was_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a holder that exits between the two psutil calls is called exited."""
+    process = mock.Mock()
+    process.create_time.side_effect = psutil.NoSuchProcess(41233)
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", _record(), caplog)
+
+    assert "has exited, so the record is out of date" in error.holder
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["/opt/env/bin/cstar", "blueprint", "run", "bp.yaml"], "cstar blueprint run"),
+        (
+            ["/opt/env/bin/cstar", "blueprint", "x" * 200],
+            ("cstar blueprint " + "x" * 200)[:80],
+        ),
+        ([], ""),
+    ],
+    ids=["three-words", "80-characters", "no-argv"],
+)
+def test_locked_caps_the_recorded_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: str
+) -> None:
+    """Verify the command label keeps three words of argv and at most 80 characters."""
+    lock_path = tmp_path / "entry.lock"
+    monkeypatch.setattr("sys.argv", argv)
+
+    with locked(lock_path):
+        record = json.loads(lock_path.read_text())
+
+    assert record["command"] == expected
+
+
 @pytest.mark.parametrize(
     "planted",
     [
