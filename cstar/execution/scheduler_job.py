@@ -467,27 +467,42 @@ PBS_UNKNOWN_JOB_STDOUT: t.Final = re.compile(r"qstat: Unknown Job Id (\S+)\n?")
 
 The wrapper prints it where the record would have gone, glued to the end of the
 previous line of the JSON (captured on Derecho, exit code 153, empty stderr), so
-it is removed as text, not as a line.
+it is removed as text, not as a line, and only for an id that was asked about.
 """
 
-QSTAT_CACHE_BYPASS: t.Final = "QSCACHE_BYPASS"
+ENV_QSCACHE_BYPASS: t.Final = "QSCACHE_BYPASS"
 """The variable that makes NCAR's caching `qstat` call the real one.
 
-On Derecho `qstat` is NCAR's qstat-cache wrapper, which answers from a copy of
-the server's state refreshed every 10 to 60 seconds and names a job submitted
-since then an unknown id. The wrapper calls the real `qstat` when this variable
-is set, to any value; PBS's own `qstat` ignores it. C-Star sets it only for its
-own `qstat` calls, never in its own environment, which `#PBS -V` would copy into
-every job.
+On Derecho `qstat` is NCAR's qstat-cache wrapper, which answers `qstat -x` from
+a copy of the server's job history refreshed about every minute, and names a job
+submitted since then an unknown id. The wrapper calls the real `qstat` when this
+variable is set, to any value; PBS's own `qstat` ignores it. C-Star sets it only
+for its own `qstat` calls, never in its own environment, which `#PBS -V` would
+copy into every job.
+
+The cost: every C-Star `qstat` reaches the PBS server, after a 1 s pause the
+wrapper adds. The launcher asks about up to `QSTAT_CHUNK` jobs per call, when it
+submits or resumes a run's steps, shows a run, or waits for a cancelled job to
+end; `PBSJob.status` asks each time it is read.
 """
 
-PBS_UNKNOWN_JOB_GRACE: t.Final = timedelta(minutes=5)
+PBS_UNKNOWN_JOB_GRACE: t.Final = timedelta(minutes=15)
 """How long after submission an id `qstat` calls unknown is read as not seen yet.
 
 A server knows a job once `qsub` returns, but a caching `qstat` that ignores
-`QSTAT_CACHE_BYPASS` lags; NCAR's serves data up to 5 minutes old before it
-calls the real `qstat` itself.
+`ENV_QSCACHE_BYPASS` lags; NCAR's serves job history up to 10 minutes old (its
+default `[history] MaxAge`), counted from after the time it takes to write
+it, before it calls the real `qstat` itself.
 """
+
+
+def within_unknown_job_grace(submitted_at: datetime | None) -> bool:
+    """Whether a job submitted at `submitted_at` is too new to be read as forgotten.
+
+    See `PBS_UNKNOWN_JOB_GRACE`; a job with no submission time is not.
+    """
+    return submitted_at is not None and utc_now() - submitted_at < PBS_UNKNOWN_JOB_GRACE
+
 
 PBS_JOB_ID: t.Final = re.compile(r"^\d+(\.[\w.-]+)?$")
 """A PBS job id as `qsub` prints it: `<sequence>.<server>`, e.g. `1234567.desched1`."""
@@ -576,7 +591,7 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
     `qstat` reports each id on its own: it writes an error line for an id the
     server does not know, prints the records of the others, and exits with the
     last error code. `_run_cmd` would keep only one of those, so the command is
-    run here, with `QSTAT_CACHE_BYPASS` set so that a caching `qstat` asks the
+    run here, with `ENV_QSCACHE_BYPASS` set so that a caching `qstat` asks the
     server. A caching `qstat` that answers anyway writes its error lines on
     standard output (see `PBS_UNKNOWN_JOB_STDOUT`); they are read as unknown
     ids and removed from the output returned.
@@ -608,14 +623,22 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
         shell=True,
         capture_output=True,
         text=True,
-        env={**os.environ, QSTAT_CACHE_BYPASS: "1"},
+        env={**os.environ, ENV_QSCACHE_BYPASS: "1"},
     )
 
-    stdout = result.stdout or ""
-    unknown = {
-        pbs_sequence_number(job_id) for job_id in PBS_UNKNOWN_JOB_STDOUT.findall(stdout)
-    }
-    stdout = PBS_UNKNOWN_JOB_STDOUT.sub("", stdout)
+    # the wrapper's error text, counted only for an id asked about, so the same
+    # text for another id inside a record (an exported variable) is left alone
+    asked = {pbs_sequence_number(job_id) for job_id in job_ids}
+    unknown: set[str] = set()
+
+    def _take_unknown(match: re.Match[str]) -> str:
+        sequence = pbs_sequence_number(match.group(1))
+        if sequence not in asked:
+            return match.group(0)
+        unknown.add(sequence)
+        return ""
+
+    stdout = PBS_UNKNOWN_JOB_STDOUT.sub(_take_unknown, result.stdout or "")
 
     stderr = result.stderr or ""
     errors: list[str] = []
@@ -1935,11 +1958,7 @@ class PBSJob(SchedulerJob):
         ):
             job_id = str(self._id)
             info = get_pbs_jobs_sync([job_id])[job_id]
-            if (
-                info.forgotten
-                and self._submitted_at is not None
-                and utc_now() - self._submitted_at < PBS_UNKNOWN_JOB_GRACE
-            ):
+            if info.forgotten and within_unknown_job_grace(self._submitted_at):
                 # a lagging `qstat` has not seen the job yet; ask again next time
                 return ExecutionStatus.PENDING
             self._info = info

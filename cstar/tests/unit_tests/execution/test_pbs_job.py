@@ -18,8 +18,8 @@ import pytest
 
 from cstar.execution import scheduler_job
 from cstar.execution.scheduler_job import (
+    ENV_QSCACHE_BYPASS,
     PBS_UNKNOWN_JOB_GRACE,
-    QSTAT_CACHE_BYPASS,
     ExecutionStatus,
     PBSJob,
     get_pbs_jobs,
@@ -528,10 +528,25 @@ def test_caching_qstat_known_and_unknown_ids(
     assert all(jobs[job_id].forgotten for job_id in mixed["unknown"])
 
 
+def test_unknown_job_text_inside_a_record_is_kept() -> None:
+    """The wrapper's error text inside a record (an exported variable's value)
+    names no id asked about: it is neither an unknown id nor removed.
+    """
+    job_id = "12345.desched1"
+    text = "qstat: Unknown Job Id 999.desched1"
+    record = {"Jobs": {job_id: {"job_state": "R", "Variable_List": {"NOTE": text}}}}
+    with patch("subprocess.run") as run:
+        run.return_value = completed(json.dumps(record))
+        jobs = get_pbs_jobs_sync([job_id])
+
+    assert run.call_count == 1
+    assert jobs[job_id].status == ExecutionStatus.RUNNING
+
+
 def test_qstat_bypasses_a_caching_qstat(
     pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, Any]
 ) -> None:
-    """`qstat` runs with `QSTAT_CACHE_BYPASS` in its own environment only, never
+    """`qstat` runs with `ENV_QSCACHE_BYPASS` in its own environment only, never
     in C-Star's, which `#PBS -V` would copy into every job.
     """
     finished = pbs_jobs_index["finished"]
@@ -539,14 +554,14 @@ def test_qstat_bypasses_a_caching_qstat(
         patch.dict(os.environ, {"CSTAR_TEST_MARKER": "kept"}),
         patch("subprocess.run") as run,
     ):
-        os.environ.pop(QSTAT_CACHE_BYPASS, None)
+        os.environ.pop(ENV_QSCACHE_BYPASS, None)
         run.return_value = completed(read_fixture(pbs_fixtures_dir, finished["file"]))
         get_pbs_jobs_sync([finished["jobs"]["exit_0"]])
 
         env = run.call_args.kwargs["env"]
-        assert env[QSTAT_CACHE_BYPASS] == "1"
+        assert env[ENV_QSCACHE_BYPASS] == "1"
         assert env["CSTAR_TEST_MARKER"] == "kept"
-        assert QSTAT_CACHE_BYPASS not in os.environ
+        assert ENV_QSCACHE_BYPASS not in os.environ
 
 
 def test_generic_qstat_failure() -> None:

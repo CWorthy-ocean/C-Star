@@ -8,12 +8,11 @@ through it on a PBS machine (NCAR's Derecho is the only bundled PBS system).
 import typing as t
 
 from cstar.base.log import get_logger
-from cstar.base.utils import utc_now
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
-    PBS_UNKNOWN_JOB_GRACE,
     PBSJobInfo,
     get_pbs_jobs,
+    within_unknown_job_grace,
 )
 from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.orchestration import ProcessHandle, Status
@@ -118,16 +117,12 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
                 if (status := cls._map_status(outcome)) is not None:
                     return status
 
-        submitted_at = handle.submitted_at
-        if (
-            submitted_at is not None
-            and utc_now() - submitted_at < PBS_UNKNOWN_JOB_GRACE
-        ):
+        if within_unknown_job_grace(handle.submitted_at):
             log.debug(
                 "qstat does not know job %s of step %r yet, submitted at %s.",
                 handle.pid,
                 handle.name,
-                submitted_at.isoformat(),
+                handle.submitted_at,
             )
             return max(handle.status, Status.Submitted)
 

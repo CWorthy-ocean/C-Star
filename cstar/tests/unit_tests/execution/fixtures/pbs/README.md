@@ -1,10 +1,11 @@
-# PBS command output (best guesses, not captured)
+# PBS command output (mostly best guesses)
 
 The files here stand in for the output of PBS Pro commands on NCAR's Derecho.
-Except the two captured `qstat_cache_*` files, none of them came from a PBS machine: they were written from PBS Pro's
-documentation and the OpenPBS source (`src/include/job.h`,
-`src/cmds/qstat.c`, `src/server/req_delete.c`, `src/server/svr_jobfunc.c`,
-`src/resmom/mom_main.c`). `jobs.json` says so with `"captured": false`.
+Except the two captured `qstat_cache_*` files, none of them came from a PBS
+machine: they were written from PBS Pro's documentation and the OpenPBS source
+(`src/include/job.h`, `src/cmds/qstat.c`, `src/server/req_delete.c`,
+`src/server/svr_jobfunc.c`, `src/resmom/mom_main.c`). `jobs.json` says so with
+`"captured": false`.
 
 The tests read every job id through `jobs.json`, so captured output can
 replace a file as it is: drop it in under the same name, put its job ids in
