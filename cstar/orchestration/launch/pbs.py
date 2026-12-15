@@ -54,7 +54,9 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
 
         A held job has not started: on PBS a job waiting on its `afterok`
         dependencies is held, so it is `Submitted`, as a SLURM job waiting on its
-        dependencies is.
+        dependencies is. An exiting job (`E`) is `Ending`, not `Running`: PBS
+        refuses to `qdel` it (`Request invalid for state of job`), and
+        `end_attempt` waits for such a job to end rather than report a refusal.
 
         Parameters
         ----------
@@ -71,8 +73,10 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         match status:
             case ExecutionStatus.PENDING | ExecutionStatus.HELD:
                 return Status.Submitted
-            case ExecutionStatus.RUNNING | ExecutionStatus.ENDING:
+            case ExecutionStatus.RUNNING:
                 return Status.Running
+            case ExecutionStatus.ENDING:
+                return Status.Ending
             case ExecutionStatus.COMPLETED:
                 return Status.Done
             case ExecutionStatus.CANCELLED | ExecutionStatus.TIMEOUT:

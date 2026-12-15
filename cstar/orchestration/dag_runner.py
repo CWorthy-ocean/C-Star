@@ -6,7 +6,7 @@ import time
 import typing as t
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import cycle
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -508,7 +508,8 @@ class CancelOutcome:
     before: Status
     """The status of the attempt before the cancel."""
     after: Status | None = None
-    """The status the attempt ended with; `None` under a dry run, or when it failed."""
+    """The status the attempt ended with; `None` under a dry run, or when it could
+    not be ended."""
     error: str = ""
     """Why the attempt was not cancelled; empty when nothing went wrong."""
 
@@ -539,6 +540,13 @@ async def cancel_run_steps(
     step's sentinel is written as `Cancelled`, since a killed local step never
     writes a final status itself. One step that cannot be cancelled does not
     stop the others.
+
+    Once both phases are done, every step that ended is asked about again in
+    one query, and one in progress again is cancelled again: a dependency that
+    ended on its own releases its dependents (PBS refuses to delete an exiting
+    job), so no step may be left to run on after this returns. A step that was
+    queued and ended other than `Cancelled` ran after the cancel, and is a
+    failure.
 
     Parameters
     ----------
@@ -573,6 +581,29 @@ async def cancel_run_steps(
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     steps = {s.name: s for s in workplan.steps}
 
+    async def _end(step: LiveStep, handle: ProcessHandle) -> tuple[Status | None, str]:
+        """End one attempt and persist its final status: `(status, "")`, or
+        `(None, why)` when it could not be ended.
+        """
+        async with sem:
+            try:
+                final = await end_attempt(launcher, step, handle)
+            except CstarExpectationFailed as ex:
+                return None, str(ex)
+            except Exception as ex:  # a scheduler error: this step fails, not all
+                log.debug(f"Cancelling step {handle.name!r} failed", exc_info=True)
+                return None, (
+                    f"Could not cancel job {handle.pid} of step {handle.name!r}: {ex}"
+                )
+            handle.status = final
+            try:
+                await on_status_changed(handle)
+            except Exception as ex:
+                log.warning(
+                    f"Could not record the status of step {handle.name!r}: {ex}"
+                )
+        return final, ""
+
     async def _cancel(handle: ProcessHandle) -> CancelOutcome:
         outcome = functools.partial(
             CancelOutcome,
@@ -596,29 +627,45 @@ async def cancel_run_steps(
         if dry_run:
             return outcome()
 
-        async with sem:
-            try:
-                final = await end_attempt(launcher, step, handle)
-            except CstarExpectationFailed as ex:
-                return outcome(error=str(ex))
-            except Exception as ex:  # a scheduler error: this step fails, not all
-                log.debug(f"Cancelling step {handle.name!r} failed", exc_info=True)
-                return outcome(
-                    error=f"Could not cancel job {handle.pid} of step "
-                    f"{handle.name!r}: {ex}"
-                )
-            handle.status = final
-            try:
-                await on_status_changed(handle)
-            except Exception as ex:
-                log.warning(
-                    f"Could not record the status of step {handle.name!r}: {ex}"
-                )
-        return outcome(after=final)
+        final, error = await _end(step, handle)
+        return outcome(after=final, error=error)
 
     outcomes: list[CancelOutcome] = []
     for phase in (queued, running if include_running else []):
         outcomes.extend(await asyncio.gather(*map(_cancel, phase)))
+    if dry_run:
+        return outcomes
+
+    # Once every step has ended (an `Ending` one waited out), ask about them all
+    # again in one query: a dependency that ended on its own releases its
+    # dependents, and a dependent read as ended before that must not run on
+    # after the command returns. A status read is not trusted to be final.
+    by_name = {h.name: h for h in handles}
+    probes = [by_name[o.step].model_copy() for o in outcomes if o.after is not None]
+    try:
+        rechecked = await launcher.update_statuses(probes) if probes else []
+    except Exception as ex:  # the cancels are done: report them as they ended
+        log.warning(f"Could not check the cancelled steps again: {ex}")
+        rechecked = []
+    again = {p.name: p.status for _, p in rechecked if Status.is_in_progress(p.status)}
+
+    for i, o in enumerate(outcomes):
+        if (status := again.get(o.step)) is not None:
+            log.warning(
+                f"Step {o.step!r} is {status.name} again after it was read as "
+                f"{o.after.name if o.after else 'ended'}; cancelling it again."
+            )
+            handle = by_name[o.step]
+            handle.status = status
+            final, error = await _end(steps[o.step], handle)
+            o = outcomes[i] = replace(o, after=final, error=error)
+        # a queued step that ended other than cancelled ran after the cancel
+        if o.before is Status.Submitted and o.after in (Status.Done, Status.Failed):
+            outcomes[i] = replace(
+                o,
+                error=f"Job {o.job_id} of step {o.step!r} started before it could "
+                f"be cancelled and ended {o.after.name}",
+            )
     return outcomes
 
 

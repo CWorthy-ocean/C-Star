@@ -338,6 +338,32 @@ async def test_a_step_that_ended_by_itself_is_not_a_failure(
 
 
 @pytest.mark.usefixtures("state_home")
+@pytest.mark.parametrize("ended", [Status.Done, Status.Failed])
+async def test_a_queued_step_that_ended_other_than_cancelled_is_a_failure(
+    tmp_path: Path, launcher: type[_FakeLauncher], ended: Status
+) -> None:
+    """Verify a queued step that ran instead of being cancelled is not reported
+    as one that ended by itself.
+    """
+    await _write(launcher, {"a": Status.Submitted})
+    launcher.ends_itself["a"] = ended
+
+    outcomes = await cancel_run_steps(
+        RUN_ID,
+        launcher,
+        _workplan(tmp_path, ["a"]),
+        include_running=True,
+        dry_run=False,
+    )
+
+    assert [(o.failed, o.after) for o in outcomes] == [(True, ended)]
+    assert outcomes[0].error == (
+        f"Job job-a of step 'a' started before it could be cancelled and ended "
+        f"{ended.name}"
+    )
+
+
+@pytest.mark.usefixtures("state_home")
 async def test_a_step_missing_from_the_workplan_is_a_failure(
     tmp_path: Path, launcher: type[_FakeLauncher]
 ) -> None:

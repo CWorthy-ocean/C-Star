@@ -187,7 +187,7 @@ def test_a_step_that_ended_by_itself_is_not_a_failure(
     result = _invoke("cancel", RUN_ID, "--yes")
 
     assert result.exit_code == 0
-    assert "'a' had already ended (Done)" in result.output
+    assert "'a' ended on its own (Done)" in result.output
 
 
 @pytest.mark.parametrize(

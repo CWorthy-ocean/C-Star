@@ -832,6 +832,62 @@ async def test_end_attempt_raises_when_the_attempt_outlives_the_timeout(
     assert str(exc_info.value) == (
         "Job 12345 of step 'test step' was cancelled but is still Running after 0s"
     )
+    assert len(launcher.cancelled) == 1
+
+
+async def test_end_attempt_waits_for_an_ending_attempt_whose_cancel_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a refused cancel of an attempt that is ending (PBS refuses to
+    delete an exiting job) is waited for, and its final status returned.
+    """
+    monkeypatch.setattr("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0)
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(
+        cancel_works=False, statuses=[Status.Ending, Status.Ending, Status.Done]
+    )
+
+    assert await end_attempt(launcher, step, _handle(status=Status.Running)) is (
+        Status.Done
+    )
+    assert len(launcher.cancelled) == 1
+    assert len(launcher.queried) == 3
+
+
+@pytest.mark.usefixtures("instant_cancel")
+async def test_end_attempt_raises_when_an_ending_attempt_never_ends(
+    tmp_path: Path,
+) -> None:
+    """Verify an ending attempt whose cancel was refused is not waited for forever."""
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(cancel_works=False, statuses=[Status.Ending])
+
+    with pytest.raises(CstarExpectationFailed) as exc_info:
+        await end_attempt(launcher, step, _handle(status=Status.Running))
+
+    assert str(exc_info.value) == (
+        "Job 12345 of step 'test step' is ending on its own and is still Ending "
+        "after 0s"
+    )
+
+
+async def test_end_attempt_cancels_again_a_queued_attempt_that_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a queued attempt seen running after its cancel was accepted is
+    cancelled once more, and not again after that.
+    """
+    monkeypatch.setattr("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0)
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(
+        cancel_works=True,
+        statuses=[Status.Submitted, Status.Running, Status.Running, Status.Cancelled],
+    )
+
+    assert await end_attempt(launcher, step, _handle(status=Status.Submitted)) is (
+        Status.Cancelled
+    )
+    assert len(launcher.cancelled) == 2
 
 
 def test_untracked_location_is_empty_for_an_own_handle() -> None:

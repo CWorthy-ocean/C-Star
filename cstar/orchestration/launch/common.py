@@ -414,8 +414,12 @@ async def end_attempt(
     """Cancel a step's attempt and wait for it to end.
 
     An attempt that had already ended is not an error: its status is returned.
+    Nor is one that is `Ending` when its cancel is refused, as PBS refuses to
+    delete an exiting job: it is waited for, and its final status returned.
     After an accepted cancel the handle's status is `Cancelled`, which keeps a
     later status read of an attempt the cancel killed from reporting it Failed.
+    An attempt that was queued and is seen running after its cancel was
+    accepted is cancelled once more, so it does not run on after the cancel.
 
     Parameters
     ----------
@@ -435,27 +439,48 @@ async def end_attempt(
     Raises
     ------
     CstarExpectationFailed
-        If the cancel was refused and the attempt is still in progress, or the
-        attempt was still in progress `CANCEL_TIMEOUT` seconds after it was
-        cancelled.
+        If the cancel was refused and the attempt is still in progress and not
+        ending, or the attempt was still in progress `CANCEL_TIMEOUT` seconds
+        after it was cancelled.
     """
-    cancelled = await launcher.cancel(Task(step=step, handle=handle))
+    task: Task[_THandle] = Task(step=step, handle=handle)
+    queued = handle.status is Status.Submitted
+    accepted = (await launcher.cancel(task)).status is Status.Cancelled
+    cancelled_again = False
     deadline = time.monotonic() + CANCEL_TIMEOUT
     while Status.is_in_progress(status := await launcher.query_status(handle)):
-        if cancelled.status is not Status.Cancelled:
+        log.debug(
+            "Job %s of step %r is %s after its cancel (%s)",
+            handle.pid,
+            step.name,
+            status.name,
+            "accepted" if accepted else "refused",
+        )
+        if not accepted and status is not Status.Ending:
             msg = (
                 f"Could not cancel job {handle.pid} of step {step.name!r}, which "
                 f"is still {status.name}"
             )
             raise _CancelRefused(msg)
+        if accepted and queued and Status.is_running(status) and not cancelled_again:
+            # the scheduler accepted the cancel of a queued job, then started it
+            log.warning(
+                "Job %s of step %r started after its cancel was accepted; "
+                "cancelling it again.",
+                handle.pid,
+                step.name,
+            )
+            cancelled_again = True
+            await launcher.cancel(task)
         if time.monotonic() > deadline:
+            what = "was cancelled but" if accepted else "is ending on its own and"
             msg = (
-                f"Job {handle.pid} of step {step.name!r} was cancelled but is "
-                f"still {status.name} after {CANCEL_TIMEOUT:g}s"
+                f"Job {handle.pid} of step {step.name!r} {what} is still "
+                f"{status.name} after {CANCEL_TIMEOUT:g}s"
             )
             raise _CancelTimedOut(msg)
         await asyncio.sleep(CANCEL_POLL_DELAY)
-    if cancelled.status is Status.Cancelled and not Status.is_terminal(status):
+    if accepted and not Status.is_terminal(status):
         # the scheduler stopped reporting a job it accepted to cancel (a state
         # C-Star does not map, or one its accounting dropped): it was cancelled
         return Status.Cancelled
