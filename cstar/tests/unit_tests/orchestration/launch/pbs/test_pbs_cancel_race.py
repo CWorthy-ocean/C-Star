@@ -131,7 +131,9 @@ def _handle(name: str, pid: str, status: Status) -> PBSHandle:
     )
 
 
-async def _cancel(tmp_path: Path, pbs: _FakePBS) -> dict[str, CancelOutcome]:
+async def _cancel(
+    tmp_path: Path, pbs: _FakePBS, *, include_running: bool = True
+) -> dict[str, CancelOutcome]:
     """Write the run's sentinels as the cancel found them, and cancel the run."""
     repo = StateRepository()
     await repo.put_sentinel(_handle("first", FIRST, Status.Running))
@@ -144,7 +146,7 @@ async def _cancel(tmp_path: Path, pbs: _FakePBS) -> dict[str, CancelOutcome]:
             RUN_ID,
             PBSLauncher,
             _workplan(tmp_path),
-            include_running=True,
+            include_running=include_running,
             dry_run=False,
         )
     return {o.step: o for o in outcomes}
@@ -276,3 +278,58 @@ async def test_a_dependent_that_ran_after_the_cancel_is_a_failure(
         "and ended Failed"
     )
     assert not outcomes["first"].failed
+
+
+@pytest.mark.usefixtures("state_home")
+@pytest.mark.parametrize("include_running", [True, False], ids=["cancel", "pause"])
+async def test_a_dependent_still_read_as_ended_is_deleted_again(
+    tmp_path: Path, include_running: bool
+) -> None:
+    """Verify a held dependent that every read reports as ended, while PBS
+    holds it, is deleted again rather than trusted, under `cancel` and `pause`.
+    """
+    pbs = _FakePBS(
+        {
+            FIRST: _first_exiting(),
+            SECOND: _Job(
+                answers=["second_held"],
+                qdels=[(0, ["second_killed"]), (0, ["deleted_held"])],
+            ),
+        }
+    )
+
+    outcomes = await _cancel(tmp_path, pbs, include_running=include_running)
+
+    assert pbs.jobs[SECOND].deleted == 2
+    assert (outcomes["second"].after, outcomes["second"].error) == (
+        Status.Cancelled,
+        "",
+    )
+    assert (await _sentinels())["second"] is Status.Cancelled
+
+
+@pytest.mark.usefixtures("state_home")
+async def test_a_dependent_held_again_whose_cancel_is_refused_is_recorded_held(
+    tmp_path: Path,
+) -> None:
+    """Verify a dependent seen held again, whose second `qdel` is refused, is a
+    failure and is recorded as queued, not as the ended status first read.
+    """
+    pbs = _FakePBS(
+        {
+            FIRST: _first_exiting(),
+            SECOND: _Job(
+                answers=["second_held"],
+                qdels=[
+                    (0, ["second_killed", "second_held"]),
+                    (CAPTURE["qdel_exiting"]["returncode"], []),
+                ],
+            ),
+        }
+    )
+
+    outcomes = await _cancel(tmp_path, pbs)
+
+    assert outcomes["second"].failed
+    assert "which is still Submitted" in outcomes["second"].error
+    assert (await _sentinels())["second"] is Status.Submitted

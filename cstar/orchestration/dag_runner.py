@@ -541,12 +541,12 @@ async def cancel_run_steps(
     writes a final status itself. One step that cannot be cancelled does not
     stop the others.
 
-    Once both phases are done, every step that ended is asked about again in
-    one query, and one in progress again is cancelled again: a dependency that
-    ended on its own releases its dependents (PBS refuses to delete an exiting
-    job), so no step may be left to run on after this returns. A step that was
-    queued and ended other than `Cancelled` ran after the cancel, and is a
-    failure.
+    Once both phases are done, the steps are made sure of, since a dependency
+    that ended on its own releases its dependents: every step that ended is
+    asked about again in one query, and a step in progress again, or a queued
+    step read as Done or Failed, is cancelled again. A queued step that still
+    ended other than `Cancelled` started before its cancel took effect, and is
+    a failure.
 
     Parameters
     ----------
@@ -650,16 +650,29 @@ async def cancel_run_steps(
     again = {p.name: p.status for _, p in rechecked if Status.is_in_progress(p.status)}
 
     for i, o in enumerate(outcomes):
-        if (status := again.get(o.step)) is not None:
-            log.warning(
-                f"Step {o.step!r} is {status.name} again after it was read as "
-                f"{o.after.name if o.after else 'ended'}; cancelling it again."
-            )
+        # a queued step read as finished may be a false read of a job still
+        # held (as on Derecho): a cancel deletes it, or is refused if it ended
+        suspect = o.before is Status.Submitted and o.after in (
+            Status.Done,
+            Status.Failed,
+        )
+        if (status := again.get(o.step)) is not None or suspect:
             handle = by_name[o.step]
-            handle.status = status
+            if status is not None:
+                log.warning(
+                    f"Step {o.step!r} is {status.name} again after it was read as "
+                    f"{o.after.name if o.after else 'ended'}; cancelling it again."
+                )
+                # the sentinel must not keep the stale ended status if this fails
+                handle.status = status
+                try:
+                    await on_status_changed(handle)
+                except Exception as ex:
+                    log.warning(f"Could not record the status of step {o.step!r}: {ex}")
+            else:
+                handle.status = o.before
             final, error = await _end(steps[o.step], handle)
             o = outcomes[i] = replace(o, after=final, error=error)
-        # a queued step that ended other than cancelled ran after the cancel
         if o.before is Status.Submitted and o.after in (Status.Done, Status.Failed):
             outcomes[i] = replace(
                 o,

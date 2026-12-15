@@ -418,8 +418,9 @@ async def end_attempt(
     delete an exiting job: it is waited for, and its final status returned.
     After an accepted cancel the handle's status is `Cancelled`, which keeps a
     later status read of an attempt the cancel killed from reporting it Failed.
-    An attempt that was queued and is seen running after its cancel was
-    accepted is cancelled once more, so it does not run on after the cancel.
+    An attempt seen queued after its cancel was accepted, then running, is
+    cancelled once more: otherwise it would be waited for until it ended on its
+    own, or until `CANCEL_TIMEOUT`, and run on after the cancel.
 
     Parameters
     ----------
@@ -444,9 +445,8 @@ async def end_attempt(
         after it was cancelled.
     """
     task: Task[_THandle] = Task(step=step, handle=handle)
-    queued = handle.status is Status.Submitted
     accepted = (await launcher.cancel(task)).status is Status.Cancelled
-    cancelled_again = False
+    seen_queued = cancelled_again = False
     deadline = time.monotonic() + CANCEL_TIMEOUT
     while Status.is_in_progress(status := await launcher.query_status(handle)):
         log.debug(
@@ -462,7 +462,13 @@ async def end_attempt(
                 f"is still {status.name}"
             )
             raise _CancelRefused(msg)
-        if accepted and queued and Status.is_running(status) and not cancelled_again:
+        seen_queued = seen_queued or status is Status.Submitted
+        if (
+            accepted
+            and seen_queued
+            and status is Status.Running
+            and not cancelled_again
+        ):
             # the scheduler accepted the cancel of a queued job, then started it
             log.warning(
                 "Job %s of step %r started after its cancel was accepted; "

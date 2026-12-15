@@ -1215,8 +1215,7 @@ async def test_slurmlauncher_launch_refuses_when_the_cancelled_job_does_not_end(
     mock_run_id: str,
 ) -> None:
     """Verify a step is not submitted again while SLURM still reports the job it
-    cancelled as running once the time for it to end is up. The job was pending
-    when its cancel was accepted, so seen running it is cancelled once more.
+    cancelled as running once the time for it to end is up.
     """
     single_step.workflow_overrides[KEY_CLOBBER] = True
     await _persist_prior(single_step, mock_run_id)
@@ -1230,7 +1229,7 @@ async def test_slurmlauncher_launch_refuses_when_the_cancelled_job_does_not_end(
     ):
         await SlurmLauncher.launch(single_step, [], run_uuid="")
 
-    assert events == ["scancel", "scancel"]
+    assert events == ["scancel"]
     doubles.adapt_step.assert_not_called()
 
 

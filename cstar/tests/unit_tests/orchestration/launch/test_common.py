@@ -890,6 +890,25 @@ async def test_end_attempt_cancels_again_a_queued_attempt_that_starts(
     assert len(launcher.cancelled) == 2
 
 
+async def test_end_attempt_does_not_cancel_again_a_job_never_seen_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a job recorded as queued but running when it was cancelled (it
+    started just before) is not cancelled again while the cancel stops it.
+    """
+    monkeypatch.setattr("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0)
+    step = _live_step(tmp_path)
+    launcher = _fake_launcher(
+        cancel_works=True,
+        statuses=[Status.Running, Status.Ending, Status.Cancelled],
+    )
+
+    assert await end_attempt(launcher, step, _handle(status=Status.Submitted)) is (
+        Status.Cancelled
+    )
+    assert len(launcher.cancelled) == 1
+
+
 def test_untracked_location_is_empty_for_an_own_handle() -> None:
     """Verify a handle of the asking launcher, or one with no recorded launcher, is tracked."""
     assert untracked_location(_handle(launcher_name="local"), "local") == ""
