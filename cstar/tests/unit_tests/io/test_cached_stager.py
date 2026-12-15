@@ -425,6 +425,11 @@ def test_cached_stager_clones_privately_after_timeout(
     source_data = SourceData(remote_repo_uri)
     cache_path = t.cast("CRRS", source_data.stager)._get_cache_path()
     target = tmp_path / "my-roms"
+    held_cache_lock.write(
+        '{"host":"c-17","pid":41233,"since":"2026-12-08T19:02:13Z",'
+        '"command":"cstar blueprint run","job":"98765"}\n'
+    )
+    held_cache_lock.flush()
 
     with (
         mock.patch("cstar.io.stager.CACHE_LOCK_TIMEOUT", 0.2),
@@ -439,6 +444,7 @@ def test_cached_stager_clones_privately_after_timeout(
     assert (target / "README.md").is_file()
     assert not cache_path.exists()
     assert f"The repository cache {cache_path} stayed locked" in caplog.text
+    assert "PID 41233 on c-17 (job 98765)" in caplog.text
 
 
 def test_cached_stager_refresh_runs_no_git_maintenance(
