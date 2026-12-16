@@ -552,6 +552,20 @@ class TestSlurmJob:
         # Check that the job ID was set
         assert job.id == 12345
 
+        # the submission time is recorded: while `squeue` cannot be asked and
+        # `sacct` does not list the job yet, it reads as pending
+        with (
+            patch(
+                "cstar.execution.scheduler_job.get_squeue_states_sync",
+                side_effect=RuntimeError("Socket timed out"),
+            ),
+            patch(
+                "cstar.execution.scheduler_job.get_slurm_batch_sync",
+                return_value=SlurmBatch([]),
+            ),
+        ):
+            assert job.status == ExecutionStatus.PENDING
+
     @pytest.mark.parametrize(
         "subprocess_stdout, subprocess_returncode, expected_exception_message",
         [
