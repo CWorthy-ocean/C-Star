@@ -10,6 +10,7 @@ import typing as t
 from cstar.base.log import get_logger
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
+    PBS_UNKNOWN_JOB_GRACE,
     PBSJobInfo,
     get_pbs_jobs,
     within_unknown_job_grace,
@@ -113,15 +114,10 @@ class PBSLauncher(SchedulerLauncher[PBSHandle]):
         if Status.is_terminal(handle.status):
             return handle.status
 
-        report = cls.step_report(handle)
-        if report is not None and report.record is not None:
-            record = report.record
-            outcome = ExecutionStatus.__members__.get(record.outcome.upper())
-            if outcome is not None and ExecutionStatus.is_terminal(outcome):
-                if (status := cls._map_status(outcome)) is not None:
-                    return status
+        if (status := cls._recorded_outcome(handle)) is not None:
+            return status
 
-        if within_unknown_job_grace(handle.submitted_at):
+        if within_unknown_job_grace(handle.submitted_at, PBS_UNKNOWN_JOB_GRACE):
             log.debug(
                 "qstat does not know job %s of step %r yet, submitted at %s.",
                 handle.pid,

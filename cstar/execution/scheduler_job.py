@@ -58,9 +58,11 @@ sacct_status_map = defaultdict(
         "REQUEUED": ExecutionStatus.PENDING,
         "SUSPENDED": ExecutionStatus.HELD,
         "RESIZING": ExecutionStatus.RUNNING,
+        "COMPLETING": ExecutionStatus.ENDING,
+        "CONFIGURING": ExecutionStatus.RUNNING,
     },
 )
-"""Map sacct states to ExecutionStatus enum."""
+"""Map SLURM job state names, as `sacct` and `squeue` print them, to ExecutionStatus."""
 
 
 PBS_FINISHED_STATES: t.Final = frozenset({"F", "X"})
@@ -455,6 +457,96 @@ async def get_slurm_batches(
     return SlurmBatch.from_multi_query(all_steps)
 
 
+SLURM_UNKNOWN_JOB_GRACE: t.Final = timedelta(hours=1)
+"""How long after submission a job neither `squeue` nor `sacct` lists is read as not
+yet accounted for.
+
+`sacct` lagged 16-19 minutes behind submissions on Anvil while the controller's
+queue to the accounting database was backed up, and `squeue` forgets a job
+`MinJobAge` (300 s by default) after it ends, so a short job that ended inside the
+lag is listed by neither.
+"""
+
+
+def _run_squeue(job_ids: Iterable[str | int]) -> str:
+    """Ask the SLURM controller for the state of the jobs it still holds.
+
+    `squeue` lists a job from submission until `MinJobAge` after it ends. It
+    prints nothing for ids it does not know, except that a single unknown id is
+    an error (exit code 1, "Invalid job id specified"), read here as nothing
+    listed. The command is run here, as `_run_qstat` runs `qstat`, to see its
+    exit code and standard error.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query; an array or step suffix after a `.` is dropped.
+
+    Returns
+    -------
+    str
+        One `<id> <STATE>` line per job listed, for every array task.
+
+    Raises
+    ------
+    RuntimeError
+        If `squeue` failed for any other reason, such as an unreachable controller.
+    """
+    ids = ",".join(shlex.quote(str(x).split(".")[0]) for x in job_ids)
+    if not ids:
+        return ""
+    cmd = f"squeue -h -r -t all -j {ids} -o '%i %T'"
+    log.trace(f"Running command: {cmd}")
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    stderr = result.stderr or ""
+    if result.returncode == 1 and "Invalid job id specified" in stderr:
+        return ""
+    if result.returncode != 0:
+        msg = (
+            f"Failed to retrieve job status using {cmd}. Return Code: "
+            f"`{result.returncode}`. STDERR:\n{stderr.strip()}"
+        )
+        raise RuntimeError(msg)
+    return result.stdout or ""
+
+
+def get_squeue_states_sync(job_ids: Iterable[str | int]) -> dict[str, ExecutionStatus]:
+    """Read the state of the jobs the SLURM controller still holds.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query.
+
+    Returns
+    -------
+    dict[str, ExecutionStatus]
+        The status of each job `squeue` lists, by job id;
+        `ExecutionStatus.UNKNOWN` for a state `sacct_status_map` does not list.
+
+    Raises
+    ------
+    RuntimeError
+        If `squeue` failed; see `_run_squeue`.
+    """
+    states: dict[str, ExecutionStatus] = {}
+    for line in _run_squeue(job_ids).splitlines():
+        if not line.strip():
+            continue
+        job_id, _, state = line.strip().partition(" ")
+        # `.get` on a `defaultdict` skips its default factory
+        states[job_id] = sacct_status_map.get(state.strip(), ExecutionStatus.UNKNOWN)
+    return states
+
+
+async def get_squeue_states(job_ids: Iterable[str | int]) -> dict[str, ExecutionStatus]:
+    """Read the state of the jobs the SLURM controller still holds.
+
+    See `get_squeue_states_sync`.
+    """
+    return await asyncio.to_thread(get_squeue_states_sync, job_ids)
+
+
 PBS_UNKNOWN_JOB: t.Final = re.compile(r"Unknown Job Id\s+(\S+)")
 """A `qstat` error line for a job id the server does not know.
 
@@ -496,12 +588,23 @@ it, before it calls the real `qstat` itself.
 """
 
 
-def within_unknown_job_grace(submitted_at: datetime | None) -> bool:
+def within_unknown_job_grace(submitted_at: datetime | None, grace: timedelta) -> bool:
     """Whether a job submitted at `submitted_at` is too new to be read as forgotten.
 
-    See `PBS_UNKNOWN_JOB_GRACE`; a job with no submission time is not.
+    Parameters
+    ----------
+    submitted_at : datetime | None
+        When the job was submitted.
+    grace : timedelta
+        How long after submission the job is too new, such as
+        `PBS_UNKNOWN_JOB_GRACE` or `SLURM_UNKNOWN_JOB_GRACE`.
+
+    Returns
+    -------
+    bool
+        `False` for a job with no submission time.
     """
-    return submitted_at is not None and utc_now() - submitted_at < PBS_UNKNOWN_JOB_GRACE
+    return submitted_at is not None and utc_now() - submitted_at < grace
 
 
 PBS_JOB_ID: t.Final = re.compile(r"^\d+(\.[\w.-]+)?$")
@@ -1616,13 +1719,19 @@ class SlurmJob(SchedulerJob):
     """
 
     _batch: SlurmBatch | None = None
+    _final_status: ExecutionStatus | None = None
+    _submitted_at: datetime | None = None
 
     @property
     def status(self) -> ExecutionStatus:
         """Retrieve the current status of the job from the SLURM scheduler.
 
-        This property queries SLURM using the `sacct` command to determine the job's
-        state and maps it to a corresponding `ExecutionStatus` enumeration.
+        A job read as ended keeps that status, whichever command said so.
+        Otherwise the job is looked up with `squeue`, which lists a job from
+        submission until shortly after it ends, then with `sacct`, which lags
+        behind a busy controller. A job neither lists reads `PENDING` for
+        `SLURM_UNKNOWN_JOB_GRACE` after submission, and `UNSUBMITTED` after that.
+        If `squeue` fails, only `sacct` is used, with a warning.
 
         Returns
         -------
@@ -1640,9 +1749,32 @@ class SlurmJob(SchedulerJob):
         RuntimeError
             If the command to retrieve the job status fails or returns an unexpected result.
         """
-        if batch := self.get_batch():
+        if self._final_status is not None:
+            return self._final_status
+        status = self._read_status()
+        if ExecutionStatus.is_terminal(status):
+            self._final_status = status
+        return status
+
+    def _read_status(self) -> ExecutionStatus:
+        """Read the job's status from `squeue`, then `sacct`, then the grace."""
+        if self.id is None:
+            return ExecutionStatus.UNSUBMITTED
+
+        try:
+            live = get_squeue_states_sync([self.id])
+        except RuntimeError as ex:
+            self.log.warning(f"squeue failed; reading the job status from sacct: {ex}")
+            live = {}
+        if (state := live.get(str(self.id))) is not None:
+            return state
+
+        batch = self.get_batch()
+        if batch is not None and batch.steps:
             return batch.status
 
+        if within_unknown_job_grace(self._submitted_at, SLURM_UNKNOWN_JOB_GRACE):
+            return ExecutionStatus.PENDING
         return ExecutionStatus.UNSUBMITTED
 
     def get_batch(self) -> SlurmBatch | None:
@@ -1768,6 +1900,7 @@ class SlurmJob(SchedulerJob):
         matches = re.search(r"Submitted batch job (\d+)", stdout)
         if matches:
             self._id = int(matches.group(1))
+            self._submitted_at = utc_now()
             return self._id
         else:
             raise RuntimeError(f"Failed to parse job ID from sbatch output: {stdout}")
@@ -1958,7 +2091,9 @@ class PBSJob(SchedulerJob):
         ):
             job_id = str(self._id)
             info = get_pbs_jobs_sync([job_id])[job_id]
-            if info.forgotten and within_unknown_job_grace(self._submitted_at):
+            if info.forgotten and within_unknown_job_grace(
+                self._submitted_at, PBS_UNKNOWN_JOB_GRACE
+            ):
                 # a lagging `qstat` has not seen the job yet; ask again next time
                 return ExecutionStatus.PENDING
             self._info = info

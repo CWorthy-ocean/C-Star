@@ -163,6 +163,17 @@ def _no_compiler_calls() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_squeue_calls() -> Generator[None]:
+    """Keep a status query from running the machine's `squeue`.
+
+    `get_squeue_states` and `SlurmJob.status` read the controller with `squeue`;
+    a unit test gets an empty listing, as for a controller that holds no job.
+    """
+    with mock.patch("cstar.execution.scheduler_job._run_squeue", return_value=""):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _clear_release_ref_cache() -> Generator[None]:
     """Forget cached ucla-roms commit-hash resolutions around each unit test.
 
