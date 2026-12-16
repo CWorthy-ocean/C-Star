@@ -458,13 +458,13 @@ async def get_slurm_batches(
 
 
 SLURM_UNKNOWN_JOB_GRACE: t.Final = timedelta(hours=1)
-"""How long after submission a job neither `squeue` nor `sacct` lists is read as not
-yet accounted for.
+"""How long after submission a job is read as submitted when `squeue` cannot be
+asked and `sacct` does not list it yet.
 
 `sacct` lagged 16-19 minutes behind submissions on Anvil while the controller's
-queue to the accounting database was backed up, and `squeue` forgets a job
-`MinJobAge` (300 s by default) after it ends, so a short job that ended inside the
-lag is listed by neither.
+queue to the accounting database was backed up; an hour leaves margin over that.
+`squeue` forgets a job `MinJobAge` (300 s by default) after it ends, so a short job
+that ended inside the lag is listed by neither.
 """
 
 
@@ -480,7 +480,8 @@ def _run_squeue(job_ids: Iterable[str | int]) -> str:
     Parameters
     ----------
     job_ids : Iterable[str | int]
-        The job ids to query; an array or step suffix after a `.` is dropped.
+        The job ids to query; a server or job-step part after a `.` is dropped (SLURM
+        array tasks use `_`).
 
     Returns
     -------
@@ -1729,9 +1730,10 @@ class SlurmJob(SchedulerJob):
         A job read as ended keeps that status, whichever command said so.
         Otherwise the job is looked up with `squeue`, which lists a job from
         submission until shortly after it ends, then with `sacct`, which lags
-        behind a busy controller. A job neither lists reads `PENDING` for
-        `SLURM_UNKNOWN_JOB_GRACE` after submission, and `UNSUBMITTED` after that.
-        If `squeue` fails, only `sacct` is used, with a warning.
+        behind a busy controller. A job neither lists reads `UNSUBMITTED`, as the
+        controller no longer holds it. If `squeue` fails, only `sacct` is used, with
+        a warning, and a job it does not list reads `PENDING` for
+        `SLURM_UNKNOWN_JOB_GRACE` after submission.
 
         Returns
         -------
@@ -1739,15 +1741,18 @@ class SlurmJob(SchedulerJob):
             The current status of the job. Possible values include:
             - `ExecutionStatus.PENDING`: The job has been submitted but is waiting to start.
             - `ExecutionStatus.RUNNING`: The job is currently executing.
+            - `ExecutionStatus.ENDING`: The job is completing.
             - `ExecutionStatus.COMPLETED`: The job finished successfully.
             - `ExecutionStatus.CANCELLED`: The job was cancelled before completion.
             - `ExecutionStatus.FAILED`: The job finished unsuccessfully.
+            - `ExecutionStatus.UNSUBMITTED`: The job has no id, or no command lists it.
             - `ExecutionStatus.UNKNOWN`: The job state could not be determined.
 
         Raises
         ------
         RuntimeError
-            If the command to retrieve the job status fails or returns an unexpected result.
+            If `sacct` fails or returns an unexpected result; a failing `squeue`
+            does not raise.
         """
         if self._final_status is not None:
             return self._final_status
@@ -1761,19 +1766,22 @@ class SlurmJob(SchedulerJob):
         if self.id is None:
             return ExecutionStatus.UNSUBMITTED
 
+        live: dict[str, ExecutionStatus] | None
         try:
             live = get_squeue_states_sync([self.id])
         except RuntimeError as ex:
             self.log.warning(f"squeue failed; reading the job status from sacct: {ex}")
-            live = {}
-        if (state := live.get(str(self.id))) is not None:
+            live = None
+        if live is not None and (state := live.get(str(self.id))) is not None:
             return state
 
         batch = self.get_batch()
         if batch is not None and batch.steps:
             return batch.status
 
-        if within_unknown_job_grace(self._submitted_at, SLURM_UNKNOWN_JOB_GRACE):
+        if live is None and within_unknown_job_grace(
+            self._submitted_at, SLURM_UNKNOWN_JOB_GRACE
+        ):
             return ExecutionStatus.PENDING
         return ExecutionStatus.UNSUBMITTED
 

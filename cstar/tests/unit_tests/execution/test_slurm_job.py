@@ -858,21 +858,28 @@ class TestSlurmJob:
         sacct.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("age", "expected"),
+        ("squeue_fails", "age", "expected"),
         [
-            (timedelta(0), ExecutionStatus.PENDING),
-            (timedelta(hours=2), ExecutionStatus.UNSUBMITTED),
+            (False, timedelta(0), ExecutionStatus.UNSUBMITTED),
+            (True, timedelta(0), ExecutionStatus.PENDING),
+            (True, timedelta(hours=2), ExecutionStatus.UNSUBMITTED),
         ],
-        ids=["just-submitted", "two-hours-ago"],
+        ids=["squeue-answered", "squeue-down-in-grace", "squeue-down-past-grace"],
     )
-    def test_neither_command_lists_the_job(self, age, expected):
-        """Verify a job neither `squeue` nor `sacct` lists reads `PENDING` inside
-        `SLURM_UNKNOWN_JOB_GRACE` and `UNSUBMITTED` after it.
+    def test_neither_command_lists_the_job(self, squeue_fails, age, expected):
+        """Verify a job neither `squeue` nor `sacct` lists reads `UNSUBMITTED`,
+        except that when `squeue` failed it reads `PENDING` inside
+        `SLURM_UNKNOWN_JOB_GRACE`.
         """
         job = self._job(submitted_at=utc_now() - age)
+        squeue = (
+            {"side_effect": RuntimeError("Socket timed out")}
+            if squeue_fails
+            else {"return_value": {}}
+        )
 
         with (
-            patch(f"{SCHEDULER_JOB}.get_squeue_states_sync", return_value={}),
+            patch(f"{SCHEDULER_JOB}.get_squeue_states_sync", **squeue),
             patch(
                 f"{SCHEDULER_JOB}.get_slurm_batch_sync",
                 return_value=SlurmBatch([]),
@@ -921,7 +928,10 @@ class TestSlurmJob:
             assert job.status == ExecutionStatus.COMPLETED
 
         with (
-            patch(f"{SCHEDULER_JOB}.get_squeue_states_sync", return_value={}) as squeue,
+            patch(
+                f"{SCHEDULER_JOB}.get_squeue_states_sync",
+                side_effect=RuntimeError("Socket timed out"),
+            ) as squeue,
             patch(
                 f"{SCHEDULER_JOB}.get_slurm_batch_sync", return_value=SlurmBatch([])
             ) as sacct,

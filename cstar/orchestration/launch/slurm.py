@@ -46,9 +46,7 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
     async def _completed_job_ids(cls, dependencies: list[SlurmHandle]) -> set[str]:
         """Return the ids of the dependency jobs that completed.
 
-        A job counts as completed by the rules of `_status_of`: `squeue` still
-        lists it as completed, `sacct` does, or neither does and the step's record
-        says so.
+        The dependencies `_query_jobs` reads as Done (see `_status_of`).
 
         Parameters
         ----------
@@ -83,9 +81,9 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
         match status:
             case ExecutionStatus.PENDING:
                 return Status.Submitted
-            case (
-                ExecutionStatus.RUNNING | ExecutionStatus.ENDING | ExecutionStatus.HELD
-            ):
+            case ExecutionStatus.ENDING:
+                return Status.Ending
+            case ExecutionStatus.RUNNING | ExecutionStatus.HELD:
                 return Status.Running
             case ExecutionStatus.COMPLETED:
                 return Status.Done
@@ -100,7 +98,10 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
     def _mapped_or_saved(
         cls, handle: SlurmHandle, exec_status: ExecutionStatus
     ) -> Status:
-        """Map a state SLURM reported (from `squeue` or `sacct`); one `sacct_status_map` lacks keeps the saved status."""
+        """Map a state SLURM reported (from `squeue` or `sacct`).
+
+        A state `sacct_status_map` lacks keeps the saved status, with a warning.
+        """
         log.trace(f"Retrieved status `{exec_status}` for SLURM job `{handle.pid}`")
         if exec_status is ExecutionStatus.UNKNOWN:
             log.warning(
@@ -122,23 +123,25 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
     ) -> Status:
         """Read a job's C-Star status from what `squeue` and `sacct` reported for it.
 
-        `squeue` lists a job the controller holds; `sacct` lags behind a busy
-        controller and may not list a new job yet, while `squeue` forgets a job
-        shortly after it ends. The first rule that applies wins:
+        `squeue` lists a job the controller holds, from submission until shortly
+        after it ends; `sacct` lags behind a busy controller and may not list a job
+        yet. The first rule that applies wins:
 
-        1. `squeue` lists the job: its state.
+        1. `squeue` lists the job: its state. A state `sacct_status_map` lacks
+           reads as its saved status, at least `Submitted`: the controller holds
+           the job, so it was submitted.
         2. `sacct` lists a terminal state: that state.
         3. The step's own record of this submission holds an outcome: that outcome.
         4. The handle was saved in a terminal status, such as an accepted cancel:
            that status.
-        5. `sacct` lists a state that is not terminal: that state.
-        6. The job was submitted less than `SLURM_UNKNOWN_JOB_GRACE` ago: its saved
-           status, at least `Submitted`.
+        5. `sacct` lists a state that is not terminal: that state, or the saved
+           status for a state `sacct_status_map` lacks, with a warning.
+        6. `squeue` failed (`live` is `None`) and the job was submitted less than
+           `SLURM_UNKNOWN_JOB_GRACE` ago: its saved status, at least `Submitted`.
+           When `squeue` answered and does not list the job, the controller no
+           longer holds it, so it has ended and no grace applies; only when
+           `squeue` could not be asked may `sacct`'s lag hide a live job.
         7. Otherwise `Unsubmitted`.
-
-        A state `sacct_status_map` does not list keeps the handle's saved status,
-        with a warning. When `squeue` gave no answer (`live` is `None`), the
-        batch alone decides.
 
         Parameters
         ----------
@@ -153,12 +156,17 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
         -------
         Status
         """
-        if live is None:
-            if batch is None:
-                return Status.Unsubmitted
-            return cls._mapped_or_saved(handle, batch.status)
-
-        if (listed := live.get(handle.pid.split(".")[0])) is not None:
+        listed = None if live is None else live.get(handle.pid.split(".")[0])
+        if listed is ExecutionStatus.UNKNOWN:
+            log.warning(
+                "SLURM reports job %s of step %r in a state C-Star does not "
+                "know; keeping its recorded status %s, at least Submitted.",
+                handle.pid,
+                handle.name,
+                handle.status.name,
+            )
+            return max(handle.status, Status.Submitted)
+        if listed is not None:
             return cls._mapped_or_saved(handle, listed)
 
         if batch is not None and ExecutionStatus.is_terminal(batch.status):
@@ -173,18 +181,20 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
         if batch is not None:
             return cls._mapped_or_saved(handle, batch.status)
 
-        if within_unknown_job_grace(handle.submitted_at, SLURM_UNKNOWN_JOB_GRACE):
+        if live is None and within_unknown_job_grace(
+            handle.submitted_at, SLURM_UNKNOWN_JOB_GRACE
+        ):
             log.debug(
-                "Neither squeue nor sacct lists job %s of step %r yet, submitted at %s.",
+                "SLURM cannot be asked about job %s of step %r and sacct does not "
+                "list it yet, submitted at %s.",
                 handle.pid,
                 handle.name,
                 handle.submitted_at,
             )
             return max(handle.status, Status.Submitted)
 
-        # not Cancelled: past the grace this is an old attempt whose accounting is
-        # gone, and `resolve_prior_attempt` would clobber the step directory of a
-        # Cancelled one
+        # the job has ended and nothing says how yet (sacct lags, or its accounting
+        # is gone): not Cancelled, which `resolve_prior_attempt` would clobber
         return Status.Unsubmitted
 
     @classmethod

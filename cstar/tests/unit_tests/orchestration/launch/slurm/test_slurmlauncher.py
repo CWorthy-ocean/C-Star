@@ -1730,7 +1730,7 @@ async def _status(
     [
         pytest.param(ExecutionStatus.PENDING, Status.Submitted, id="pending"),
         pytest.param(ExecutionStatus.RUNNING, Status.Running, id="running"),
-        pytest.param(ExecutionStatus.ENDING, Status.Running, id="completing"),
+        pytest.param(ExecutionStatus.ENDING, Status.Ending, id="completing"),
         pytest.param(ExecutionStatus.COMPLETED, Status.Done, id="completed"),
         pytest.param(ExecutionStatus.FAILED, Status.Failed, id="failed"),
     ],
@@ -1834,6 +1834,11 @@ async def test_slurmlauncher_status_rule_5_keeps_the_saved_status_for_a_state_it
     assert "does not know" in caplog.text
 
 
+def _squeue_fails() -> mock.AsyncMock:
+    """Stand in for a `get_squeue_states` that cannot reach the controller."""
+    return mock.AsyncMock(side_effect=RuntimeError("Socket timed out"))
+
+
 @pytest.mark.parametrize(
     ("saved", "expected"),
     [
@@ -1842,31 +1847,211 @@ async def test_slurmlauncher_status_rule_5_keeps_the_saved_status_for_a_state_it
         pytest.param(Status.Running, Status.Running, id="running"),
     ],
 )
-async def test_slurmlauncher_status_rule_6_keeps_the_saved_status_within_the_grace(
+async def test_slurmlauncher_status_rule_6_keeps_the_saved_status_while_squeue_is_down(
     saved: Status, expected: Status
 ) -> None:
-    """Verify a job neither command lists, submitted inside `SLURM_UNKNOWN_JOB_GRACE`,
-    keeps its saved status, at least `Submitted`.
+    """Verify a job `sacct` does not list, submitted inside
+    `SLURM_UNKNOWN_JOB_GRACE`, keeps its saved status, at least `Submitted`, when
+    `squeue` could not be asked.
     """
-    handle = _job(status=saved, submitted_at=utc_now() - timedelta(minutes=20))
+    handle = _job(status=saved, submitted_at=utc_now() - timedelta(minutes=1))
 
-    assert await _status(handle) is expected
+    assert await _status(handle, squeue=_squeue_fails()) is expected
+
+
+async def test_slurmlauncher_status_rule_6_ends_with_the_grace() -> None:
+    """Verify a job `sacct` does not list, submitted 2 h ago, reads `Unsubmitted`
+    when `squeue` could not be asked.
+    """
+    handle = _job(status=Status.Submitted, submitted_at=utc_now() - timedelta(hours=2))
+
+    assert await _status(handle, squeue=_squeue_fails()) is Status.Unsubmitted
+
+
+async def test_slurmlauncher_status_has_no_grace_when_squeue_answered() -> None:
+    """Verify a job `squeue` answered about and does not list, submitted a minute
+    ago, with nothing in `sacct` or a record, reads `Unsubmitted`: the controller no
+    longer holds it, so it has ended.
+    """
+    handle = _job(
+        status=Status.Submitted, submitted_at=utc_now() - timedelta(minutes=1)
+    )
+
+    assert await _status(handle) is Status.Unsubmitted
+
+
+async def test_slurmlauncher_launch_submits_again_a_job_squeue_does_not_hold(
+    wp_templates_dir: Path, mock_run_id: str
+) -> None:
+    """Verify a prior handle saved Submitted a minute ago, which `squeue` answers
+    does not list and `sacct` lists nothing for, is not adopted: it has ended
+    without a trace, so the step is submitted.
+    """
+    live_step = LiveStep.from_step(
+        deserialize(wp_templates_dir / "single_step.yaml", Workplan).steps[0]
+    )
+    await StateRepository().put_sentinel(
+        SlurmHandle(
+            pid=JOB,
+            name=live_step.name,
+            run_id=mock_run_id,
+            launcher_name=SlurmLauncher.name,
+            status=Status.Submitted,
+            submitted_at=utc_now() - timedelta(minutes=1),
+        )
+    )
+
+    with (
+        mock.patch(f"{SLURM}.get_squeue_states", _squeue()),
+        mock.patch(f"{SLURM}.get_slurm_batches", mock.AsyncMock(return_value={})),
+        mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
+        mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
+    ):
+        adapt_step.return_value = mock.MagicMock(submit=mock.Mock(return_value=4242))
+        await SlurmLauncher.launch(live_step, [], run_uuid="")
+
+    adapt_step.assert_called_once()
 
 
 @pytest.mark.parametrize(
-    "submitted_at",
-    [T0, None],
-    ids=["past-the-grace", "no-submission-time"],
+    ("age", "adopted"),
+    [(timedelta(minutes=1), True), (timedelta(hours=2), False)],
+    ids=["inside-the-grace", "past-the-grace"],
 )
-async def test_slurmlauncher_status_rule_7_reads_an_old_unlisted_job_as_unsubmitted(
-    submitted_at: datetime | None,
+async def test_slurmlauncher_launch_while_squeue_is_down_adopts_a_new_job(
+    wp_templates_dir: Path, mock_run_id: str, age: timedelta, adopted: bool
 ) -> None:
-    """Verify a job neither command lists, past the grace or with no submission
-    time, reads `Unsubmitted`, not `Cancelled`.
+    """Verify, when `squeue` cannot be asked and `sacct` lists nothing, a prior
+    handle submitted a minute ago is adopted, and one submitted 2 h ago is not.
     """
-    handle = _job(status=Status.Submitted, submitted_at=submitted_at)
+    live_step = LiveStep.from_step(
+        deserialize(wp_templates_dir / "single_step.yaml", Workplan).steps[0]
+    )
+    await StateRepository().put_sentinel(
+        SlurmHandle(
+            pid=JOB,
+            name=live_step.name,
+            run_id=mock_run_id,
+            launcher_name=SlurmLauncher.name,
+            status=Status.Submitted,
+            submitted_at=utc_now() - age,
+        )
+    )
 
-    assert await _status(handle) is Status.Unsubmitted
+    with (
+        mock.patch(f"{SLURM}.get_squeue_states", _squeue_fails()),
+        mock.patch(f"{SLURM}.get_slurm_batches", mock.AsyncMock(return_value={})),
+        mock.patch.object(SlurmLauncher, "adapt_step") as adapt_step,
+        mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
+    ):
+        adapt_step.return_value = mock.MagicMock(submit=mock.Mock(return_value=4242))
+        await SlurmLauncher.launch(live_step, [], run_uuid="")
+
+    assert adapt_step.called is not adopted
+
+
+async def test_slurmlauncher_status_rule_4_keeps_a_saved_terminal_status_when_squeue_answered() -> (
+    None
+):
+    """Verify a job `squeue` answered about and does not list, saved Cancelled,
+    with nothing in `sacct` or a record, stays `Cancelled`.
+    """
+    handle = _job(status=Status.Cancelled, submitted_at=utc_now())
+
+    assert await _status(handle) is Status.Cancelled
+
+
+async def test_slurmlauncher_status_rule_2_beats_the_record_and_the_saved_status(
+    tmp_path: Path,
+) -> None:
+    """Verify a terminal row of `sacct` (`TIMEOUT`) outranks a step record saying
+    completed and a saved `Done` of another kind.
+    """
+    write_step_record(tmp_path, _record("completed"))
+    handle = _job(status=Status.Submitted, submitted_at=T0, step_dir=tmp_path)
+
+    status = await _status(handle, sacct={JOB: _sacct(JOB, "TIMEOUT")})
+
+    assert status is Status.Cancelled
+
+
+async def test_slurmlauncher_status_rule_1_reads_an_unmapped_state_as_submitted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a state `squeue` lists that `sacct_status_map` lacks reads
+    `Submitted` for a handle saved `Unsubmitted`, with a warning: the controller
+    holds the job, so it was submitted.
+    """
+    handle = _job(status=Status.Unsubmitted)
+
+    with caplog.at_level(logging.WARNING):
+        status = await _status(
+            handle, squeue=_squeue(**{f"j{JOB}": ExecutionStatus.UNKNOWN})
+        )
+
+    assert status is Status.Submitted
+    assert "does not know" in caplog.text
+
+
+async def test_slurmlauncher_status_matches_a_pid_with_a_suffix_to_its_squeue_row() -> (
+    None
+):
+    """Verify a handle pid `12345.batch` takes the state of the squeue row `12345`."""
+    handle = _job(f"{JOB}.batch", status=Status.Submitted)
+
+    status = await _status(
+        handle, squeue=_squeue(**{f"j{JOB}": ExecutionStatus.RUNNING})
+    )
+
+    assert status is Status.Running
+
+
+@pytest.mark.usefixtures("instant_cancel")
+async def test_end_attempt_waits_for_a_completing_job_whose_cancel_is_refused(
+    single_step: LiveStep,
+) -> None:
+    """Verify an attempt `squeue` lists as `COMPLETING`, whose `scancel` is refused,
+    is waited for, not refused, and its final status is returned.
+    """
+    handle = _job(status=Status.Running)
+    queries = _poll_doubles(
+        JOB,
+        [ExecutionStatus.ENDING, ExecutionStatus.ENDING, ExecutionStatus.COMPLETED],
+    )
+
+    with (
+        mock.patch(f"{SLURM}.get_slurm_batches", queries.sacct),
+        mock.patch(f"{SLURM}.get_squeue_states", queries.squeue),
+        mock.patch(
+            "cstar.orchestration.launch.common._run_cmd",
+            side_effect=RuntimeError("Job is already completing"),
+        ),
+        mock.patch("cstar.orchestration.launch.common.CANCEL_POLL_DELAY", 0),
+        mock.patch("cstar.orchestration.launch.common.CANCEL_TIMEOUT", 60),
+    ):
+        final = await end_attempt(SlurmLauncher, single_step, handle)
+
+    assert final is Status.Done
+    assert queries.squeue.await_count == 3
+
+
+async def test_end_attempt_returns_cancelled_when_squeue_reports_the_cancelled_job(
+    single_step: LiveStep,
+) -> None:
+    """Verify an accepted cancel, then `squeue` listing the job `CANCELLED` (it is
+    held for `MinJobAge` after it ends), returns `Cancelled`.
+    """
+    handle = _job(status=Status.Running)
+    squeue = _squeue(**{f"j{JOB}": ExecutionStatus.CANCELLED})
+
+    with (
+        mock.patch(f"{SLURM}.get_squeue_states", squeue),
+        mock.patch(f"{SLURM}.get_slurm_batches", mock.AsyncMock(return_value={})),
+        mock.patch("cstar.orchestration.launch.common._run_cmd"),
+    ):
+        final = await end_attempt(SlurmLauncher, single_step, handle)
+
+    assert final is Status.Cancelled
 
 
 async def test_slurmlauncher_reads_a_queued_job_before_sacct_lists_it() -> None:

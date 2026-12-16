@@ -1896,7 +1896,12 @@ def test_get_squeue_states_sync_maps_each_listed_state() -> None:
 
 
 async def test_get_squeue_states_lists_nothing_for_unknown_jobs() -> None:
-    """Verify the async form returns what the sync form does, and an empty listing
-    is an empty mapping.
+    """Verify the async form, driving the real `_run_squeue`, reads the empty
+    output `squeue` gives for a list of unknown ids as an empty mapping.
     """
-    assert await get_squeue_states(["101"]) == {}
+    # captured on Anvil, Slurm 26.05: a list of unknown ids prints nothing, rc 0
+    with (
+        patch("cstar.execution.scheduler_job._run_squeue", run_squeue),
+        patch("subprocess.run", return_value=_squeue_ran(0)),
+    ):
+        assert await get_squeue_states(["22599158", "22775195"]) == {}
