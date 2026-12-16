@@ -427,14 +427,16 @@ class RunCard:
         # Shown only while the Model card's BGC mode is "cdr_lite"
         # (sync_cdr_lite_hint):
         # in that mode a CDR forcing is required and its releases must target the
-        # CDR-lite tracers.
+        # CDR-LiTE tracers.
         self.cdr_lite_hint = W.HTML(
             components.status_span(
                 "note",
                 "BGC mode <code>cdr_lite</code>: releases "
-                "drive the CDR-lite tracers, and a CDR forcing is required. Simple "
+                "drive the CDR-LiTE tracers, and a CDR forcing is required. Simple "
                 "mode builds one ALK (OAE) release; a YAML or netCDF forcing must use "
-                "<code>tracer_set: cdr_lite</code>.",
+                "<code>tracer_set: cdr_lite</code>. CDR-LiTE implements the method "
+                "of <a href='https://cdrxiv.org/preprint/567' target='_blank'>Loose "
+                "et al. (2026)</a>.",
             )
         )
         # The mode apply_cdr_mode() last actually applied -- lets it detect a
