@@ -40,6 +40,22 @@ def slurm_job_id(environ: "Mapping[str, str]") -> str:
     return environ.get("SLURM_JOB_ID") or environ.get("SLURM_JOBID") or ""
 
 
+def scheduler_job_id(environ: "Mapping[str, str]") -> str:
+    """Read the id of the SLURM or PBS job a process runs in from its environment.
+
+    Parameters
+    ----------
+    environ : Mapping[str, str]
+        The process's environment variables.
+
+    Returns
+    -------
+    str
+        The SLURM job id (see `slurm_job_id`), else `PBS_JOBID`; empty outside a job.
+    """
+    return slurm_job_id(environ) or environ.get("PBS_JOBID") or ""
+
+
 def in_scheduler_job(environ: "Mapping[str, str]") -> bool:
     """Tell whether a process runs inside a SLURM or PBS job, from its environment.
 
@@ -54,7 +70,7 @@ def in_scheduler_job(environ: "Mapping[str, str]") -> bool:
         True when a SLURM job id (`SLURM_JOB_ID` or `SLURM_JOBID`) or a PBS job id
         (`PBS_JOBID`) is set to a non-empty value.
     """
-    return bool(slurm_job_id(environ) or environ.get("PBS_JOBID"))
+    return bool(scheduler_job_id(environ))
 
 
 def _slurm_tasks_per_node(value: str) -> list[int]:

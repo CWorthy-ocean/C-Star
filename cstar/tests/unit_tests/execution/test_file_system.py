@@ -1,15 +1,19 @@
 import errno
 import fcntl
+import json
 import logging
 import os
 import pickle
 import shlex
+import socket
 import stat
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import psutil
 import pytest
 import requests
 
@@ -1784,3 +1788,408 @@ def test_locked_if_supported_reraises_other_flock_errors(
 
     with locked_if_supported(lock_path, timeout=0.2) as held:
         assert held is True
+
+
+def _record(**fields: object) -> bytes:
+    """Build a holder record line as an exclusive holder would write it."""
+    record: dict[str, object] = {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "since": (datetime.now(UTC) - timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+        "command": "cstar blueprint run",
+        "job": "",
+    }
+    record.update(fields)
+    return (json.dumps(record) + "\n").encode()
+
+
+def _wait_on(
+    lock_path: Path, planted: bytes, caplog: pytest.LogCaptureFixture
+) -> tuple[str, LockTimeoutError]:
+    """Wait on a lock held by another holder whose file holds `planted`.
+
+    Returns the "Waiting for the lock" log line and the timeout the wait raised.
+    """
+    caplog.set_level(logging.INFO, logger="cstar.execution.file_system")
+    with (
+        mock.patch("cstar.execution.file_system.LOCK_POLL_INTERVAL", 0.01),
+        mock.patch("cstar.execution.file_system.LOCK_LOG_DELAY", 0.0),
+        lock_path.open("a") as holder,
+    ):
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        os.write(holder.fileno(), planted)
+        with pytest.raises(LockTimeoutError) as raised, locked(lock_path, timeout=0.1):
+            pytest.fail("the lock was taken twice")
+    lines = [m for m in caplog.messages if "Waiting for the lock at" in m]
+    assert lines
+    return lines[0], raised.value
+
+
+def test_locked_records_its_holder_while_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify an exclusive holder leaves one JSON line in the file and clears it."""
+    lock_path = tmp_path / "entry.lock"
+    for name in ("SLURM_JOBID", "PBS_JOBID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SLURM_JOB_ID", "98765")
+
+    with locked(lock_path):
+        text = lock_path.read_text()
+        assert text.endswith("\n")
+        assert len(text.splitlines()) == 1
+        record = json.loads(text)
+        assert record["host"] == socket.gethostname()
+        assert record["pid"] == os.getpid()
+        since = datetime.strptime(record["since"], "%Y-%m-%dT%H:%M:%SZ")
+        assert abs(datetime.now(UTC).replace(tzinfo=None) - since) < timedelta(
+            minutes=1
+        )
+        assert isinstance(record["command"], str)
+        assert len(record["command"]) <= 80
+        assert record["job"] == "98765"
+
+    assert lock_path.read_bytes() == b""
+
+
+def test_locked_leaves_the_holders_record_when_it_times_out(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a waiter never truncates or rewrites the file it waits on."""
+    lock_path = tmp_path / "entry.lock"
+    planted = _record(host="c-17", pid=41233)
+
+    _wait_on(lock_path, planted, caplog)
+
+    assert lock_path.read_bytes() == planted
+
+
+def test_wait_names_a_holder_on_another_host(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify the log line and the timeout both name a holder on another host."""
+    lock_path = tmp_path / "entry.lock"
+    planted = _record(host="c-17", pid=41233, job="98765")
+
+    line, error = _wait_on(lock_path, planted, caplog)
+
+    for text in (line, str(error), error.holder):
+        assert "PID 41233 on c-17 (job 98765)" in text
+        assert "a hint, not proof" in text
+        assert "that job has ended, the record is out of date" in text
+        assert "another process holds the lock" in text
+        assert f"`lsof {lock_path}` lists any on this host" in text
+        assert "NFS server still keeps one for a node that went away" in text
+        assert "stale" not in text
+    assert "\n" not in error.holder
+    # callers embed the message mid-sentence, so it ends without a full stop
+    assert not str(error).endswith(".")
+    assert str(error).startswith(f"Another holder kept the lock at {lock_path} for ")
+    assert line.startswith(f"Waiting for the lock at {lock_path} (")
+
+
+def test_wait_for_a_holder_on_another_host_without_a_job(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify the message suggests `ps` on the holder's host when it has no job."""
+    _, error = _wait_on(
+        tmp_path / "entry.lock", _record(host="c-17", pid=41233), caplog
+    )
+
+    assert "`ps -p 41233` on c-17 shows nothing, the record is out of date" in (
+        error.holder
+    )
+    assert "a hint, not proof" in error.holder
+    assert "stale" not in error.holder
+    assert "job" not in error.holder
+
+
+def test_wait_reports_a_holder_that_has_exited(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a recorded PID that is gone is called exited, pointing at `lsof`."""
+    lock_path = tmp_path / "entry.lock"
+    # a time just after this process started, so only `pid_exists` calls it gone
+    began = datetime.fromtimestamp(psutil.Process().create_time(), UTC)
+    planted = _record(
+        since=(began + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    with mock.patch(
+        "cstar.execution.file_system.psutil.pid_exists", return_value=False
+    ):
+        line, error = _wait_on(lock_path, planted, caplog)
+
+    for text in (line, str(error)):
+        assert "has exited, so the record is out of date" in text
+        assert f"lsof {lock_path}" in text
+    for word in ("stale", "delete", "remove"):
+        assert word not in error.holder
+
+
+def test_wait_quotes_the_path_in_the_lsof_hint(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a lock path with a space is shell-quoted in the `lsof` hint."""
+    lock_path = tmp_path / "my cache" / "entry.lock"
+    lock_path.parent.mkdir()
+
+    with mock.patch(
+        "cstar.execution.file_system.psutil.pid_exists", return_value=False
+    ):
+        _, error = _wait_on(lock_path, _record(), caplog)
+
+    assert f"lsof {shlex.quote(str(lock_path))}" in error.holder
+    assert f"lsof '{lock_path}'" in error.holder
+
+
+def test_wait_reports_a_running_holder_whose_start_time_is_out_of_reach(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify `AccessDenied` on the start time leaves the PID called running."""
+    process = mock.Mock()
+    process.create_time.side_effect = psutil.AccessDenied(os.getpid())
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", _record(), caplog)
+
+    assert f"`ps -p {os.getpid()}` shows that process" in error.holder
+    assert "a hint" in error.holder
+    assert "has exited" not in error.holder
+    assert "stale" not in error.holder
+
+
+def test_wait_reports_a_holder_that_is_running(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a recorded PID that is running points at `ps -p`."""
+    began = datetime.fromtimestamp(psutil.Process().create_time(), UTC)
+    planted = _record(
+        since=(began + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert f"`ps -p {os.getpid()}` shows that process" in error.holder
+    assert "a hint" in error.holder
+    assert "has exited" not in error.holder
+    assert "stale" not in error.holder
+    assert 'for "cstar blueprint run"' in error.holder
+
+
+def test_wait_reports_a_reused_pid_as_exited(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a process that started after the record's time is not the holder."""
+    started = datetime.now(UTC).timestamp()
+    process = mock.Mock()
+    process.create_time.return_value = started
+    planted = _record(
+        since=(datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "has exited, so the record is out of date" in error.holder
+
+
+def test_wait_allows_for_a_stepped_clock(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a holder whose start time reads 30 s after its record still runs:
+    a stepped wall clock moves the start time psutil reports.
+    """
+    since = datetime.now(UTC) - timedelta(hours=1)
+    process = mock.Mock()
+    process.create_time.return_value = since.timestamp() + 30
+    planted = _record(since=since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "shows that process" in error.holder
+
+
+def test_wait_reports_a_holder_gone_before_its_start_time_was_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a holder that exits between the two psutil calls is called exited."""
+    process = mock.Mock()
+    process.create_time.side_effect = psutil.NoSuchProcess(41233)
+
+    with mock.patch("cstar.execution.file_system.psutil.Process", return_value=process):
+        _, error = _wait_on(tmp_path / "entry.lock", _record(), caplog)
+
+    assert "has exited, so the record is out of date" in error.holder
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["/opt/env/bin/cstar", "blueprint", "run", "bp.yaml"], "cstar blueprint run"),
+        (
+            ["/opt/env/bin/cstar", "blueprint", "x" * 200],
+            ("cstar blueprint " + "x" * 200)[:80],
+        ),
+        ([], ""),
+    ],
+    ids=["three-words", "80-characters", "no-argv"],
+)
+def test_locked_caps_the_recorded_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: str
+) -> None:
+    """Verify the command label keeps three words of argv and at most 80 characters."""
+    lock_path = tmp_path / "entry.lock"
+    monkeypatch.setattr("sys.argv", argv)
+
+    with locked(lock_path):
+        record = json.loads(lock_path.read_text())
+
+    assert record["command"] == expected
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        b"",
+        b"not json\n",
+        b"\xff\xfe\x00",
+        b'{"pid": "x", "host": "h", "since": "2026-12-08T19:02:13Z"}',
+        b"[]",
+        b'{"host": "c-17", "pid": 4',
+        b"junk " * (1024 * 1024 // 5),
+    ],
+    ids=["empty", "text", "binary", "pid-type", "list", "half-written", "1MiB"],
+)
+def test_wait_ignores_a_garbled_record(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, planted: bytes
+) -> None:
+    """Verify a record that is not valid adds nothing and raises nothing."""
+    line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "The lock file names" not in line
+    assert "The lock file names" not in str(error)
+    assert error.holder == ""
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"host": "c-17\nfake"}, {"host": "\x1b[31mc-17"}, {"job": "9\n8"}],
+    ids=["host-newline", "host-escape", "job-newline"],
+)
+def test_wait_ignores_a_record_with_control_characters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, fields: dict[str, str]
+) -> None:
+    """Verify a host or job with control characters adds no holder text."""
+    planted = _record(**{"pid": 41233, **fields})
+
+    line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    assert "The lock file names" not in line
+    assert error.holder == ""
+
+
+def test_wait_escapes_control_characters_in_the_command(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a command with a newline or escape shows as one line of escapes."""
+    planted = _record(host="c-17", pid=41233, command="run\nfake \x1b[31m")
+
+    line, error = _wait_on(tmp_path / "entry.lock", planted, caplog)
+
+    for text in (line, str(error), error.holder):
+        assert "PID 41233 on c-17" in text
+        assert "\n" not in text
+        assert "\x1b" not in text
+        assert "\\n" in text
+        assert "\\u001b" in text
+
+
+def test_locked_survives_a_failing_record_write(tmp_path: Path) -> None:
+    """Verify a failed record write (a full quota, say) does not fail the lock."""
+    lock_path = tmp_path / "entry.lock"
+    boom = OSError(errno.EDQUOT, "Disk quota exceeded")
+
+    with (
+        mock.patch("cstar.execution.file_system.os.write", side_effect=boom) as write,
+        locked(lock_path),
+    ):
+        assert _is_locked(lock_path)
+
+    write.assert_called_once()
+    assert not _is_locked(lock_path)
+
+
+def test_locked_releases_when_the_record_write_is_interrupted(
+    tmp_path: Path,
+) -> None:
+    """Verify an interrupt during the write leaves the file empty and unlocked."""
+    lock_path = tmp_path / "entry.lock"
+
+    with (
+        mock.patch(
+            "cstar.execution.file_system.os.fsync", side_effect=KeyboardInterrupt
+        ),
+        pytest.raises(KeyboardInterrupt),
+        locked(lock_path),
+    ):
+        pytest.fail("the body ran after an interrupted record write")
+
+    assert lock_path.read_bytes() == b""
+    assert not _is_locked(lock_path)
+
+
+def test_locked_syncs_the_record_to_the_server(tmp_path: Path) -> None:
+    """Verify the record is fsynced through the lock file's own descriptor."""
+    lock_path = tmp_path / "entry.lock"
+    real_fsync = os.fsync
+    inodes = []
+
+    def spy(fd: int) -> None:
+        inodes.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    with (
+        mock.patch("cstar.execution.file_system.os.fsync", side_effect=spy) as fsync,
+        locked(lock_path),
+    ):
+        pass
+
+    fsync.assert_called_once()
+    assert inodes == [lock_path.stat().st_ino]
+
+
+def test_shared_and_tolerant_locks_write_no_record(tmp_path: Path) -> None:
+    """Verify only an exclusive `locked` writes a holder record."""
+    lock_path = tmp_path / "entry.lock"
+
+    with locked(lock_path, shared=True):
+        assert lock_path.read_bytes() == b""
+    with locked_if_supported(lock_path, timeout=1.0):
+        assert lock_path.read_bytes() == b""
+    assert lock_path.read_bytes() == b""
+
+
+def test_locked_releases_when_clearing_the_record_fails(tmp_path: Path) -> None:
+    """Verify the lock is released even when emptying the file raises."""
+    lock_path = tmp_path / "entry.lock"
+    real_ftruncate = os.ftruncate
+    calls = []
+
+    def flaky(fd: int, length: int) -> None:
+        calls.append(length)
+        if len(calls) > 1:
+            raise OSError(errno.EIO, "I/O error")
+        real_ftruncate(fd, length)
+
+    with (
+        mock.patch("cstar.execution.file_system.os.ftruncate", side_effect=flaky),
+        locked(lock_path),
+    ):
+        assert _is_locked(lock_path)
+
+    assert len(calls) == 2
+    assert not _is_locked(lock_path)

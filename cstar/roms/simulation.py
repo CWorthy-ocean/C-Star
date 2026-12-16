@@ -2602,8 +2602,11 @@ class ROMSSimulation(Simulation):
                         self._attach_namelist_schema(build_dir)
                         self.exe_path = copied.executable
                         self._exe_hash = copied.exe_sha256
-        except LockTimeoutError:
+        except LockTimeoutError as e:
             reason = f"its lock stayed held for {CACHE_LOCK_TIMEOUT:.0f} s"
+            if e.holder:
+                # the caller adds the closing full stop
+                reason += f". {e.holder.rstrip('.')}"
         except Exception as e:
             reason = f"{type(e).__name__}: {e}"
         if reason is None:

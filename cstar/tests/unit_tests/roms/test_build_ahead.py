@@ -358,11 +358,13 @@ class TestSetupLookup:
         entry_for(cache_home)
 
         with mock.patch(
-            "cstar.roms.simulation.entry_locked", side_effect=LockTimeoutError("held")
+            "cstar.roms.simulation.entry_locked",
+            side_effect=LockTimeoutError("held", holder="PID 41233 on c-17 (a hint)."),
         ):
             step._setup_code(BuildReuse())
 
         assert "lock stayed held" in caplog.text
+        assert "PID 41233 on c-17 (a hint). Building it in this job" in caplog.text
         assert step.attach_mocks["roms_configure"].call_count == 1  # type: ignore[attr-defined]
         assert not (build_dir_of(step) / ROMS_EXECUTABLE_NAME).exists()
 

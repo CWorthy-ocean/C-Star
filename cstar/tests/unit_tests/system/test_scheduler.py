@@ -18,6 +18,7 @@ from cstar.system.scheduler import (
     query_max_walltime_via_sacctmgr,
     query_max_walltime_via_sinfo,
     ranks_per_node,
+    scheduler_job_id,
     slurm_job_id,
 )
 
@@ -834,6 +835,23 @@ def test_slurm_job_id(environ: dict[str, str], expected: str) -> None:
 def test_in_scheduler_job(environ: dict[str, str], expected: bool) -> None:
     """Verify a SLURM or PBS job id marks a job, and an empty or absent one does not."""
     assert in_scheduler_job(environ) is expected
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({"SLURM_JOB_ID": "123"}, "123"),
+        ({"SLURM_JOBID": "456"}, "456"),
+        ({"PBS_JOBID": "789.server"}, "789.server"),
+        ({"SLURM_JOB_ID": "123", "PBS_JOBID": "789.server"}, "123"),
+        ({"SLURM_JOB_ID": "", "PBS_JOBID": "789.server"}, "789.server"),
+        ({"PBS_JOBID": ""}, ""),
+        ({}, ""),
+    ],
+)
+def test_scheduler_job_id(environ: dict[str, str], expected: str) -> None:
+    """Verify the SLURM id wins over the PBS id, and no job gives an empty id."""
+    assert scheduler_job_id(environ) == expected
 
 
 @pytest.mark.parametrize(

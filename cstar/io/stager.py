@@ -218,14 +218,15 @@ class CachedRemoteRepositoryStager(Stager):
                 lock_path,
             )
             self._copy_from_cache(cache_path, target_dir)
-        except LockTimeoutError:
+        except LockTimeoutError as ex:
             log.warning(
                 "The repository cache %s stayed locked for %.0f s; cloning %s "
-                "straight into %s instead",
+                "straight into %s instead%s",
                 cache_path,
                 CACHE_LOCK_TIMEOUT,
                 self.source.location,
                 target_dir,
+                f". {ex.holder}" if ex.holder else "",
             )
             self.source.retriever.save(target_dir=target_dir)
 
