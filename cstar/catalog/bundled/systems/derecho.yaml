@@ -5,6 +5,11 @@ docs: https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/
 # No `detect` block: Lmod names this machine, and a system whose name Lmod
 # reports needs none.
 
+# The gpu toolchain and `gpu_nodes` are NOT YET VERIFIED on Derecho (drafted
+# 2026-12-16). The toolchain follows the Derecho build and run recipe in
+# roms-marbl-gpu's README and NCAR's default modules (ncarenv/25.10); the GPU
+# nodes follow NCAR's documentation.
+
 toolchains:
   cpu:
     compiler: intel
@@ -22,6 +27,27 @@ toolchains:
       LIBRARY_PATH: ${LIBRARY_PATH}:${NETCDFHOME}/lib
       LD_LIBRARY_PATH: ${LD_LIBRARY_PATH}:${NETCDFHOME}/lib
       GIT_DISCOVERY_ACROSS_FILESYSTEM: "1"  # ensure git works on distributed file-system, e.g. lustre
+  gpu:
+    compiler: nvfortran
+    # The model picks each rank's GPU itself, so no `set_gpu_rank`. PALS's
+    # default binding puts every rank on NUMA 0, away from three of the GPUs.
+    mpi_prefix: mpiexec --cpu-bind none
+    gpu_arch: cc80  # A100
+    # With MPICH_GPU_SUPPORT_ENABLED=1 the model needs Cray MPICH's GPU
+    # transport layer linked; the path follows the cray-mpich version below.
+    link_flags: -L/opt/cray/pe/mpich/8.1.32/gtl/lib -lmpi_gtl_cuda
+    modules:
+      - ncarenv/25.10
+      - nvhpc/25.9
+      - cuda/12.9.0  # NCAR: GPU jobs without a cuda module can hang the node
+      - cray-mpich/8.1.32
+      - netcdf-mpi/4.9.3
+    env:
+      MPIHOME: ${CRAY_MPICH_DIR}  # the variable the README's recipe uses
+      NETCDFHOME: ${NETCDF}
+      # CUDA-aware cray-mpich: GPU-to-GPU halo exchange
+      MPICH_GPU_SUPPORT_ENABLED: 1
+      GIT_DISCOVERY_ACROSS_FILESYSTEM: "1"  # ensure git works on distributed file-system, e.g. lustre
 
 scheduler:
   family: pbs
@@ -34,3 +60,10 @@ scheduler:
   # CPU nodes have 128 cores; without this C-Star asks `pbsnodes -a` about every
   # node. https://ncar-hpc-docs.readthedocs.io/en/latest/pbs/charging/
   max_cpus_per_node: 128
+  # GPU nodes: 64 cores and 4 A100s (40 GB). `main` routes a job that asks for
+  # `ngpus` to its GPU nodes; the project charged needs a GPU allocation.
+  # https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/
+  gpu_nodes:
+    gpus_per_node: 4
+    queue: main
+    cores_per_node: 64

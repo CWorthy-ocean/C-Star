@@ -18,7 +18,7 @@ yet supported for full workplan orchestration.
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
 | `Bouchet (YCRC) <https://docs.ycrc.yale.edu/clusters/bouchet/>`__                    | ✅         | ✅                      | ❌             |
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
-| `Derecho (NCAR)                                                                      | ✅         | Untested (PBS)          | ❌             |
+| `Derecho (NCAR)                                                                      | ✅         | Untested (PBS)          | Untested       |
 | <https://ncar-hpc-docs.readthedocs.io/en/latest/compute-systems/derecho/>`__         |            |                         |                |
 +--------------------------------------------------------------------------------------+------------+-------------------------+----------------+
 | `Elja (IRHPC) <https://wiki.irei.is>`__                                              | ✅         | ✅                      | ❌             |
@@ -53,7 +53,10 @@ queue each step as a PBS job, and a step waits for the steps it depends on
 :doc:`../getting_started/configuration`).
 On Derecho, every step runs on whole nodes in the ``main`` queue, so a
 single-process step such as Forge or compress is charged a full node (128
-core-hours per hour).
+core-hours per hour). Derecho's GPU toolchain, for ``ucla_roms_gpu`` steps on its
+A100 nodes, is written from the roms-marbl-gpu build recipe and NCAR's
+documentation and has not yet run through C-Star; GPU steps are charged to a
+project's GPU allocation.
 
 .. _machines_unlisted:
 

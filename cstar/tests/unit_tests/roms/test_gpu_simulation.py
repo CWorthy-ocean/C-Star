@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import math
+import os
 import shlex
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -257,6 +258,98 @@ class TestGpuMakeCommand:
 
     def test_missing_mpi_directory_links_libmpifort(self, tmp_path: Path) -> None:
         assert fortran_mpi_libraries(tmp_path / "absent") == ("-lmpifort", "-lmpi")
+
+    @staticmethod
+    def _home(root: Path, name: str, **libs: tuple[str, ...]) -> Path:
+        """Make an installation under `root` with `lib=("libx.so",)` contents."""
+        home = root / name
+        for directory, files in libs.items():
+            (home / directory).mkdir(parents=True)
+            for file in files:
+                (home / directory / file).touch()
+        return home
+
+    @pytest.mark.parametrize(
+        ("dirs", "expected"),
+        [
+            pytest.param(("lib64",), "lib64", id="only-lib64"),
+            pytest.param(("lib", "lib64"), "lib", id="lib-wins"),
+            pytest.param((), "lib", id="neither-falls-back-to-lib"),
+            pytest.param(("lib",), "lib", id="only-lib"),
+        ],
+    )
+    def test_netcdf_library_directory(
+        self, tmp_path: Path, dirs: tuple[str, ...], expected: str
+    ) -> None:
+        """One installation holding both libraries: `lib` if it has them, else
+        `lib64`, else `lib`; the directory appears once.
+        """
+        files = ("libnetcdff.so", "libnetcdf.so")
+        home = self._home(tmp_path, "nc", **{d: files for d in dirs})
+
+        libs = (
+            make_variables(
+                gpu_make_command(self.KEY, Path("/opt/mpi"), home, home, "")
+            )["LIBS"]
+            + " "
+        )
+
+        assert libs.count(f"-L{home / expected} ") == 1
+        assert libs.count(f"-Wl,-rpath,{home / expected} ") == 1
+        other = "lib64" if expected == "lib" else "lib"
+        assert f"{home / other} " not in libs
+
+    def test_files_that_are_not_libraries_do_not_count(self, tmp_path: Path) -> None:
+        """`libnetcdf.settings` and `libnetcdf.la` sit beside the library."""
+        home = self._home(
+            tmp_path,
+            "nc",
+            lib=("libnetcdf.settings", "libnetcdf.la", "libnetcdff.so"),
+            lib64=("libnetcdf.so.19",),
+        )
+
+        libs = (
+            make_variables(
+                gpu_make_command(self.KEY, Path("/opt/mpi"), home, home, "")
+            )["LIBS"]
+            + " "
+        )
+
+        assert f"-L{home / 'lib64'} " in libs
+
+    def test_derecho_layout_fortran_in_lib_and_c_in_lib64(self, tmp_path: Path) -> None:
+        nff = self._home(tmp_path, "nff", lib=("libnetcdff.so",))
+        nc = self._home(tmp_path, "nc", lib64=("libnetcdf.so",))
+
+        libs = (
+            make_variables(gpu_make_command(self.KEY, Path("/opt/mpi"), nff, nc, ""))[
+                "LIBS"
+            ]
+            + " "
+        )
+
+        for directory in (nff / "lib", nc / "lib64"):
+            assert f"-L{directory} " in libs
+            assert f"-Wl,-rpath,{directory} " in libs
+        assert f"{nc / 'lib'} " not in libs
+
+    def test_netcdf_fortran_library_does_not_count_as_netcdf_c(
+        self, tmp_path: Path
+    ) -> None:
+        """`libnetcdff.so` must not satisfy the search for `libnetcdf`."""
+        home = self._home(
+            tmp_path, "nc", lib=("libnetcdff.so",), lib64=("libnetcdf.so",)
+        )
+
+        libs = (
+            make_variables(
+                gpu_make_command(self.KEY, Path("/opt/mpi"), home, home, "")
+            )["LIBS"]
+            + " "
+        )
+
+        assert f"-L{home / 'lib'} " in libs
+        assert f"-L{home / 'lib64'} " in libs
 
     def test_values_with_spaces_are_quoted(self) -> None:
         key = GpuBuildKey("nv fortran", "cc80", 1000.0, passive_fp64=False)
@@ -1272,6 +1365,63 @@ class TestBuild:
         assert build_tools.commands == [(self.EXPECTED_COMMAND, clone)]
         gpu_system.environment_for.assert_called_with("gpu")
         build_tools.assert_single_toolchain_stack.assert_called_once_with(None)
+
+    @pytest.fixture
+    def temp_root(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """The directory `tempfile` creates temporary directories in."""
+        root = tmp_path / "caller-tmp"
+        root.mkdir()
+        monkeypatch.setattr("tempfile.tempdir", str(root))
+        return root
+
+    def test_make_runs_with_its_own_tmpdir_under_the_callers(
+        self,
+        rho0_sim: ROMSGpuSimulation,
+        gpu_system: mock.Mock,
+        build_tools: FakeBuildTools,
+        temp_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A shared TMPDIR breaks concurrent nvfortran builds, so `make` gets a
+        new subdirectory of it, removed afterwards; the rest of the environment
+        passes through.
+        """
+        monkeypatch.setenv("CSTAR_TEST_SENTINEL", "kept")
+        environ_before = dict(os.environ)
+        seen: dict[str, Any] = {}
+
+        def run_cmd(cmd: str, cwd: Path | None = None, **kwargs: Any) -> str:
+            env = kwargs["env"]
+            tmpdir = Path(env["TMPDIR"])
+            seen.update(env=env, tmpdir=tmpdir, existed=tmpdir.is_dir())
+            assert cwd is not None
+            (cwd / "build_gpu").mkdir(exist_ok=True)
+            (cwd / "build_gpu" / "roms_gpu_cuda").write_text("binary")
+            return ""
+
+        with mock.patch("cstar.roms.gpu_simulation._run_cmd", side_effect=run_cmd):
+            rho0_sim.build()
+
+        assert seen["existed"]
+        assert seen["tmpdir"].parent == temp_root
+        assert seen["env"]["CSTAR_TEST_SENTINEL"] == "kept"
+        assert not seen["tmpdir"].exists()
+        assert dict(os.environ) == environ_before
+
+    def test_a_failed_make_still_removes_its_tmpdir(
+        self,
+        rho0_sim: ROMSGpuSimulation,
+        gpu_system: mock.Mock,
+        build_tools: FakeBuildTools,
+        temp_root: Path,
+    ) -> None:
+        with mock.patch(
+            "cstar.roms.gpu_simulation._run_cmd", side_effect=RuntimeError("boom")
+        ):
+            with pytest.raises(RuntimeError, match="boom"):
+                rho0_sim.build()
+
+        assert list(temp_root.iterdir()) == []
 
     def test_embeds_the_run_path_the_profile_declares(
         self,

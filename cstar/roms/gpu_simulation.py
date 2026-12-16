@@ -25,6 +25,7 @@ import json
 import math
 import os
 import shlex
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -259,6 +260,36 @@ def fortran_mpi_libraries(mpi_lib: Path) -> tuple[str, ...]:
     return ("-lmpifort", "-lmpi")
 
 
+def _netcdf_lib_dir(home: Path, library: str) -> Path:
+    """Return the directory under `home` that holds a NetCDF library.
+
+    Parameters
+    ----------
+    home : Path
+        A NetCDF installation.
+    library : str
+        The library's name without extension, e.g. ``libnetcdff``.
+
+    Returns
+    -------
+    Path
+        The first of `home`/``lib`` and `home`/``lib64`` directly holding the
+        library (``.so``, ``.so.*``, ``.dylib``, ``.*.dylib`` or ``.a``, not
+        ``libnetcdf.settings`` or ``.la``), or `home`/``lib`` when neither does.
+    """
+    patterns = (
+        f"{library}.so",
+        f"{library}.so.*",
+        f"{library}.dylib",
+        f"{library}.*.dylib",
+        f"{library}.a",
+    )
+    for name in ("lib", "lib64"):
+        if any(any((home / name).glob(pattern)) for pattern in patterns):
+            return home / name
+    return home / "lib"
+
+
 def gpu_make_command(
     key: GpuBuildKey,
     mpi_home: Path,
@@ -287,10 +318,10 @@ def gpu_make_command(
         The MPI installation: its `include` and `lib` directories are used.
     netcdff_home : Path
         The NetCDF-Fortran installation: `netcdf.mod` in its `include` directory,
-        `libnetcdff` in its `lib` directory.
+        `libnetcdff` in its `lib` or `lib64` directory.
     netcdf_home : Path
-        The NetCDF-C installation, whose `lib` directory holds `libnetcdf`; the
-        same as `netcdff_home` where both are installed together.
+        The NetCDF-C installation, whose `lib` or `lib64` directory holds
+        `libnetcdf`; the same as `netcdff_home` where both are installed together.
     link_flags : str
         Extra link flags for the GPU build, after the MPI libraries (e.g. Cray
         MPICH's GPU transport layer), with their variables already expanded.
@@ -301,7 +332,12 @@ def gpu_make_command(
         The shell command; run it in the root of the roms-marbl-gpu clone.
     """
     netcdf_libs = list(
-        dict.fromkeys([str(netcdff_home / "lib"), str(netcdf_home / "lib")])
+        dict.fromkeys(
+            [
+                str(_netcdf_lib_dir(netcdff_home, "libnetcdff")),
+                str(_netcdf_lib_dir(netcdf_home, "libnetcdf")),
+            ]
+        )
     )
     mpi_lib = mpi_home / "lib"
     rpath_dirs = dict.fromkeys([*netcdf_libs, str(mpi_lib), *_library_dirs(link_flags)])
@@ -1064,14 +1100,21 @@ class ROMSGpuSimulation(ROMSSimulation):
                 if flags
             ),
         )
-        _run_cmd(
-            command,
-            cwd=codebase_copy.path,
-            msg_pre="Compiling roms-marbl-gpu...",
-            msg_post=f"roms-marbl-gpu compiled at {build_dir}",
-            msg_err="Error when compiling roms-marbl-gpu.",
-            raise_on_error=True,
-        )
+        # nvfortran's temporary files collide between concurrent builds in a
+        # shared TMPDIR (ncarenv's on Derecho: "IILM file version error"), so
+        # each build gets a unique subdirectory of the inherited one
+        with tempfile.TemporaryDirectory(
+            prefix="cstar-make-gpu-", ignore_cleanup_errors=True
+        ) as build_tmp:
+            _run_cmd(
+                command,
+                cwd=codebase_copy.path,
+                env={**os.environ, "TMPDIR": build_tmp},
+                msg_pre="Compiling roms-marbl-gpu...",
+                msg_post=f"roms-marbl-gpu compiled at {build_dir}",
+                msg_err="Error when compiling roms-marbl-gpu.",
+                raise_on_error=True,
+            )
 
         verify_roms_linkage(exe_path)
 

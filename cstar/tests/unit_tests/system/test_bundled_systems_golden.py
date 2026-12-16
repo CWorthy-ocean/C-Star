@@ -53,6 +53,7 @@ MODULE_ENVIRONMENT = {
         name: f"/mod/{name.lower()}"
         for name in (
             "CONDA_PREFIX",
+            "CRAY_MPICH_DIR",
             "CRAY_MPICH_PREFIX",
             "CRAY_NETCDF_HDF5PARALLEL_PREFIX",
             "CRAY_NETCDF_PREFIX",
