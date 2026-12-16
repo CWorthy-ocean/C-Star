@@ -474,14 +474,14 @@ def _run_squeue(job_ids: Iterable[str | int]) -> str:
     `squeue` lists a job from submission until `MinJobAge` after it ends. It
     prints nothing for ids it does not know, except that a single unknown id is
     an error (exit code 1, "Invalid job id specified"), read here as nothing
-    listed. The command is run here, as `_run_qstat` runs `qstat`, to see its
-    exit code and standard error.
+    listed; the same error for a list of ids raises. The command is run here, as
+    `_run_qstat` runs `qstat`, to see its exit code and standard error.
 
     Parameters
     ----------
     job_ids : Iterable[str | int]
-        The job ids to query; a server or job-step part after a `.` is dropped (SLURM
-        array tasks use `_`).
+        The job ids to query; a server or job-step part after a `.` is dropped
+        (SLURM array tasks use `_`).
 
     Returns
     -------
@@ -493,14 +493,21 @@ def _run_squeue(job_ids: Iterable[str | int]) -> str:
     RuntimeError
         If `squeue` failed for any other reason, such as an unreachable controller.
     """
-    ids = ",".join(shlex.quote(str(x).split(".")[0]) for x in job_ids)
-    if not ids:
+    id_list = [shlex.quote(str(x).split(".")[0]) for x in job_ids]
+    if not id_list:
         return ""
-    cmd = f"squeue -h -r -t all -j {ids} -o '%i %T'"
+    cmd = f"squeue -h -r -t all -j {','.join(id_list)} -o '%i %T'"
     log.trace(f"Running command: {cmd}")
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     stderr = result.stderr or ""
-    if result.returncode == 1 and "Invalid job id specified" in stderr:
+    # Anvil (SLURM 26.05) exits 1 only when the one id asked about is unknown; for
+    # a list of ids it prints the jobs it knows and exits 0, so an error for a list
+    # is not read as "none listed"
+    if (
+        result.returncode == 1
+        and len(id_list) == 1
+        and "Invalid job id specified" in stderr
+    ):
         return ""
     if result.returncode != 0:
         msg = (

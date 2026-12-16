@@ -1895,13 +1895,41 @@ def test_get_squeue_states_sync_maps_each_listed_state() -> None:
     }
 
 
-async def test_get_squeue_states_lists_nothing_for_unknown_jobs() -> None:
-    """Verify the async form, driving the real `_run_squeue`, reads the empty
-    output `squeue` gives for a list of unknown ids as an empty mapping.
+def test_run_squeue_raises_for_an_unknown_id_error_on_a_list() -> None:
+    """Verify the unknown-id error is read as "none listed" only for a single id:
+    for a list, `squeue` prints the jobs it knows and exits 0, so an error there
+    is a failure.
     """
-    # captured on Anvil, Slurm 26.05: a list of unknown ids prints nothing, rc 0
+    stderr = "slurm_load_jobs error: Invalid job id specified\n"
+
+    with (
+        patch("subprocess.run", return_value=_squeue_ran(1, "", stderr)),
+        pytest.raises(RuntimeError, match="Invalid job id specified"),
+    ):
+        run_squeue(["22599158", "22801806"])
+
+
+# captured on Anvil, Slurm 26.05: a list of unknown ids prints nothing, rc 0; a
+# mixed list prints the job it knows
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        pytest.param("", {}, id="unknown-ids"),
+        pytest.param(
+            "22801806 COMPLETED\n",
+            {"22801806": ExecutionStatus.COMPLETED},
+            id="mixed",
+        ),
+    ],
+)
+async def test_get_squeue_states_reads_what_squeue_lists(
+    stdout: str, expected: dict[str, ExecutionStatus]
+) -> None:
+    """Verify the async form, driving the real `_run_squeue`, maps the jobs `squeue`
+    lists and nothing else.
+    """
     with (
         patch("cstar.execution.scheduler_job._run_squeue", run_squeue),
-        patch("subprocess.run", return_value=_squeue_ran(0)),
+        patch("subprocess.run", return_value=_squeue_ran(0, stdout)),
     ):
-        assert await get_squeue_states(["22599158", "22775195"]) == {}
+        assert await get_squeue_states(["22599158", "22801806"]) == expected
