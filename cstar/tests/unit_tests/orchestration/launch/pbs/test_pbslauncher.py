@@ -128,7 +128,7 @@ def pbs_logs(caplog: pytest.LogCaptureFixture) -> t.Iterator[pytest.LogCaptureFi
         pytest.param(ExecutionStatus.PENDING, Status.Submitted, id="pending"),
         pytest.param(ExecutionStatus.HELD, Status.Submitted, id="held"),
         pytest.param(ExecutionStatus.RUNNING, Status.Running, id="running"),
-        pytest.param(ExecutionStatus.ENDING, Status.Running, id="ending"),
+        pytest.param(ExecutionStatus.ENDING, Status.Ending, id="ending"),
         pytest.param(ExecutionStatus.COMPLETED, Status.Done, id="completed"),
         pytest.param(ExecutionStatus.CANCELLED, Status.Cancelled, id="cancelled"),
         pytest.param(ExecutionStatus.TIMEOUT, Status.Cancelled, id="timeout"),

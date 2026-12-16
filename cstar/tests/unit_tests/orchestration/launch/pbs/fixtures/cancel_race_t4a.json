@@ -1,0 +1,31 @@
+{
+    "_comment": [
+        "What PBS reported on NCAR's Derecho during `cstar run cancel` of a two-step",
+        "hello_world workplan (test 4a, 2026-12-14): `second` depends on `first`",
+        "through `qsub -W depend=afterok`, and the cancel came as `first` exited.",
+        "Only the fields C-Star reads are kept. `inferred` names the states no",
+        "snapshot caught: `first` was exiting when its qdel was refused (rc 168),",
+        "and `second` ran (its record has an stime) between two snapshots. The",
+        "deleted_* states are what qdel left on Derecho for a held and a running",
+        "job (the same session's test 4b)."
+    ],
+    "jobs": {
+        "first": "8523776.desched1",
+        "second": "8523779.desched1"
+    },
+    "qstat": {
+        "first_running": {"job_state": "R", "substate": 42},
+        "first_exiting": {"job_state": "E", "substate": 50},
+        "first_finished": {"job_state": "F", "substate": 92, "Exit_status": 0},
+        "second_held": {"job_state": "H", "substate": 22},
+        "second_running": {"job_state": "R", "substate": 42},
+        "second_killed": {"job_state": "F", "substate": 93, "Exit_status": 265},
+        "deleted_held": {"job_state": "F", "substate": 91},
+        "deleted_running": {"job_state": "F", "substate": 91, "Exit_status": 271}
+    },
+    "inferred": ["first_exiting", "second_running"],
+    "qdel_exiting": {
+        "returncode": 168,
+        "stderr": "qdel: Request invalid for state of job {job_id}"
+    }
+}
