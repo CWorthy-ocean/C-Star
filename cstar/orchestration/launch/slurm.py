@@ -96,23 +96,28 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
 
     @classmethod
     def _mapped_or_saved(
-        cls, handle: SlurmHandle, exec_status: ExecutionStatus
+        cls,
+        handle: SlurmHandle,
+        exec_status: ExecutionStatus,
+        *,
+        at_least: Status = Status.Unsubmitted,
     ) -> Status:
         """Map a state SLURM reported (from `squeue` or `sacct`).
 
-        A state `sacct_status_map` lacks keeps the saved status, at least
-        `Submitted` (a job SLURM lists was submitted), with a warning.
+        A state `sacct_status_map` lacks keeps the saved status, raised to
+        `at_least`, with a warning.
         """
         log.trace(f"Retrieved status `{exec_status}` for SLURM job `{handle.pid}`")
         if exec_status is ExecutionStatus.UNKNOWN:
+            status = max(handle.status, at_least)
             log.warning(
                 "SLURM reports job %s of step %r in a state C-Star does not "
-                "know; keeping its recorded status %s, at least Submitted.",
+                "know; reading it as %s.",
                 handle.pid,
                 handle.name,
-                handle.status.name,
+                status.name,
             )
-            return max(handle.status, Status.Submitted)
+            return status
         return cls._map_status(exec_status)
 
     @classmethod
@@ -141,8 +146,10 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
            `squeue` could not be asked may `sacct`'s lag hide a live job.
         7. Otherwise `Unsubmitted`.
 
-        A state `sacct_status_map` lacks (rules 1 and 5) keeps the saved status, at
-        least `Submitted`, with a warning. The rules take `squeue` to be the
+        A state `sacct_status_map` lacks keeps the saved status, with a warning; in
+        rule 1 at least `Submitted`, since the controller holds the job. Not in
+        rule 5, where the job has ended or `squeue` failed: an ended job's `sacct`
+        row does not change, so a floor would keep it in progress for good. The rules take `squeue` to be the
         controller's live view: one that left out a live job (a caching wrapper, or
         a `squeue` that reaches another cluster) would hide it, as `sacct` alone
         would.
@@ -162,7 +169,8 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
         """
         listed = None if live is None else live.get(handle.pid.split(".")[0])
         if listed is not None:
-            return cls._mapped_or_saved(handle, listed)
+            # the controller holds the job, so it was submitted
+            return cls._mapped_or_saved(handle, listed, at_least=Status.Submitted)
 
         if batch is not None and ExecutionStatus.is_terminal(batch.status):
             return cls._map_status(batch.status)

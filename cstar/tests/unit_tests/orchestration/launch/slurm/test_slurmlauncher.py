@@ -1834,6 +1834,21 @@ async def test_slurmlauncher_status_rule_5_keeps_the_saved_status_for_a_state_it
     assert "does not know" in caplog.text
 
 
+async def test_slurmlauncher_status_rule_5_does_not_raise_an_ended_job_to_submitted() -> (
+    None
+):
+    """Verify a job `squeue` no longer holds, which `sacct` lists in a state C-Star
+    does not know, keeps a saved `Unsubmitted`: the job has ended and its `sacct`
+    row will not change, so reading it as submitted would keep it in progress for
+    good.
+    """
+    handle = _job(status=Status.Unsubmitted)
+
+    status = await _status(handle, sacct={JOB: _sacct(JOB, "REVOKED")})
+
+    assert status is Status.Unsubmitted
+
+
 def _squeue_fails() -> mock.AsyncMock:
     """Stand in for a `get_squeue_states` that cannot reach the controller."""
     return mock.AsyncMock(side_effect=RuntimeError("Socket timed out"))
