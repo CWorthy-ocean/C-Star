@@ -137,8 +137,6 @@ class CarbonateProcessModelRunner(BlueprintRunner[CarbonateProcessModelBlueprint
                 self.add_state(ExecutionStatus.FAILED, problems)
                 return self.result
             fs.clear()
-        else:
-            fs.output_dir.mkdir(parents=True, exist_ok=True)
 
         provenance = {
             "model_repository": str(bp.code.location),

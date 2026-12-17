@@ -12,10 +12,12 @@ Usage: ``python -P driver.py <request.json> <result.json>``. The request holds:
 - ``api_version``: the `API_VERSION` C-Star calls;
 - ``folder``: the directory the blueprint's relative paths start from;
 - ``blueprint``: the mapping to check;
-- ``checks``: other mappings to check once ``blueprint`` passes, each with a
-  ``label`` that prefixes its problems and the ``blueprint`` itself (optional);
+- ``checks`` (may be left out): other mappings to check once ``blueprint``
+  passes, each with the ``blueprint`` to check and a ``label`` that prefixes its
+  problems;
 - ``runs``: what to run once the checks pass, each a mapping with the
-  ``blueprint`` to simulate, the NetCDF ``path`` to write and the ``attrs`` to add.
+  ``blueprint`` to simulate, the NetCDF ``path`` to write (its directory is
+  created if needed) and the ``attrs`` to add.
 
 The result always holds ``api_version`` (`null` when the model has none). When the
 model does not import, it holds ``import_error`` instead; when the API version is
@@ -79,6 +81,8 @@ def main(request_path: str, result_path: str) -> None:
             simulated.append((Path(run["path"]), ds))
         partials = [path.with_name(f".{path.name}.partial") for path, _ in simulated]
         try:
+            for partial in partials:
+                partial.parent.mkdir(parents=True, exist_ok=True)
             for (_, ds), partial in zip(simulated, partials, strict=True):
                 ds.to_netcdf(partial)
             for (path, _), partial in zip(simulated, partials, strict=True):

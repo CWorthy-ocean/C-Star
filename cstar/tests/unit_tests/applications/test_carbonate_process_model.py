@@ -494,8 +494,10 @@ def simulate(blueprint, folder):
         assert run_driver(both)["problems"] == ["refused"]
 
         passing = {"label": "the twin", "blueprint": {"ok": True}}
+        new_dir = tmp_path / "new" / "output"
+        runs = [{"blueprint": {}, "path": str(new_dir / "one.nc"), "attrs": {}}]
         result = run_driver({**_request(src, runs), "checks": [passing]})
-        assert result["written"] == [str(out / "one.nc")]
+        assert result["written"] == [str(new_dir / "one.nc")]
 
 
 def _write_nc(path: Path, **attrs: str) -> None:
@@ -617,6 +619,8 @@ def _fake_driver(
             return {"api_version": 1, "problems": []}
         written = []
         for run in request["runs"]:
+            # the real driver creates the results file's directory
+            Path(run["path"]).parent.mkdir(parents=True, exist_ok=True)
             _write_nc(Path(run["path"]), **run["attrs"])
             written.append(run["path"])
         return {"api_version": 1, "problems": [], "written": written}
@@ -812,6 +816,44 @@ class TestRunner:
             await _make_runner(bp).run()
 
         assert (root / "output" / "old.nc").read_text() == "old"
+
+    async def test_a_clobbered_run_with_a_baseline_checks_it_before_clearing(
+        self, tmp_path: Path, forcing: Path
+    ) -> None:
+        """Verify the check before a clobber covers the baseline and names the same
+        folder as the run.
+        """
+        bp = _blueprint(tmp_path, baseline=True)
+        calls: list[Mapping[str, t.Any]] = []
+
+        with (
+            mock.patch(f"{APP_MODULE}.model_source", return_value=tmp_path),
+            mock.patch(f"{APP_MODULE}.run_driver", _fake_driver(calls)),
+        ):
+            await _make_runner(bp, clobber=True).run()
+
+        check, run = calls
+        assert check["runs"] == []
+        baseline = [
+            {"label": BASELINE_CHECK_LABEL, "blueprint": bp.model_mapping(doses=False)}
+        ]
+        assert check["checks"] == run["checks"] == baseline
+        assert check["folder"] == run["folder"] == str(model_folder(bp))
+
+    async def test_a_refused_run_without_clobber_creates_no_output_dir(
+        self, tmp_path: Path, forcing: Path
+    ) -> None:
+        """Verify a run the model refuses leaves the step without an `output` directory."""
+        bp = _blueprint(tmp_path)
+        result = {"api_version": 1, "problems": ["bad box"], "written": []}
+
+        with (
+            mock.patch(f"{APP_MODULE}.model_source", return_value=tmp_path),
+            mock.patch(f"{APP_MODULE}.run_driver", return_value=result),
+        ):
+            await _make_runner(bp).run()
+
+        assert not (bp.effective_working_dir / "output").exists()
 
     async def test_without_clobber_the_model_is_called_once(
         self, tmp_path: Path, forcing: Path
