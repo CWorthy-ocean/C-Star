@@ -4,6 +4,7 @@ the lock a pre-made grid file puts on the grid fields.
 """
 
 import copy
+import logging
 import shutil
 from typing import ClassVar
 
@@ -82,6 +83,106 @@ def test_custom_topography_preview_compares_the_data_with_the_grid(
     card._grid_file_grid = _FakeGrid()
     card.on_plot(None)
     assert calls.pop() == ("plot", None)
+
+
+def _previews(card):
+    """Each Refresh preview button's handler, status line and image."""
+    card.nest_enable.value = True
+    card.parent_enable.value = True
+    row = card._child_rows[0]
+    return (
+        (lambda: card.on_plot(None), card.plot_status, card.plot_img),
+        (lambda: card._on_nest_plot(row), row.plot_status, row.plot_img),
+        (
+            lambda: card.on_parent_plot(None),
+            card.parent_plot_status,
+            card.parent_plot_img,
+        ),
+    )
+
+
+def test_failed_preview_hides_the_old_plot(monkeypatch):
+    """A Refresh preview whose grid build fails shows the error and no plot, and
+    "Zoom to child" does not bring the old one back.
+    """
+    import roms_tools
+
+    class _PlottableGrid(_FakeGrid):
+        def plot(self):
+            pass
+
+    def _outside(**kwargs):
+        raise ValueError("data does not cover the grid domain")
+
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    card = ForgeBlueprintWizard().domain_card
+    for refresh, status, img in _previews(card):
+        monkeypatch.setattr(roms_tools, "Grid", _PlottableGrid)
+        refresh()
+        assert "✓" in status.value
+        assert img.layout.display != "none"
+
+        monkeypatch.setattr(roms_tools, "Grid", _outside)
+        refresh()
+        assert "does not cover the grid domain" in status.value
+        assert "✓" not in status.value
+        assert img.layout.display == "none"
+
+    row = card._child_rows[0]
+    for zoom in (True, False):
+        row.zoom_btn.value = zoom
+        assert row.plot_img.layout.display == "none"
+
+
+def test_preview_shows_topography_coverage_warnings(monkeypatch, tmp_path):
+    """What roms-tools' topography module logs during a grid build is shown beside
+    each Refresh preview, naming the grid (just "Grid" when it is the only one);
+    a grid file attached later has none.
+    """
+    import roms_tools
+
+    def _log(module, message):
+        logging.getLogger().handle(
+            logging.LogRecord(
+                "root", logging.WARNING, f"{module}.py", 1, message, None, None
+            )
+        )
+
+    class _PartlyCoveredGrid(_FakeGrid):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            _log("topography", "5 of 90 water grid points lie outside the data")
+            _log("grid", "unrelated")
+
+        def plot(self):
+            pass
+
+    monkeypatch.setattr(roms_tools, "Grid", _PartlyCoveredGrid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    card = ForgeBlueprintWizard().domain_card
+    previews = _previews(card)
+    card._child_rows[0].name.value = "inner"
+    handlers = list(logging.getLogger().handlers)
+    for (refresh, status, _), names in zip(
+        previews,
+        (["Main grid"], ["Main grid", "inner"], ["Main grid", "Parent grid"]),
+        strict=True,
+    ):
+        refresh()
+        for name in names:
+            assert f"⚠ {name}: 5 of 90 water grid points" in status.value
+        assert status.value.count("5 of 90") == len(names)
+        assert "unrelated" not in status.value
+    assert logging.getLogger().handlers == handlers
+
+    card.parent_enable.value = card.nest_enable.value = False
+    card.on_plot(None)
+    assert "⚠ Grid: 5 of 90" in card.plot_status.value
+
+    card._grid_file = {"location": "/data/grid.nc", "content_hash": "0"}
+    card._grid_file_grid = _PartlyCoveredGrid()
+    card.on_plot(None)
+    assert "5 of 90" not in card.plot_status.value
 
 
 _BUNDLED_DOMAINS = sorted(

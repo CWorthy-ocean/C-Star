@@ -19,6 +19,8 @@ the callables it is given.
 from __future__ import annotations
 
 import copy
+import logging
+from logging.handlers import BufferingHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -170,6 +172,27 @@ def _plot_topography_source(name: str, path: str) -> tuple[dict[str, str] | None
         + components.status_span(
             "warn", f"(plotted with default ETOPO5 topography; {name}: {why})"
         )
+    )
+
+
+def _build_grid(label: str, kwargs: dict[str, Any]) -> tuple[Any, str]:
+    """``roms_tools.Grid(**kwargs)``, plus a status note of the warnings roms-tools
+    only logs: water its topography data does not cover, whose depth it fills in.
+    """
+    from roms_tools import Grid
+
+    handler = BufferingHandler(capacity=100)
+    handler.setLevel(logging.WARNING)
+    root = logging.getLogger()  # roms-tools logs to it directly
+    root.addHandler(handler)
+    try:
+        grid = Grid(**kwargs)
+    finally:
+        root.removeHandler(handler)
+    return grid, "".join(
+        components.status_span("warn", f" ⚠ {label}: {record.getMessage()}")
+        for record in handler.buffer
+        if record.module == "topography"  # all of its warnings are about coverage
     )
 
 
@@ -1967,9 +1990,8 @@ class DomainCard:
         """
         attached = self._attached_grid()
         if attached is not None:
+            self._grid_build_topo_note = ""
             return attached
-
-        from roms_tools import Grid
 
         # A loaded key with no widget is kept for the save (_merge_loaded_kwargs),
         # but Forge's own keys (a nesting ``metadata`` block) are not Grid's.
@@ -1977,7 +1999,10 @@ class DomainCard:
         topo, self._grid_build_topo_note = self._this_grid_plot_topography()
         if topo is not None:
             gk["topography_source"] = topo
-        return Grid(**gk)
+        label = "Main grid" if any(self.nesting_role()) else "Grid"
+        grid, warned = _build_grid(label, gk)
+        self._grid_build_topo_note += warned
+        return grid
 
     def _this_grid_plot_topography(self) -> tuple[dict[str, str] | None, str]:
         """This grid's ``topography_source`` for a wizard-side build, or the
@@ -2109,6 +2134,7 @@ class DomainCard:
                 self, "_grid_build_topo_note", ""
             )
         except Exception as exc:
+            self.plot_img.layout.display = "none"
             self.plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
@@ -2120,8 +2146,6 @@ class DomainCard:
         """
         row.plot_status.value = "<i>building grids…</i>"
         try:
-            from roms_tools import Grid
-
             # This grid as Derive and the grid plot build it: an attached grid
             # file, or the kwargs a save writes with its topography resolved for
             # this machine.
@@ -2142,12 +2166,15 @@ class DomainCard:
             if ck_topo is not None:
                 ck["topography_source"] = ck_topo
 
-            row.grids = (this_grid, Grid(**ck))
+            child_grid, warned = _build_grid(row.name.value or "Child grid", ck)
+            row.grids = (this_grid, child_grid)
             self._render_nest_plot(row)
             row.plot_status.value = (
-                components.status_span("ok", "✓") + note_self + note_child
+                components.status_span("ok", "✓") + note_self + note_child + warned
             )
         except Exception as exc:
+            row.grids = None  # else "Zoom to child" would draw the old plot again
+            row.plot_img.layout.display = "none"
             row.plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )
@@ -2215,7 +2242,7 @@ class DomainCard:
             import io
 
             import matplotlib.pyplot as plt
-            from roms_tools import Grid, plot_nesting
+            from roms_tools import plot_nesting
 
             pk = {
                 k: v
@@ -2235,7 +2262,7 @@ class DomainCard:
 
             plt.ioff()
             try:
-                parent = Grid(**pk)
+                parent, warned = _build_grid("Parent grid", pk)
                 # This grid as Derive and the grid plot build it: an attached
                 # grid file, or the kwargs a save writes with its topography
                 # resolved for this machine.
@@ -2260,9 +2287,10 @@ class DomainCard:
             self.parent_plot_img.value = buf.read()
             self.parent_plot_img.layout.display = ""
             self.parent_plot_status.value = (
-                components.status_span("ok", "✓") + note_parent + note_self
+                components.status_span("ok", "✓") + note_parent + warned + note_self
             )
         except Exception as exc:
+            self.parent_plot_img.layout.display = "none"
             self.parent_plot_status.value = components.status_span(
                 "err", f"{type(exc).__name__}: {exc}"
             )

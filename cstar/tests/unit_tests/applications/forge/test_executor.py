@@ -1276,6 +1276,26 @@ class TestGridBuildErrorLabels:
         # Footprint: 192 km at 63.55N is ~3.9 deg of longitude -> west edge ~ -26.5
         assert "approx. footprint lon [-26.4" in msg or "lon [-26.5" in msg
 
+    @pytest.mark.parametrize(
+        ("label", "parent", "children", "named"),
+        [
+            ("self", None, {}, "grid"),
+            ("self", {"nx": 9}, {}, "main grid"),
+            ("self", None, {"inner": {}}, "main grid"),
+            ("child inner", None, {"inner": {}}, "inner"),
+        ],
+    )
+    def test_custom_topography_failure_names_the_grid(
+        self, mock_grid, label, parent, children, named
+    ):
+        """A grid outside a custom topography file is named too."""
+        mock_grid.side_effect = ValueError("The custom topography data does not cover")
+        executor = SimpleNamespace(
+            verbose=False, grid_kwargs_parent=parent, children=children
+        )
+        with pytest.raises(ValueError, match=rf"^Building {named} (\(|failed)"):
+            ForgeExecutor._build_grid(executor, label, {})
+
     def test_unrelated_grid_valueerror_passes_through_unchanged(
         self, mock_grid, minimal_cstar_spec_builder_args, tmp_path
     ):
@@ -1299,7 +1319,7 @@ class TestGridBuildErrorLabels:
 
         with pytest.raises(ValidationError, match="something else entirely") as ei:
             ForgeExecutor.from_forge_blueprint(cfg, host=host)
-        assert "Building the" not in str(ei.value)  # not re-labelled
+        assert "Building " not in str(ei.value)  # not re-labelled
 
 
 class TestGridKwargsForgeKeys:
