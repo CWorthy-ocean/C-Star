@@ -12,9 +12,11 @@ ucla_roms) writes partitioned restart pieces to `temp_output` before
 run with a joined layout (ParallelIO, or a model that always writes whole
 files) writes whole restart files directly to `output`. A restart is only
 usable once every expected piece (or the whole file, for a joined layout) is
-present, non-empty, and opens as netCDF -- a piece written by a process that
-was killed mid-write is otherwise indistinguishable from a complete one by
-name alone.
+present, opens as netCDF, and holds the record ROMS starts from
+(`RESTART_RECORD`). ucla-roms writes each restart as a pair of records, t - dt
+and then t, into the file named for t, so an attempt that stopped between the
+two (cancelled, killed at its walltime, or crashed) leaves a file that is
+complete by name and readable, but holds only the first record.
 
 The original blueprint is never modified: `resume_blueprint_from_restart`
 reads it, applies the located restart as an `OverrideTransform`, and writes the
@@ -26,7 +28,7 @@ application supplies its blueprint class and where its restarts are
 import typing as t
 from pathlib import Path
 
-import xarray as xr
+import netCDF4
 
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import RestartFileTrxAdapter
@@ -51,29 +53,57 @@ TBp = t.TypeVar("TBp", bound="Blueprint")
 RESUME_SUFFIX: t.Final[str] = "resume"
 """Suffix appended to the stem of a derived, resume-ready blueprint file."""
 
+RESTART_RECORD: t.Final[int] = 2
+"""The record of a restart file ROMS starts from, so the fewest records a usable
+restart holds.
 
-def _opens_as_netcdf(path: Path) -> bool:
-    """Return `True` when `path` is a non-empty file that opens as netCDF.
+ucla-roms writes each restart as a pair of records (t - dt, then t) into the file
+named for t, and reads the pair back: `nrrec` is fixed at 2 in
+`roms_read_write.F90` (since ucla-roms 0.2.0, and no C-Star namelist sets it),
+`main.F90` calls `get_init(nrrec-1, 2)` and then `get_init(nrrec, 1)`, and
+`get_init` stops when the file's unlimited dimension (`checkdims`) holds fewer
+records than it asks for. roms-marbl-gpu reads the last record instead, which is
+the one at t (the time a resume starts from, read from the file name) only when
+the pair is whole.
+"""
+
+
+def _why_unusable(path: Path) -> str | None:
+    """Say why ROMS cannot start from the restart file `path`.
+
+    Reads the file's header only, never its data: the record count is the
+    length of the unlimited dimension, as ucla-roms counts it (0 when the file
+    has none).
 
     Parameters
     ----------
     path : Path
-        The file to check.
+        The restart file (a partition piece, or a whole file) to check.
 
     Returns
     -------
-    bool
+    str | None
+        A phrase naming the file and what is wrong with it, for a warning, or
+        `None` when ROMS can start from it.
     """
     if not path.is_file() or path.stat().st_size == 0:
-        return False
+        return f"{path.name} is unreadable"
 
     try:
-        with xr.open_dataset(path):
-            pass
+        with netCDF4.Dataset(path) as ds:
+            records = next(
+                (len(dim) for dim in ds.dimensions.values() if dim.isunlimited()), 0
+            )
     except Exception:
-        return False
+        return f"{path.name} is unreadable"
 
-    return True
+    if records < RESTART_RECORD:
+        return (
+            f"{path.name} holds {records} of the {RESTART_RECORD} records ROMS "
+            "starts from"
+        )
+
+    return None
 
 
 def find_resume_restart(
@@ -83,11 +113,11 @@ def find_resume_restart(
 
     Candidates are grouped by timestamp and considered newest first. A
     timestamp is usable when `expected_pieces` is an int and exactly that
-    many distinct, non-empty, netCDF-readable partition pieces exist for it,
-    or when `expected_pieces` is `None` and a non-empty, netCDF-readable
-    whole (unpartitioned) file exists for it. An unusable timestamp is
-    skipped with one warning and the search continues at the next-newest
-    timestamp.
+    many distinct partition pieces exist for it, or when `expected_pieces` is
+    `None` and a whole (unpartitioned) file exists for it, and each of those
+    files opens as netCDF and holds at least `RESTART_RECORD` records. An
+    unusable timestamp is skipped with one warning and the search continues
+    at the next-newest timestamp.
 
     Parameters
     ----------
@@ -132,13 +162,10 @@ def find_resume_restart(
                 continue
 
             ordered = sorted(by_partition.values(), key=lambda p: p.partition or 0)
-            bad = next((p for p in ordered if not _opens_as_netcdf(p.path)), None)
-            if bad is not None:
+            why = next(filter(None, (_why_unusable(p.path) for p in ordered)), None)
+            if why is not None:
                 log.warning(
-                    "restart %s in %s skipped: unreadable piece %s",
-                    ts_str,
-                    search_dir,
-                    bad.path.name,
+                    "restart %s in %s skipped: piece %s", ts_str, search_dir, why
                 )
                 continue
 
@@ -148,8 +175,9 @@ def find_resume_restart(
         if whole is None:
             continue
 
-        if not _opens_as_netcdf(whole.path):
-            log.warning("restart %s in %s skipped: unreadable file", ts_str, search_dir)
+        why = _why_unusable(whole.path)
+        if why is not None:
+            log.warning("restart %s in %s skipped: %s", ts_str, search_dir, why)
             continue
 
         return whole

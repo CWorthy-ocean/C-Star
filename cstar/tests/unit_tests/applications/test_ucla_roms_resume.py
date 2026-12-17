@@ -21,16 +21,28 @@ RESUME_LOGGER_NAME = "cstar.applications.ucla_roms.resume"
 """The logger name used by `cstar.applications.ucla_roms.resume`."""
 
 
-def _write_netcdf(path: Path) -> None:
-    """Write a tiny, real netCDF file at `path`, creating parents as needed."""
+def _write_netcdf(path: Path, records: int = 2) -> None:
+    """Write a tiny, real restart file at `path`, creating parents as needed.
+
+    Its `ocean_time` runs along an unlimited `time` dimension, as in the
+    restarts ucla-roms writes, with `records` records: by default the whole
+    pair ROMS starts from; fewer for an attempt that stopped while writing it.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    xr.Dataset({"ocean_time": ("time", [0.0])}).to_netcdf(path)
+    ocean_time = [60.0 * i for i in range(records)]
+    xr.Dataset({"ocean_time": ("time", ocean_time)}).to_netcdf(
+        path, unlimited_dims=["time"]
+    )
 
 
 def _write_corrupt(path: Path) -> None:
     """Write bytes that are not valid netCDF at `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"not netcdf")
+
+
+SEGMENTS = ("000", "001", "002", "003", "004", "005")
+"""The partition segments of a restart split over the 6 pieces the tests expect."""
 
 
 def _piece_name(ts: str, seg: str) -> str:
@@ -96,7 +108,10 @@ class TestFindResumeRestart:
 
         assert result is not None
         assert result.formatted_timestamp == older
-        assert any("unreadable piece" in r.message for r in caplog.records)
+        assert any(
+            f"piece {_piece_name(newer, '005')} is unreadable" in r.message
+            for r in caplog.records
+        )
 
     def test_nothing_usable_returns_none(self, tmp_path: Path) -> None:
         """`None` is returned when no timestamp has a complete piece set."""
@@ -126,7 +141,70 @@ class TestFindResumeRestart:
 
         assert result is not None
         assert result.formatted_timestamp == newer
-        assert any("unreadable file" in r.message for r in caplog.records)
+        assert any(
+            f"{_whole_name(newest)} is unreadable" in r.message for r in caplog.records
+        )
+
+    def test_half_pair_falls_back_to_the_previous_whole_pair(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A whole file holding only the first record of its pair, left by an
+        attempt cancelled between the two, is skipped with one warning naming
+        it and its record count, for the previous whole pair.
+        """
+        whole_pair, half_pair = "20120101010000", "20120101020000"
+        _write_netcdf(tmp_path / _whole_name(whole_pair))
+        _write_netcdf(tmp_path / _whole_name(half_pair), records=1)
+
+        with caplog.at_level("WARNING", logger=RESUME_LOGGER_NAME):
+            result = find_resume_restart(tmp_path, expected_pieces=None)
+
+        assert result is not None
+        assert result.formatted_timestamp == whole_pair
+        assert [r.message for r in caplog.records] == [
+            f"restart {half_pair} in {tmp_path} skipped: {_whole_name(half_pair)} "
+            "holds 1 of the 2 records ROMS starts from"
+        ]
+
+    def test_one_short_piece_falls_back_to_older_complete(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A newest set with one piece short of the pair is skipped, naming
+        that piece, in favor of an older set whose pieces all hold it.
+        """
+        older, newer = "20200601000000", "20200701000000"
+        for seg in SEGMENTS:
+            _write_netcdf(tmp_path / _piece_name(older, seg))
+            _write_netcdf(
+                tmp_path / _piece_name(newer, seg), records=1 if seg == "003" else 2
+            )
+
+        with caplog.at_level("WARNING", logger=RESUME_LOGGER_NAME):
+            result = find_resume_restart(tmp_path, expected_pieces=6)
+
+        assert result is not None
+        assert result.formatted_timestamp == older
+        assert [r.message for r in caplog.records] == [
+            f"restart {newer} in {tmp_path} skipped: piece "
+            f"{_piece_name(newer, '003')} holds 1 of the 2 records ROMS starts from"
+        ]
+
+    @pytest.mark.parametrize("records", [0, 1])
+    @pytest.mark.parametrize("expected_pieces", [None, 6])
+    def test_only_short_restarts_leave_nothing_usable(
+        self, tmp_path: Path, records: int, expected_pieces: int | None
+    ) -> None:
+        """With every restart short of the pair (an empty file, killed before
+        its first record, or half a pair), there is no usable restart.
+        """
+        for ts in ("20200601000000", "20200701000000"):
+            if expected_pieces is None:
+                _write_netcdf(tmp_path / _whole_name(ts), records=records)
+            else:
+                for seg in SEGMENTS:
+                    _write_netcdf(tmp_path / _piece_name(ts, seg), records=records)
+
+        assert find_resume_restart(tmp_path, expected_pieces=expected_pieces) is None
 
     def test_partition_pieces_ignored_when_expected_is_none(
         self, tmp_path: Path
@@ -235,6 +313,19 @@ class TestPrepareResumeBlueprint:
 
         assert result == str(bp_path)
         assert any("No usable restart found" in r.message for r in caplog.records)
+
+    def test_only_half_pairs_return_uri_unchanged(
+        self, bp_factory: Callable[..., Path]
+    ) -> None:
+        """A ParallelIO run whose only restart is half a pair resumes from its
+        original initial conditions: the blueprint comes back unchanged.
+        """
+        bp_path = bp_factory(use_pio=True)
+        bp = deserialize(bp_path, UclaRomsBlueprint)
+        fs = RomsFileSystemManager(bp.effective_working_dir)
+        _write_netcdf(fs.output_dir / _whole_name("20200601000000"), records=1)
+
+        assert prepare_resume_blueprint(str(bp_path)) == str(bp_path)
 
     def test_restart_at_or_after_end_date_raises(
         self, bp_factory: Callable[..., Path]

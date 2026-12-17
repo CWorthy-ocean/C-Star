@@ -390,10 +390,17 @@ class TestRunner:
         simulation_class.from_blueprint.assert_not_called()
 
 
-def _write_netcdf(path: Path) -> None:
-    """Write a tiny, real netCDF file at `path`, creating parents as needed."""
+def _write_netcdf(path: Path, records: int = 2) -> None:
+    """Write a tiny, real restart file at `path`, creating parents as needed.
+
+    Its `ocean_time` runs along an unlimited `time` dimension with `records`
+    records: by default the whole pair a resume starts from.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    xr.Dataset({"ocean_time": ("time", [0.0])}).to_netcdf(path)
+    ocean_time = [60.0 * i for i in range(records)]
+    xr.Dataset({"ocean_time": ("time", ocean_time)}).to_netcdf(
+        path, unlimited_dims=["time"]
+    )
 
 
 def _restart_name(stamp: str, piece: str = "") -> str:
@@ -439,6 +446,21 @@ class TestPrepareResumeBlueprint:
         older, newest = "20200501000000", "20200701000000"
         _write_netcdf(run_fs.output_dir / _restart_name(older))
         (run_fs.output_dir / _restart_name(newest)).write_bytes(b"not netcdf")
+
+        result = prepare_resume_blueprint(str(gpu_blueprint_path))
+
+        resumed = deserialize(result, UclaRomsGpuBlueprint)
+        assert resumed.runtime_params.start_date.strftime("%Y%m%d%H%M%S") == older
+
+    def test_half_pair_is_skipped_for_the_previous_whole_pair(
+        self, gpu_blueprint_path: Path, run_fs: RomsFileSystemManager
+    ) -> None:
+        """A restart holding only the first record of its pair starts dt before
+        the time in its name, so a resume takes the previous whole pair.
+        """
+        older, newest = "20200501000000", "20200701000000"
+        _write_netcdf(run_fs.output_dir / _restart_name(older))
+        _write_netcdf(run_fs.output_dir / _restart_name(newest), records=1)
 
         result = prepare_resume_blueprint(str(gpu_blueprint_path))
 
