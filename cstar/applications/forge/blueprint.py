@@ -380,11 +380,14 @@ class RiverTemperatureSource(StrEnum):
 
 
 class TopographySource(StrEnum):
-    """Source names accepted by Grid (without a custom path)."""
+    """Source names accepted by Grid. Only ``CUSTOM``, the user's own CSV or netCDF
+    file of ``lat``, ``lon`` and ``z``, needs a ``topography_path``.
+    """
 
     ETOPO5 = "ETOPO5"
     SRTM15 = "SRTM15"
     EMOD = "EMOD"
+    CUSTOM = "custom"
 
 
 # Top-level sections EXCLUDED from the integrity hash on top of the Blueprint-base
@@ -874,7 +877,8 @@ class Domain(_Section):
     topography_path: str | None = None
     """Explicit path to a custom topography file. ``None`` (the default) means the
     executor derives it: staged from :class:`SourceDatasets` for non-ETOPO5 sources, or
-    fetched by roms-tools itself for ETOPO5. Set this to point at a non-default file."""
+    fetched by roms-tools itself for ETOPO5. Set this to point at a non-default file;
+    the ``custom`` source requires it."""
     open_boundaries: OpenBoundaries
     partitioning: Partitioning
     grid_kwargs_parent: dict[str, Any] | None = None
@@ -953,6 +957,32 @@ class Domain(_Section):
                 "domain.grid_file (a user-supplied grid) cannot be combined with "
                 "nesting (grid_kwargs_parent/children); custom grid + "
                 "nesting is unsupported."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _custom_topography_has_a_path(self) -> Domain:
+        if self.grid_file is not None:
+            return self
+        grids: dict[str, dict[str, Any]] = {
+            "domain": {
+                "topography_source": self.topography_source,
+                "topography_path": self.topography_path,
+            },
+            "domain.grid_kwargs_parent": self.grid_kwargs_parent or {},
+        }
+        for name, child in self.children.items():
+            grids[f"domain.children.{name}.grid_kwargs"] = child.grid_kwargs
+        missing = [
+            where
+            for where, grid in grids.items()
+            if grid.get("topography_source") == TopographySource.CUSTOM
+            and not grid.get("topography_path")
+        ]
+        if missing:
+            raise ValueError(
+                "topography_source 'custom' needs a topography_path: a .csv or .nc file "
+                f"of lat, lon and z. Missing in: {', '.join(missing)}."
             )
         return self
 

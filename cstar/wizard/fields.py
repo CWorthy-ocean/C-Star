@@ -99,7 +99,8 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
         "topography_path",
     ): "Path to a custom topography file for the grid's topography source. Leave "
     "blank to use the default: staged for non-ETOPO5 sources, fetched by roms-tools "
-    "for ETOPO5.",
+    "for ETOPO5. The custom source needs a file here: a .csv or .nc file of lat, lon "
+    "and z (elevation in meters, negative below sea level).",
     (
         "grid",
         "topography_source",
@@ -107,7 +108,7 @@ HELP_TEXT: dict[str | tuple[str, str], str] = {
     "global relief, fetched when the grid is built. SRTM15: Scripps SRTM15+ global "
     "bathymetry at 15 arc-seconds; Forge downloads the pinned version. EMOD: EMODnet "
     "bathymetry for European seas; export a file for your region from the EMODnet "
-    "viewer into <source_data>/EMOD/.",
+    "viewer into <source_data>/EMOD/. custom: your own data, from the topography file.",
     (
         "grid",
         "grid_file",

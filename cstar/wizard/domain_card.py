@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from cstar.applications.forge.blueprint import (
     CHILD_METADATA_KEY,
     SpecRef,
+    TopographySource,
     grid_build_kwargs,
 )
 from cstar.applications.forge.resolve import cfl_dt
@@ -35,7 +36,6 @@ from cstar.roms.outputs import (
     child_name_problems,
 )
 from cstar.wizard.fields import (
-    _PATH_PLACEHOLDER,
     _dd_options,
     _same_attached_file,
     _stage_uploaded_netcdf,
@@ -80,7 +80,7 @@ _DEFAULT_GRID = dict(
 # see ForgeExecutor._nested_topography_pair for the inheritance rule). The
 # dropdown's first entry is the "inherit this grid's pair" sentinel.
 _NESTED_TOPO_INHERIT = "(same as this grid)"
-_TOPO_SOURCES = ["ETOPO5", "SRTM15", "EMOD"]
+_TOPO_SOURCES = [source.value for source in TopographySource]
 
 
 def _nested_topo_kwargs(source_value: str, path_value: str) -> dict[str, str]:
@@ -632,7 +632,7 @@ class DomainCard:
             tooltip=_tip("grid", "mask_shapefile"),
         )
         self.topo_source = W.Dropdown(
-            options=["ETOPO5", "SRTM15", "EMOD"],
+            options=_TOPO_SOURCES,
             value="ETOPO5",
             description="topo source:",
             style={"description_width": "120px"},
@@ -643,7 +643,7 @@ class DomainCard:
             description="topo path:",
             style={"description_width": "120px"},
             layout=W.Layout(width="380px"),
-            placeholder=_PATH_PLACEHOLDER,
+            placeholder="Leave blank for the default; custom needs a file",
             tooltip=_tip("grid", "topography_path"),
         )
 
@@ -2083,7 +2083,18 @@ class DomainCard:
             plt.ioff()
             try:
                 grid = self.build_grid_from_widgets()
-                grid.plot()
+                topo, _ = self._this_grid_plot_topography()
+                if (
+                    self._grid_file is None
+                    and topo is not None
+                    and topo["name"] == TopographySource.CUSTOM
+                ):
+                    grid.plot_compare()
+                    # smaller than roms-tools draws it, so its text is readable in
+                    # the preview column
+                    plt.gcf().set_size_inches(9, 4.5)
+                else:
+                    grid.plot()
                 fig = plt.gcf()
                 buf = io.BytesIO()
                 fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")

@@ -21,10 +21,67 @@ from cstar.wizard.fields import _dd_values
 from cstar.wizard.wizard import ForgeBlueprintWizard
 
 
-def test_topo_source_dropdown_includes_emod():
-    """The topography-source dropdown must offer EMOD alongside ETOPO5/SRTM15."""
-    wiz = ForgeBlueprintWizard()
-    assert "EMOD" in wiz.domain_card.topo_source.options
+def test_topo_source_dropdowns_offer_every_source():
+    """This grid's, the parent's and a child's topography-source dropdowns offer
+    EMOD and the custom file alongside ETOPO5/SRTM15.
+    """
+    card = ForgeBlueprintWizard().domain_card
+    card.nest_enable.value = True
+    for dropdown in (
+        card.topo_source,
+        card.parent_topo_source,
+        card._child_rows[0].topo_source,
+    ):
+        assert {"ETOPO5", "SRTM15", "EMOD", "custom"} <= set(dropdown.options)
+
+
+def test_custom_topography_preview_compares_the_data_with_the_grid(
+    monkeypatch, tmp_path
+):
+    """Refresh preview draws ``plot_compare`` for a custom topography file, and
+    the grid alone when that file is not on this machine (ETOPO5 stands in), the
+    source is another one, or a grid file is attached.
+    """
+    import roms_tools
+
+    calls: list[tuple[str, dict | None]] = []
+
+    class _FakeGrid:
+        def __init__(self, **kwargs):
+            self.topography_source = kwargs.get("topography_source")
+
+        def plot(self):
+            calls.append(("plot", self.topography_source))
+
+        def plot_compare(self):
+            calls.append(("plot_compare", self.topography_source))
+
+    monkeypatch.setattr(roms_tools, "Grid", _FakeGrid)
+    survey = tmp_path / "survey.csv"
+    survey.write_text("lat,lon,z\n55,0,-10\n")
+    card = ForgeBlueprintWizard().domain_card
+
+    card.topo_source.value = "custom"
+    card.topo_path.value = str(survey)
+    card.on_plot(None)
+    assert calls.pop() == ("plot_compare", {"name": "custom", "path": str(survey)})
+    assert "✓" in card.plot_status.value
+
+    card.topo_path.value = "/hpc/only/survey.csv"
+    card.on_plot(None)
+    assert calls.pop() == ("plot", None)
+    assert "file not found here" in card.plot_status.value
+
+    card.topo_source.value = "EMOD"
+    card.topo_path.value = str(survey)
+    card.on_plot(None)
+    assert calls.pop()[0] == "plot"
+
+    card.topo_source.value = "custom"
+    card._grid_file = {"location": "/data/grid.nc", "content_hash": "0"}
+    card._grid_file_grid = _FakeGrid()
+    card.on_plot(None)
+    assert calls.pop() == ("plot", None)
 
 
 _BUNDLED_DOMAINS = sorted(
