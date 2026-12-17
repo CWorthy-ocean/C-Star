@@ -138,6 +138,9 @@ _MODEL_PATH_ROMS0150 = (
 _MODEL_PATH_ROMS0160 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.16-default.yaml"
 )
+_MODEL_PATH_ROMS0170 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
+)
 _GRID_KWARGS = dict(
     nx=6,
     ny=2,
@@ -3176,6 +3179,34 @@ def test_golden_model_settings_test_tiny_roms0160():
         "change, regenerate tests/fixtures/golden_model_settings_test-tiny-"
         "roms0160.json; otherwise the change is a regression in the settings the "
         "executor feeds to namelist.nml / cppdefs.opt."
+    )
+
+
+def test_golden_model_settings_test_tiny_roms0170():
+    """Behavior-preservation snapshot for the ``roms-marbl-0.17-default`` ModelSpec
+    (ucla-roms 0.17.1), resolved from the same test-tiny domain/forcing/output
+    setup as ``test_golden_model_settings_test_tiny_roms0160``.
+
+    Regenerate the fixture with ``json.dumps(cfg.model_settings, indent=2,
+    sort_keys=True, default=str)`` plus a trailing newline, from
+    ``_build(model_path=_MODEL_PATH_ROMS0170)``.
+    """
+    import json
+
+    golden_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "golden_model_settings_test-tiny-roms0170.json"
+    )
+    golden = json.loads(golden_path.read_text())
+    cfg = _build(model_path=_MODEL_PATH_ROMS0170)  # test-tiny, dt=7200
+    got = json.loads(json.dumps(cfg.model_settings, sort_keys=True, default=str))
+    assert got == golden, (
+        "Resolved model_settings for test-tiny (roms-marbl-0.17-default) drifted "
+        "from the golden fixture. If this is an intentional schema/default "
+        "change, regenerate tests/fixtures/golden_model_settings_test-tiny-"
+        "roms0170.json; otherwise the change is a regression in the settings the "
+        "executor feeds to namelist.nml."
     )
 
 

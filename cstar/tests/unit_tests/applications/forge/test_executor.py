@@ -162,6 +162,11 @@ _MODEL_PATH_ROMS0150 = (
 _MODEL_PATH_ROMS0160 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.16-default.yaml"
 )
+# ucla-roms >= 0.17.0 ModelSpec (no cppdefs.opt; the 0.17 namelist) -- used by
+# the versioned-namelist golden test below.
+_MODEL_PATH_ROMS0170 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
+)
 # ModelSpec no longer embeds a default forcing/output selection -- these tests just
 # need a valid, representative pair from the bundled catalog.
 _FORCING_INPUTS = _CATALOG.forcing_data("glorys-era5-unified")
@@ -5375,7 +5380,7 @@ class TestGoldenNamelist:
         legacy golden is selected with ``-k "golden_namelist_test_tiny and not
         roms050 and not roms060 and not roms070 and not roms090 and not
         roms0110 and not roms0120 and not roms0130 and not roms0140 and not
-        roms0150 and not roms0160"``, which would
+        roms0150 and not roms0160 and not roms0170"``, which would
         otherwise also catch this test.
         """
         normalized = self._run_golden_namelist_case(
@@ -5823,6 +5828,33 @@ class TestGoldenNamelist:
         assert nml.horizontal_mixing_settings.gamma2 == 1.0
         assert nml.horizontal_mixing_settings.visc2 == 0.0
         assert len(nml.horizontal_mixing_settings.tnu2) == 34
+
+    def test_golden_namelist_test_tiny_roms0170(self, mock_grid, tmp_path):
+        """Same test-tiny domain/forcing/output, but resolved against the
+        ``roms-marbl-0.17-default`` ModelSpec (ucla-roms 0.17.1) -- proves the
+        versioned namelist path selects ``RunTimeSettingsV0_17_0``/
+        ``RomsNamelistV0_17_0`` end to end, with no ``cppdefs.opt``.
+
+        The pinned 0.17 golden: a later tier's golden diffs against it.
+
+        Test name note: contains ``roms0170`` so the legacy golden's ``-k``
+        selector (``... and not roms0170``) excludes it, like the other tiers.
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0170,
+            "golden_namelist_test-tiny-roms0170.nml",
+            capture=capture,
+        )
+        assert capture["builder"].ucla_roms_blueprint.code.compile_time is None
+
+        # Read back through the 0.17 schema: every group validates (extra="forbid").
+        namelist_path = tmp_path / "golden_roms0170.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_17_0.read(namelist_path)
+        assert nml.eos_settings.rho0 == 1000.0
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:
