@@ -9,7 +9,7 @@ Fortran namelist file (namelist.nml) used by the new ROMS input system.
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jinja2 import Environment, FileSystemLoader, meta, nodes, select_autoescape
 
@@ -17,6 +17,9 @@ from cstar.applications.forge.namelist_model import (
     build_namelist,
     run_time_settings_for_ref,
 )
+
+if TYPE_CHECKING:
+    from cstar.roms.namelist import RomsNamelistBase
 
 
 def _fortran_cdr_file_decl(path: Any, max_line_len: int = 72) -> str:
@@ -392,6 +395,7 @@ def write_roms_namelist(
     n_tracers: int,
     roms_ref: str | None = None,
     cppdefs: Mapping[str, Any] | None = None,
+    reader: "type[RomsNamelistBase] | None" = None,
 ) -> None:
     """
     Write the ROMS Fortran namelist file (``<output_dir>/namelist.nml``) from
@@ -426,6 +430,12 @@ def write_roms_namelist(
         Forge's ``cppdefs`` section. Releases without ``cppdefs.opt`` (ucla-roms
         >= 0.17.0) take its settings from the namelist and require it; older
         releases ignore it.
+    reader : type[RomsNamelistBase] or None
+        The namelist schema of the model that runs it, when that is not the one
+        ``roms_ref`` selects (the GPU model): a key it does not model is left out
+        (:meth:`~cstar.roms.namelist.RomsNamelistBase.write`).
     """
     rt = run_time_settings_for_ref(roms_ref).model_validate(settings_run_time)
-    build_namelist(rt, n_tracers, cppdefs).write(Path(output_dir) / "namelist.nml")
+    build_namelist(rt, n_tracers, cppdefs).write(
+        Path(output_dir) / "namelist.nml", reader
+    )

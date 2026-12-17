@@ -627,11 +627,16 @@ means that one for such a Forge blueprint.
 - **Namelists.** ``GPU_NAMELIST_SCHEMA_REGISTRY`` in ``cstar/roms/namelist.py``
   is keyed on roms-marbl-gpu releases, and ``gpu_namelist_schema_for_ref``
   selects from it. Each release reads the namelist of one ucla-roms release:
-  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, and from 0.2.0
+  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, from 0.2.0
   ``RomsGpuNamelistV0_2_0``, a subclass of ``RomsNamelistV0_17_0`` that adds the
-  GPU tuning keys of ``&IMPLICIT_FS``. A change to the 0.17.0 tier therefore
-  changes what the GPU model is given, and the GPU model stops on a key it does
-  not know. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.2.0) is the newest release C-Star
+  GPU tuning keys of ``&IMPLICIT_FS``, and from 0.3.0 ``RomsGpuNamelistV0_3_0``,
+  the same on ``RomsNamelistV0_18_0`` without ``lmd_vsmooth``. A change to the
+  0.17.0 or 0.18.0 tier therefore changes what the GPU model is given, and the
+  GPU model stops on a key it does not know. Forge builds the 0.18.0 namelist for
+  a 0.3.0 pin and writes it without the keys the GPU schema lacks
+  (``RomsNamelistBase.write(reader=)``); ``lmd_vsmooth = false`` and a
+  ``'spline'`` tracer-advection scheme, which the GPU cannot run, are stops of the
+  0.3.0 guard in ``cstar.roms.precheck``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.0) is the newest release C-Star
   has checked and ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it
   drives. The comment above the registry is the recipe for a release that moves
   to a newer ucla-roms namelist.

@@ -4406,16 +4406,19 @@ GPU_PRECHECK_SECTIONS: tuple[str, ...] = (
     "cdr_lite_output",
     "bgc",
     "marbl_bgc",
+    "tracer_advection",
+    "vertical_mixing",
 )
-"""The Forge sections whose canonical groups the roms-marbl-gpu 0.2.0 guard reads
+"""The Forge sections whose canonical groups the roms-marbl-gpu guard reads
 (:func:`cstar.roms.precheck.check_gpu_features`) and that Forge can fill before any
 input is generated. Each is the 1:1 section of a group the guard's switches and
 value stops name: ``param`` (``&param_settings``), ``diagnostics``, ``particles``,
 ``zslice``, ``pipe_frc``, ``frc_output``, ``surf_flux`` (``&surf_flx_output_settings``),
 ``river_frc``, ``tides`` (``&tidal_frc_settings``), ``ocean_vars``
 (``&basic_output_settings``), the three CDR output streams, and ``bgc`` and
-``marbl_bgc`` (``&bgc_settings``, ``&marbl_biogeochemistry_settings``). The
-``cppdefs`` section supplies the rest through ``canonical_output_sections_for_precheck(cppdefs=)``:
+``marbl_bgc`` (``&bgc_settings``, ``&marbl_biogeochemistry_settings``), and, for
+the 0.3.0 guard, ``tracer_advection`` and ``vertical_mixing`` (``lmd_vsmooth``);
+a tier before 0.18.0 has no such stops. The ``cppdefs`` section supplies the rest through ``canonical_output_sections_for_precheck(cppdefs=)``:
 ``use_marbl``, the ``numerics_settings`` ``parabolic_splines`` and the
 ``diagnostics_settings`` partner rule. Groups the guard reads that Forge
 completes only later (``grid_settings``, ``initial_conditions``), or builds from
@@ -4448,8 +4451,9 @@ def canonical_output_sections_for_precheck(
     output-stream field, so this only validates+aliases the sections the
     checker actually reads (`sections`, :data:`_PRECHECK_SECTIONS` by default), each through the Cfg
     class and into the group of ``settings_cls``, the tier of the pinned
-    ucla-roms release. A section absent from ``settings`` or from that tier is
-    simply omitted from the result -- the checker already treats an absent
+    ucla-roms release (a section :func:`build_namelist` transforms structurally,
+    such as ``vertical_mixing``, lands in its group, as there). A section absent
+    from ``settings`` or from that tier is simply omitted from the result -- the checker already treats an absent
     section as "skip that stream".
 
     Always includes ``extract_data`` (the nesting `extract` stream) when
@@ -4476,10 +4480,18 @@ def canonical_output_sections_for_precheck(
         if info is None or section is None:
             continue
         cfg_cls = cast("type[_SettingsSection]", info.annotation)
-        group = _one_to_one_group(namelist_cls, section_name)
+        group = _STRUCTURAL_GROUPS.get(section_name) or _one_to_one_group(
+            namelist_cls, section_name
+        )
         dumped = cfg_cls.model_validate(section).model_dump(by_alias=True)
         for key, value in dumped.items():
-            if (target := _namelist_name(namelist_cls, group, key)) is not None:
+            if (section_name, key) in _STRUCTURAL_FIELDS:
+                target = _namelist_name(
+                    namelist_cls, *_STRUCTURAL_FIELDS[(section_name, key)]
+                )
+            else:
+                target = _namelist_name(namelist_cls, group, key)
+            if target is not None:
                 out.setdefault(target[0], {})[target[1]] = value
     if cppdefs is not None and not namelist_cls.reads_cppdefs_opt:
         ub_tune = bool((settings.get("sponge_tune") or {}).get("ub_tune"))

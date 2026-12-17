@@ -349,6 +349,45 @@ class TestNamelistOverrides:
             warnings.simplefilter("error")
             UclaRomsGpuBlueprint.model_validate(data)
 
+    def test_lmd_vsmooth_is_an_unknown_key_for_a_0_3_0_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        """roms-marbl-gpu 0.3.0 always smooths and stops on the key, whatever its value."""
+        template_dict["code"]["roms"]["commit"] = "0.3.0"
+        for value in (True, False):
+            data = _with_overrides(
+                template_dict, {"vertical_mixing_settings": {"lmd_vsmooth": value}}
+            )
+            with pytest.raises(ValidationError, match="lmd_vsmooth"):
+                UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_the_tracer_advection_overrides_of_a_0_3_0_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = "0.3.0"
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "c4"}}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UclaRomsGpuBlueprint.model_validate(data)
+
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "spline"}}
+        )
+        with pytest.raises(ValidationError, match="active_vertical = 'spline'"):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    def test_the_tracer_advection_group_is_unknown_for_a_0_2_0_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = "0.2.0"
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "c4"}}
+        )
+        with pytest.raises(ValidationError, match="tracer_advection_settings"):
+            UclaRomsGpuBlueprint.model_validate(data)
+
     def test_a_0_2_0_pin_has_no_warn_switch(
         self, template_dict: dict[str, t.Any]
     ) -> None:

@@ -216,5 +216,37 @@ spec of your own catalog.
    :language: yaml
    :lines: 1-36
 
+Tracer advection and other 0.18 settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A model pinned to ucla-roms 0.18.0 or later, such as ``roms-marbl-0.18-default``,
+has three more settings, under the wizard's "Physics & subgrid tuning" pane or in
+the blueprint's ``model_settings``:
+
+.. code-block:: yaml
+
+   model_settings:
+     tracer_advection:
+       active_horizontal: u3        # temperature and salinity: u3 or hsimt
+       active_vertical: default     # default, u3, c4 or spline (with u3 horizontal only)
+       passive_horizontal: u3       # every other tracer: u3, hsimt or mpdata
+       passive_vertical: default
+       passive_posdef_limit: false  # keep the passive tracers non-negative
+     vertical_mixing:
+       lmd_vsmooth: true            # vertical smoothing of the LMD mixing coefficients
+     marbl_bgc:
+       marbl_tendency_limit: none   # none or cell: scale MARBL's tendencies to stay non-negative
+
+The values shown are the defaults, which advect and mix as earlier releases do.
+``hsimt`` and ``mpdata`` advect vertically as well, so they take ``default`` as
+the vertical scheme. Forge refuses, before generating any input, a combination
+ROMS stops on: ``u3`` or ``c4`` vertical with ``cppdefs.parabolic_splines`` (use
+``spline`` instead), ``mpdata`` or the limiter with CDR-LiTE tracers, and
+``hsimt``, ``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
+These schemes add work per step: in one single-node test of ucla-roms PR 568,
+MPDATA doubled the run time, and HSIMT and the limiter made the tracer step 7 %
+and 10 % slower. A model pinned to an earlier release refuses any of these
+settings off its default.
+
 To load a ModelSpec file into a validated object from Python, see
 :doc:`../../reference/python`.

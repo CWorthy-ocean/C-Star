@@ -2500,15 +2500,27 @@ class RomsNamelistBase(BaseModel):
             d["forcing_files"] = {}
         return d
 
-    def write(self, path: str | Path) -> None:
+    def write(
+        self, path: str | Path, reader: type[RomsNamelistBase] | None = None
+    ) -> None:
         """Write the model to a ``namelist.nml`` file, overwriting if present.
 
         Parameters
         ----------
         path : str or Path
             Destination path for the written namelist.
+        reader : type[RomsNamelistBase], optional
+            The schema the model that reads the file validates it with, when that is
+            not this model's: a key of a group that ``reader`` does not model is left
+            out (a GPU release that reads a newer tier minus one key).
         """
-        f90nml.Namelist(self.to_f90nml_dict()).write(str(path), force=True)
+        d = self.to_f90nml_dict()
+        if reader is not None:
+            for name, keys in d.items():
+                group = reader.model_fields[name].annotation
+                assert isinstance(group, type) and issubclass(group, _NmlGroup)
+                d[name] = {k: v for k, v in keys.items() if k in group.model_fields}
+        f90nml.Namelist(d).write(str(path), force=True)
 
 
 class RomsNamelist(GroupsRetiredIn0_17_0, RomsNamelistBase):
@@ -3475,6 +3487,7 @@ def release_ref_for_remote(location: str, checkout_target: str) -> str:
 # (``v0.1.3-beta``), which `_parse_gpu_release` drops, or plainly (``0.2.0``).
 UCLA_ROMS_GPU_0_1_3: Final[tuple[int, int, int]] = (0, 1, 3)
 UCLA_ROMS_GPU_0_2_0: Final[tuple[int, int, int]] = (0, 2, 0)
+UCLA_ROMS_GPU_0_3_0: Final[tuple[int, int, int]] = (0, 3, 0)
 
 FsGpuCoarse = Literal["device", "host"]
 """Where roms-marbl-gpu solves the global multigrid levels (``fs_gpu_coarse``)."""
@@ -3501,7 +3514,7 @@ class GpuImplicitFsSettings(ImplicitFsSettings):
 
 
 class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
-    """The namelist schema of roms-marbl-gpu >= 0.2.0: the ucla-roms 0.17.0 namelist
+    """The namelist schema of roms-marbl-gpu 0.2.0: the ucla-roms 0.17.0 namelist
     (:class:`RomsNamelistV0_17_0`, the template of both models, which also has the
     GPU-only groups ``&TILE_SETTINGS`` and ``&PASSIVE_TRACERS`` that ucla-roms
     ignores) and the GPU tuning keys of ``&IMPLICIT_FS``, the one part of the GPU's
@@ -3510,6 +3523,23 @@ class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
     it 0.17.0's release.
     """
 
+    implicit_fs: GpuImplicitFsSettings = Field(default_factory=GpuImplicitFsSettings)
+
+
+class RomsGpuNamelistV0_3_0(RomsNamelistV0_18_0):
+    """The namelist schema of roms-marbl-gpu >= 0.3.0: the ucla-roms 0.18.0 namelist
+    (:class:`RomsNamelistV0_18_0`, with the GPU-only groups of the 0.17.0 one) and
+    the GPU tuning keys of ``&IMPLICIT_FS``, without ``lmd_vsmooth``: the GPU always
+    smooths the interior mixing coefficients and stops on the key. It is no schema
+    of ucla-roms, so it is not in :data:`NAMELIST_SCHEMA_REGISTRY`;
+    :func:`namelist_schema_release` gives it 0.18.0's release.
+    """
+
+    # A subclass cannot drop a key, so the group is retyped to the 0.17.0 one, as
+    # `RomsNamelistV0_17_0` does for the groups it narrows; pydantic accepts it.
+    vertical_mixing_settings: VerticalMixingSettingsV0_17_0 = Field(  # type: ignore[assignment]
+        default_factory=VerticalMixingSettingsV0_17_0
+    )
     implicit_fs: GpuImplicitFsSettings = Field(default_factory=GpuImplicitFsSettings)
 
 
@@ -3531,16 +3561,19 @@ class RomsGpuNamelistV0_2_0(RomsNamelistV0_17_0):
 #   (`RomsGpuNamelistV0_2_0`): the GPU's ``src/namelist.nml`` is ucla-roms'
 #   template unchanged plus a GPU-only section, so one namelist runs on both
 #   models. It stops on the retired 0.16 names, as ucla-roms does.
+# - from 0.3.0, the ucla-roms 0.18.0 namelist without ``lmd_vsmooth``
+#   (`RomsGpuNamelistV0_3_0`): the GPU has no port of ucla-roms PR #571 and always
+#   smooths, and it stops on the key.
 #
 # Recipe for a roms-marbl-gpu release that moves to a newer vocabulary (e.g. a
-# 0.3.0 reading the ucla-roms 0.18.0 namelist):
+# 0.4.0 reading the ucla-roms 0.19.0 namelist):
 #   1. Add the release constant:
-#        UCLA_ROMS_GPU_0_3_0: Final[tuple[int, int, int]] = (0, 3, 0)
+#        UCLA_ROMS_GPU_0_4_0: Final[tuple[int, int, int]] = (0, 4, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (UCLA_ROMS_GPU_0_2_0, UCLA_ROMS_GPU_0_3_0, RomsGpuNamelistV0_2_0),
+#        (UCLA_ROMS_GPU_0_3_0, UCLA_ROMS_GPU_0_4_0, RomsGpuNamelistV0_3_0),
 #   3. Append a new open-ended entry for the new schema (a subclass of the
 #      ucla-roms tier with the GPU-only section):
-#        (UCLA_ROMS_GPU_0_3_0, None, RomsGpuNamelistV0_3_0),
+#        (UCLA_ROMS_GPU_0_4_0, None, RomsGpuNamelistV0_4_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS_GPU (below) to the new release.
 # A release that only adds keys to the vocabulary it already reads needs no new
 # entry, only the bump in step 4 once checked.
@@ -3551,13 +3584,14 @@ GPU_NAMELIST_SCHEMA_REGISTRY: tuple[
     ...,
 ] = (
     (None, UCLA_ROMS_GPU_0_2_0, RomsNamelistV0_11_0),
-    (UCLA_ROMS_GPU_0_2_0, None, RomsGpuNamelistV0_2_0),
+    (UCLA_ROMS_GPU_0_2_0, UCLA_ROMS_GPU_0_3_0, RomsGpuNamelistV0_2_0),
+    (UCLA_ROMS_GPU_0_3_0, None, RomsGpuNamelistV0_3_0),
 )
 
 # The newest roms-marbl-gpu release whose namelist vocabulary C-Star has checked
 # (``NAMELIST_COMPAT`` at that release). A release above it still selects the
 # last registry entry, but warns: it may read a vocabulary C-Star does not write.
-NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_2_0
+NEWEST_KNOWN_UCLA_ROMS_GPU: Final[tuple[int, int, int]] = UCLA_ROMS_GPU_0_3_0
 
 # The oldest roms-marbl-gpu release C-Star drives. Earlier releases read two
 # ``akt_bak`` values where C-Star writes one per tracer, so they stop at start-up;

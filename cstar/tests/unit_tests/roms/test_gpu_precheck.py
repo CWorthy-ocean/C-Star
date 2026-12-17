@@ -4,7 +4,8 @@
 Rule F mirrors the GPU model's start-up checks of the namelist, one guard per era:
 v0.1.3-beta's ``src/host/feature_guard.F90`` (sixteen switches stop the run, five
 more only warn) and 0.2.0's ``src/host/cpu_only_groups.F90`` with its namelist
-readers (switches and values stop the run). The tables below restate upstream's
+readers (switches and values stop the run), and 0.3.0's, which adds the two
+ucla-roms 0.18.0 settings it reads but does not implement. The tables below restate upstream's
 calls as literals, so that a drift in the module's data shows up as a failing test.
 """
 
@@ -15,8 +16,10 @@ import pytest
 
 from cstar.roms.namelist import (
     RomsGpuNamelistV0_2_0,
+    RomsGpuNamelistV0_3_0,
     RomsNamelistV0_5_0,
     RomsNamelistV0_11_0,
+    RomsNamelistV0_18_0,
 )
 from cstar.roms.precheck import (
     _GPU_ARRAY_SIZES,
@@ -24,8 +27,10 @@ from cstar.roms.precheck import (
     _GPU_STOP_SWITCHES_V0_1_3,
     _GPU_STOP_SWITCHES_V0_2_0,
     _GPU_VALUE_STOPS_V0_2_0,
+    _GPU_VALUE_STOPS_V0_3_0,
     _GPU_WARN_SWITCHES_V0_1_3,
     NamelistConsistencyError,
+    _gpu_guard,
     check_gpu_array_sizes,
     check_gpu_features,
 )
@@ -38,6 +43,7 @@ V0_17_0_NAMELIST = FIXTURES / "example_namelist_v0_17_0.nml"
 # The schema of the GPU release that has each guard.
 V0_1_3 = RomsNamelistV0_11_0
 V0_2_0 = RomsGpuNamelistV0_2_0
+V0_3_0 = RomsGpuNamelistV0_3_0
 
 # (group, key, what, gate) for each `need_off` call, in upstream's order. The gate is
 # the `(group, key)` of the `is_true` around the call, or None.
@@ -712,6 +718,87 @@ def test_the_guard_follows_the_schema_not_the_values():
     """A 0.1.3 schema knows nothing of the 0.2.0 value stops, nor 0.2.0 of 0.1.3's."""
     _no_warnings({"eos_settings": {"eos": "linear"}}, V0_1_3)
     _no_warnings(_on(("cdr_tracer_output_settings", "do_cdr_tracer_output")), V0_2_0)
+
+
+# ---- 0.3.0: 0.2.0's guard and the two stops of the 0.18.0 namelist ----
+
+SPLINE_BLOCKS = ["active_vertical", "passive_vertical"]
+
+
+def _stops_v0_3_0(settings):
+    """The error ``check_gpu_features`` raises for ``settings`` on 0.3.0."""
+    with pytest.raises(NamelistConsistencyError) as raised:
+        check_gpu_features(settings, V0_3_0)
+    return raised.value
+
+
+def test_the_guard_is_selected_by_the_release_the_schema_reads():
+    assert _gpu_guard(V0_1_3).source == "feature_guard"
+    assert _gpu_guard(V0_2_0).value_stops == _GPU_VALUE_STOPS_V0_2_0
+    assert _gpu_guard(V0_3_0).value_stops == _GPU_VALUE_STOPS_V0_3_0
+    assert _gpu_guard(V0_3_0).stop_switches == _gpu_guard(V0_2_0).stop_switches
+    assert _GPU_VALUE_STOPS_V0_3_0[: len(_GPU_VALUE_STOPS_V0_2_0)] == (
+        _GPU_VALUE_STOPS_V0_2_0
+    )
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+def test_a_spline_vertical_scheme_stops_on_0_3_0(key):
+    error = _stops_v0_3_0({"tracer_advection_settings": {key: "spline"}})
+    assert (
+        f"&tracer_advection_settings {key} = 'spline': parabolic splines are UCLA"
+        in (str(error))
+    )
+    assert (error.rule, error.section, error.keys) == (
+        "gpu_features",
+        "tracer_advection_settings",
+        (key,),
+    )
+
+
+def test_both_blocks_on_spline_are_listed_in_one_error():
+    error = _stops_v0_3_0(
+        {"tracer_advection_settings": dict.fromkeys(SPLINE_BLOCKS, "spline")}
+    )
+    assert all(f"{key} = 'spline'" in str(error) for key in SPLINE_BLOCKS)
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+@pytest.mark.parametrize("scheme", ["default", "u3", "c4"])
+def test_the_other_vertical_schemes_pass_on_0_3_0(key, scheme):
+    _no_warnings({"tracer_advection_settings": {key: scheme}}, V0_3_0)
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+def test_a_spline_vertical_scheme_is_not_a_stop_of_0_2_0(key):
+    """0.2.0 does not read the group (its schema has none), so it has no such stop."""
+    _no_warnings({"tracer_advection_settings": {key: "spline"}}, V0_2_0)
+
+
+def test_lmd_vsmooth_off_stops_on_0_3_0_and_on_passes():
+    error = _stops_v0_3_0({"vertical_mixing_settings": {"lmd_vsmooth": False}})
+    assert "always smooths" in str(error)
+    assert "no lmd_vsmooth key" in str(error)
+    assert (error.section, error.keys) == ("vertical_mixing_settings", ("lmd_vsmooth",))
+    _no_warnings({"vertical_mixing_settings": {"lmd_vsmooth": True}}, V0_3_0)
+    _no_warnings({"vertical_mixing_settings": {}}, V0_3_0)  # a partial mapping
+
+
+def test_a_live_0_3_0_namelist_passes_and_a_cpu_0_18_0_one_is_checked_for_lmd_vsmooth():
+    gpu = V0_3_0.read(FIXTURES / "gpu_namelist_template_0_3_0.nml")
+    _no_warnings(gpu, V0_3_0)  # the schema has no lmd_vsmooth to look at
+    cpu = RomsNamelistV0_18_0.read(FIXTURES / "example_namelist_v0_18_0.nml")
+    _no_warnings(cpu, V0_3_0)
+    cpu.vertical_mixing_settings.lmd_vsmooth = False
+    cpu.tracer_advection_settings.passive_vertical = "spline"
+    message = str(_stops_v0_3_0(cpu))
+    assert "lmd_vsmooth = .false." in message
+    assert "passive_vertical = 'spline'" in message
+
+
+def test_the_0_3_0_guard_keeps_every_0_2_0_value_stop():
+    error = _stops_v0_3_0({"eos_settings": {"eos": "linear"}})
+    assert "&eos_settings eos is not 'nonlinear'" in str(error)
 
 
 # Rule G: (group, key, size, remedy) of the arrays the GPU model declares smaller

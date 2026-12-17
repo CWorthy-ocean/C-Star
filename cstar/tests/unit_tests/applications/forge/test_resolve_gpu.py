@@ -1,7 +1,8 @@
 """The Forge resolver on a ``ucla_roms_gpu`` ModelSpec (experimental).
 
 The bundled GPU spec (roms-marbl-gpu 0.2.0) resolves, records the application, and
-keys its tier on the ucla-roms release roms-marbl-gpu reads (0.17.0). What the GPU
+keys its tier on the ucla-roms release roms-marbl-gpu reads (0.17.0; 0.18.0 for a
+0.3.0 pin, which has no lmd_vsmooth and no 'spline' scheme). What the GPU
 model stops on at start-up, including the former CPP keys that the 0.17 namelist
 takes as its own keys, is refused at resolve time, before any input is generated.
 """
@@ -18,6 +19,7 @@ import yaml
 import cstar.catalog
 from cstar.applications.forge.namelist_model import (
     GPU_PRECHECK_SECTIONS,
+    namelist_ref_for_application,
     validate_run_time_sections,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint
@@ -75,6 +77,27 @@ def _spec_with(tmp_path: Path, **cppdefs: t.Any) -> Path:
     data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
     data["model_settings"]["cppdefs"].update(cppdefs)
     path = tmp_path / "gpu-spec.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return path
+
+
+def _spec_0_3_0(tmp_path: Path) -> Path:
+    """A copy of the bundled GPU ModelSpec pinned to roms-marbl-gpu 0.3.0 (the bundled
+    spec stays on 0.2.0), with the 0.18 settings of ``roms-marbl-0.18-default``.
+    """
+    data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
+    data["code"]["roms"]["commit"] = "0.3.0"
+    settings = data["model_settings"]
+    settings["vertical_mixing"]["lmd_vsmooth"] = True
+    settings["tracer_advection"] = {
+        "active_horizontal": "u3",
+        "active_vertical": "default",
+        "passive_horizontal": "u3",
+        "passive_vertical": "default",
+        "passive_posdef_limit": False,
+    }
+    settings["marbl_bgc"]["marbl_tendency_limit"] = "none"
+    path = tmp_path / "gpu-0.3.0-spec.yaml"
     path.write_text(yaml.safe_dump(data))
     return path
 
@@ -194,8 +217,72 @@ class TestRefusals:
 def test_gpu_precheck_sections_are_sections_of_the_tier(gpu_bp: ForgeBlueprint) -> None:
     from cstar.applications.forge.namelist_model import run_time_settings_for_ref
 
-    tier = run_time_settings_for_ref("0.17.0")
-    assert set(GPU_PRECHECK_SECTIONS) <= set(tier.model_fields)
+    assert set(GPU_PRECHECK_SECTIONS) <= set(
+        run_time_settings_for_ref("0.18.0").model_fields
+    )
+    # A section a tier lacks is skipped; 0.17.0 has all but the 0.18.0 one.
+    assert set(GPU_PRECHECK_SECTIONS) - set(
+        run_time_settings_for_ref("0.17.0").model_fields
+    ) == {"tracer_advection"}
+
+
+@pytest.mark.parametrize(("pin", "ref"), [("0.2.0", "0.17.0"), ("0.3.0", "0.18.0")])
+def test_the_gpu_pin_selects_the_ucla_roms_tier_it_reads(pin: str, ref: str) -> None:
+    assert namelist_ref_for_application("ucla_roms_gpu", pin) == ref
+
+
+class TestGpu0_3_0:
+    """roms-marbl-gpu 0.3.0 reads the 0.18.0 namelist but has no ``lmd_vsmooth`` (it
+    always smooths) and no parabolic splines.
+    """
+
+    def test_resolves_on_the_0_18_tier_with_the_defaults(self, tmp_path: Path) -> None:
+        bp = _resolve(_spec_0_3_0(tmp_path))
+        assert bp.emitted_application == "ucla_roms_gpu"
+        assert bp.code.roms.commit == "0.3.0"
+        assert validate_run_time_sections(bp.model_settings, roms_ref="0.18.0") == []
+
+    @pytest.mark.parametrize("scheme", ["default", "u3", "c4"])
+    def test_a_vertical_scheme_the_gpu_has_resolves(
+        self, tmp_path: Path, scheme: str
+    ) -> None:
+        _resolve(
+            _spec_0_3_0(tmp_path),
+            run_time_overrides={"tracer_advection": {"active_vertical": scheme}},
+        )
+
+    def test_lmd_vsmooth_on_is_fine(self, tmp_path: Path) -> None:
+        _resolve(
+            _spec_0_3_0(tmp_path),
+            run_time_overrides={"vertical_mixing": {"lmd_vsmooth": True}},
+        )
+
+    @pytest.mark.parametrize("value", [False, "no", "banana"])
+    def test_lmd_vsmooth_off_is_refused_before_any_input(
+        self, tmp_path: Path, value: object
+    ) -> None:
+        with pytest.raises((NamelistConsistencyError, ValueError), match="lmd_vsmooth"):
+            _resolve(
+                _spec_0_3_0(tmp_path),
+                run_time_overrides={"vertical_mixing": {"lmd_vsmooth": value}},
+            )
+
+    def test_lmd_vsmooth_off_names_the_gpu_model(self, tmp_path: Path) -> None:
+        with pytest.raises(NamelistConsistencyError, match="always smooths"):
+            _resolve(
+                _spec_0_3_0(tmp_path),
+                run_time_overrides={"vertical_mixing": {"lmd_vsmooth": False}},
+            )
+
+    @pytest.mark.parametrize("block", ["active_vertical", "passive_vertical"])
+    def test_a_spline_scheme_is_refused_before_any_input(
+        self, tmp_path: Path, block: str
+    ) -> None:
+        with pytest.raises(NamelistConsistencyError, match=f"{block} = 'spline'"):
+            _resolve(
+                _spec_0_3_0(tmp_path),
+                run_time_overrides={"tracer_advection": {block: "spline"}},
+            )
 
 
 def test_gpu_spec_resolves_without_compile_time_templates() -> None:
