@@ -124,6 +124,7 @@ C-Star is built with these principles in mind:
     Forge <applications/forge/index>
     Data transformations <applications/transformations/index>
     Analytics <applications/analytics/index>
+    carbonate-process-model <applications/carbonate_process_model>
 
 .. toctree::
     :maxdepth: 1

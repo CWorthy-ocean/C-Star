@@ -1,7 +1,6 @@
 import typing as t
 
 from cstar.applications.ucla_roms.models import (
-    CodeRepository,
     ForcingConfiguration,
     UclaRomsBlueprint,
 )
@@ -111,7 +110,7 @@ class AddtlCodeAdapter(ModelAdapter[RomsInputsBlueprint, AdditionalCode]):
 
     @t.override
     def adapt(self) -> AdditionalCode:
-        code_attr: CodeRepository = getattr(self.model.code, self.key)
+        code_attr: models.CodeRepository = getattr(self.model.code, self.key)
 
         return AdditionalCode(
             location=str(code_attr.location),

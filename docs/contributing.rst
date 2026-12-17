@@ -63,9 +63,12 @@ for this; a tier is selected by path.
    when the ucla-roms release under test is older than 0.17.0), and
    compares the namelist to a golden file. It takes about a minute (about
    ten seconds per case after the first fetch) and runs on Ubuntu and
-   macOS for every pull request::
+   macOS for every pull request. ``carbonate_process_model/`` runs in the
+   same job: it fetches carbonate-process-model from GitHub at a pinned
+   commit and runs a box blueprint through ``cstar blueprint run`` (about
+   half a minute)::
 
-      python -m pytest cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge
+      python -m pytest cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge cstar/tests/integration_tests/carbonate_process_model
 
 **Tier 2: end to end** (``e2e/``)
    Runs a two-step workplan (forge, then ``ucla_roms`` through
@@ -96,7 +99,9 @@ installed with ``environment-laptop.yml``), ``mpirun`` and the compilers
 from the conda environment. The first run needs network access to fetch
 the ETOPO5 topography and the ERA5 correction file (stored in the
 ``roms-tools`` pooch cache) and the pinned test data (stored in
-``pooch.os_cache("cstar_integration_test_data")``).
+``pooch.os_cache("cstar_integration_test_data")``). Every run of
+``carbonate_process_model/`` fetches the model from GitHub into its own
+temporary cache.
 
 Shared pieces are in ``cstar/tests/integration_tests``:
 
@@ -359,6 +364,17 @@ and ``cstar blueprint submit``, and the ``--build-pins`` and
 any release without a deprecation, and it gets no release note while it stays
 hidden. Unhiding it makes it an ordinary option that follows this rule from
 then on, with a release note.
+
+**Experimental applications.** An application marked experimental warns so
+on every check, submit and run; today that is ``carbonate_process_model``. While
+it is experimental, its
+blueprint fields and behavior can change in any release without a deprecation,
+and a schema change needs no migration: a breaking change still bumps the major
+``schema_version`` but registers no ``SchemaAdapter``, so an older blueprint is
+refused with guidance for updating it by hand (see "Versioning the Blueprint
+Schema" in :doc:`developers/custom_applications`). Each change still gets a
+release note. Declaring the application stable brings it under these rules
+from then on.
 
 Renaming or restructuring a field of a catalog spec (ModelSpec, DomainSpec,
 ForcingSpec, OutputSpec, CdrSpec) needs a registered spec migration: a
