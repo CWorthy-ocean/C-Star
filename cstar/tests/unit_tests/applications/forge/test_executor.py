@@ -169,6 +169,11 @@ _MODEL_PATH_ROMS0160 = (
 _MODEL_PATH_ROMS0170 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
 )
+# ucla-roms >= 0.18.0 ModelSpec (adds &TRACER_ADVECTION_SETTINGS and four keys) --
+# used by the versioned-namelist golden test below.
+_MODEL_PATH_ROMS0180 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.18-default.yaml"
+)
 # ModelSpec no longer embeds a default forcing/output selection -- these tests just
 # need a valid, representative pair from the bundled catalog.
 _FORCING_INPUTS = _CATALOG.forcing_data("glorys-era5-unified")
@@ -5411,7 +5416,8 @@ class TestGoldenNamelist:
         legacy golden is selected with ``-k "golden_namelist_test_tiny and not
         roms050 and not roms060 and not roms070 and not roms090 and not
         roms0110 and not roms0120 and not roms0130 and not roms0140 and not
-        roms0150 and not roms0160 and not roms0170"``, which would
+        roms0150 and not roms0160 and not roms0170 and not roms0180"``, which
+        would
         otherwise also catch this test.
         """
         normalized = self._run_golden_namelist_case(
@@ -5887,25 +5893,29 @@ class TestGoldenNamelist:
         nml = RomsNamelistV0_17_0.read(namelist_path)
         assert nml.eos_settings.rho0 == 1000.0
 
-    def test_golden_namelist_test_tiny_roms0170_main(self, mock_grid, tmp_path):
-        """The 0.17 ModelSpec's case on ucla-roms ``main`` (>= 0.18.0): the 0.17
-        golden plus the keys the 0.18.0 schema adds (``&TRACER_ADVECTION_SETTINGS``,
-        ``bulk_tair_height``, ``bulk_qair_height``, ``lmd_vsmooth`` and
-        ``marbl_tendency_limit``), all at their defaults.
+    def test_golden_namelist_test_tiny_roms0180(self, mock_grid, tmp_path):
+        """Same test-tiny domain/forcing/output, but resolved against the
+        ``roms-marbl-0.18-default`` ModelSpec (ucla-roms 0.18.0) -- proves the
+        versioned namelist path selects ``RunTimeSettingsV0_18_0``/
+        ``RomsNamelistV0_18_0`` end to end.
 
-        Test name note: contains ``roms0170`` so the legacy golden's ``-k``
-        selector (``... and not roms0170``) excludes it, like the other tiers.
+        Differs from the roms0170 golden by the keys the 0.18.0 schema adds
+        (``&TRACER_ADVECTION_SETTINGS``, ``bulk_tair_height``,
+        ``bulk_qair_height``, ``lmd_vsmooth`` and ``marbl_tendency_limit``), all at
+        their defaults.
+
+        Test name note: contains ``roms0180`` so the legacy golden's ``-k``
+        selector (``... and not roms0180``) excludes it, like the other tiers.
         """
         normalized = self._run_golden_namelist_case(
             mock_grid,
             tmp_path,
-            _MODEL_PATH_ROMS0170,
-            "golden_namelist_test-tiny-roms0170-main.nml",
-            roms_ref="main",
+            _MODEL_PATH_ROMS0180,
+            "golden_namelist_test-tiny-roms0180.nml",
         )
 
         # Read back through the 0.18 schema: every group validates (extra="forbid").
-        namelist_path = tmp_path / "golden_roms0170_main.nml"
+        namelist_path = tmp_path / "golden_roms0180.nml"
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_18_0.read(namelist_path)
         assert nml.eos_settings.rho0 == 1000.0

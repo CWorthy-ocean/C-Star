@@ -141,6 +141,9 @@ _MODEL_PATH_ROMS0160 = (
 _MODEL_PATH_ROMS0170 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
 )
+_MODEL_PATH_ROMS0180 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.18-default.yaml"
+)
 _GRID_KWARGS = dict(
     nx=6,
     ny=2,
@@ -3210,6 +3213,35 @@ def test_golden_model_settings_test_tiny_roms0170():
     )
 
 
+def test_golden_model_settings_test_tiny_roms0180():
+    """Behavior-preservation snapshot for the ``roms-marbl-0.18-default`` ModelSpec
+    (ucla-roms 0.18.0), resolved from the same test-tiny domain/forcing/output
+    setup as ``test_golden_model_settings_test_tiny_roms0170``.
+
+    The fixture differs from that one by the keys the 0.18 tier exposes, at their
+    defaults: the ``tracer_advection`` section, ``vertical_mixing.lmd_vsmooth`` and
+    ``marbl_bgc.marbl_tendency_limit``. Regenerate it as the 0.17 one says, from
+    ``_build(model_path=_MODEL_PATH_ROMS0180)``.
+    """
+    import json
+
+    golden_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "golden_model_settings_test-tiny-roms0180.json"
+    )
+    golden = json.loads(golden_path.read_text())
+    cfg = _build(model_path=_MODEL_PATH_ROMS0180)  # test-tiny, dt=7200
+    got = json.loads(json.dumps(cfg.model_settings, sort_keys=True, default=str))
+    assert got == golden, (
+        "Resolved model_settings for test-tiny (roms-marbl-0.18-default) drifted "
+        "from the golden fixture. If this is an intentional schema/default "
+        "change, regenerate tests/fixtures/golden_model_settings_test-tiny-"
+        "roms0180.json; otherwise the change is a regression in the settings the "
+        "executor feeds to namelist.nml."
+    )
+
+
 def test_resolver_0_13_model_spec_carries_v_sponge_trc_beside_the_derived_v_sponge():
     """v_sponge stays domain-owned (derived from the grid spacing); v_sponge_trc is
     the ModelSpec's, and is not derived.
@@ -5011,6 +5043,7 @@ def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
         "roms-marbl-0.15-default",
         "roms-marbl-0.16-default",
         "roms-marbl-0.17-default",
+        "roms-marbl-0.18-default",
     ],
 )
 def test_model_spec_streams_satisfy_roms_divides_rst_precheck(
@@ -7407,6 +7440,7 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
         ("roms-marbl-0.17-default", True),
+        ("roms-marbl-0.18-default", True),
         # roms-marbl-gpu reads no cppdefs.opt, so its spec has no compile-time stage.
         ("roms-marbl-gpu-0.2.0-default", None),
     ],

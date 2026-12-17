@@ -680,7 +680,7 @@ diff is a behavior change to justify, not noise:
   byte, from the real ``generate_inputs()`` -> ``configure_build()`` chain with
   only the roms-tools classes mocked.
 
-Each comes in one variant per namelist tier (``-roms050`` through ``-roms0170``;
+Each comes in one variant per namelist tier (``-roms050`` through ``-roms0180``;
 ``-roms0160-main`` is the 0.16 spec's case on the 0.17 namelist) plus a
 ``bgc_mode: cdr_lite`` variant, all under
 ``cstar/tests/unit_tests/applications/forge/fixtures/``. Regenerate one at a time

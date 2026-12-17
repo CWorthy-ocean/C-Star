@@ -170,6 +170,10 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
+``roms-marbl-0.18-default`` pins ucla-roms 0.18.0, which adds the tracer
+advection schemes (``tracer_advection``), the vertical smoothing of LMD mixing
+(``vertical_mixing.lmd_vsmooth``) and the MARBL tendency filter
+(``marbl_bgc.marbl_tendency_limit``); choose it in the wizard's model list.
 ``roms-marbl-0.17-default`` (ucla-roms 0.17.1) is the wizard's default. ucla-roms
 0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
 the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output

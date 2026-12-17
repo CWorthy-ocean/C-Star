@@ -3712,40 +3712,11 @@ _TRACER_ADVECTION_FIELDS = (
 )
 
 
-def _wizard_for_a_0_18_model(tmp_path: Path) -> ForgeBlueprintWizard:
-    """A wizard over a catalog copy that holds a 0.18 ModelSpec: the bundled 0.17
-    one pinned to ``0.18.0`` that declares the keys the 0.18 tier adds (no bundled
-    spec pins 0.18 yet).
+def _wizard_for_a_0_18_model() -> ForgeBlueprintWizard:
+    """A wizard over the bundled ``roms-marbl-0.18-default`` ModelSpec (ucla-roms
+    0.18.0), which declares the keys the 0.18 tier adds.
     """
-    import shutil
-
-    from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
-
-    root = tmp_path / "catalog"
-    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
-    spec_dir = root / "specs" / "ModelSpec"
-    data = yaml.safe_load((spec_dir / "roms-marbl-0.17-default.yaml").read_text())
-    data["code"]["roms"]["commit"] = "0.18.0"
-    settings = data["model_settings"]
-    settings["tracer_advection"] = {
-        "active_horizontal": "u3",
-        "active_vertical": "default",
-        "passive_horizontal": "u3",
-        "passive_vertical": "default",
-        "passive_posdef_limit": False,
-    }
-    settings["vertical_mixing"]["lmd_vsmooth"] = True
-    settings["marbl_bgc"]["marbl_tendency_limit"] = "none"
-    (spec_dir / "roms-marbl-0.18-test.yaml").write_text(
-        yaml.safe_dump(data, sort_keys=False)
-    )
-    wiz = ForgeBlueprintWizard(DomainCatalog(catalog_root=root))
-    wiz.run_card.start.value = date(2012, 1, 1)
-    wiz.run_card.end.value = date(2012, 1, 2)
-    wiz.model_card.show_archived_models.value = True
-    wiz.model_card.model_dd.value = "roms-marbl-0.18-test"
-    wiz._rebuild()
-    return wiz
+    return _implicit_fs_wizard("roms-marbl-0.18-default")
 
 
 def test_0_18_widgets_built_for_the_0_18_model(tmp_path):
@@ -3755,7 +3726,7 @@ def test_0_18_widgets_built_for_the_0_18_model(tmp_path):
     a label from the labels file with the symbol appended, and the C-Star
     docstring as tooltip.
     """
-    wiz = _wizard_for_a_0_18_model(tmp_path)
+    wiz = _wizard_for_a_0_18_model()
     assert wiz.config is not None
     assert wiz._editor_key.settings_cls is RunTimeSettingsV0_18_0
     widgets = wiz.editor._widgets
@@ -3801,7 +3772,7 @@ def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_
     ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides it
     otherwise -- display only: neither value changes.
     """
-    wiz = _wizard_for_a_0_18_model(tmp_path)
+    wiz = _wizard_for_a_0_18_model()
     widgets = wiz.editor._widgets
     for horizontal, vertical, other in (
         ("active_horizontal", "active_vertical", "hsimt"),
@@ -3828,7 +3799,7 @@ def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_
 
 
 def test_0_18_edits_reach_the_blueprint(tmp_path):
-    wiz = _wizard_for_a_0_18_model(tmp_path)
+    wiz = _wizard_for_a_0_18_model()
     widgets = wiz.editor._widgets
     widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
     widgets[("vertical_mixing", "lmd_vsmooth")][0].value = False
