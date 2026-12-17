@@ -922,9 +922,17 @@ def verify_live_source(trx_path: Path, wp_run: WorkplanRun) -> None:
     raise typer.BadParameter(msg)
 
 
-def verify_resume_source(
-    wp_path: Path, wp_run: WorkplanRun
-) -> tuple[Workplan, Workplan] | None:
+class ResumeSource(t.NamedTuple):
+    """A workplan supplied with `--resume`, and the one its run was started from."""
+
+    supplied: Workplan
+    """The workplan supplied; it differs from `recorded` in the attempt settings at
+    most."""
+    recorded: Workplan
+    """The authored workplan the run was started from."""
+
+
+def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> ResumeSource | None:
     """Ensure the workplan supplied with `--resume` is the one `wp_run` started from.
 
     The path only identifies the run; its content is never re-transformed, so a
@@ -943,9 +951,9 @@ def verify_resume_source(
 
     Returns
     -------
-    tuple[Workplan, Workplan] | None
+    ResumeSource | None
         The supplied workplan, whose attempt settings the caller applies (it
-        differs from the recorded one in no other way), and the recorded one;
+        differs from the recorded one in no other way), with the recorded one;
         `None` when no recorded workplan is on disk.
 
     Raises
@@ -993,7 +1001,7 @@ def verify_resume_source(
     if supplied == recorded:
         msg = f"Workplan {str(wp_path)!r} matches the recorded workplan for run {wp_run.run_id!r}"
         log.debug(msg)
-        return supplied, recorded
+        return ResumeSource(supplied, recorded)
 
     if without_attempt_settings(supplied) == without_attempt_settings(recorded):
         msg = (
@@ -1001,7 +1009,7 @@ def verify_resume_source(
             f"{wp_run.run_id!r} only in its scheduler settings"
         )
         log.debug(msg)
-        return supplied, recorded
+        return ResumeSource(supplied, recorded)
 
     msg = (
         f"The workplan at {str(wp_path)!r} differs from the one run {wp_run.run_id!r} "
@@ -1215,7 +1223,7 @@ def submit_workplan(
 
     if reload:
         wp_run = asyncio.run(handle_run_reloading(run_id))
-        edited: tuple[Workplan, Workplan] | None = None
+        edited: ResumeSource | None = None
         if path and live:
             verify_live_source(Path(path), wp_run)
         elif path:
@@ -1238,7 +1246,10 @@ def submit_workplan(
                 pre_run = wp.pre_run
                 changes = (
                     apply_attempt_settings(
-                        wp, edited[0], recorded_variables(wp_run), recorded=edited[1]
+                        wp,
+                        edited.supplied,
+                        recorded_variables(wp_run),
+                        recorded=edited.recorded,
                     )
                     if edited is not None
                     else []

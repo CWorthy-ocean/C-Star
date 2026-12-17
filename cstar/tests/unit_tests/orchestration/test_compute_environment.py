@@ -6,6 +6,8 @@ from pydantic import ValidationError
 from cstar.base.adapter import CstarAdaptationError
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.orchestration.compute_environment import (
+    ATTEMPT_GPU_SETTING_ENV,
+    ATTEMPT_SETTING_ENV,
     ComputeEnvironment,
     ComputeEnvironmentAdapter,
     SchedulerComputeSpec,
@@ -183,3 +185,11 @@ def test_slurm_spec_gpus_round_trip() -> None:
     assert "num_gpus" not in SchedulerComputeSpec(num_cpus=8).model_dump(
         exclude_defaults=True
     )
+
+
+def test_attempt_settings_name_fields_of_the_scheduler_spec() -> None:
+    """Verify each attempt setting is a `SchedulerComputeSpec` field, and each GPU
+    setting replaces a CPU one.
+    """
+    assert set(ATTEMPT_SETTING_ENV) <= set(SchedulerComputeSpec.model_fields)
+    assert set(ATTEMPT_GPU_SETTING_ENV) <= set(ATTEMPT_SETTING_ENV)

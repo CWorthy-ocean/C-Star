@@ -5808,7 +5808,7 @@ def test_apply_attempt_settings_replaces_only_the_edited_keys(
     )
 
     with caplog.at_level("INFO"):
-        changes = apply_attempt_settings(wp, edited, {})
+        changes = apply_attempt_settings(wp, edited, {}, recorded=authored)
 
     assert [(c.step, c.key, c.old, c.new) for c in changes] == [
         ("roms", "max_walltime", "01:00:00", "02:00:00")
@@ -5837,7 +5837,7 @@ def test_apply_attempt_settings_is_quiet_when_nothing_changed(
     before = _scheduler(wp)
 
     with caplog.at_level("INFO"):
-        changes = apply_attempt_settings(wp, authored, {})
+        changes = apply_attempt_settings(wp, authored, {}, recorded=authored)
 
     assert changes == []
     assert _scheduler(wp) == before
@@ -5851,7 +5851,7 @@ def test_apply_attempt_settings_removing_a_setting_drops_it(tmp_path: Path) -> N
     authored, wp = _scheduled_workplan(tmp_path, step={"max_walltime": "01:00:00"})
     edited = _edited(authored)
 
-    changes = apply_attempt_settings(wp, edited, {})
+    changes = apply_attempt_settings(wp, edited, {}, recorded=authored)
 
     assert [(c.key, c.old, c.new) for c in changes] == [
         ("max_walltime", "01:00:00", None)
@@ -5876,7 +5876,7 @@ def test_apply_attempt_settings_takes_workplan_defaults_the_step_does_not_declar
         }
     )
 
-    changes = apply_attempt_settings(wp, edited, {})
+    changes = apply_attempt_settings(wp, edited, {}, recorded=authored)
 
     assert [(c.key, c.old, c.new) for c in changes] == [
         ("max_walltime", "01:00:00", "03:00:00")
@@ -5898,7 +5898,7 @@ def test_apply_attempt_settings_withholds_the_cpu_queue_from_a_gpu_step(
         update={"compute_environment": {"scheduler": {"queue_name": "cpu-q2"}}}
     )
 
-    assert apply_attempt_settings(wp, edited, {}) == []
+    assert apply_attempt_settings(wp, edited, {}, recorded=authored) == []
     assert "queue_name" not in _scheduler(wp)
 
 
@@ -5910,7 +5910,7 @@ def test_apply_attempt_settings_fills_placeholders_from_the_recorded_variables(
     edited = _edited(authored, scheduler={"max_walltime": "{{hours}}:00:00"})
     edited = edited.model_copy(update={"runtime_vars": ["hours"]})
 
-    changes = apply_attempt_settings(wp, edited, {"hours": "05"})
+    changes = apply_attempt_settings(wp, edited, {"hours": "05"}, recorded=authored)
 
     assert [(c.old, c.new) for c in changes] == [("01:00:00", "05:00:00")]
 
@@ -5925,7 +5925,7 @@ def test_apply_attempt_settings_names_the_step_of_an_unfillable_value(
     edited = _edited(authored, scheduler={"max_walltime": "{{hours}}:00:00"})
 
     with pytest.raises(ValueError, match=r"Step 'roms'.*hours"):
-        apply_attempt_settings(wp, edited, {})
+        apply_attempt_settings(wp, edited, {}, recorded=authored)
 
     assert _scheduler(wp) == {"max_walltime": "01:00:00"}
 
@@ -5944,7 +5944,7 @@ def test_apply_attempt_settings_matches_a_step_by_its_filled_name(
     )
     edited = _edited(authored, scheduler={"max_walltime": "02:00:00"})
 
-    changes = apply_attempt_settings(wp, edited, {"case": "spin"})
+    changes = apply_attempt_settings(wp, edited, {"case": "spin"}, recorded=authored)
 
     assert [(c.step, c.key, c.old, c.new) for c in changes] == [
         ("spin_roms", "max_walltime", "01:00:00", "02:00:00")
@@ -6025,7 +6025,7 @@ def test_apply_attempt_settings_refuses_an_invalid_walltime(tmp_path: Path) -> N
     edited = _edited(authored, scheduler={"max_walltime": "soon"})
 
     with pytest.raises(ValueError, match="Step 'roms'"):
-        apply_attempt_settings(wp, edited, {})
+        apply_attempt_settings(wp, edited, {}, recorded=authored)
 
     assert _scheduler(wp) == {"max_walltime": "01:00:00"}
 
@@ -6072,6 +6072,7 @@ def test_record_attempt_settings_edits_only_the_changed_keys(tmp_path: Path) -> 
         wp,
         _edited(authored, scheduler={"max_walltime": "04:00:00", "queue_name": "q1"}),
         {},
+        recorded=authored,
     )
 
     record_attempt_settings(trx_path, changes)
@@ -6093,6 +6094,7 @@ def test_record_attempt_settings_edits_only_the_changed_keys(tmp_path: Path) -> 
                 authored, scheduler={"max_walltime": "04:00:00", "queue_name": "q1"}
             ),
             {},
+            recorded=authored,
         )
         == []
     )
@@ -6115,7 +6117,7 @@ def test_record_attempt_settings_removes_a_dropped_key_and_reads_legacy_blocks(
     trx_path.write_text(yaml.dump(raw, sort_keys=False))
     loaded = LiveWorkplan.load(trx_path)
     changes = apply_attempt_settings(
-        loaded, _edited(authored, scheduler={"num_cpus": 2}), {}
+        loaded, _edited(authored, scheduler={"num_cpus": 2}), {}, recorded=authored
     )
 
     record_attempt_settings(trx_path, changes)

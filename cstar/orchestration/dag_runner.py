@@ -1620,7 +1620,8 @@ def apply_attempt_settings(
     wp: Workplan,
     supplied: Workplan,
     user_variables: Mapping[str, str] | None,
-    recorded: Workplan | None = None,
+    *,
+    recorded: Workplan,
 ) -> list[AttemptSettingChange]:
     """Take each step's walltime, queue and account from an edited workplan.
 
@@ -1644,11 +1645,10 @@ def apply_attempt_settings(
     user_variables : Mapping[str, str] | None
         The variables the run was started with, to fill placeholders in the
         edited values and step names.
-    recorded : Workplan | None
+    recorded : Workplan
         The authored workplan the run was started from. A step of `supplied` that
         cannot be matched is refused only when the edit changes it (the step, or
-        the workplan's `compute_environment`); `None` counts every step as
-        changed.
+        the workplan's `compute_environment`).
 
     Returns
     -------
@@ -1673,13 +1673,12 @@ def apply_attempt_settings(
         "recorded."
     )
 
-    recorded_steps = {s.name: s for s in recorded.steps} if recorded else {}
+    recorded_steps = {s.name: s for s in recorded.steps}
 
     def changed(source: Step) -> bool:
         """Whether the edit changes the settings `source` gives its step."""
         return (
-            recorded is None
-            or supplied.compute_environment != recorded.compute_environment
+            supplied.compute_environment != recorded.compute_environment
             or recorded_steps.get(source.name) != source
         )
 
