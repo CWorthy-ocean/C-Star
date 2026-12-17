@@ -69,7 +69,11 @@ from cstar.execution.file_system import (
     local_copy,
     write_bytes_atomic,
 )
-from cstar.orchestration.compute_environment import ATTEMPT_COMPUTE_KEYS
+from cstar.orchestration.compute_environment import (
+    ATTEMPT_COMPUTE_KEYS,
+    ATTEMPT_GPU_SETTING_ENV,
+    ATTEMPT_SETTING_ENV,
+)
 from cstar.orchestration.dag_runner import (
     BUILD_FIRST_WITH_BUILD_CACHE_OFF,
     BUILD_FIRST_WITH_PRE_RUN,
@@ -123,13 +127,6 @@ from cstar.orchestration.transforms import (
     PLACEHOLDER_RE,
     anchor_blueprint_path,
     external_dependencies,
-)
-from cstar.orchestration.utils import (
-    ENV_CSTAR_SCHEDULER_ACCOUNT,
-    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
-    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
-    ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
-    ENV_CSTAR_SCHEDULER_QUEUE,
 )
 from cstar.system.migration import CstarSchemaTooNewError
 
@@ -765,13 +762,7 @@ RELOCATABLE_HOMES: t.Final[frozenset[str]] = frozenset(
 """The captured variables a reload leaves to the current shell."""
 
 ATTEMPT_SETTINGS: t.Final[frozenset[str]] = frozenset(
-    {
-        ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
-        ENV_CSTAR_SCHEDULER_QUEUE,
-        ENV_CSTAR_SCHEDULER_ACCOUNT,
-        ENV_CSTAR_SCHEDULER_GPU_QUEUE,
-        ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
-    }
+    {*ATTEMPT_SETTING_ENV.values(), *ATTEMPT_GPU_SETTING_ENV.values()}
 )
 """The captured scheduler settings a reload leaves to the current shell: they
 schedule one attempt and do not change what it computes."""

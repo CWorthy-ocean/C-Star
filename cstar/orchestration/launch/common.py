@@ -35,6 +35,8 @@ from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
     ATTEMPT_COMPUTE_KEYS,
+    ATTEMPT_GPU_SETTING_ENV,
+    ATTEMPT_SETTING_ENV,
     SchedulerComputeAdapter,
     SchedulerComputeSpec,
 )
@@ -750,17 +752,6 @@ class SchedulerLauncher(Launcher[_THandle]):
         """
         return get_env_item(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT).value
 
-    _SPEC_ENV: t.ClassVar[dict[str, str]] = {
-        "account_name": ENV_CSTAR_SCHEDULER_ACCOUNT,
-        "queue_name": ENV_CSTAR_SCHEDULER_QUEUE,
-        "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
-    }
-    """The `SchedulerComputeSpec` field each `configured_*` environment variable backs.
-
-    Only the CPU settings are listed: a GPU step takes its queue from the system
-    when none is configured, so a workplan's CPU steps still need these set.
-    """
-
     @classmethod
     def workplan_settings(cls, workplan: "Workplan") -> frozenset[str]:
         """Return the environment variables the workplan supplies scheduler values for.
@@ -785,7 +776,13 @@ class SchedulerLauncher(Launcher[_THandle]):
                 spec = SchedulerComputeAdapter().adapt(store)
             except (CstarExpectationFailed, CstarAdaptationError):
                 return set()
-            return {var for field, var in cls._SPEC_ENV.items() if getattr(spec, field)}
+            # only the CPU settings: a GPU step takes its queue from the system
+            # when none is configured, so a workplan's CPU steps still need these
+            return {
+                var
+                for field, var in ATTEMPT_SETTING_ENV.items()
+                if getattr(spec, field)
+            }
 
         per_step = (
             set[str].intersection(
@@ -1001,12 +998,12 @@ class SchedulerLauncher(Launcher[_THandle]):
             return []
 
         declared = step.compute_overrides.get(KEY_SCHEDULER, {})
-        env_names = dict(cls._SPEC_ENV)
+        env_names = dict(ATTEMPT_SETTING_ENV)
         if compute.num_gpus > 0:
             # as `_get_compute_spec` resolves a GPU step's queue and account
-            env_names["queue_name"] = ENV_CSTAR_SCHEDULER_GPU_QUEUE
+            env_names["queue_name"] = ATTEMPT_GPU_SETTING_ENV["queue_name"]
             if cls.configured_gpu_account():
-                env_names["account_name"] = ENV_CSTAR_SCHEDULER_GPU_ACCOUNT
+                env_names["account_name"] = ATTEMPT_GPU_SETTING_ENV["account_name"]
         entries: list[str] = []
         for key in ATTEMPT_COMPUTE_KEYS:
             if not (value := getattr(compute, key)):
