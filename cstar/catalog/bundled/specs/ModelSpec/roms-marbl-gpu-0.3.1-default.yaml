@@ -37,8 +37,9 @@ model_settings:
     diagnostics: false  # DIAGNOSTICS: momentum/tracer term-balance (_dia) output; the wizard's diagnostics switch
     # ucla-roms >= 0.8.0 tracer-advection switches (PR #361), both off = the 0.8.0
     # defaults (thickness-aware C4/U3 vertical scheme; full UPSTREAM_TS curvature).
-    # Exposed in the wizard's "Physics & subgrid tuning" pane. Deliberately absent
-    # from specs pinned to older ucla-roms tags, which ignore both keys.
+    # Deliberately absent from specs pinned to older ucla-roms tags, which ignore
+    # both keys. From 0.18.0 parabolic_splines stays off (Forge refuses it on):
+    # splines are tracer_advection's 'spline' vertical scheme.
     parabolic_splines: false
     upstream_ts_land_curv: false
   lateral_visc:

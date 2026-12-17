@@ -79,6 +79,7 @@ from cstar.applications.forge.namelist_model import (
     check_marbl_step_averages,
     check_output_cadence,
     check_output_streams_divide_rst,
+    check_parabolic_splines,
     check_restoring_flux_output,
     check_river_tracer_counts,
     check_rst_period_divisible,
@@ -2780,7 +2781,8 @@ class ForgeExecutor(BaseModel):
 
         # Tracer advection net, mirroring the resolver's: a stored blueprint can
         # carry a scheme ROMS stops on with the other settings. Shared via
-        # check_tracer_advection.
+        # check_tracer_advection; from 0.18.0 the spline switch is refused.
+        check_parabolic_splines(cppdefs, settings_cls=settings_cls)
         check_tracer_advection({**self._settings_run_time, "cppdefs": cppdefs})
 
         # MARBL code, boundary block and CHL/Fe providers, mirroring the resolver's

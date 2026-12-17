@@ -2560,6 +2560,28 @@ def test_tracer_advection_problems_none_at_defaults():
     )
 
 
+def test_v0_18_0_namelist_overrides_may_set_parabolic_splines():
+    """Forge refuses ``cppdefs.parabolic_splines`` from 0.18.0, but a ucla_roms
+    blueprint can still set it through ``namelist_overrides``; the schema refuses
+    it only with a ``'u3'`` or ``'c4'`` vertical scheme, as ROMS does.
+    """
+    splines = {"numerics_settings": {"parabolic_splines": True}}
+    assert RomsNamelistV0_18_0.unknown_override_keys(splines) == []
+    nml = RomsNamelistV0_18_0.model_validate(
+        _minimal_v0_18_0(
+            **splines,
+            tracer_advection_settings={"passive_horizontal": "hsimt"},
+        )
+    )
+    assert nml.numerics_settings.parabolic_splines is True
+    with pytest.raises(ValidationError, match="parabolic_splines"):
+        RomsNamelistV0_18_0.model_validate(
+            _minimal_v0_18_0(
+                **splines, tracer_advection_settings={"active_vertical": "c4"}
+            )
+        )
+
+
 def test_tracer_advection_problems_spline_goes_with_parabolic_splines():
     """`'spline'` and `'default'` are fine with `parabolic_splines`."""
     assert (

@@ -89,6 +89,7 @@ from cstar.applications.forge.namelist_model import (
     check_marbl_bgc_needs_marbl,
     check_marbl_only_outputs,
     check_output_streams_divide_rst,
+    check_parabolic_splines,
     check_restoring_flux_output,
     check_river_tracer_counts,
     check_tracer_advection,
@@ -4054,13 +4055,38 @@ def test_check_tracer_advection_accepts_the_defaults():
     )
 
 
-def test_check_tracer_advection_reads_parabolic_splines_from_cppdefs():
-    section = {"passive_vertical": "c4"}
-    check_tracer_advection({"tracer_advection": section, "cppdefs": {}})
-    with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
-        check_tracer_advection(
-            {"tracer_advection": section, "cppdefs": {"parabolic_splines": True}}
+def test_check_tracer_advection_does_not_read_parabolic_splines():
+    """Forge refuses the switch on these tiers (check_parabolic_splines), so the
+    vertical-scheme rule that pairs with it is never reported here.
+    """
+    check_tracer_advection(
+        {
+            "tracer_advection": {"passive_vertical": "c4"},
+            "cppdefs": {"parabolic_splines": True},
+        }
+    )
+
+
+@pytest.mark.parametrize("on", [True, "true", 1, "not-a-bool"])
+def test_check_parabolic_splines_refuses_the_switch_from_0_18_0(on):
+    with pytest.raises(
+        ValueError, match=r"cppdefs\.parabolic_splines=.*refused.*choose 'spline'"
+    ):
+        check_parabolic_splines(
+            {"parabolic_splines": on}, settings_cls=RunTimeSettingsV0_18_0
         )
+
+
+@pytest.mark.parametrize(
+    "off", [{}, {"parabolic_splines": False}, {"parabolic_splines": None}]
+)
+def test_check_parabolic_splines_accepts_the_switch_off(off):
+    check_parabolic_splines(off, settings_cls=RunTimeSettingsV0_18_0)
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+def test_check_parabolic_splines_leaves_earlier_tiers_alone(settings_cls):
+    check_parabolic_splines({"parabolic_splines": True}, settings_cls=settings_cls)
 
 
 def test_check_tracer_advection_reads_diag_trc_only_with_diagnostics_on():
@@ -4112,13 +4138,11 @@ def test_check_tracer_advection_lists_every_problem():
                     "passive_horizontal": "mpdata",
                     "passive_vertical": "c4",
                 },
-                "cppdefs": {"parabolic_splines": True},
                 "param": {"nt_cdr_oae": 1},
             }
         )
     message = str(exc.value)
     assert "advects vertically as well" in message
-    assert "parabolic_splines" in message
     assert "CDR_LITE" in message
 
 
@@ -4127,16 +4151,26 @@ def test_validate_run_time_sections_checks_tracer_advection_conflicts():
     not first at configure_build.
     """
     settings = {
-        "tracer_advection": {"passive_vertical": "c4"},
-        "cppdefs": {"parabolic_splines": True},
+        "tracer_advection": {"passive_horizontal": "mpdata", "passive_vertical": "c4"}
     }
     errs = validate_run_time_sections(settings, roms_ref="0.18.0")
     assert len(errs) == 1
     assert "tracer_advection: " in errs[0]
-    assert "parabolic_splines" in errs[0]
-    ok = {**settings, "cppdefs": {"parabolic_splines": False}}
+    assert "advects vertically as well" in errs[0]
+    ok = {"tracer_advection": {"passive_horizontal": "mpdata"}}
     assert validate_run_time_sections(ok, roms_ref="0.18.0") == []
     assert validate_run_time_sections({"cppdefs": {}}, roms_ref="0.18.0") == []
+
+
+def test_validate_run_time_sections_refuses_parabolic_splines_from_0_18_0():
+    """Keyed on the tier: a blueprint carried over from 0.17 without the
+    tracer_advection section is refused too, and 0.17 keeps the switch.
+    """
+    settings = {"cppdefs": {"parabolic_splines": True}}
+    errs = validate_run_time_sections(settings, roms_ref="0.18.0")
+    assert len(errs) == 1
+    assert "choose 'spline'" in errs[0]
+    assert validate_run_time_sections(settings, roms_ref="0.17.1") == []
 
 
 def test_validate_run_time_sections_checks_the_tendency_limit_against_marbl():

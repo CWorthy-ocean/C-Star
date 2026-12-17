@@ -106,6 +106,7 @@ from cstar.applications.forge.namelist_model import (
     check_marbl_step_averages,
     check_output_cadence,
     check_output_streams_divide_rst,
+    check_parabolic_splines,
     check_restoring_flux_output,
     check_rst_period_divisible,
     check_settings_supported,
@@ -1633,7 +1634,8 @@ def build_forge_blueprint(
 
     # ----- tracer advection vs the settings ROMS stops on it with ------------
     # Read off the merged settings (cppdefs, param, diagnostics, upscale_output),
-    # like configure_build.
+    # like configure_build; from 0.18.0 the spline switch is refused.
+    check_parabolic_splines(settings["cppdefs"], settings_cls=settings_cls)
     check_tracer_advection(settings)
 
     # ----- DIAGNOSTICS with ParallelIO needs ucla-roms >= 0.13.1 -------------

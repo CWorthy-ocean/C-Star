@@ -3778,97 +3778,15 @@ def _html_texts(widget) -> str:
     return " ".join(parts)
 
 
-def test_tracer_advection_note_says_what_default_means():
-    """The Tracer advection section carries a note naming the scheme a vertical
-    ``default`` stands for, in the Physics & subgrid tuning pane.
+def test_tracer_advection_note_says_what_the_vertical_schemes_are():
+    """The Tracer advection section carries a note saying what each vertical
+    scheme is, in the Physics & subgrid tuning pane.
     """
     wiz = _wizard_for_a_0_18_model()
     titles = list(wiz.editor._pane_sections)  # index-aligned with the panes
     pane = wiz.editor.accordion.children[titles.index("Physics & subgrid tuning")]
     text = _html_texts(pane)
-    assert "A vertical scheme of “default” is u3" in text
-    assert "Parabolic-spline vertical tracer advection" in text
-
-
-_PHYSICS_PANE = "Physics & subgrid tuning"
-
-
-def _parent_of(box, widget):
-    """The container under ``box`` whose children include ``widget``, or ``None``."""
-    children = list(getattr(box, "children", ()))
-    if any(c is widget for c in children):
-        return box
-    return next(
-        (found for c in children if (found := _parent_of(c, widget)) is not None),
-        None,
-    )
-
-
-def _section_box(wiz: ForgeBlueprintWizard, section: str):
-    """The widget block of ``section`` in the Physics & subgrid tuning pane: the
-    first container after its header.
-    """
-    editor = wiz.editor
-    assert editor is not None
-    header = editor._headers[(_PHYSICS_PANE, section)]
-    children = list(_parent_of(editor.accordion, header).children)
-    i = next(n for n, c in enumerate(children) if c is header)
-    return next(c for c in children[i + 1 :] if hasattr(c, "children"))
-
-
-def _contains(box, widget) -> bool:
-    return box is widget or any(
-        _contains(c, widget) for c in getattr(box, "children", ())
-    )
-
-
-def test_parabolic_splines_shows_with_the_tracer_advection_schemes():
-    """For a model with the tracer advection section, the spline switch (a
-    ``cppdefs`` flag) is drawn in that section, once, and not in the cppdefs
-    block, which keeps its other flags.
-    """
-    wiz = _wizard_for_a_0_18_model()
-    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
-    sponge, _ = wiz.editor._widgets[("cppdefs", "sponge_tune")]
-    assert _contains(_section_box(wiz, "tracer_advection"), splines)
-    cppdefs_box = _section_box(wiz, "cppdefs")
-    assert not _contains(cppdefs_box, splines)
-    assert _contains(cppdefs_box, sponge)
-    pane_fields = wiz.editor._group_fields[_PHYSICS_PANE]["cppdefs"]
-    assert pane_fields.count("parabolic_splines") == 1
-
-
-def test_parabolic_splines_stays_in_the_cppdefs_block_without_tracer_advection():
-    wiz = _implicit_fs_wizard("roms-marbl-0.17-default")
-    assert wiz.config is not None
-    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
-    assert _contains(_section_box(wiz, "cppdefs"), splines)
-
-
-def test_parabolic_splines_returns_to_the_cppdefs_block_on_an_older_pin():
-    """With the 0.18 model set to a release before 0.18.0, the tracer advection
-    section is gated out, so the spline switch goes back to the cppdefs block.
-    """
-    wiz = _wizard_for_a_0_18_model()
-    wiz.model_card.roms_ref.value = "0.17.1"
-    assert wiz.editor is not None
-    assert ("tracer_advection", "active_horizontal") not in wiz.editor._widgets
-    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
-    assert _contains(_section_box(wiz, "cppdefs"), splines)
-
-
-def test_hosted_parabolic_splines_edit_reaches_the_blueprint():
-    """The hosted switch still edits ``cppdefs.parabolic_splines``, and the
-    validation sees it against the vertical schemes.
-    """
-    wiz = _wizard_for_a_0_18_model()
-    widgets = wiz.editor._widgets
-    widgets[("cppdefs", "parabolic_splines")][0].value = True
-    assert wiz.config is not None
-    assert wiz.config.model_settings["cppdefs"]["parabolic_splines"] is True
-    assert "Blueprint is valid" in wiz.review_card.validation.value
-    widgets[("tracer_advection", "passive_vertical")][0].value = "c4"
-    assert "parabolic_splines" in wiz.review_card.validation.value
+    assert "Vertical schemes: u3 is a C4 predictor with a U3 corrector" in text
 
 
 def _default_label(widget) -> str:
@@ -3877,8 +3795,8 @@ def _default_label(widget) -> str:
 
 def test_vertical_default_option_names_the_scheme_in_effect():
     """A vertical dropdown's ``default`` option reads as the scheme it stands for:
-    u3, spline while the spline switch is on, or the horizontal scheme when that
-    is not u3. Relabelling keeps the selection and records no override.
+    u3, or the horizontal scheme when that is not u3 (hsimt and mpdata advect
+    vertically too). Relabelling keeps the selection and records no override.
     """
     wiz = _wizard_for_a_0_18_model()
     widgets = wiz.editor._widgets
@@ -3887,18 +3805,12 @@ def test_vertical_default_option_names_the_scheme_in_effect():
     assert active_v.label == passive_v.label == "default (u3)"
     assert (active_v.value, passive_v.value) == ("default", "default")
 
-    widgets[("cppdefs", "parabolic_splines")][0].value = True
-    assert active_v.label == passive_v.label == "default (spline)"
-    assert (active_v.value, passive_v.value) == ("default", "default")
-    assert set(wiz._active_overrides) == {("cppdefs", "parabolic_splines")}
-
     passive_v.value = "c4"
     widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"
     assert passive_v.value == "c4"  # kept through the relabel
     assert _default_label(passive_v) == "default (mpdata)"
-    assert _default_label(active_v) == "default (spline)"
+    assert _default_label(active_v) == "default (u3)"
     assert set(wiz._active_overrides) == {
-        ("cppdefs", "parabolic_splines"),
         ("tracer_advection", "passive_vertical"),
         ("tracer_advection", "passive_horizontal"),
     }
@@ -3924,10 +3836,10 @@ def test_relabelling_a_vertical_dropdown_is_not_an_edit():
         settings_cls=RunTimeSettingsV0_18_0,
     )
     passive_v = editor._widgets[("tracer_advection", "passive_vertical")][0]
-    editor._widgets[("cppdefs", "parabolic_splines")][0].value = True
-    assert _default_label(passive_v) == "default (spline)"
+    editor._widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
+    assert _default_label(passive_v) == "default (hsimt)"
     assert passive_v.value == "c4"
-    assert edits == [("cppdefs", "parabolic_splines")]
+    assert edits == [("tracer_advection", "passive_horizontal")]
 
 
 def test_sync_sets_a_relabelled_vertical_dropdown():
@@ -3940,6 +3852,43 @@ def test_sync_sets_a_relabelled_vertical_dropdown():
     settings["tracer_advection"]["passive_vertical"] = "c4"
     wiz.editor.sync(settings)
     assert passive_v.value == "c4"
+
+
+def test_parabolic_splines_switch_hidden_from_0_18_while_off():
+    """From ucla-roms 0.18.0 splines are a vertical scheme (``spline``) and Forge
+    refuses the switch, so the wizard hides it while off. A blueprint loaded with
+    it on shows it, refused, until it is turned off.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    assert wiz.editor is not None and wiz.config is not None
+    splines = wiz.editor._widgets[("cppdefs", "parabolic_splines")][0]
+    assert splines.value is False
+    assert splines.layout.display == "none"
+
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["cppdefs"]["parabolic_splines"] = True
+    wiz.editor.sync(settings)
+    assert splines.layout.display == ""
+    assert "choose 'spline'" in wiz.review_card.validation.value
+    splines.value = False
+    assert splines.layout.display == "none"
+    assert "Blueprint is valid" in wiz.review_card.validation.value
+
+
+@pytest.mark.parametrize(
+    ("model", "pin"),
+    [("roms-marbl-0.17-default", None), ("roms-marbl-0.18-default", "0.17.1")],
+)
+def test_parabolic_splines_switch_shown_before_0_18(model, pin):
+    """A release before 0.18.0 reads the switch, so the 0.17 model, and the 0.18
+    model set to 0.17.1, show it.
+    """
+    wiz = _implicit_fs_wizard(model)
+    if pin is not None:
+        wiz.model_card.roms_ref.value = pin
+    assert wiz.editor is not None
+    splines = wiz.editor._widgets[("cppdefs", "parabolic_splines")][0]
+    assert splines.layout.display != "none"
 
 
 def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):

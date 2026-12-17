@@ -248,10 +248,15 @@ coefficients by default, as earlier releases always did; the bundled specs turn
 the smoothing off, because in ucla-roms's North Pacific and California Current
 tests (ucla-roms #571) it eroded the halocline and deepened the winter mixed layer.
 ``hsimt`` and ``mpdata`` advect vertically as well, so they take ``default`` as
-the vertical scheme. Forge refuses, before generating any input, a combination
-ROMS stops on: ``u3`` or ``c4`` vertical with ``cppdefs.parabolic_splines`` (use
-``spline`` instead), ``mpdata`` or the limiter with CDR-LiTE tracers, and
-``hsimt``, ``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
+the vertical scheme. To advect with parabolic splines, choose ``spline`` as a
+block's vertical scheme: from 0.18.0 Forge refuses ``cppdefs.parabolic_splines``
+on, and the wizard shows that switch only for earlier releases, or while a loaded
+blueprint has it on, so it can be turned off. (A ucla_roms
+blueprint can still set ``numerics_settings.parabolic_splines`` in its
+``namelist_overrides``; ROMS then also gives ``hsimt`` and ``mpdata`` blocks a
+spline predictor.) Forge refuses, before generating any input, a combination
+ROMS stops on: ``mpdata`` or the limiter with CDR-LiTE tracers, and ``hsimt``,
+``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
 ``hsimt``, ``mpdata`` and the limiter add work per step; ``mpdata`` is the
 most expensive. The GPU model has no parabolic splines, so Forge refuses ``spline``
 for it. A model pinned to an earlier release refuses any of these

@@ -243,6 +243,9 @@ _FORCED_ON_BY_BGC_MODE: dict[str, dict[tuple[str, str], str]] = {
 # ``roms-marbl-0.14-default``, ``roms-marbl-0.15-default``, ``roms-marbl-0.16-default``,
 # ``roms-marbl-0.17-default``, ``roms-marbl-0.18-default``) -- the editor type-infers
 # a checkbox from the composed bool, so a spec that omits the key shows no widget for it.
+# From ucla-roms 0.18.0 splines are ``tracer_advection``'s ``spline`` vertical scheme
+# and Forge refuses ``parabolic_splines`` on (``check_parabolic_splines``), so
+# ``_apply_field_rules`` shows that switch there only while it is on.
 #
 # ``bgc``/``marbl_bgc`` are SPLIT at field granularity along the existing
 # ``PARTIAL_OUTPUT_SECTIONS`` seam (the same split the OutputSpec dropdown seeds):
@@ -373,10 +376,9 @@ _SECTION_NOTES: dict[str, str] = {
     ),
     # What ucla-roms' namelist.nml says the vertical schemes are (0.18.0).
     "tracer_advection": (
-        "A vertical scheme of “default” is u3 (C4 predictor, U3 corrector), or "
-        "parabolic splines while “Parabolic-spline vertical tracer advection” is on. "
-        "c4 uses C4 in both steps. With hsimt or mpdata, the horizontal scheme "
-        "advects vertically too."
+        "Vertical schemes: u3 is a C4 predictor with a U3 corrector, c4 uses C4 in "
+        "both steps, and spline uses parabolic splines. With hsimt or mpdata, the "
+        "horizontal scheme advects vertically too."
     ),
 }
 
@@ -636,28 +638,15 @@ def _hosted_keys(section: str) -> tuple[tuple[str, str], ...]:
     return tuple(dict.fromkeys(k for k in entries if isinstance(k, tuple)))
 
 
-# Advanced-pane sections that show a field of another section of the same pane: the
-# spline switch sits with the tracer-advection schemes it chooses between (a vertical
-# ``default`` is splines while it is on). A spec without the host section (ucla-roms
-# before 0.18.0) keeps the field in its own section's block.
-_PANE_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
-    "tracer_advection": (("cppdefs", "parabolic_splines"),),
-}
-
-# Host section -> the fields of other sections it shows: the Output card's table and
-# grid entries, and :data:`_PANE_HOSTED_FIELDS`. Such a field is built with its host
-# (see _SettingsEditor._build_section) yet keyed by its real ``(section, field)``, so
-# overrides, sync and load-back never see where it is drawn; a later section of the
-# host's group leaves it out of its own block (see _SettingsEditor._build_group).
-_OUTPUT_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+# Host section -> the fields of other sections it shows. Such a field is built with
+# its host (see _SettingsEditor._build_section) yet keyed by its real
+# ``(section, field)``, so overrides, sync and load-back never see where it is drawn.
+_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
     section: hosted
     for section in {*_OUTPUT_TABLES, *_VARIABLE_GRIDS}
     if (hosted := _hosted_keys(section))
 }
-_HOSTED_FIELDS = {**_OUTPUT_HOSTED_FIELDS, **_PANE_HOSTED_FIELDS}
-_OUTPUT_HOSTED_KEYS = frozenset(
-    key for keys in _OUTPUT_HOSTED_FIELDS.values() for key in keys
-)
+_HOSTED_KEYS = frozenset(key for keys in _HOSTED_FIELDS.values() for key in keys)
 
 
 # Output-table rows whose stream writes a record at the run's first step as well
@@ -980,8 +969,7 @@ _VERSION_GATED_SECTIONS = version_gated_section_names()
 # marbl/use_pio/cdr_forcing/co2_tvarying/sal_restore/tides) is resolver-derived and
 # has no widget anywhere, except ``diagnostics``, which the Output card's diagnostics
 # row hosts; leaving it out of both sets keeps it that way even if a future pane adds
-# "cppdefs" without remembering to scope it down. ``parabolic_splines`` shows under
-# Tracer advection instead when the spec has that section (_PANE_HOSTED_FIELDS).
+# "cppdefs" without remembering to scope it down.
 _CPPDEFS_PANE_FIELDS: dict[str, frozenset[str]] = {
     "Physics & subgrid tuning": frozenset(
         {"sponge_tune", "parabolic_splines", "upstream_ts_land_curv"}
@@ -1041,9 +1029,9 @@ def _in_output_card(section: str, field: str | None) -> bool:
     "More output streams"), nesting role aside -- the one placement predicate behind
     the Output chip's count, so the Output and Advanced chips partition the overrides.
     Distinct from ``_is_output_key``, which is OutputSpec ownership. A field hosted
-    by an Output-card section (see :data:`_OUTPUT_HOSTED_FIELDS`) is placed there too.
+    by an Output-card section (see :data:`_HOSTED_FIELDS`) is placed there too.
     """
-    if (section, field) in _OUTPUT_HOSTED_KEYS:
+    if (section, field) in _HOSTED_KEYS:
         return True
     if section not in _OUTPUT_MAIN_SECTIONS and section not in _OUTPUT_MORE_SECTIONS:
         return False
@@ -1322,23 +1310,17 @@ class _SettingsEditor:
         W = self.W
         place = _OUTPUT_CARD if group in _OUTPUT_GROUPS else group
         blocks: list[Any] = []
-        # section -> its fields an earlier section of this group hosts, left out of
-        # its own block so each shows once.
-        hosted_here: dict[str, set[str | None]] = {}
         for section in members:
             if section not in model_settings or self._gated_out(section):
                 continue
             include, exclude = _split_fields(place, section)
-            exclude = exclude | frozenset(hosted_here.get(section, ()))
             box, fields, hosted = self._build_section(
                 section, model_settings, include, exclude
             )
-            for guest, guest_fields in hosted.items():
-                hosted_here.setdefault(guest, set()).update(guest_fields)
             if not fields:
                 continue
             group_fields = self._group_fields.setdefault(group, {})
-            group_fields.setdefault(section, []).extend(fields)
+            group_fields[section] = fields
             if hosted:
                 self._hosted[(group, section)] = hosted
             for guest, guest_fields in hosted.items():
@@ -1489,7 +1471,8 @@ class _SettingsEditor:
     def _apply_field_rules(self) -> None:
         """Show/hide and enable/disable ocean_vars/CDR-output-stream widgets (and
         ``marbl_bgc.constant_fe_value``, the ``implicit_fs`` solver settings, the
-        ``tracer_advection`` vertical schemes) from their CURRENT values -- never mutates a value, only visibility/``disabled``
+        ``tracer_advection`` vertical schemes, ``cppdefs.parabolic_splines`` from
+        0.18.0) from their CURRENT values -- never mutates a value, only visibility/``disabled``
         and the label of the vertical schemes' ``'default'`` option.
 
         Rationale: the dependent fields are meaningless (and ignored by the
@@ -1541,7 +1524,14 @@ class _SettingsEditor:
                     fs_mode[0].value != FS_MODE_SPLIT,
                 )
 
+        # From ucla-roms 0.18.0 (the tiers with tracer_advection) splines are a
+        # vertical scheme and Forge refuses the switch: it shows only while on, so
+        # a loaded blueprint's can be turned off. Forge writes it off there, so a
+        # vertical "default" is never splines.
+        splines_superseded = "tracer_advection" in self._settings_cls.model_fields
         splines = self._widgets.get(("cppdefs", "parabolic_splines"))
+        if splines_superseded:
+            _show(splines, bool(splines and splines[0].value))
         for horizontal, vertical in _TRACER_ADVECTION_BLOCKS:
             master = self._widgets.get(("tracer_advection", horizontal))
             dependent = self._widgets.get(("tracer_advection", vertical))
@@ -1554,10 +1544,7 @@ class _SettingsEditor:
                 )
                 self._label_default_option(
                     dependent[0],
-                    default_vertical_scheme(
-                        master[0].value,
-                        parabolic_splines=bool(splines and splines[0].value),
-                    ),
+                    default_vertical_scheme(master[0].value, parabolic_splines=False),
                 )
 
         for section, master_flag in _CDR_STREAM_MASTER_FLAGS.items():

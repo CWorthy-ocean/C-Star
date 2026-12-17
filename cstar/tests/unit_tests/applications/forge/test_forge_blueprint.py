@@ -3714,12 +3714,16 @@ def test_resolver_rejects_a_tracer_advection_conflict():
     """The resolver refuses a tracer-advection scheme ROMS stops on with another
     setting, reading the merged cppdefs like ``configure_build``.
     """
-    with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
+    with pytest.raises(ValueError, match=r"tracer_advection: .*advects vertically"):
         _build(
             model_path=_MODEL_PATH_ROMS0170,
             roms_ref="0.18.0",
-            compile_time_overrides={"cppdefs": {"parabolic_splines": True}},
-            run_time_overrides={"tracer_advection": {"passive_vertical": "c4"}},
+            run_time_overrides={
+                "tracer_advection": {
+                    "passive_horizontal": "mpdata",
+                    "passive_vertical": "c4",
+                }
+            },
         )
     cfg = _build(
         model_path=_MODEL_PATH_ROMS0170,
@@ -3727,6 +3731,26 @@ def test_resolver_rejects_a_tracer_advection_conflict():
         run_time_overrides={"tracer_advection": {"passive_vertical": "c4"}},
     )
     assert cfg.model_settings["tracer_advection"] == {"passive_vertical": "c4"}
+
+
+def test_resolver_refuses_parabolic_splines_from_0_18_0():
+    """From 0.18.0 the resolver refuses the spline switch on the merged cppdefs,
+    whatever the spec (here the 0.17 spec, which has no tracer_advection section);
+    0.17.1 keeps it.
+    """
+    overrides = {"cppdefs": {"parabolic_splines": True}}
+    with pytest.raises(ValueError, match=r"parabolic_splines.*choose 'spline'"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            compile_time_overrides=overrides,
+        )
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.17.1",
+        compile_time_overrides=overrides,
+    )
+    assert cfg.model_settings["cppdefs"]["parabolic_splines"] is True
 
 
 @pytest.mark.parametrize(

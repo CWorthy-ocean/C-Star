@@ -369,7 +369,6 @@ class TestStoredBlueprints:
             {"tracer_advection": {"passive_vertical": "spline"}},
             "passive_vertical = 'spline'",
         ),
-        ("0.3.1", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
         (
             "0.3.1",
             {
@@ -401,6 +400,14 @@ class TestStoredBlueprints:
         with pytest.raises(InvalidForgeBlueprintError, match=text):
             process_forge_blueprint(self._stored(pin, edit), executor_factory=factory)
         assert calls == []
+
+    def test_parabolic_splines_on_0_3_1_is_refused_as_on_the_cpu(self) -> None:
+        """0.3.1 reads the 0.18 namelist, where Forge refuses the spline switch
+        for every model (check_parabolic_splines), before the GPU guard runs.
+        """
+        stored = self._stored("0.3.1", {"cppdefs": {"parabolic_splines": True}})
+        problems = blueprint_problems(stored)
+        assert any("cppdefs.parabolic_splines" in p for p in problems), problems
 
     @pytest.mark.parametrize("value", [False, "false"])
     def test_lmd_vsmooth_off_is_accepted_on_0_3_1(self, value: object) -> None:

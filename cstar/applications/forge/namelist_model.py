@@ -3015,7 +3015,9 @@ def check_tracer_advection(settings: Mapping[str, Any]) -> None:
     time), :func:`validate_run_time_sections` (stored blueprints, before data
     staging), and the executor's ``configure_build`` (the build-time net).
     Returns at once for settings without the section (a tier before 0.18.0, whose
-    default-valued section is pruned).
+    default-valued section is pruned). ``cppdefs.parabolic_splines`` is not read:
+    on these tiers Forge refuses it (:func:`check_parabolic_splines`) and writes
+    it off.
 
     Raises ``ValueError``, listing every problem.
     """
@@ -3036,7 +3038,7 @@ def check_tracer_advection(settings: Mapping[str, Any]) -> None:
         TracerAdvectionSettings(
             **TracerAdvectionCfg.model_validate(section).model_dump()
         ),
-        parabolic_splines=_flag_requested(cppdefs.get("parabolic_splines")),
+        parabolic_splines=False,  # refused by check_parabolic_splines
         adv_isoneutral=False,  # Forge has no such setting; the namelist default
         # diag_trc is read only with the DIAGNOSTICS partner key on, which is what
         # _cppdefs_namelist_values writes.
@@ -3050,9 +3052,37 @@ def check_tracer_advection(settings: Mapping[str, Any]) -> None:
     if problems:
         raise ValueError(
             "tracer_advection: " + "; ".join(problems) + ". In Forge's settings "
-            "these are tracer_advection, cppdefs.parabolic_splines, "
-            "diagnostics.diag_trc, upscale_output.do_upscale and param's nt_cdr_* "
-            "keys."
+            "these are tracer_advection, diagnostics.diag_trc, "
+            "upscale_output.do_upscale and param's nt_cdr_* keys."
+        )
+
+
+def check_parabolic_splines(
+    cppdefs: Mapping[str, Any], *, settings_cls: type[_SettingsSection]
+) -> None:
+    """Refuse ``cppdefs.parabolic_splines`` on from ucla-roms 0.18.0 (the tiers
+    with ``tracer_advection``), where splines are a vertical scheme.
+
+    ucla-roms 0.18.0 reads the switch only to make every block's ``'default'``
+    vertical scheme ``'spline'``, and it also gives an hsimt or mpdata block a
+    spline predictor, which no Forge setting chooses. Forge offers splines as
+    ``tracer_advection``'s ``'spline'`` and refuses the switch rather than
+    translating it; a ucla_roms blueprint can still set
+    ``numerics_settings.parabolic_splines`` through ``namelist_overrides``.
+    Shared by the resolver, :func:`validate_run_time_sections` and the executor's
+    ``configure_build``, like :func:`check_tracer_advection`.
+
+    Raises ``ValueError`` when the switch is on and the tier has the section.
+    """
+    if "tracer_advection" not in settings_cls.model_fields:
+        return
+    if _flag_requested(cppdefs.get("parabolic_splines")):
+        raise ValueError(
+            f"cppdefs.parabolic_splines={cppdefs['parabolic_splines']!r} is refused "
+            f"from ucla-roms {format_roms_version(UCLA_ROMS_0_18_0)}, where splines "
+            "are a vertical tracer-advection scheme: turn it off, and to advect "
+            "with splines choose 'spline' as a block's vertical scheme "
+            "(tracer_advection.active_vertical, tracer_advection.passive_vertical)."
         )
 
 
@@ -4349,6 +4379,14 @@ def validate_run_time_sections(
             )
         except ValueError as exc:
             errors.append(str(exc))
+    # And the spline switch, which a tier with tracer_advection refuses: keyed on
+    # the tier, so a blueprint carried over without the section is caught too.
+    try:
+        check_parabolic_splines(
+            settings.get("cppdefs") or {}, settings_cls=settings_cls
+        )
+    except ValueError as exc:
+        errors.append(str(exc))
     # And tracer advection vs the settings ROMS stops on it with (cppdefs, param,
     # diagnostics, upscale_output): each is read when present, so a partial dict
     # checks what it carries. A tier without the section skips it, and so does an

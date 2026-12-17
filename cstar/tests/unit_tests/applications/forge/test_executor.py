@@ -5034,9 +5034,9 @@ class TestGoldenNamelist:
     def test_configure_build_rejects_tracer_advection_conflicts_end_to_end(
         self, mock_grid, tmp_path
     ):
-        """A stored blueprint whose tracer-advection scheme ROMS stops on with
-        another setting (a vertical scheme with ``cppdefs.parabolic_splines``) must
-        fail at configure_build, before the build is spent.
+        """A stored blueprint whose tracer-advection settings ROMS stops on (a
+        vertical scheme with mpdata), or with the spline switch Forge refuses from
+        0.18.0, must fail at configure_build, before the build is spent.
         """
         cfg, builder = self._generate_inputs_no_cdr_forcing(
             mock_grid,
@@ -5048,7 +5048,12 @@ class TestGoldenNamelist:
         self._configure_build_for(cfg, builder)  # parabolic_splines is off in the spec
 
         cfg.model_settings["cppdefs"]["parabolic_splines"] = True
-        with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
+        with pytest.raises(ValueError, match=r"parabolic_splines.*choose 'spline'"):
+            self._configure_build_for(cfg, builder)
+
+        cfg.model_settings["cppdefs"]["parabolic_splines"] = False
+        cfg.model_settings["tracer_advection"]["passive_horizontal"] = "mpdata"
+        with pytest.raises(ValueError, match=r"tracer_advection: .*advects vertically"):
             self._configure_build_for(cfg, builder)
 
     @pytest.mark.parametrize(
