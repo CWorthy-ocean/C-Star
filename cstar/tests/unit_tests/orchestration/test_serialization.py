@@ -23,6 +23,8 @@ from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import (
     anchor_blueprint_file,
     anchor_relative_path,
+    anchored_local_copy,
+    collect_locations,
     deserialize,
     deserialize_all,
     load_blueprint,
@@ -1374,3 +1376,43 @@ class _Doc(BaseModel):
 def test_model_to_yaml_excludes_defaults() -> None:
     """Verify a model renders as YAML with its defaults excluded."""
     assert yaml.safe_load(model_to_yaml(_Doc(name="y"))) == {"name": "y"}
+
+
+def test_collect_locations_lists_every_location_in_document_order() -> None:
+    """Verify nested mappings and lists are walked, and only strings are kept."""
+    node = {
+        "forcing": {"location": "a.nc"},
+        "doses": [{"location": "b.csv"}, {"location": {"not": "a string"}}],
+        "nested": {"deeper": {"location": "a.nc"}},
+        "location_hint": "not a location",
+    }
+
+    assert collect_locations(node) == ["a.nc", "b.csv", "a.nc"]
+
+
+def test_anchored_local_copy_anchors_only_a_downloaded_blueprint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serve_remote_files: dict[str, Path],
+) -> None:
+    """Verify a downloaded copy has its relative locations anchored to the working
+    directory, and a local file is given as it is, unchanged.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    local = source / "bp.yaml"
+    local.write_text("name: x\nforcing:\n  location: data.nc\n")
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    uri = "https://example.org/blueprints/bp.yaml"
+    serve_remote_files[uri] = local
+
+    with anchored_local_copy(uri) as copy:
+        assert copy != local
+        anchored = yaml.safe_load(copy.read_text())
+    assert anchored["forcing"]["location"] == (workdir.resolve() / "data.nc").as_posix()
+
+    with anchored_local_copy(str(local)) as same:
+        assert same == local.resolve()
+    assert yaml.safe_load(local.read_text())["forcing"]["location"] == "data.nc"

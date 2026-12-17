@@ -4,7 +4,8 @@ import errno
 import os
 import re
 import typing as t
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PosixPath
 from urllib.parse import urlsplit
@@ -381,6 +382,29 @@ def _map_locations(node: t.Any, fn: Callable[[str], str]) -> t.Any:
     return node
 
 
+def collect_locations(node: t.Any) -> list[str]:
+    """List the string values under `LOCATION_KEY` in a raw mapping.
+
+    Parameters
+    ----------
+    node : Any
+        The raw mapping (or any nested part of one); mappings and lists are walked.
+
+    Returns
+    -------
+    list[str]
+        Every location, in document order, repeats included.
+    """
+    found: list[str] = []
+
+    def keep(text: str) -> str:
+        found.append(text)
+        return text
+
+    _map_locations(node, keep)
+    return found
+
+
 def anchor_locations(node: t.Any, base_dir: Path, *, strict: bool = True) -> t.Any:
     """Make every relative `location` in a raw blueprint mapping absolute.
 
@@ -547,6 +571,31 @@ def anchor_blueprint_file(path: Path, base_dir: Path) -> None:
     anchored = anchor_locations(raw, base_dir, strict=False)
     text = yaml.safe_dump(anchored, sort_keys=False, default_flow_style=False)
     path.write_text(text, encoding="utf-8")
+
+
+@contextmanager
+def anchored_local_copy(uri: str) -> Generator[Path, None, None]:
+    """Give a local copy of a blueprint whose relative locations a run would read.
+
+    `local_copy`, except that a downloaded copy is rewritten with its relative
+    locations anchored to the working directory (`anchor_blueprint_file`), as every
+    command that runs or migrates a blueprint from a URL reads them. A local file is
+    given as it is: `load_blueprint` anchors it to its own directory.
+
+    Parameters
+    ----------
+    uri : str
+        A path or URL supplied by a user.
+
+    Yields
+    ------
+    Path
+        The local file.
+    """
+    with local_copy(uri) as path:
+        if is_remote_resource(uri):
+            anchor_blueprint_file(path, Path.cwd())
+        yield path
 
 
 def load_blueprint(path: Path | str, klass: type[_T], *, anchor: bool = True) -> _T:
@@ -748,7 +797,7 @@ def validate_serialized_entity(
     anchor : bool
         Load a blueprint as a run loads it: the relative locations of a local
         file resolve against the file's directory (`load_blueprint`), and those of
-        a downloaded one against the working directory (`anchor_blueprint_file`).
+        a downloaded one against the working directory (`anchored_local_copy`).
 
     Returns
     -------
@@ -758,15 +807,12 @@ def validate_serialized_entity(
     item: _T | None = None
 
     try:
-        with local_copy(str(path)) as wp_path:
-            if anchor:
+        if anchor:
+            with anchored_local_copy(str(path)) as wp_path:
                 remote = is_remote_resource(str(path))
-                if remote:
-                    # a downloaded copy has no folder of its own: as `blueprint
-                    # run` does, its relative locations are the working directory's
-                    anchor_blueprint_file(wp_path, Path.cwd())
                 item = load_blueprint(wp_path, item_type, anchor=not remote)
-            else:
+        else:
+            with local_copy(str(path)) as wp_path:
                 item = deserialize(wp_path, item_type)
     except ValidationError as ex:
         # each problem with its place in the file, not pydantic's input dump
