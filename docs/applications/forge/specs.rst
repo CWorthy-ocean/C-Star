@@ -135,6 +135,13 @@ A ModelSpec file has this shape:
    Details are in
    :doc:`../../developers/forge_templates`.
 
+   The run-time ``marbl_in`` holds MARBL's settings in MKS units (lengths in
+   m), because ucla-roms and roms-marbl-gpu start MARBL in MKS and MARBL
+   uses the file's values as given. A ``marbl_in`` you supply yourself must
+   be in MKS too: generate it with MARBL's
+   ``MARBL_generate_settings_file.py -u mks``, not the generator's default
+   of cgs. ucla-roms releases after 0.17.1 stop at start-up on a cgs file.
+
    The ucla-roms pin decides which namelist Forge writes. A release tag
    (``commit: 0.13.0``) selects that release's namelist exactly; a commit hash
    selects the release it descends from; a branch gets the newest namelist

@@ -58,7 +58,7 @@ relative to that template repository's root. For example:
 .. code-block:: yaml
 
    code:
-     templates_commit: 1d3f643e03651e493369a68871012e5b980d66ee  # C-Star: templates DIAGNOSTICS on cppdefs.diagnostics
+     templates_commit: 6647c10171c169154f8cf5c6f23d97fd4394664a  # C-Star: MKS marbl_in (ucla-roms PR 572)
      templates_compile_time:
        directory: cstar/additional_files/templates/forge/compile-time
        files:
@@ -85,6 +85,17 @@ actual content in
 which asserts every bundled spec takes the local fast path below. A template
 edit that isn't followed by re-pinning makes the bundled copy's hash diverge
 from the authored one, so that test fails.
+
+``templates_commit`` must name a commit that ``git clone`` reaches, because
+the fetch path checks it out of a fresh clone. C-Star squash-merges pull
+requests, so the commit that edits a template is not on ``main`` afterwards,
+and once its branch is deleted no clone reaches it. Re-pin in two pull
+requests: the first edits the template and pins its own branch commit, which
+keeps the bundled copy on the fast path; after it merges, a second moves
+every pin to the squash commit on ``main``, where the files, and so
+``file_hashes``, are the same. Keep the first branch until the second merges,
+and cut no release in between. Re-pin after the first branch's last rebase,
+since a rebase changes the commit.
 
 Staging: bundled copy vs. fetching the pinned commit
 --------------------------------------------------------
