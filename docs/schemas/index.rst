@@ -91,6 +91,10 @@ executes a UCLA-ROMS simulation on GPUs (roms-marbl-gpu).
 - :download:`UCLA-ROMS GPU Blueprint Schema v2.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.2.0.0.json>`:
   ``nesting_info`` maps the child grid's name to its nesting dataset; the GPU
   model reads one child.
+- :download:`UCLA-ROMS GPU Blueprint Schema v2.0.1 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.2.0.1.json>`:
+  the ``code.run_time`` description names the namelist each roms-marbl-gpu release
+  reads (the ucla-roms 0.17.0 namelist for 0.2.0 and 0.3.0, the 0.18.0 one from
+  0.3.1).
 
 ROMS-MARBL Blueprint (earlier name)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -741,7 +741,7 @@ def test_the_guard_is_selected_by_the_release_the_schema_reads():
     assert _GPU_VALUE_STOPS_V0_3_1[: len(_GPU_VALUE_STOPS_V0_2_0)] == (
         _GPU_VALUE_STOPS_V0_2_0
     )
-    assert len(_GPU_VALUE_STOPS_V0_3_1) == len(_GPU_VALUE_STOPS_V0_2_0) + 2
+    assert len(_GPU_VALUE_STOPS_V0_3_1) == len(_GPU_VALUE_STOPS_V0_2_0) + 3
 
 
 @pytest.mark.parametrize("key", SPLINE_BLOCKS)
@@ -786,6 +786,70 @@ def test_live_0_18_0_namelists_pass_on_0_3_1_but_for_a_spline_scheme():
     _no_warnings(cpu, V0_3_1)
     cpu.tracer_advection_settings.passive_vertical = "spline"
     assert "passive_vertical = 'spline'" in str(_stops_v0_3_1(cpu))
+
+
+def _mpdata_settings(
+    scheme="mpdata", passive=0, bgc=0, oae=0, dor=0
+) -> dict[str, dict[str, object]]:
+    return {
+        "tracer_advection_settings": {"passive_horizontal": scheme},
+        "param_settings": {
+            "nt_passive": passive,
+            "nt_bgc": bgc,
+            "nt_cdr_oae": oae,
+            "nt_cdr_dor": dor,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"passive": 128},
+        {"passive": 96, "bgc": 32},
+        {"passive": 100, "bgc": 20, "oae": 2, "dor": 4},  # 100 + 20 + 4 + 4 = 128
+    ],
+)
+def test_mpdata_runs_on_128_passive_tracers(counts):
+    _no_warnings(_mpdata_settings(**counts), V0_3_1)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"passive": 129},
+        {"passive": 97, "bgc": 32},
+        {"bgc": 32, "oae": 48, "dor": 1},  # 32 + 96 + 1 = 129
+        {"passive": 100, "bgc": 20, "oae": 2, "dor": 5},  # 129
+    ],
+)
+def test_mpdata_stops_on_more_than_128_passive_tracers(counts):
+    error = _stops_v0_3_1(_mpdata_settings(**counts))
+    assert "passive_horizontal = 'mpdata': MPDATA runs at most 128 passive" in str(
+        error
+    )
+    assert (error.section, error.keys) == (
+        "tracer_advection_settings",
+        ("passive_horizontal",),
+    )
+
+
+@pytest.mark.parametrize("scheme", ["u3", "hsimt"])
+def test_other_horizontal_schemes_have_no_tracer_limit(scheme):
+    _no_warnings(_mpdata_settings(scheme, passive=300), V0_3_1)
+
+
+def test_the_mpdata_limit_needs_every_count():
+    """A partial mapping without a count does not fire (the composed namelist is
+    checked again before launch).
+    """
+    settings = _mpdata_settings(passive=300)
+    del settings["param_settings"]["nt_cdr_dor"]
+    _no_warnings(settings, V0_3_1)
+
+
+def test_the_mpdata_limit_is_no_stop_of_0_2_0():
+    _no_warnings(_mpdata_settings(passive=300), V0_2_0)
 
 
 def test_the_0_3_1_guard_keeps_every_0_2_0_value_stop():

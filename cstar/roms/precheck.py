@@ -139,7 +139,7 @@ import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from cstar.roms.namelist import (
     UCLA_ROMS_0_5_0,
@@ -1936,13 +1936,39 @@ def _spline_stop(key: str) -> _GpuValueStop:
     )
 
 
+GPU_MPDATA_MAX_TRACERS: Final = 128
+"""Most passive tracers roms-marbl-gpu runs MPDATA on (``mpdata_init``,
+``src/device/mpdata.F90:99``: the kernel block size)."""
+
+
 _GPU_VALUE_STOPS_V0_3_1: tuple[_GpuValueStop, ...] = (
     *_GPU_VALUE_STOPS_V0_2_0,
     _spline_stop("active_vertical"),
     _spline_stop("passive_vertical"),
+    _GpuValueStop(
+        "tracer_advection_settings",
+        ("passive_horizontal",),
+        f"passive_horizontal = 'mpdata': MPDATA runs at most {GPU_MPDATA_MAX_TRACERS} "
+        "passive tracers (the kernel block size), and the passive tracers are "
+        "nt_passive + nt_bgc + 2 * nt_cdr_oae + nt_cdr_dor (not temperature and "
+        "salinity)",
+        lambda scheme, passive, bgc, oae, dor: (
+            str(scheme).strip() == "mpdata"
+            and max(passive, 0) + bgc + 2 * oae + dor > GPU_MPDATA_MAX_TRACERS
+        ),
+        also_reads=(
+            ("param_settings", "nt_passive"),
+            ("param_settings", "nt_bgc"),
+            ("param_settings", "nt_cdr_oae"),
+            ("param_settings", "nt_cdr_dor"),
+        ),
+    ),  # passive.F90:250 (alloc_passive), mpdata.F90:99
 )
-"""The stops of roms-marbl-gpu 0.3.1: those of 0.2.0 and the parabolic splines it
-reads from the ucla-roms 0.18.0 namelist but does not implement."""
+"""The stops of roms-marbl-gpu 0.3.1: those of 0.2.0, the parabolic splines it reads
+from the ucla-roms 0.18.0 namelist but does not implement, and the MPDATA tracer
+limit (``ntp`` of ``alloc_passive`` is the MARBL tracers, ``nt_passive`` and the
+CDR_LITE tracers). A partial mapping without every count does not fire; the composed
+namelist is checked again before launch."""
 
 
 @dataclass(frozen=True)

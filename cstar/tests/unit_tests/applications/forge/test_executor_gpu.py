@@ -397,3 +397,20 @@ class TestGpu0_3_1:
                 run_time={"tracer_advection": {"passive_vertical": "spline"}},
             )
         assert not (builder_0_3_1.run_time_code_dir / "namelist.nml").exists()
+
+    def test_mpdata_over_128_passive_tracers_is_refused_before_the_namelist(
+        self, builder_0_3_1, cfg_0_3_1
+    ):
+        """MARBL 32 + 97 passive = 129. The CDR_LITE counts are known only once the
+        inputs are generated; the namelist ``configure_build`` checks holds them.
+        """
+        with pytest.raises(NamelistConsistencyError, match="at most 128 passive"):
+            _configure(
+                builder_0_3_1,
+                cfg_0_3_1,
+                run_time={
+                    "param": {"nt_passive": 97},
+                    "tracer_advection": {"passive_horizontal": "mpdata"},
+                },
+            )
+        assert not (builder_0_3_1.run_time_code_dir / "namelist.nml").exists()

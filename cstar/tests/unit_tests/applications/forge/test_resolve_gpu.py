@@ -296,6 +296,31 @@ class TestGpu0_3_1:
                 run_time_overrides={"tracer_advection": {block: "spline"}},
             )
 
+    @pytest.mark.parametrize(
+        ("nt_passive", "scheme", "refused"),
+        [(97, "mpdata", True), (97, "u3", False), (96, "mpdata", False)],
+    )
+    def test_mpdata_over_128_passive_tracers_is_refused_before_any_input(
+        self, nt_passive: int, scheme: str, refused: bool
+    ) -> None:
+        """MARBL's 32 tracers and ``nt_passive`` count; the CDR_LiTE counts are
+        filled at generation, and ``configure_build`` checks them again.
+        """
+        overrides = {
+            "param": {"nt_passive": nt_passive},
+            "tracer_advection": {"passive_horizontal": scheme},
+        }
+        if refused:
+            with pytest.raises(NamelistConsistencyError, match="at most 128 passive"):
+                _resolve(_GPU_MODEL_0_3_1, run_time_overrides=overrides)
+            return
+        # 96 + 32 is at the limit: nothing here refuses it (the river check for
+        # the extra passive tracers is another rule).
+        try:
+            _resolve(_GPU_MODEL_0_3_1, run_time_overrides=overrides)
+        except ValueError as exc:
+            assert "at most 128 passive" not in str(exc)
+
 
 def test_gpu_spec_resolves_without_compile_time_templates() -> None:
     """The bundled GPU spec has no compile-time templates and resolves to none."""
@@ -345,6 +370,14 @@ class TestStoredBlueprints:
             "passive_vertical = 'spline'",
         ),
         ("0.3.1", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
+        (
+            "0.3.1",
+            {
+                "param": {"nt_passive": 97},
+                "tracer_advection": {"passive_horizontal": "mpdata"},
+            },
+            "at most 128 passive",
+        ),
         ("0.2.0", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
     ]
 
