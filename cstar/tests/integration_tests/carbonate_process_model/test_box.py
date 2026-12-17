@@ -17,9 +17,7 @@ from cstar.tests.integration_tests.cli_harness import make_cli_env, run_cstar
 
 MODEL_REPOSITORY = "https://github.com/CWorthy-ocean/carbonate-process-model.git"
 """Where the model is fetched from."""
-PLACEHOLDER_COMMIT = "0" * 40
-"""Stands in for `MODEL_COMMIT` until the model's C-Star interface is on GitHub."""
-MODEL_COMMIT = PLACEHOLDER_COMMIT
+MODEL_COMMIT = "c05b243e0ee1481d364d9bc282d58ef5b968d5b2"
 """The model commit the box blueprint pins: the first with the C-Star interface."""
 COMMIT_BEFORE_INTERFACE = "e1472138b35b49d640b7a3773560037ca8506dfa"
 """A model commit from before `API_VERSION`, which C-Star refuses."""
@@ -86,11 +84,6 @@ pytestmark = pytest.mark.skipif(
     reason=f"{MODEL_REPOSITORY} cannot be reached (it is private until made public)",
 )
 
-needs_interface = pytest.mark.skipif(
-    MODEL_COMMIT == PLACEHOLDER_COMMIT,
-    reason="no pushed model commit has the C-Star interface yet",
-)
-
 
 @pytest.fixture
 def cli_env(tmp_path: Path, cstar_shim: Path) -> dict[str, str]:
@@ -103,7 +96,6 @@ def _write(path: Path, blueprint: dict[str, object]) -> Path:
     return path
 
 
-@needs_interface
 def test_box_checks_and_runs_with_its_baseline(
     tmp_path: Path, cli_env: dict[str, str]
 ) -> None:
