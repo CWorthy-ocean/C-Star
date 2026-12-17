@@ -3871,6 +3871,77 @@ def test_hosted_parabolic_splines_edit_reaches_the_blueprint():
     assert "parabolic_splines" in wiz.review_card.validation.value
 
 
+def _default_label(widget) -> str:
+    return next(label for label, value in widget.options if value == "default")
+
+
+def test_vertical_default_option_names_the_scheme_in_effect():
+    """A vertical dropdown's ``default`` option reads as the scheme it stands for:
+    u3, spline while the spline switch is on, or the horizontal scheme when that
+    is not u3. Relabelling keeps the selection and records no override.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    widgets = wiz.editor._widgets
+    active_v = widgets[("tracer_advection", "active_vertical")][0]
+    passive_v = widgets[("tracer_advection", "passive_vertical")][0]
+    assert active_v.label == passive_v.label == "default (u3)"
+    assert (active_v.value, passive_v.value) == ("default", "default")
+
+    widgets[("cppdefs", "parabolic_splines")][0].value = True
+    assert active_v.label == passive_v.label == "default (spline)"
+    assert (active_v.value, passive_v.value) == ("default", "default")
+    assert set(wiz._active_overrides) == {("cppdefs", "parabolic_splines")}
+
+    passive_v.value = "c4"
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"
+    assert passive_v.value == "c4"  # kept through the relabel
+    assert _default_label(passive_v) == "default (mpdata)"
+    assert _default_label(active_v) == "default (spline)"
+    assert set(wiz._active_overrides) == {
+        ("cppdefs", "parabolic_splines"),
+        ("tracer_advection", "passive_vertical"),
+        ("tracer_advection", "passive_horizontal"),
+    }
+
+
+def test_relabelling_a_vertical_dropdown_is_not_an_edit():
+    """Relabelling a dropdown that holds a non-default scheme swaps its options,
+    which resets and restores its value: neither change reaches ``on_edit``.
+    """
+    import ipywidgets as W
+
+    from cstar.wizard.settings_editor import _SettingsEditor
+
+    wiz = _wizard_for_a_0_18_model()
+    assert wiz.config is not None
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["tracer_advection"]["passive_vertical"] = "c4"
+    edits: list[tuple[str, str | None]] = []
+    editor = _SettingsEditor(
+        W,
+        settings,
+        on_edit=lambda section, field: edits.append((section, field)),
+        settings_cls=RunTimeSettingsV0_18_0,
+    )
+    passive_v = editor._widgets[("tracer_advection", "passive_vertical")][0]
+    editor._widgets[("cppdefs", "parabolic_splines")][0].value = True
+    assert _default_label(passive_v) == "default (spline)"
+    assert passive_v.value == "c4"
+    assert edits == [("cppdefs", "parabolic_splines")]
+
+
+def test_sync_sets_a_relabelled_vertical_dropdown():
+    """A labelled dropdown still takes a synced value (a loaded blueprint's)."""
+    wiz = _wizard_for_a_0_18_model()
+    passive_v = wiz.editor._widgets[("tracer_advection", "passive_vertical")][0]
+    assert passive_v.label == "default (u3)"
+    assert wiz.config is not None
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["tracer_advection"]["passive_vertical"] = "c4"
+    wiz.editor.sync(settings)
+    assert passive_v.value == "c4"
+
+
 def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
     """A block's vertical scheme is read only while its horizontal scheme is
     ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides a

@@ -24,9 +24,11 @@ from cstar.applications.forge.namelist_model import (
     version_gated_section_names,
 )
 from cstar.applications.forge.resolve import PARTIAL_OUTPUT_SECTIONS
+from cstar.roms.namelist import default_vertical_scheme
 from cstar.wizard.fields import (
     _BOOL_DROPDOWN_FIELDS,
     _base_type,
+    _dd_values,
     _is_optional_number_widget,
     _is_optional_numeric,
     _literal_choices,
@@ -1198,6 +1200,9 @@ class _SettingsEditor:
         # _register_field_rule_observers) so a sync-driven value push never mutates
         # a sibling widget the way a real user edit is allowed to.
         self._syncing_internal = False
+        # True while _label_default_option swaps a dropdown's options and puts its
+        # value back: neither change is an edit, nor a reason to re-run the rules.
+        self._relabeling = False
         # One per output-table row, refreshed when the run window changes.
         self._readouts: list[_StreamReadout] = []
         panes, titles = [], []
@@ -1248,9 +1253,14 @@ class _SettingsEditor:
                 widget.disabled = True
                 widget.tooltip = f"{widget.tooltip or ''} {why}".strip()
         if on_edit is not None:
+
+            def _edited(section: str, field: str | None) -> None:
+                if not self._relabeling:
+                    on_edit(section, field)
+
             for (section, field), (widget, _base) in self._widgets.items():
                 widget.observe(
-                    lambda _ch, s=section, f=field: on_edit(s, f), names="value"
+                    lambda _ch, s=section, f=field: _edited(s, f), names="value"
                 )
         self._register_field_rule_observers()
         self._apply_field_rules()
@@ -1387,7 +1397,7 @@ class _SettingsEditor:
                         # A Dropdown refuses a value outside its options (a
                         # hand-edited blueprint); the validation reports it.
                         options = getattr(widget, "options", None)
-                        if options is None or value in options:
+                        if options is None or value in _dd_values(widget):
                             widget.value = base(value)
                 except (ValueError, TypeError):
                     pass
@@ -1407,7 +1417,8 @@ class _SettingsEditor:
         """
 
         def _rerun(_change=None):
-            self._apply_field_rules()
+            if not self._relabeling:
+                self._apply_field_rules()
 
         keys = [
             ("ocean_vars", "wrt_file_rst"),
@@ -1419,6 +1430,7 @@ class _SettingsEditor:
                 for block in _TRACER_ADVECTION_BLOCKS
                 for key in block
             ],
+            ("cppdefs", "parabolic_splines"),
             _DIAGNOSTICS_SWITCH,
             ("diagnostics", "diag_trc"),
         ]
@@ -1449,10 +1461,36 @@ class _SettingsEditor:
 
             monthly_entry[0].observe(_force_wrt_on_monthly, names="value")
 
+    def _label_default_option(self, widget: Any, scheme: str) -> None:
+        """Label ``widget``'s ``'default'`` option with the ``scheme`` it stands for,
+        e.g. ``default (u3)``, keeping the selection.
+
+        Replacing a dropdown's options resets its value to the first option, so
+        the value is put back while :attr:`_relabeling` keeps both changes from
+        counting as edits. A Text box (a hand-edited value outside the choices)
+        is left alone.
+        """
+        if not hasattr(widget, "options"):
+            return
+        options = tuple(
+            (f"default ({scheme})" if value == "default" else value, value)
+            for value in _dd_values(widget)
+        )
+        if tuple(widget.options) == options:
+            return
+        value = widget.value
+        self._relabeling = True
+        try:
+            widget.options = options
+            widget.value = value
+        finally:
+            self._relabeling = False
+
     def _apply_field_rules(self) -> None:
         """Show/hide and enable/disable ocean_vars/CDR-output-stream widgets (and
         ``marbl_bgc.constant_fe_value``, the ``implicit_fs`` solver settings, the
-        ``tracer_advection`` vertical schemes) from their CURRENT values -- never mutates a value, only visibility/``disabled``.
+        ``tracer_advection`` vertical schemes) from their CURRENT values -- never mutates a value, only visibility/``disabled``
+        and the label of the vertical schemes' ``'default'`` option.
 
         Rationale: the dependent fields are meaningless (and ignored by the
         namelist) once their master switch is off, and `output_period_*` has no
@@ -1503,6 +1541,7 @@ class _SettingsEditor:
                     fs_mode[0].value != FS_MODE_SPLIT,
                 )
 
+        splines = self._widgets.get(("cppdefs", "parabolic_splines"))
         for horizontal, vertical in _TRACER_ADVECTION_BLOCKS:
             master = self._widgets.get(("tracer_advection", horizontal))
             dependent = self._widgets.get(("tracer_advection", vertical))
@@ -1512,6 +1551,13 @@ class _SettingsEditor:
                 _show(
                     dependent,
                     master[0].value == "u3" or dependent[0].value != "default",
+                )
+                self._label_default_option(
+                    dependent[0],
+                    default_vertical_scheme(
+                        master[0].value,
+                        parabolic_splines=bool(splines and splines[0].value),
+                    ),
                 )
 
         for section, master_flag in _CDR_STREAM_MASTER_FLAGS.items():

@@ -49,6 +49,7 @@ from cstar.roms.namelist import (
     _parse_gpu_release,
     _parse_semver,
     check_supported_gpu_release,
+    default_vertical_scheme,
     format_roms_version,
     is_commit_hash,
     namelist_schema_for_ref,
@@ -2506,6 +2507,24 @@ def test_v0_18_0_choice_keys_reject_values_ucla_roms_stops_on(group, key, value)
     """A value outside the key's list is refused."""
     with pytest.raises(ValidationError, match=key):
         RomsNamelistV0_18_0.model_validate(_minimal_v0_18_0(**{group: {key: value}}))
+
+
+@pytest.mark.parametrize(
+    ("horizontal", "parabolic_splines", "scheme"),
+    [
+        ("u3", False, "u3"),
+        ("u3", True, "spline"),
+        ("hsimt", False, "hsimt"),
+        ("hsimt", True, "hsimt"),
+        ("mpdata", True, "mpdata"),
+    ],
+)
+def test_default_vertical_scheme(horizontal, parabolic_splines, scheme):
+    """What ``'default'`` stands for, as the 0.18.0 template's comment says."""
+    assert (
+        default_vertical_scheme(horizontal, parabolic_splines=parabolic_splines)
+        == scheme
+    )
 
 
 def _adv_problems(**tracer_adv_keys: object) -> list[str]:

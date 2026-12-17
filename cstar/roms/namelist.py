@@ -2960,6 +2960,17 @@ class MarblBiogeochemistrySettingsV0_18_0(MarblBiogeochemistrySettingsV0_17_0):
     """Positivity scaling of MARBL's interior tendencies: 'none', 'count' or 'cell'"""
 
 
+def default_vertical_scheme(horizontal: str, *, parabolic_splines: bool) -> str:
+    """The vertical scheme a ``*_vertical = 'default'`` stands for, as ucla-roms
+    0.18.0's ``namelist.nml`` gives it: with a ``'u3'`` horizontal scheme, ``'u3'``
+    (C4 predictor, U3 corrector), or ``'spline'`` with ``parabolic_splines``;
+    ``'hsimt'`` and ``'mpdata'`` advect vertically themselves.
+    """
+    if horizontal != "u3":
+        return horizontal
+    return "spline" if parabolic_splines else "u3"
+
+
 def tracer_advection_problems(
     tracer_adv: TracerAdvectionSettings,
     *,
