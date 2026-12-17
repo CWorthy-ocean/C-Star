@@ -124,7 +124,7 @@ def test_failed_preview_hides_the_old_plot(monkeypatch):
 
         monkeypatch.setattr(roms_tools, "Grid", _outside)
         refresh()
-        assert "does not cover the grid domain" in status.value
+        assert "ValueError" in status.value
         assert "✓" not in status.value
         assert img.layout.display == "none"
 
@@ -132,6 +132,34 @@ def test_failed_preview_hides_the_old_plot(monkeypatch):
     for zoom in (True, False):
         row.zoom_btn.value = zoom
         assert row.plot_img.layout.display == "none"
+
+
+def test_child_preview_asks_to_fix_the_main_grid_first(monkeypatch):
+    """When the main grid can't be built, the child preview says to fix it first
+    instead of showing its error; the child's own error is shown as is.
+    """
+    import roms_tools
+
+    def _grid(**kwargs):
+        if kwargs["nx"] == bad_nx:
+            raise ValueError("data does not cover the grid domain")
+        return _FakeGrid(**kwargs)
+
+    monkeypatch.setattr(roms_tools, "Grid", _grid)
+    monkeypatch.setattr(roms_tools, "plot_nesting", lambda *a, **k: None)
+    card = ForgeBlueprintWizard().domain_card
+    card.nest_enable.value = True
+    row = card._child_rows[0]
+    card.grid_w["nx"].value, row.w["nx"].value = 10, 20
+
+    bad_nx = 10
+    card._on_nest_plot(row)
+    assert "Fix the main grid before previewing this child" in row.plot_status.value
+    assert "does not cover" not in row.plot_status.value
+
+    bad_nx = 20
+    card._on_nest_plot(row)
+    assert "does not cover the grid domain" in row.plot_status.value
 
 
 def test_preview_shows_topography_coverage_warnings(monkeypatch, tmp_path):

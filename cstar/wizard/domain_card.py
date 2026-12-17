@@ -391,12 +391,12 @@ class _ChildRow:
                         ),
                         W.VBox(
                             [
-                                W.HBox(
-                                    [self.plot_btn, self.zoom_btn, self.plot_status]
-                                ),
+                                W.HBox([self.plot_btn, self.zoom_btn]),
+                                self.plot_status,
                                 self.plot_img,
                             ],
-                            layout=W.Layout(padding="0 0 0 20px"),
+                            # as wide as the plot, so a long status line wraps
+                            layout=W.Layout(padding="0 0 0 20px", max_width="620px"),
                         ),
                     ]
                 )
@@ -969,10 +969,11 @@ class DomainCard:
         )
         parent_plot_col = W.VBox(
             [
-                W.HBox([self.parent_plot_btn, self.parent_plot_status]),
+                W.HBox([self.parent_plot_btn]),
+                self.parent_plot_status,
                 self.parent_plot_img,
             ],
-            layout=W.Layout(padding="0 0 0 20px"),
+            layout=W.Layout(padding="0 0 0 20px", max_width="620px"),
         )
         parent_section = components.subsection(
             W,
@@ -2149,7 +2150,13 @@ class DomainCard:
             # This grid as Derive and the grid plot build it: an attached grid
             # file, or the kwargs a save writes with its topography resolved for
             # this machine.
-            this_grid = self.build_grid_from_widgets()
+            try:
+                this_grid = self.build_grid_from_widgets()
+            except Exception as exc:
+                raise ValueError(
+                    "Fix the main grid before previewing this child: it can't be "
+                    "built. Its Refresh preview under Grid geometry shows why."
+                ) from exc
             note_self = (
                 "" if self._grid_file is not None else self._grid_build_topo_note
             )
