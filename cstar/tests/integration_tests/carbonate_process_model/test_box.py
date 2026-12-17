@@ -1,12 +1,9 @@
 """Run carbonate-process-model's box through the C-Star CLI against the real model.
 
-The model is fetched from GitHub at `MODEL_COMMIT`, so these tests need the network,
-and they skip while the repository cannot be reached (it is private until it is
-made public). They run in about half a minute.
+The model is fetched from GitHub at `MODEL_COMMIT`, so these tests need the network.
+They run in about half a minute.
 """
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,8 +14,8 @@ from cstar.tests.integration_tests.cli_harness import make_cli_env, run_cstar
 
 MODEL_REPOSITORY = "https://github.com/CWorthy-ocean/carbonate-process-model.git"
 """Where the model is fetched from."""
-MODEL_COMMIT = "c05b243e0ee1481d364d9bc282d58ef5b968d5b2"
-"""The model commit the box blueprint pins: the first with the C-Star interface."""
+MODEL_COMMIT = "867ba53dfee558027b35f1e29292172b66bc1e0c"
+"""The model commit the box blueprint pins: the merge of the C-Star interface."""
 COMMIT_BEFORE_INTERFACE = "e1472138b35b49d640b7a3773560037ca8506dfa"
 """A model commit from before `API_VERSION`, which C-Star refuses."""
 
@@ -62,27 +59,6 @@ BOX_BLUEPRINT = {
     "baseline": True,
 }
 """The model's examples/blueprint/brucite_slurry_box.yaml, pinned to `MODEL_COMMIT`."""
-
-
-def _reachable() -> bool:
-    """Whether git can reach the model repository without credentials."""
-    try:
-        proc = subprocess.run(
-            ["git", "ls-remote", "--heads", MODEL_REPOSITORY],
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return proc.returncode == 0
-
-
-pytestmark = pytest.mark.skipif(
-    not _reachable(),
-    reason=f"{MODEL_REPOSITORY} cannot be reached (it is private until made public)",
-)
 
 
 @pytest.fixture

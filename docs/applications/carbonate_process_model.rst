@@ -35,7 +35,7 @@ days. It is the model's ``examples/blueprint/brucite_slurry_box.yaml``, with its
 
    code:
      location: https://github.com/CWorthy-ocean/carbonate-process-model.git
-     commit: c05b243e0ee1481d364d9bc282d58ef5b968d5b2
+     commit: 867ba53dfee558027b35f1e29292172b66bc1e0c
 
    engine:
      name: kei_co2_python
@@ -84,7 +84,7 @@ Check it, then run it:
 
    $ cstar blueprint run brucite_slurry_box.yaml
    ...
-   2026-12-16 20:01:20,205 [INFO] - app.py:175 - Running carbonate-process-model c05b243e0ee1481d364d9bc282d58ef5b968d5b2
+   2026-12-17 09:34:19,519 [INFO] - app.py:175 - Running carbonate-process-model 867ba53dfee558027b35f1e29292172b66bc1e0c
    ...
    Blueprint execution completed
 
