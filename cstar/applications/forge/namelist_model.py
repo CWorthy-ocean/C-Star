@@ -31,7 +31,7 @@ import re
 import warnings
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, cast
 
 from pydantic import (
     AliasChoices,
@@ -41,11 +41,13 @@ from pydantic import (
     Field,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
     model_validator,
 )
 
 from cstar.roms.namelist import (
     FS_MODE_SPLIT,
+    GPU_NAMELIST_SCHEMA_REGISTRY,
     NAMELIST_SCHEMA_REGISTRY,
     PIO_DIRECT_READ_OFF,
     PIO_DIRECT_READ_ON,
@@ -2696,6 +2698,50 @@ class _VerticalMixingCfgCommon(_SettingsSection):
     akt_default: float
 
 
+APPLICATION_CONTEXT: Final[str] = "cstar_forge_application"
+"""Validation-context key: the application a Forge blueprint runs with
+(``ucla_roms`` or ``ucla_roms_gpu``). A gate on the ucla-roms 0.18.0 namelist names
+the release of that application's model in its refusal (:func:`required_release`);
+without the key, the refusal names ucla-roms. Gates on earlier namelists do not read
+it: Forge emits ``ucla_roms_gpu`` blueprints only for roms-marbl-gpu releases that
+read 0.17.0 or later (:func:`namelist_ref_for_application`)."""
+
+
+def required_release(
+    namelist_release: tuple[int, int, int], application: str | None = None
+) -> str:
+    """The release a refused setting needs, as its refusal names it: the first
+    release of `application`'s model that reads the ucla-roms `namelist_release`
+    namelist, the inverse of :func:`namelist_ref_for_application`.
+
+    Returns
+    -------
+    str
+        ``"ucla-roms >= 0.18.0"``; for ``ucla_roms_gpu``, the first roms-marbl-gpu
+        release of :data:`cstar.roms.namelist.GPU_NAMELIST_SCHEMA_REGISTRY` that
+        reads that namelist (``"roms-marbl-gpu >= 0.3.1"``).
+    """
+    # Deferred, as in namelist_ref_for_application.
+    from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
+
+    release = format_roms_version(namelist_release)
+    if application != GPU_APP_NAME:
+        return f"ucla-roms >= {release}"
+    for lower, _upper, schema in GPU_NAMELIST_SCHEMA_REGISTRY:
+        if lower is not None and namelist_schema_release(schema) >= namelist_release:
+            return f"roms-marbl-gpu >= {format_roms_version(lower)}"
+    return f"a roms-marbl-gpu release that reads the ucla-roms {release} namelist"
+
+
+def _gated_release(info: ValidationInfo, namelist_release: tuple[int, int, int]) -> str:
+    """:func:`required_release` for the application in the validation's context
+    (:data:`APPLICATION_CONTEXT`).
+    """
+    return required_release(
+        namelist_release, (info.context or {}).get(APPLICATION_CONTEXT)
+    )
+
+
 def _flag_cleared(value: Any) -> bool:
     """Whether a boolean switch that defaults to on is asked to be off, with
     :func:`_flag_differs`' rule.
@@ -2716,18 +2762,19 @@ class VerticalMixingCfg(_VerticalMixingCfgCommon):
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_lmd_vsmooth_off(cls, data: Any) -> Any:
+    def _reject_lmd_vsmooth_off(cls, data: Any, info: ValidationInfo) -> Any:
         """Fail loudly on ``lmd_vsmooth`` switched off rather than letting
         ``extra="ignore"`` drop it: the run would smooth anyway. An on value
         passes (a shared spec may carry it) and is dropped.
         """
         if isinstance(data, dict) and _flag_cleared(data.get("lmd_vsmooth")):
+            needs = _gated_release(info, UCLA_ROMS_0_18_0)
             raise ValueError(
                 f"vertical_mixing.lmd_vsmooth={data['lmd_vsmooth']!r} requires "
-                f"ucla-roms >= {format_roms_version(UCLA_ROMS_0_18_0)}; the pinned ucla-roms "
-                "release always smooths the interior mixing coefficients. Set it "
-                "to true (the bundled ModelSpecs for 0.18.0 and later turn it off), "
-                "use a ModelSpec for the pinned release, or pin a newer release."
+                f"{needs}; the pinned release always smooths the interior mixing "
+                f"coefficients. Set it to true (the bundled ModelSpecs for {needs} "
+                "turn it off), start from a ModelSpec for an earlier release, or "
+                "pin a newer release."
             )
         return data
 
@@ -2856,7 +2903,7 @@ def _tendency_limit_requested(value: Any) -> bool:
     return value not in (None, "none")
 
 
-def _reject_tendency_limit(data: Any) -> Any:
+def _reject_tendency_limit(data: Any, info: ValidationInfo) -> Any:
     """The gate of a tier before 0.18.0 on ``marbl_bgc.marbl_tendency_limit``:
     fail loudly on a requested value rather than letting ``extra="ignore"`` drop
     it, as the run would not filter the tendencies. ``'none'`` passes (a shared
@@ -2867,9 +2914,9 @@ def _reject_tendency_limit(data: Any) -> Any:
     ):
         raise ValueError(
             f"marbl_bgc.marbl_tendency_limit={data['marbl_tendency_limit']!r} "
-            f"requires ucla-roms >= {format_roms_version(UCLA_ROMS_0_18_0)}; the pinned ucla-roms "
-            "release does not filter MARBL's tendencies. Use 'none', or pin a "
-            "newer release."
+            f"requires {_gated_release(info, UCLA_ROMS_0_18_0)}; the pinned release "
+            "does not filter MARBL's tendencies. Use 'none', or pin a newer "
+            "release."
         )
     return data
 
@@ -2903,9 +2950,9 @@ class MarblBgcCfg(_MarblBgcCfgCommon):
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_marbl_tendency_limit(cls, data: Any) -> Any:
+    def _reject_marbl_tendency_limit(cls, data: Any, info: ValidationInfo) -> Any:
         """See :func:`_reject_tendency_limit`."""
-        return _reject_tendency_limit(data)
+        return _reject_tendency_limit(data, info)
 
 
 class _MarblBgcCfgConstantFe(_MarblBgcCfgCommon):
@@ -2934,9 +2981,9 @@ class MarblBgcCfgV0_11_0(_MarblBgcCfgConstantFe):
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_marbl_tendency_limit(cls, data: Any) -> Any:
+    def _reject_marbl_tendency_limit(cls, data: Any, info: ValidationInfo) -> Any:
         """See :func:`_reject_tendency_limit`."""
-        return _reject_tendency_limit(data)
+        return _reject_tendency_limit(data, info)
 
 
 class MarblBgcCfgV0_18_0(_MarblBgcCfgConstantFe):
@@ -3455,14 +3502,14 @@ def version_gated_section_names() -> frozenset[str]:
     )
 
 
-def _first_release_modeling(section: str) -> str:
-    """The ucla-roms release (``0.15.0``) whose tier first models ``section``,
+def _first_release_modeling(section: str) -> tuple[int, int, int]:
+    """The ucla-roms release (``(0, 15, 0)``) whose tier first models ``section``,
     walking :data:`NAMELIST_SCHEMA_REGISTRY` oldest-first.
     """
     for lower, _upper, schema in NAMELIST_SCHEMA_REGISTRY:
         tier = _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[schema]
         if section in tier.model_fields and lower is not None:
-            return format_roms_version(lower)
+            return lower
     raise KeyError(f"no registered tier models section {section!r}")
 
 
@@ -3495,7 +3542,10 @@ def drop_shared_ts_output_keys(
 
 
 def prune_version_gated_sections(
-    run_time_settings: dict[str, Any], settings_cls: type[_RunTimeSettingsCommon]
+    run_time_settings: dict[str, Any],
+    settings_cls: type[_RunTimeSettingsCommon],
+    *,
+    application: str | None = None,
 ) -> list[str]:
     """Drop, in place, every ``run_time_settings`` section that is version-gated
     (:func:`version_gated_section_names`) but not modeled by ``settings_cls``,
@@ -3524,14 +3574,15 @@ def prune_version_gated_sections(
     (see :meth:`_SettingsSection._reject_misspelled_keys`), and pruning would
     drop the request unseen. Switched-off sections (the normal shared-OutputSpec
     case) are pruned silently. Raises ``ValueError``, reporting every such
-    section, before mutating anything.
+    section, before mutating anything; the release it names is that of
+    `application`'s model (:func:`required_release`).
     """
     pruned = sorted(
         (version_gated_section_names() - set(settings_cls.model_fields))
         & set(run_time_settings)
     )
     requested: list[str] = []
-    first_release: dict[str, str] = {}
+    first_release: dict[str, tuple[int, int, int]] = {}
     misspelled: list[str] = []
     unknown: list[str] = []
     for name in pruned:
@@ -3577,9 +3628,12 @@ def prune_version_gated_sections(
         )
     if requested:
         problems.append(
-            f"{', '.join(requested)} enabled, but the pinned ucla-roms release "
+            f"{', '.join(requested)} enabled, but the pinned release "
             f"(run-time settings {settings_cls.__name__}) has no such section; "
-            + ", ".join(f"{n} needs ucla-roms >= {v}" for n, v in first_release.items())
+            + ", ".join(
+                f"{n} needs {required_release(v, application)}"
+                for n, v in first_release.items()
+            )
             + "."
         )
     if problems:
@@ -4252,7 +4306,7 @@ def check_settings_supported(
 
 
 def validate_run_time_sections(
-    settings: dict, roms_ref: str | None = None
+    settings: dict, roms_ref: str | None = None, *, application: str | None = None
 ) -> list[str]:
     """Validate the *present* run-time sections of a (possibly partial) settings dict
     against the run-time settings schema, returning a list of human-readable errors
@@ -4277,9 +4331,15 @@ def validate_run_time_sections(
         The ucla-roms ref the blueprint's code is pinned to, forwarded to
         :func:`run_time_settings_for_ref` to select the schema variant.
         ``None`` (default) preserves the legacy schema.
+    application : str or None
+        The application the blueprint runs with (``ucla_roms_gpu``: `roms_ref` is
+        the ucla-roms release its roms-marbl-gpu pin reads), whose model and
+        release a refused setting is told it needs (:func:`required_release`).
+        ``None``: ucla-roms.
     """
     errors: list[str] = []
     settings_cls = run_time_settings_for_ref(roms_ref)
+    context = {APPLICATION_CONTEXT: application}
     fields = settings_cls.model_fields
     # A misspelled section name would be skipped below, then dropped by the
     # top-level extra="ignore" -- the same rule as within each section.
@@ -4291,7 +4351,9 @@ def validate_run_time_sections(
     # by the loop below; one whose switch asks for its feature is refused by the
     # same rule configure_build applies. A copy: pruning deletes switched-off ones.
     try:
-        prune_version_gated_sections(dict(settings or {}), settings_cls)
+        prune_version_gated_sections(
+            dict(settings or {}), settings_cls, application=application
+        )
     except ValueError as exc:
         errors.append(str(exc))
     invalid: set[str] = set()  # sections reported below; cross-checks skip them
@@ -4299,7 +4361,7 @@ def validate_run_time_sections(
         if key not in fields:
             continue  # not a run-time section (e.g. cppdefs) — nothing to check here
         try:
-            TypeAdapter(fields[key].annotation).validate_python(value)
+            TypeAdapter(fields[key].annotation).validate_python(value, context=context)
         except ValidationError as exc:
             invalid.add(key)
             for err in exc.errors():
@@ -4515,11 +4577,15 @@ def check_gpu_settings(
     roms_ref : str or None
         The roms-marbl-gpu ref ``code.roms`` pins, which selects the guard.
     """
+    # Deferred, as in namelist_ref_for_application.
+    from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
+
     canonical = canonical_output_sections_for_precheck(
         settings,
         settings_cls,
         sections=GPU_PRECHECK_SECTIONS,
         cppdefs=settings["cppdefs"],
+        application=GPU_APP_NAME,
     )
     with warnings.catch_warnings():
         # The ref was probed once already (namelist_ref_for_application).
@@ -4534,6 +4600,7 @@ def canonical_output_sections_for_precheck(
     *,
     sections: Sequence[str] = _PRECHECK_SECTIONS,
     cppdefs: Mapping[str, Any] | None = None,
+    application: str | None = None,
 ) -> dict[str, Any]:
     """Translate the output-stream-relevant sections of a forge run-time
     settings dict into C-Star's canonical namelist vocabulary (RomsNamelistBase
@@ -4570,6 +4637,9 @@ def canonical_output_sections_for_precheck(
     (:func:`_cppdefs_namelist_values`) is laid over the result, as
     :func:`build_namelist` lays it over the whole namelist. A tier that reads
     ``cppdefs.opt`` ignores it.
+
+    `application` words a section's release-gate refusal
+    (:data:`APPLICATION_CONTEXT`).
     """
     namelist_cls = namelist_schema_for(settings_cls)
     out: dict[str, Any] = {}
@@ -4580,7 +4650,9 @@ def canonical_output_sections_for_precheck(
             continue
         cfg_cls = cast("type[_SettingsSection]", info.annotation)
         group = _one_to_one_group(namelist_cls, section_name)
-        dumped = cfg_cls.model_validate(section).model_dump(by_alias=True)
+        dumped = cfg_cls.model_validate(
+            section, context={APPLICATION_CONTEXT: application}
+        ).model_dump(by_alias=True)
         for key, value in dumped.items():
             if (target := _namelist_name(namelist_cls, group, key)) is not None:
                 out.setdefault(target[0], {})[target[1]] = value

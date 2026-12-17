@@ -85,13 +85,13 @@ def _spec_with(tmp_path: Path, **cppdefs: t.Any) -> Path:
     return path
 
 
-def _spec_0_3_0(tmp_path: Path) -> Path:
-    """The 0.2.0 GPU ModelSpec pinned to roms-marbl-gpu 0.3.0, which reads the
-    0.17.0 namelist.
+def _spec_0_3_0(tmp_path: Path, model: str = _GPU_MODEL) -> Path:
+    """A GPU ModelSpec (by default the 0.2.0 one) pinned to roms-marbl-gpu 0.3.0,
+    which reads the 0.17.0 namelist.
     """
-    data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
+    data = yaml.safe_load((_SPECS / f"{model}.yaml").read_text())
     data["code"]["roms"]["commit"] = "0.3.0"
-    path = tmp_path / "gpu-0.3.0-spec.yaml"
+    path = tmp_path / f"{model}-at-0.3.0.yaml"
     path.write_text(yaml.safe_dump(data))
     return path
 
@@ -241,14 +241,21 @@ class TestGpu0_3_0:
     @pytest.mark.parametrize(
         ("overrides", "text"),
         [
-            ({"tracer_advection": {"passive_horizontal": "hsimt"}}, "tracer_advection"),
-            ({"marbl_bgc": {"marbl_tendency_limit": "cell"}}, "marbl_tendency_limit"),
+            (
+                {"tracer_advection": {"passive_horizontal": "hsimt"}},
+                "tracer_advection needs",
+            ),
+            (
+                {"marbl_bgc": {"marbl_tendency_limit": "cell"}},
+                "marbl_tendency_limit='cell' requires",
+            ),
         ],
     )
     def test_the_0_18_settings_are_refused(
         self, tmp_path: Path, overrides: dict[str, t.Any], text: str
     ) -> None:
-        with pytest.raises(ValueError, match=text):
+        """Each refusal names the roms-marbl-gpu release that reads them."""
+        with pytest.raises(ValueError, match=rf"{text} roms-marbl-gpu >= 0\.3\.1"):
             _resolve(_spec_0_3_0(tmp_path), run_time_overrides=overrides)
 
     def test_a_stored_lmd_vsmooth_off_is_refused_before_any_input(
@@ -260,6 +267,41 @@ class TestGpu0_3_0:
         stored = bp.model_copy(update={"model_settings": settings})
         problems = blueprint_problems(stored)
         assert any("lmd_vsmooth" in p and "always smooths" in p for p in problems)
+
+    def test_the_default_spec_is_refused_naming_roms_marbl_gpu_0_3_1(
+        self, tmp_path: Path
+    ) -> None:
+        """The 0.3.1 default spec turns ``lmd_vsmooth`` off, which 0.3.0 cannot:
+        ``cstar blueprint check`` names the roms-marbl-gpu release that can, not the
+        ucla-roms one whose namelist that release reads.
+        """
+        bp = _resolve(_spec_0_3_0(tmp_path, _GPU_MODEL_0_3_1))
+        problems = blueprint_problems(bp)
+        assert len(problems) == 1, problems
+        assert (
+            "vertical_mixing.lmd_vsmooth=False requires roms-marbl-gpu >= 0.3.1; "
+            "the pinned release always smooths" in problems[0]
+        )
+        assert "ModelSpecs for roms-marbl-gpu >= 0.3.1 turn it off" in problems[0]
+        assert "ucla-roms" not in problems[0]
+
+    def test_stored_0_18_settings_name_roms_marbl_gpu_0_3_1(
+        self, tmp_path: Path
+    ) -> None:
+        """A stored blueprint carrying every 0.18 setting gets one refusal for each,
+        each naming roms-marbl-gpu 0.3.1.
+        """
+        bp = _resolve(_spec_0_3_0(tmp_path))
+        settings = copy.deepcopy(bp.model_settings)
+        settings["vertical_mixing"]["lmd_vsmooth"] = False
+        settings["marbl_bgc"]["marbl_tendency_limit"] = "cell"
+        settings["tracer_advection"] = {"passive_horizontal": "hsimt"}
+        stored = bp.model_copy(update={"model_settings": settings})
+        problems = blueprint_problems(stored)
+        for key in ("lmd_vsmooth", "marbl_tendency_limit", "tracer_advection"):
+            (refusal,) = [p for p in problems if key in p]
+            assert "roms-marbl-gpu >= 0.3.1" in refusal
+            assert "ucla-roms >=" not in refusal
 
 
 class TestGpu0_3_1:

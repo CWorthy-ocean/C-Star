@@ -1737,6 +1737,26 @@ def test_implicit_choice_with_an_older_ucla_roms_version_is_reported():
     assert "Blueprint is valid" not in wiz.review_card.validation.value
 
 
+def test_gpu_0_3_0_pin_on_the_default_gpu_spec_names_roms_marbl_gpu_0_3_1():
+    """roms-marbl-gpu 0.3.0 reads the 0.17.0 namelist, which cannot turn the
+    smoother off as the default GPU spec does. The review card, and the problems
+    found when the blueprint is loaded again, name the GPU release that can.
+    """
+    wiz = _gpu_wizard()
+    wiz.model_card.roms_ref.value = "0.3.0"
+    wiz._rebuild()
+    assert wiz.model_card.model_dd.value == GPU_MODEL
+    shown = wiz.review_card.validation.value
+    assert "lmd_vsmooth=False requires roms-marbl-gpu >= 0.3.1" in shown
+    assert "ucla-roms >= 0.18.0" not in shown
+    cfg = wiz.config
+    assert cfg is not None
+
+    loaded = _gpu_wizard()._populate_from(cfg)
+    (refusal,) = [p for p in loaded if "lmd_vsmooth" in p]
+    assert "requires roms-marbl-gpu >= 0.3.1" in refusal
+
+
 def test_off_list_fs_mode_neither_crashes_the_build_nor_the_sync():
     """A hand-edited value outside the choices gets a text box when the editor is
     built, and a sync with it leaves the dropdown alone; the validation reports it.

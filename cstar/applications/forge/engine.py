@@ -648,7 +648,7 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
     except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
         return [*problems, str(exc)]
     settings_problems = validate_run_time_sections(
-        cfg.model_settings, roms_ref=roms_ref
+        cfg.model_settings, roms_ref=roms_ref, application=cfg.emitted_application
     )
     problems += settings_problems
     if cfg.emitted_application == GPU_APP_NAME and not settings_problems:

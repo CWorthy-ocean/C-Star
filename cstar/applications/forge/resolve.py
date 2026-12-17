@@ -1558,7 +1558,7 @@ def build_forge_blueprint(
     # understand. Silent here for a switched-off section: this is the expected
     # shared-OutputSpec case. A section whose enable switch is on raises
     # instead -- the pinned release cannot honor it.
-    prune_version_gated_sections(settings, settings_cls)
+    prune_version_gated_sections(settings, settings_cls, application=application)
     check_settings_supported(settings, settings_cls)
 
     # ----- CDR tracer / gas-exchange output consistency (ucla-roms >= 0.7.0) --

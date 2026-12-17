@@ -62,6 +62,7 @@ from cstar.applications.forge.file_system import (
 )
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
+    APPLICATION_CONTEXT,
     bgc_mode_from_cppdefs,
     build_namelist,
     cdr_nz_chd_from_file,
@@ -2557,8 +2558,16 @@ class ForgeExecutor(BaseModel):
         # the base lacks), and before the CDR nets and output-stream precheck
         # below, which read the raw dict and would otherwise act on it.
         pruned = set(
-            prune_version_gated_sections(self._settings_run_time, settings_cls)
-        ) | set(prune_version_gated_sections(run_time_settings, settings_cls))
+            prune_version_gated_sections(
+                self._settings_run_time,
+                settings_cls,
+                application=self.emitted_application,
+            )
+        ) | set(
+            prune_version_gated_sections(
+                run_time_settings, settings_cls, application=self.emitted_application
+            )
+        )
         if pruned:
             log.info(
                 "configure_build: pruned run-time settings section(s) %s: the pinned "
@@ -2878,7 +2887,10 @@ class ForgeExecutor(BaseModel):
         # can't reuse an object built later in this method.)
         gpu = self.emitted_application == GPU_APP_NAME
         if gpu or output_precheck_applies_to(settings_cls):
-            rt = settings_cls.model_validate(self._settings_run_time)
+            rt = settings_cls.model_validate(
+                self._settings_run_time,
+                context={APPLICATION_CONTEXT: self.emitted_application},
+            )
             nml = build_namelist(
                 rt, n_tracers, self._settings_compile_time.get("cppdefs", {})
             )

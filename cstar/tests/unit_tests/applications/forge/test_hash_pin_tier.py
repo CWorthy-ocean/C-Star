@@ -141,8 +141,9 @@ def test_process_forge_blueprint_validates_against_the_resolved_release(
     cfg = _pinned_blueprint(info["repo"], info["hash_0_4_2"])
     seen = {}
 
-    def fake_validate(model_settings, *, roms_ref):
+    def fake_validate(model_settings, *, roms_ref, application):
         seen["roms_ref"] = roms_ref
+        seen["application"] = application
         return []
 
     monkeypatch.setattr(
@@ -159,4 +160,5 @@ def test_process_forge_blueprint_validates_against_the_resolved_release(
     )
 
     assert seen["roms_ref"] == "0.4.2"
+    assert seen["application"] == cfg.emitted_application
     assert cfg.code.roms.commit == info["hash_0_4_2"]

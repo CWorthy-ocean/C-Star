@@ -30,6 +30,7 @@ from cstar.applications.forge.namelist_model import (
     _GATED_SECTION_SWITCHES,
     _PRECHECK_SECTIONS,
     _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA,
+    APPLICATION_CONTEXT,
     BGC_INPUTS_REQUIRED_MIN_ROMS,
     CDR_LITE_MODE_MIN_ROMS,
     CDR_NZ_CHD_FROM_FILE_MIN_ROMS,
@@ -102,6 +103,7 @@ from cstar.applications.forge.namelist_model import (
     normalize_legacy_sections,
     output_precheck_applies_to,
     prune_version_gated_sections,
+    required_release,
     river_tracer_floor,
     run_time_settings_for_ref,
     settings_support_problems,
@@ -3871,7 +3873,8 @@ def test_pre_0_18_0_tiers_reject_lmd_vsmooth_off(settings_cls, requested):
     with pytest.raises(
         ValidationError,
         match=r"vertical_mixing\.lmd_vsmooth=.* requires ucla-roms >= 0\.18\.0"
-        r".*use a ModelSpec for the pinned release",
+        r".*ModelSpecs for ucla-roms >= 0\.18\.0 turn it off.*a ModelSpec for an "
+        r"earlier release",
     ):
         settings_cls.model_validate(d)
 
@@ -3924,6 +3927,46 @@ def test_the_0_18_0_gates_name_the_version_from_the_constant():
         MarblBgcCfgV0_11_0.model_validate(
             {**_MARBL_BGC, "marbl_tendency_limit": "cell"}
         )
+
+
+@pytest.mark.parametrize(
+    ("application", "release", "expected"),
+    [
+        (None, (0, 18, 0), "ucla-roms >= 0.18.0"),
+        ("ucla_roms", (0, 18, 0), "ucla-roms >= 0.18.0"),
+        ("ucla_roms_gpu", (0, 18, 0), "roms-marbl-gpu >= 0.3.1"),
+        ("ucla_roms_gpu", (0, 17, 0), "roms-marbl-gpu >= 0.2.0"),
+        (
+            "ucla_roms_gpu",
+            (0, 99, 0),
+            "a roms-marbl-gpu release that reads the ucla-roms 0.99.0 namelist",
+        ),
+    ],
+)
+def test_required_release_names_the_release_of_the_application_model(
+    application, release, expected
+):
+    """A refusal names the first release of the blueprint's own model that reads
+    the namelist: for roms-marbl-gpu, from the GPU registry.
+    """
+    assert required_release(release, application) == expected
+
+
+def test_the_0_18_0_gates_name_the_gpu_release_in_a_gpu_context():
+    """With the GPU application in the validation context, each 0.18.0 gate names
+    the roms-marbl-gpu release that reads that namelist, and not ucla-roms.
+    """
+    context = {APPLICATION_CONTEXT: "ucla_roms_gpu"}
+    cases = [
+        (VerticalMixingCfg, {"akv": 1e-5, "akt_default": 1e-6, "lmd_vsmooth": False}),
+        (MarblBgcCfg, {**_MARBL_BGC, "marbl_tendency_limit": "cell"}),
+        (MarblBgcCfgV0_11_0, {**_MARBL_BGC, "marbl_tendency_limit": "cell"}),
+    ]
+    for cfg_cls, data in cases:
+        with pytest.raises(ValidationError) as exc:
+            cfg_cls.model_validate(data, context=context)
+        assert "requires roms-marbl-gpu >= 0.3.1; the pinned release" in str(exc.value)
+        assert "ucla-roms" not in str(exc.value)
 
 
 def test_the_0_18_0_marbl_bgc_tier_keeps_the_constant_iron_keys():

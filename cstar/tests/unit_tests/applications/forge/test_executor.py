@@ -174,6 +174,10 @@ _MODEL_PATH_ROMS0170 = (
 _MODEL_PATH_ROMS0180 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.18-default.yaml"
 )
+# The default roms-marbl-gpu ModelSpec (0.3.1, the 0.18.0 namelist).
+_MODEL_PATH_GPU0310 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-gpu-0.3.1-default.yaml"
+)
 # ModelSpec no longer embeds a default forcing/output selection -- these tests just
 # need a valid, representative pair from the bundled catalog.
 _FORCING_INPUTS = _CATALOG.forcing_data("glorys-era5-unified")
@@ -5029,6 +5033,49 @@ class TestGoldenNamelist:
         with pytest.raises(
             ValueError, match=rf"marbl_bgc\.{request_key}.*MARBL is off"
         ):
+            self._configure_build_for(cfg, builder)
+
+    def test_configure_build_names_roms_marbl_gpu_for_a_0_18_setting_end_to_end(
+        self, mock_grid, tmp_path
+    ):
+        """A stored GPU blueprint on roms-marbl-gpu 0.3.0 (the 0.17.0 namelist) that
+        turns the smoother off, as the default GPU spec does, or asks for a tracer
+        advection scheme, fails at configure_build naming the roms-marbl-gpu
+        release that reads them.
+        """
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path,
+            model_path=_MODEL_PATH_GPU0310,
+            roms_ref="0.3.0",
+        )
+        assert cfg.model_settings["vertical_mixing"]["lmd_vsmooth"] is False
+        with pytest.raises(
+            ValueError,
+            match=r"lmd_vsmooth=False requires roms-marbl-gpu >= 0\.3\.1; the pinned",
+        ):
+            self._configure_build_for(cfg, builder)
+
+        # A section the 0.17.0 namelist lacks, in the overrides and in the stored
+        # settings the executor is built from: each is pruned on its own.
+        tracer_advection = {"passive_horizontal": "hsimt"}
+        cfg.model_settings["vertical_mixing"]["lmd_vsmooth"] = True
+        cfg.model_settings["tracer_advection"] = tracer_advection
+        refused = r"tracer_advection needs roms-marbl-gpu >= 0\.3\.1\."
+        with pytest.raises(ValueError, match=refused):
+            self._configure_build_for(cfg, builder)
+        (tmp_path / "stored").mkdir()
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path / "stored",
+            model_path=_MODEL_PATH_GPU0310,
+            roms_ref="0.3.0",
+            stored_model_settings={
+                "vertical_mixing": {**cfg.model_settings["vertical_mixing"]},
+                "tracer_advection": tracer_advection,
+            },
+        )
+        with pytest.raises(ValueError, match=refused):
             self._configure_build_for(cfg, builder)
 
     def test_configure_build_rejects_tracer_advection_conflicts_end_to_end(
