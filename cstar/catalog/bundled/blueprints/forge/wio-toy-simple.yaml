@@ -173,12 +173,19 @@ model_settings:
   vertical_mixing:
     akv: 0.0
     akt_default: 0.0
+    lmd_vsmooth: true
   tracer_diff2:
     tnu2_default: 0.0
   bottom_drag:
     rdrg: 0.0
     rdrg2: 0.001
     zob: 0.01
+  tracer_advection:
+    active_horizontal: u3
+    active_vertical: default
+    passive_horizontal: u3
+    passive_vertical: default
+    passive_posdef_limit: false
   implicit_fs:
     fs_mode: split
     fs_nsub: 2
@@ -278,6 +285,7 @@ model_settings:
     marbl_timestep: 3600.0
     use_constant_fe: false
     constant_fe_value: 0.003
+    marbl_tendency_limit: none
     marbl_tracers_to_write:
     - PO4
     - NO3
@@ -464,7 +472,7 @@ model_settings:
 code:
   roms:
     location: https://github.com/CWorthy-ocean/ucla-roms.git
-    commit: 0.17.1
+    commit: 0.18.0
     branch: null
   marbl:
     location: https://github.com/CWorthy-ocean/MARBL.git
@@ -485,7 +493,7 @@ code:
       marbl_in: cb87cdfc9c92be978822c8c808104a9cd329f0e909514d7777163d7639c41654
 composition:
   model:
-    name: roms-marbl-0.17-default
+    name: roms-marbl-0.18-default
     origin: catalog
     modified: false
   domain:
@@ -520,5 +528,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:09bf01ce548fb67cbf9cd75508658fbd09d7f7100c406dfccd0b471303d53438
+  content_hash: bp-v2:55a03237d76e2ee20199d276b2de0e2afb4afcd3c3ca7fbf8fd35785160b9730
   notes: null

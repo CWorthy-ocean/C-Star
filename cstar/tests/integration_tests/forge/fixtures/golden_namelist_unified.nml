@@ -203,6 +203,7 @@
     marbl_config_file = 'marbl_in'
     marbl_diagnostics_to_write = 'PH', 'PH_ALT_CO2', 'pCO2SURF_ALT_CO2',
                                  'pCO2SURF', 'FG_CO2', 'FG_ALT_CO2'
+    marbl_tendency_limit = 'none'
     marbl_timestep = 3600.0
     marbl_tracers_to_write = 'PO4', 'NO3', 'SiO3', 'NH4', 'Fe', 'O2', 'DIC',
                              'ALK', 'spChl', 'diatChl'
@@ -308,6 +309,8 @@
 /
 
 &surf_frc_settings
+    bulk_qair_height = 2.0
+    bulk_tair_height = 2.0
     check_bulk_frc_units = .false.
     interp_bulk_frc = .false.
     interp_flux_frc = .true.
@@ -337,6 +340,17 @@
     ninfo = 1
     ntimes = 60
     reference_date = 2000, 1, 1
+/
+
+&tracer_advection_settings
+    active_horizontal = 'u3'
+    active_vertical = 'default'
+    mpdata_iters = 1
+    mpdata_plain = .false.
+    passive_horizontal = 'u3'
+    passive_posdef_limit = .false.
+    passive_vertical = 'default'
+    posdef_report = .false.
 /
 
 &ts_output_settings
@@ -371,6 +385,7 @@
     lmd_kpp = .true.
     lmd_nonlocal = .true.
     lmd_rimix = .true.
+    lmd_vsmooth = .true.
     vmix_scheme = 'lmd'
 /
 

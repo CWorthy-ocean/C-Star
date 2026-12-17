@@ -108,11 +108,11 @@ def test_bgc_dd_default_and_placement():
 
 def test_use_pio_chk_default_seeded_from_model_spec():
     """use_pio_chk mirrors bgc_dd: it is seeded from the selected ModelSpec's
-    top-level use_pio (True for roms-marbl-0.17-default, the wizard's default
+    top-level use_pio (True for roms-marbl-0.18-default, the wizard's default
     model; False for cson_roms-marbl_v0.1), and reseeded on a model switch.
     """
     wiz = ForgeBlueprintWizard()
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
     assert wiz.run_card.use_pio_chk.value is True
     assert wiz.model_card.default_use_pio() is True
 
@@ -138,15 +138,15 @@ def test_model_dd_hides_archived_specs_by_default():
     ]
     assert wiz.model_card.show_archived_models.value is False
     assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
 
     wiz.model_card.show_archived_models.value = True
     assert _dd_values(wiz.model_card.model_dd) == cpu_models
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
     labels = {value: label for label, value in wiz.model_card.model_dd.options}
     for name in archived:
         assert labels[name] == f"{name} (bundled, archived)"
-    assert labels["roms-marbl-0.17-default"] == "roms-marbl-0.17-default (bundled)"
+    assert labels["roms-marbl-0.18-default"] == "roms-marbl-0.18-default (bundled)"
 
     wiz.model_card.show_archived_models.value = False
     assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
@@ -191,7 +191,7 @@ class TestOceanModelChoice:
         card.application_dd.value = card.application_dd.options[0][1]
         listed = _dd_values(card.model_dd)
         assert listed and all(applications[n] != GPU_APP for n in listed)
-        assert card.model_dd.value == "roms-marbl-0.17-default"
+        assert card.model_dd.value == "roms-marbl-0.18-default"
 
     def test_archived_filter_still_applies_to_the_cpu_models(self):
         wiz = ForgeBlueprintWizard()

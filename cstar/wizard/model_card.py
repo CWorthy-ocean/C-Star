@@ -53,9 +53,9 @@ if TYPE_CHECKING:
 
 # Preselected in the Model dropdown when present in the catalog (falls back to
 # the first catalog model otherwise): it's the newest tagged-release ModelSpec
-# (ucla-roms 0.17.1). To build ucla-roms branch `main`, keep it selected and set
+# (ucla-roms 0.18.0). To build ucla-roms branch `main`, keep it selected and set
 # the ucla-roms version (`roms_ref`) to `main`.
-_DEFAULT_MODEL = "roms-marbl-0.17-default"
+_DEFAULT_MODEL = "roms-marbl-0.18-default"
 
 # The same for the experimental GPU application (roms-marbl-gpu).
 _DEFAULT_GPU_MODEL = "roms-marbl-gpu-0.3.1-default"

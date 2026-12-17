@@ -269,7 +269,7 @@ class DomainCatalog:
         catalog/
         ├── specs/
         │   ├── ModelSpec/
-        │   │   └── roms-marbl-0.17-default.yaml   (code + model_settings)
+        │   │   └── roms-marbl-0.18-default.yaml   (code + model_settings)
         │   ├── DomainSpec/
         │   │   ├── ccs-12km.yaml
         │   │   └── PAC_2fth_deg.yaml

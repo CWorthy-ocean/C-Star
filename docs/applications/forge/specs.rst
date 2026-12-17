@@ -171,11 +171,12 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``roms-marbl-0.18-default`` pins ucla-roms 0.18.0, which adds the tracer
-advection schemes (``tracer_advection``), the vertical smoothing of LMD mixing
-(``vertical_mixing.lmd_vsmooth``) and the MARBL tendency filter
-(``marbl_bgc.marbl_tendency_limit``); choose it in the wizard's model list.
-``roms-marbl-0.17-default`` (ucla-roms 0.17.1) is the wizard's default. ucla-roms
+``roms-marbl-0.18-default`` (ucla-roms 0.18.0) is the wizard's default. It adds the
+tracer advection schemes (``tracer_advection``), the vertical smoothing of LMD
+mixing (``vertical_mixing.lmd_vsmooth``) and the MARBL tendency filter
+(``marbl_bgc.marbl_tendency_limit``), and ROMS 0.18.0 reads the bulk-forcing air
+temperature and humidity at 2 m, the height roms-tools writes. ``roms-marbl-0.17-default``
+(ucla-roms 0.17.1) stays to reproduce 0.17.1 answers, which took them as 10 m. ucla-roms
 0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
 the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
 files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
@@ -202,9 +203,8 @@ stays for ucla-roms 0.12.0, which predates the sponge's tracer diffusivity
 constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
 ``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
-``roms-marbl-0.17-default``. To build ucla-roms ``main``, pick
-``roms-marbl-0.18-default`` as the Model preset and set its ucla-roms version to
-``main``.
+``roms-marbl-0.18-default``. To build ucla-roms ``main``, keep that Model
+preset and set its ucla-roms version to ``main``.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain
@@ -213,7 +213,7 @@ dropdown lists them only when "Show archived" is checked (loading a blueprint
 that uses one checks the box for you). ``archived`` works the same way in a
 spec of your own catalog.
 
-.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.17-default.yaml
+.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.18-default.yaml
    :language: yaml
    :lines: 1-36
 

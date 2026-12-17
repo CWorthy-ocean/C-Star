@@ -24,7 +24,6 @@ from cstar.applications.forge.blueprint import ForgeBlueprint, ForgeProvenance
 from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
     RunTimeSettingsV0_14_0,
-    RunTimeSettingsV0_17_0,
     RunTimeSettingsV0_18_0,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint, cfl_dt
@@ -1028,11 +1027,11 @@ def test_output_spec_defaults_to_daily_restarts():
 
 
 def test_default_model_uses_latest_settings_schema():
-    """The default catalog model (``roms-marbl-0.17-default``) is pinned to
-    ucla-roms ``0.17.0`` -- the newest registered schema boundary, which both
+    """The default catalog model (``roms-marbl-0.18-default``) is pinned to
+    ucla-roms ``0.18.0`` -- the newest registered schema boundary, which both
     the wizard and the executor (``write_roms_namelist`` ->
     ``run_time_settings_for_ref``) resolve to the *latest* known schema
-    (currently ``RunTimeSettingsV0_17_0``), not the legacy one. This is an
+    (currently ``RunTimeSettingsV0_18_0``), not the legacy one. This is an
     intentional behavior change from before this ref-awareness was added (the
     editor used to hardcode legacy ``RunTimeSettings``) -- it pins that the
     wizard now agrees with what the executor will actually write. (The tests in tests/test_forge_blueprint.py
@@ -1043,7 +1042,7 @@ def test_default_model_uses_latest_settings_schema():
     wiz.run_card.start.value = date(2012, 1, 1)
     wiz.run_card.end.value = date(2012, 1, 2)
     wiz._rebuild()
-    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_17_0
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_18_0
     assert ("ocean_vars", "nrpf_rst") not in wiz.editor._widgets
 
 
@@ -1357,6 +1356,10 @@ def test_wizard_editor_cdr_output_streams_gated_by_model_spec_pin():
         ),
         (
             "roms-marbl-0.17-default",
+            {"cdr_carbonate_sensitivity_time_interpolation": True},
+        ),
+        (
+            "roms-marbl-0.18-default",
             {"cdr_carbonate_sensitivity_time_interpolation": True},
         ),
     ):
@@ -3663,7 +3666,7 @@ class TestSwitchingTheOceanModel:
         wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
             1
         ]
-        assert wiz.model_card.name == "roms-marbl-0.17-default"
+        assert wiz.model_card.name == "roms-marbl-0.18-default"
         assert _display(wiz.run_card.nodes) == "none"
         assert _display(wiz.run_card.writers_per_node) == "none"
 
