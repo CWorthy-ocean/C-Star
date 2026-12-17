@@ -3790,6 +3790,87 @@ def test_tracer_advection_note_says_what_default_means():
     assert "Parabolic-spline vertical tracer advection" in text
 
 
+_PHYSICS_PANE = "Physics & subgrid tuning"
+
+
+def _parent_of(box, widget):
+    """The container under ``box`` whose children include ``widget``, or ``None``."""
+    children = list(getattr(box, "children", ()))
+    if any(c is widget for c in children):
+        return box
+    return next(
+        (found for c in children if (found := _parent_of(c, widget)) is not None),
+        None,
+    )
+
+
+def _section_box(wiz: ForgeBlueprintWizard, section: str):
+    """The widget block of ``section`` in the Physics & subgrid tuning pane: the
+    first container after its header.
+    """
+    editor = wiz.editor
+    assert editor is not None
+    header = editor._headers[(_PHYSICS_PANE, section)]
+    children = list(_parent_of(editor.accordion, header).children)
+    i = next(n for n, c in enumerate(children) if c is header)
+    return next(c for c in children[i + 1 :] if hasattr(c, "children"))
+
+
+def _contains(box, widget) -> bool:
+    return box is widget or any(
+        _contains(c, widget) for c in getattr(box, "children", ())
+    )
+
+
+def test_parabolic_splines_shows_with_the_tracer_advection_schemes():
+    """For a model with the tracer advection section, the spline switch (a
+    ``cppdefs`` flag) is drawn in that section, once, and not in the cppdefs
+    block, which keeps its other flags.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
+    sponge, _ = wiz.editor._widgets[("cppdefs", "sponge_tune")]
+    assert _contains(_section_box(wiz, "tracer_advection"), splines)
+    cppdefs_box = _section_box(wiz, "cppdefs")
+    assert not _contains(cppdefs_box, splines)
+    assert _contains(cppdefs_box, sponge)
+    pane_fields = wiz.editor._group_fields[_PHYSICS_PANE]["cppdefs"]
+    assert pane_fields.count("parabolic_splines") == 1
+
+
+def test_parabolic_splines_stays_in_the_cppdefs_block_without_tracer_advection():
+    wiz = _implicit_fs_wizard("roms-marbl-0.17-default")
+    assert wiz.config is not None
+    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
+    assert _contains(_section_box(wiz, "cppdefs"), splines)
+
+
+def test_parabolic_splines_returns_to_the_cppdefs_block_on_an_older_pin():
+    """With the 0.18 model set to a release before 0.18.0, the tracer advection
+    section is gated out, so the spline switch goes back to the cppdefs block.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    wiz.model_card.roms_ref.value = "0.17.1"
+    assert wiz.editor is not None
+    assert ("tracer_advection", "active_horizontal") not in wiz.editor._widgets
+    splines, _ = wiz.editor._widgets[("cppdefs", "parabolic_splines")]
+    assert _contains(_section_box(wiz, "cppdefs"), splines)
+
+
+def test_hosted_parabolic_splines_edit_reaches_the_blueprint():
+    """The hosted switch still edits ``cppdefs.parabolic_splines``, and the
+    validation sees it against the vertical schemes.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    widgets = wiz.editor._widgets
+    widgets[("cppdefs", "parabolic_splines")][0].value = True
+    assert wiz.config is not None
+    assert wiz.config.model_settings["cppdefs"]["parabolic_splines"] is True
+    assert "Blueprint is valid" in wiz.review_card.validation.value
+    widgets[("tracer_advection", "passive_vertical")][0].value = "c4"
+    assert "parabolic_splines" in wiz.review_card.validation.value
+
+
 def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
     """A block's vertical scheme is read only while its horizontal scheme is
     ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides a

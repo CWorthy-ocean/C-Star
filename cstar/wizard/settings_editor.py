@@ -634,15 +634,28 @@ def _hosted_keys(section: str) -> tuple[tuple[str, str], ...]:
     return tuple(dict.fromkeys(k for k in entries if isinstance(k, tuple)))
 
 
-# Host section -> the fields of other sections it shows. Such a field is built with
-# its host (see _SettingsEditor._build_section) yet keyed by its real
-# ``(section, field)``, so overrides, sync and load-back never see where it is drawn.
-_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+# Advanced-pane sections that show a field of another section of the same pane: the
+# spline switch sits with the tracer-advection schemes it chooses between (a vertical
+# ``default`` is splines while it is on). A spec without the host section (ucla-roms
+# before 0.18.0) keeps the field in its own section's block.
+_PANE_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "tracer_advection": (("cppdefs", "parabolic_splines"),),
+}
+
+# Host section -> the fields of other sections it shows: the Output card's table and
+# grid entries, and :data:`_PANE_HOSTED_FIELDS`. Such a field is built with its host
+# (see _SettingsEditor._build_section) yet keyed by its real ``(section, field)``, so
+# overrides, sync and load-back never see where it is drawn; a later section of the
+# host's group leaves it out of its own block (see _SettingsEditor._build_group).
+_OUTPUT_HOSTED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
     section: hosted
     for section in {*_OUTPUT_TABLES, *_VARIABLE_GRIDS}
     if (hosted := _hosted_keys(section))
 }
-_HOSTED_KEYS = frozenset(key for keys in _HOSTED_FIELDS.values() for key in keys)
+_HOSTED_FIELDS = {**_OUTPUT_HOSTED_FIELDS, **_PANE_HOSTED_FIELDS}
+_OUTPUT_HOSTED_KEYS = frozenset(
+    key for keys in _OUTPUT_HOSTED_FIELDS.values() for key in keys
+)
 
 
 # Output-table rows whose stream writes a record at the run's first step as well
@@ -965,7 +978,8 @@ _VERSION_GATED_SECTIONS = version_gated_section_names()
 # marbl/use_pio/cdr_forcing/co2_tvarying/sal_restore/tides) is resolver-derived and
 # has no widget anywhere, except ``diagnostics``, which the Output card's diagnostics
 # row hosts; leaving it out of both sets keeps it that way even if a future pane adds
-# "cppdefs" without remembering to scope it down.
+# "cppdefs" without remembering to scope it down. ``parabolic_splines`` shows under
+# Tracer advection instead when the spec has that section (_PANE_HOSTED_FIELDS).
 _CPPDEFS_PANE_FIELDS: dict[str, frozenset[str]] = {
     "Physics & subgrid tuning": frozenset(
         {"sponge_tune", "parabolic_splines", "upstream_ts_land_curv"}
@@ -1025,9 +1039,9 @@ def _in_output_card(section: str, field: str | None) -> bool:
     "More output streams"), nesting role aside -- the one placement predicate behind
     the Output chip's count, so the Output and Advanced chips partition the overrides.
     Distinct from ``_is_output_key``, which is OutputSpec ownership. A field hosted
-    by an Output-card section (see :data:`_HOSTED_FIELDS`) is placed there too.
+    by an Output-card section (see :data:`_OUTPUT_HOSTED_FIELDS`) is placed there too.
     """
-    if (section, field) in _HOSTED_KEYS:
+    if (section, field) in _OUTPUT_HOSTED_KEYS:
         return True
     if section not in _OUTPUT_MAIN_SECTIONS and section not in _OUTPUT_MORE_SECTIONS:
         return False
@@ -1298,17 +1312,23 @@ class _SettingsEditor:
         W = self.W
         place = _OUTPUT_CARD if group in _OUTPUT_GROUPS else group
         blocks: list[Any] = []
+        # section -> its fields an earlier section of this group hosts, left out of
+        # its own block so each shows once.
+        hosted_here: dict[str, set[str | None]] = {}
         for section in members:
             if section not in model_settings or self._gated_out(section):
                 continue
             include, exclude = _split_fields(place, section)
+            exclude = exclude | frozenset(hosted_here.get(section, ()))
             box, fields, hosted = self._build_section(
                 section, model_settings, include, exclude
             )
+            for guest, guest_fields in hosted.items():
+                hosted_here.setdefault(guest, set()).update(guest_fields)
             if not fields:
                 continue
             group_fields = self._group_fields.setdefault(group, {})
-            group_fields[section] = fields
+            group_fields.setdefault(section, []).extend(fields)
             if hosted:
                 self._hosted[(group, section)] = hosted
             for guest, guest_fields in hosted.items():
