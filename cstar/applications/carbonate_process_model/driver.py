@@ -12,14 +12,17 @@ Usage: ``python -P driver.py <request.json> <result.json>``. The request holds:
 - ``api_version``: the `API_VERSION` C-Star calls;
 - ``folder``: the directory the blueprint's relative paths start from;
 - ``blueprint``: the mapping to check;
-- ``runs``: what to run once the check passes, each a mapping with the
+- ``checks``: other mappings to check once ``blueprint`` passes, each with a
+  ``label`` that prefixes its problems and the ``blueprint`` itself (optional);
+- ``runs``: what to run once the checks pass, each a mapping with the
   ``blueprint`` to simulate, the NetCDF ``path`` to write and the ``attrs`` to add.
 
 The result always holds ``api_version`` (`null` when the model has none). When the
 model does not import, it holds ``import_error`` instead; when the API version is
-C-Star's, also ``problems`` (the model's check) and ``written`` (the files of
-``runs``, written only when there are no problems). A failure while running exits
-with a traceback on stderr and no result.
+C-Star's, also ``problems`` (the model's checks) and ``written`` (the files of
+``runs``, written only when there are no problems). Every run is simulated before
+any file is written, so a failure while running exits with a traceback on stderr,
+no result, and none of the files of ``runs`` written.
 """
 
 import importlib
@@ -60,20 +63,30 @@ def main(request_path: str, result_path: str) -> None:
     problems = [
         str(problem) for problem in model.check_blueprint(request["blueprint"], folder)
     ]
+    if not problems:
+        for check in request.get("checks", []):
+            problems.extend(
+                f"{check['label']}: {problem}"
+                for problem in model.check_blueprint(check["blueprint"], folder)
+            )
     result["problems"] = problems
     written: list[str] = []
     if not problems:
+        simulated = []
         for run in request["runs"]:
             ds = model.simulate(run["blueprint"], folder)
             ds.attrs.update(run["attrs"])
-            path = Path(run["path"])
-            partial = path.with_name(f".{path.name}.partial")
-            try:
+            simulated.append((Path(run["path"]), ds))
+        partials = [path.with_name(f".{path.name}.partial") for path, _ in simulated]
+        try:
+            for (_, ds), partial in zip(simulated, partials, strict=True):
                 ds.to_netcdf(partial)
+            for (path, _), partial in zip(simulated, partials, strict=True):
                 os.replace(partial, path)
-            finally:
+                written.append(str(path))
+        finally:
+            for partial in partials:
                 partial.unlink(missing_ok=True)
-            written.append(str(path))
     result["written"] = written
     Path(result_path).write_text(json.dumps(result))
 

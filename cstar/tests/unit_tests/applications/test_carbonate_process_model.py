@@ -35,6 +35,7 @@ from cstar.applications.carbonate_process_model.file_system import (
     CarbonateFileSystemManager,
 )
 from cstar.applications.carbonate_process_model.model import (
+    BASELINE_CHECK_LABEL,
     model_folder,
     result_problems,
     run_driver,
@@ -426,7 +427,9 @@ def simulate(blueprint, folder):
     def test_a_failing_simulate_raises_with_the_end_of_stderr(
         self, tmp_path: Path
     ) -> None:
-        """Verify a model that raises while running fails the call and leaves no partial file."""
+        """Verify a model that raises while running fails the call and writes no file,
+        not even the results of a run simulated before the one that failed.
+        """
         src = _fake_model(
             tmp_path,
             FAKE_API
@@ -454,7 +457,45 @@ def simulate(blueprint, folder):
 
         assert "exit code 1" in str(info.value)
         assert "RuntimeError" in str(info.value)
-        assert [p.name for p in out.iterdir()] == ["ok.nc"]
+        assert list(out.iterdir()) == []
+
+    def test_a_check_covers_its_labeled_checks_before_any_run(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify `checks` are checked once the blueprint passes, their problems carry
+        their label, and a refused one stops every run.
+        """
+        src = _fake_model(
+            tmp_path,
+            FAKE_API
+            + """
+import xarray as xr
+
+def check_blueprint(blueprint, folder):
+    return [] if blueprint.get("ok", True) else ["refused"]
+
+def simulate(blueprint, folder):
+    return xr.Dataset({"v": ("t", [1.0])})
+""",
+        )
+        out = tmp_path / "out"
+        out.mkdir()
+        runs = [{"blueprint": {}, "path": str(out / "one.nc"), "attrs": {}}]
+        refused = {"label": "the twin", "blueprint": {"ok": False}}
+
+        result = run_driver({**_request(src, runs), "checks": [refused]})
+
+        assert result["problems"] == ["the twin: refused"]
+        assert result["written"] == []
+        assert list(out.iterdir()) == []
+
+        # a refused blueprint is reported once, without its checks' problems
+        both = {**_request(src, runs), "blueprint": {"ok": False}, "checks": [refused]}
+        assert run_driver(both)["problems"] == ["refused"]
+
+        passing = {"label": "the twin", "blueprint": {"ok": True}}
+        result = run_driver({**_request(src, runs), "checks": [passing]})
+        assert result["written"] == [str(out / "one.nc")]
 
 
 def _write_nc(path: Path, **attrs: str) -> None:
@@ -500,10 +541,34 @@ class TestApplication:
         assert problems == ["box.volume must be positive", "no doses"]
         (request,) = run.call_args.args
         assert request["blueprint"] == bp.model_mapping()
+        assert request["checks"] == []
         assert request["runs"] == []
         assert request["folder"] == str(model_folder(bp))
         assert request["src"] == str(src)
         assert request["api_version"] == 1
+
+    def test_a_blueprint_with_a_baseline_checks_the_baseline_too(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify `baseline: true` asks the model to check the no-dose blueprint too."""
+        bp = _blueprint(tmp_path, baseline=True)
+        with (
+            mock.patch(f"{MODEL_MODULE}.model_source", return_value=tmp_path),
+            mock.patch(
+                f"{MODEL_MODULE}.run_driver",
+                return_value={"api_version": 1, "problems": []},
+            ) as run,
+        ):
+            CarbonateProcessModelApplication().blueprint_problems(bp)
+
+        (request,) = run.call_args.args
+        assert request["checks"] == [
+            {
+                "label": BASELINE_CHECK_LABEL,
+                "blueprint": bp.model_mapping(doses=False),
+            }
+        ]
+        assert "doses" not in request["checks"][0]["blueprint"]
 
     @pytest.mark.parametrize(
         ("result", "expected"),
@@ -579,9 +644,12 @@ class TestRunner:
             await runner.run()
 
         assert runner.state.status == ExecutionStatus.COMPLETED
-        check, request = calls
-        assert check["runs"] == []
+        # not clobbering, so the run's own check is the only one
+        (request,) = calls
         assert request["src"] == str(src)
+        assert request["checks"] == [
+            {"label": BASELINE_CHECK_LABEL, "blueprint": bp.model_mapping(doses=False)}
+        ]
         assert request["folder"] == str(model_folder(bp))
         full, twin = request["runs"]
         mapping = bp.model_mapping()
@@ -632,8 +700,9 @@ class TestRunner:
         ):
             await runner.run()
 
-        assert calls[0]["runs"] == []
-        request = calls[1]["runs"]
+        (call,) = calls
+        assert call["checks"] == []
+        request = call["runs"]
         assert [r["path"] for r in request] == [
             str(bp.effective_working_dir.resolve() / "output" / "carb-run.nc")
         ]
@@ -744,6 +813,25 @@ class TestRunner:
 
         assert (root / "output" / "old.nc").read_text() == "old"
 
+    async def test_without_clobber_the_model_is_called_once(
+        self, tmp_path: Path, forcing: Path
+    ) -> None:
+        """Verify a run that is not clobbered skips the separate check: the run's own
+        check comes before anything is written, so the inputs are checked once.
+        """
+        bp = _blueprint(tmp_path)
+        calls: list[Mapping[str, t.Any]] = []
+        runner = _make_runner(bp)
+
+        with (
+            mock.patch(f"{APP_MODULE}.model_source", return_value=tmp_path),
+            mock.patch(f"{APP_MODULE}.run_driver", _fake_driver(calls)),
+        ):
+            await runner.run()
+
+        assert runner.state.status == ExecutionStatus.COMPLETED
+        assert [len(c["runs"]) for c in calls] == [1]
+
 
 class TestFileSystem:
     """The step's files and what the application declares of them."""
@@ -783,7 +871,7 @@ class TestFileSystem:
             "water_column": {"location": str(missing)},
         }
 
-        digests = input_digests(mapping)
+        digests = input_digests(mapping, tmp_path / "elsewhere")
 
         assert digests == [
             f"{product_digest(nc)}  {nc}",
@@ -791,6 +879,25 @@ class TestFileSystem:
         ]
         assert digests[0].startswith("nc-sample-v2:")
         assert digests[1].startswith("sha256:")
+
+    def test_input_digests_resolve_relative_locations_from_the_model_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Verify a relative location is digested where the model reads it, the
+        folder, not the working directory, and is recorded as an absolute path.
+        """
+        folder = tmp_path / "work"
+        folder.mkdir()
+        _write_nc(folder / "forcing.nc")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "forcing.nc").write_text("not the model's file")
+        monkeypatch.chdir(elsewhere)
+
+        digests = input_digests({"forcing": {"location": "forcing.nc"}}, folder)
+
+        nc = folder.resolve() / "forcing.nc"
+        assert digests == [f"{product_digest(nc)}  {nc.as_posix()}"]
 
     def test_artifacts_declare_results_and_the_model_blueprint(
         self, tmp_path: Path
@@ -847,7 +954,9 @@ class TestFollowUps:
     async def test_the_run_sends_the_work_directory_as_folder(
         self, tmp_path: Path, forcing: Path
     ) -> None:
-        """Verify the run's request names the same literal `work` folder as the check."""
+        """Verify the run's request names the step's literal `work` folder, as the
+        check does.
+        """
         bp = _blueprint(tmp_path)
         calls: list[Mapping[str, t.Any]] = []
         with (
@@ -857,7 +966,7 @@ class TestFollowUps:
             await _make_runner(bp).run()
         assert [c["folder"] for c in calls] == [
             str(bp.effective_working_dir.resolve() / "work")
-        ] * 2
+        ]
 
     async def test_a_stale_baseline_is_not_recorded(
         self, tmp_path: Path, forcing: Path

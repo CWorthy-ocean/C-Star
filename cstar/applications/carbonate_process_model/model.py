@@ -43,6 +43,11 @@ DRIVER: t.Final[Path] = Path(__file__).with_name("driver.py")
 OUTPUT_TAIL_LINES: t.Final[int] = 20
 """How many of a failed child's last lines of output its error carries."""
 
+BASELINE_CHECK_LABEL: t.Final[str] = (
+    "the baseline (the blueprint with its doses removed)"
+)
+"""What prefixes the model's problems with the no-dose baseline of a blueprint."""
+
 log = get_logger(__name__)
 
 
@@ -52,8 +57,10 @@ def model_folder(blueprint: CarbonateProcessModelBlueprint) -> Path:
     The step's `work` directory, where the run writes the blueprint as the model
     reads it (`model_blueprint.yaml`). A `location` in a blueprint file is made
     absolute when C-Star loads the file, so this matters only for a relative path
-    that reaches the model otherwise. The check and the run use the same directory,
-    so they agree.
+    that reaches the model otherwise, such as one in an inline workplan step. Such
+    a path can resolve differently at check and at run: a workplan check sees the
+    blueprint before the step's `working_dir` is set, so it passes C-Star's
+    default run directory, and the run passes the step's own.
 
     Parameters
     ----------
@@ -72,6 +79,10 @@ def driver_request(
     runs: Sequence[Mapping[str, t.Any]] = (),
 ) -> dict[str, t.Any]:
     """Build the request the driver answers (see `driver.py`).
+
+    The request checks the blueprint and, when `baseline` is set, its no-dose
+    baseline too, so a baseline the model refuses stops a check and a run before
+    anything is simulated.
 
     Parameters
     ----------
@@ -92,8 +103,33 @@ def driver_request(
         "api_version": MODEL_API_VERSION,
         "folder": str(model_folder(blueprint)),
         "blueprint": blueprint.model_mapping(),
+        "checks": baseline_checks(blueprint),
         "runs": [dict(run) for run in runs],
     }
+
+
+def baseline_checks(
+    blueprint: CarbonateProcessModelBlueprint,
+) -> list[dict[str, t.Any]]:
+    """Name the blueprints a check covers besides the blueprint itself.
+
+    Parameters
+    ----------
+    blueprint : CarbonateProcessModelBlueprint
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        The no-dose baseline, labeled, when `baseline` is set; otherwise none.
+    """
+    if not blueprint.baseline:
+        return []
+    return [
+        {
+            "label": BASELINE_CHECK_LABEL,
+            "blueprint": blueprint.model_mapping(doses=False),
+        }
+    ]
 
 
 def run_driver(

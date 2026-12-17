@@ -17,6 +17,7 @@ from cstar.applications.carbonate_process_model.file_system import (
 )
 from cstar.applications.carbonate_process_model.model import (
     driver_request,
+    model_folder,
     model_problems,
     result_problems,
     run_driver,
@@ -32,6 +33,7 @@ from cstar.base.log import get_logger
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import Product, product_digest
+from cstar.orchestration.serialization import anchor_locations, collect_locations
 
 _APP_NAME_LONG: t.Final[str] = "carbonate-process-model (experimental)"
 """The long-form application name."""
@@ -74,7 +76,7 @@ def warnings_for(blueprint: CarbonateProcessModelBlueprint) -> list[str]:
     return warnings
 
 
-def input_digests(mapping: Mapping[str, t.Any]) -> list[str]:
+def input_digests(mapping: Mapping[str, t.Any], folder: Path) -> list[str]:
     """Digest the input files a blueprint names under a `location` key.
 
     A NetCDF file takes the bounded `nc-sample-v2` digest, so a large ROMS file is
@@ -85,27 +87,19 @@ def input_digests(mapping: Mapping[str, t.Any]) -> list[str]:
     ----------
     mapping : Mapping[str, Any]
         The blueprint as the model reads it.
+    folder : Path
+        The directory the model resolves a relative location from
+        (`model_folder`), so the digest is of the file the model reads.
 
     Returns
     -------
     list[str]
-        ``<digest>  <location>`` for each file, in the order the blueprint names them.
+        ``<digest>  <location>`` for each file, in the order the blueprint names
+        them, with a relative location made absolute.
     """
-    locations: list[str] = []
-
-    def walk(node: t.Any) -> None:
-        if isinstance(node, Mapping):
-            if isinstance(location := node.get("location"), str):
-                locations.append(location)
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(mapping)
+    anchored = anchor_locations(dict(mapping), folder, strict=False)
     digests: list[str] = []
-    for location in dict.fromkeys(locations):
+    for location in dict.fromkeys(collect_locations(anchored)):
         try:
             digests.append(f"{product_digest(Path(location))}  {location}")
         except Exception as ex:
@@ -134,14 +128,17 @@ class CarbonateProcessModelRunner(BlueprintRunner[CarbonateProcessModelBlueprint
         fs.run_dir.mkdir(parents=True, exist_ok=True)
         fs.model_blueprint.write_text(text)
 
-        # fetched and checked before a clobber, so a run the model refuses deletes nothing
         src = model_source(bp.code)
-        if problems := result_problems(run_driver(driver_request(src, bp)), bp.code):
-            self.add_state(ExecutionStatus.FAILED, problems)
-            return self.result
         if self.request.clobber:
+            # checked before the clobber, so a run the model refuses deletes nothing;
+            # without one the run's own check comes before anything is written
+            check = run_driver(driver_request(src, bp))
+            if problems := result_problems(check, bp.code):
+                self.add_state(ExecutionStatus.FAILED, problems)
+                return self.result
             fs.clear()
-        fs.output_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            fs.output_dir.mkdir(parents=True, exist_ok=True)
 
         provenance = {
             "model_repository": str(bp.code.location),
@@ -171,7 +168,7 @@ class CarbonateProcessModelRunner(BlueprintRunner[CarbonateProcessModelBlueprint
                 }
             )
 
-        inputs = input_digests(mapping)
+        inputs = input_digests(mapping, model_folder(bp))
         log.info(f"Running carbonate-process-model {bp.code.commit}")
         result = run_driver(driver_request(src, bp, runs), level=logging.INFO)
         if problems := result_problems(result, bp.code):
