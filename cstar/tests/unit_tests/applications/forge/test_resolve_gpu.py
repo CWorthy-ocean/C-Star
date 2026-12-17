@@ -9,6 +9,7 @@ takes as its own keys, is refused at resolve time, before any input is generated
 
 from __future__ import annotations
 
+import copy
 import typing as t
 from datetime import datetime
 from pathlib import Path
@@ -17,12 +18,14 @@ import pytest
 import yaml
 
 import cstar.catalog
+from cstar.applications.forge.engine import blueprint_problems, process_forge_blueprint
 from cstar.applications.forge.namelist_model import (
     GPU_PRECHECK_SECTIONS,
     namelist_ref_for_application,
     validate_run_time_sections,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint
+from cstar.base.exceptions import InvalidForgeBlueprintError
 from cstar.catalog.domain_catalog import default_catalog
 from cstar.roms.precheck import NamelistConsistencyError
 
@@ -306,3 +309,61 @@ def test_resolver_drops_templates_for_a_gpu_pin_that_reads_no_cppdefs_opt(
     path.write_text(yaml.safe_dump(data))
 
     assert _resolve(path).code.templates_compile_time is None
+
+
+class TestStoredBlueprints:
+    """A stored ``ucla_roms_gpu`` blueprint is refused for every stop of its guard
+    before any data is staged, by the check the resolver makes.
+    """
+
+    @staticmethod
+    def _stored(tmp_path: Path, pin: str, edit: dict[str, t.Any]) -> ForgeBlueprint:
+        spec = _spec_0_3_0(tmp_path) if pin == "0.3.0" else None
+        bp = _resolve(spec) if spec else _resolve()
+        settings = copy.deepcopy(bp.model_settings)
+        for section, values in edit.items():
+            settings.setdefault(section, {}).update(values)
+        return bp.model_copy(update={"model_settings": settings})
+
+    _CASES: t.ClassVar[list[tuple[str, dict[str, t.Any], str]]] = [
+        ("0.3.0", {"vertical_mixing": {"lmd_vsmooth": False}}, "always smooths"),
+        ("0.3.0", {"vertical_mixing": {"lmd_vsmooth": "false"}}, "always smooths"),
+        (
+            "0.3.0",
+            {"tracer_advection": {"active_vertical": "spline"}},
+            "active_vertical = 'spline'",
+        ),
+        (
+            "0.3.0",
+            {"tracer_advection": {"passive_vertical": "spline"}},
+            "passive_vertical = 'spline'",
+        ),
+        ("0.2.0", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
+    ]
+
+    @pytest.mark.parametrize(("pin", "edit", "text"), _CASES)
+    def test_blueprint_problems_names_the_stop(
+        self, tmp_path: Path, pin: str, edit: dict[str, t.Any], text: str
+    ) -> None:
+        problems = blueprint_problems(self._stored(tmp_path, pin, edit))
+        assert any(text in p and "GPU model stops" in p for p in problems), problems
+
+    @pytest.mark.parametrize(("pin", "edit", "text"), _CASES)
+    def test_process_refuses_before_the_executor(
+        self, tmp_path: Path, pin: str, edit: dict[str, t.Any], text: str
+    ) -> None:
+        calls: list[t.Any] = []
+
+        def factory(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+            calls.append(args)
+            raise AssertionError("the executor was built")
+
+        with pytest.raises(InvalidForgeBlueprintError, match=text):
+            process_forge_blueprint(
+                self._stored(tmp_path, pin, edit), executor_factory=factory
+            )
+        assert calls == []
+
+    def test_the_defaults_are_accepted(self, tmp_path: Path) -> None:
+        assert blueprint_problems(self._stored(tmp_path, "0.3.0", {})) == []
+        assert blueprint_problems(self._stored(tmp_path, "0.2.0", {})) == []

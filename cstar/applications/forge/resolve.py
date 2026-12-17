@@ -85,7 +85,6 @@ from cstar.applications.forge.engine import (
 # Canonical CDR-output diagnostics helper lives in namelist_model (forge side) so
 # the executor can share it.
 from cstar.applications.forge.namelist_model import (
-    GPU_PRECHECK_SECTIONS,
     BgcMode,
     NamelistConsistencyError,
     bgc_mode_from_cppdefs,
@@ -100,6 +99,7 @@ from cstar.applications.forge.namelist_model import (
     check_cdr_releases,
     check_diagnostics_pio,
     check_forcing_coverage,
+    check_gpu_settings,
     check_marbl_bgc_inputs,
     check_marbl_bgc_needs_marbl,
     check_marbl_only_outputs,
@@ -135,13 +135,11 @@ from cstar.applications.forge.source_registry import (
 from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.utils import netcdf_format
 from cstar.roms.namelist import (
-    gpu_namelist_schema_for_ref,
     is_commit_hash,
     roms_version_from_ref,
 )
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
-    check_gpu_features,
     is_whole_multiple,
     marbl_step,
 )
@@ -2021,17 +2019,7 @@ def _check_gpu_target(
             "This run cannot use the experimental roms-marbl-gpu target:\n  - "
             + "\n  - ".join(problems)
         )
-    canonical = canonical_output_sections_for_precheck(
-        settings,
-        settings_cls,
-        sections=GPU_PRECHECK_SECTIONS,
-        cppdefs=settings["cppdefs"],
-    )
-    with warnings.catch_warnings():
-        # The ref was probed once already (namelist_ref_for_application).
-        warnings.simplefilter("ignore", UserWarning)
-        schema = gpu_namelist_schema_for_ref(roms_ref)
-    check_gpu_features(canonical, schema)
+    check_gpu_settings(settings, settings_cls, roms_ref)
 
 
 def _build_forcing(

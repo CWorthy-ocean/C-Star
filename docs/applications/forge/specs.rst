@@ -222,7 +222,7 @@ Tracer advection and other 0.18 settings
 A model pinned to ucla-roms 0.18.0 or later, such as ``roms-marbl-0.18-default``,
 has three more settings, in the blueprint's ``model_settings`` or in the wizard's
 "Physics & subgrid tuning" pane (``marbl_tendency_limit`` is in its
-biogeochemistry pane):
+"Biogeochemistry (BGC / MARBL)" pane):
 
 .. code-block:: yaml
 

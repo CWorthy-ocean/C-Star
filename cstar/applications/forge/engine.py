@@ -57,6 +57,7 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_12_0,
     check_cdr_releases,
     check_forcing_coverage,
+    check_gpu_settings,
     check_marbl_bgc_inputs,
     namelist_ref_for_application,
     run_time_settings_for_ref,
@@ -646,7 +647,20 @@ def blueprint_problems(cfg: ForgeBlueprint) -> list[str]:
         roms_ref = namelist_ref_for_application(cfg.emitted_application, pin)
     except ValueError as exc:  # a roms-marbl-gpu release Forge does not emit for
         return [*problems, str(exc)]
-    problems += validate_run_time_sections(cfg.model_settings, roms_ref=roms_ref)
+    settings_problems = validate_run_time_sections(
+        cfg.model_settings, roms_ref=roms_ref
+    )
+    problems += settings_problems
+    if cfg.emitted_application == GPU_APP_NAME and not settings_problems:
+        # What roms-marbl-gpu stops on, as the resolver refuses it.
+        try:
+            check_gpu_settings(
+                {"cppdefs": {}, **cfg.model_settings},
+                run_time_settings_for_ref(roms_ref),
+                pin,
+            )
+        except ValueError as exc:
+            problems.append(str(exc))
     # Loading already refused a release tag; a commit hash is decided here, once
     # it is resolved to its release.
     if templates_problem := compile_time_templates_problem(

@@ -86,7 +86,7 @@ from cstar.roms.namelist import (
     roms_version_from_ref,
     tracer_advection_problems,
 )
-from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
+from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS, check_gpu_features
 from cstar.roms.precheck import NamelistConsistencyError as NamelistConsistencyError
 from cstar.roms.precheck import applies_to as _output_precheck_applies_to
 from cstar.roms.precheck import (
@@ -4438,6 +4438,39 @@ no settings section (``numerics_settings`` otherwise, ``vertical_mixing_settings
 scheme keys, ``eos_settings``, ``boundary_settings`` beyond the open sides,
 ``surface_restoring_settings``, ``extract_data_settings``), are left to the check
 :meth:`ForgeExecutor.configure_build` makes on the whole namelist."""
+
+
+def check_gpu_settings(
+    settings: dict[str, Any],
+    settings_cls: type[_RunTimeSettingsCommon],
+    roms_ref: str | None,
+) -> None:
+    """Raise ``NamelistConsistencyError`` for a switch or value roms-marbl-gpu stops
+    on (Rule F, :func:`cstar.roms.precheck.check_gpu_features`) in the Forge
+    ``settings``: the canonical groups of :data:`GPU_PRECHECK_SECTIONS` and of the
+    ``cppdefs`` section. The resolver and the stored-blueprint check
+    (``blueprint_problems``) both call this, before any input is generated.
+
+    Parameters
+    ----------
+    settings : dict
+        Run-time settings with a ``cppdefs`` section.
+    settings_cls : type
+        The run-time settings tier of the effective ref.
+    roms_ref : str or None
+        The roms-marbl-gpu ref ``code.roms`` pins, which selects the guard.
+    """
+    canonical = canonical_output_sections_for_precheck(
+        settings,
+        settings_cls,
+        sections=GPU_PRECHECK_SECTIONS,
+        cppdefs=settings["cppdefs"],
+    )
+    with warnings.catch_warnings():
+        # The ref was probed once already (namelist_ref_for_application).
+        warnings.simplefilter("ignore", UserWarning)
+        schema = gpu_namelist_schema_for_ref(roms_ref)
+    check_gpu_features(canonical, schema)
 
 
 def canonical_output_sections_for_precheck(

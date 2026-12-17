@@ -579,9 +579,9 @@ older ROMS stops on a key it doesn't know.
   key a ``cppdefs.opt.j2`` template has read.
 - **From ucla-roms 0.17.0 there is no ``cppdefs.opt``.** The ``cppdefs`` section
   stays Forge's vocabulary for every tier; on a tier whose schema has
-  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0`` and later), ``build_namelist``
-  translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``, after ucla-roms'
-  ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
+  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0`` and later),
+  ``build_namelist`` translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``,
+  after ucla-roms' ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
   ``configure_build`` renders no compile-time code and emits a blueprint without
   ``code.compile_time``. Forge keeps its section and key names on every tier;
   ``_namelist_name`` writes each one where the tier's schema keeps it, from the
@@ -638,8 +638,9 @@ means that one for such a Forge blueprint.
   ``'spline'`` tracer-advection scheme, which the GPU cannot run, are stops of the
   0.3.0 guard in ``cstar.roms.precheck``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.0)
   is the newest release C-Star has checked and
-  ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it drives. The comment above the registry is the recipe for a release that moves
-  to a newer ucla-roms namelist.
+  ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it drives. The comment
+  above the registry is the recipe for a release that moves to a newer ucla-roms
+  namelist.
 - **Forge.** A ModelSpec with ``application: ucla_roms_gpu``
   (``roms-marbl-gpu-0.2.0-default``) makes the resolver set the Forge blueprint's
   ``emitted_application``. ``namelist_ref_for_application`` maps the
