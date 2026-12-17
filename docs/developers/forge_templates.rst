@@ -58,7 +58,7 @@ relative to that template repository's root. For example:
 .. code-block:: yaml
 
    code:
-     templates_commit: 1d3f643e03651e493369a68871012e5b980d66ee  # C-Star: templates DIAGNOSTICS on cppdefs.diagnostics
+     templates_commit: 6647c10171c169154f8cf5c6f23d97fd4394664a  # C-Star: MKS marbl_in (ucla-roms PR 572)
      templates_compile_time:
        directory: cstar/additional_files/templates/forge/compile-time
        files:
@@ -85,6 +85,24 @@ actual content in
 which asserts every bundled spec takes the local fast path below. A template
 edit that isn't followed by re-pinning makes the bundled copy's hash diverge
 from the authored one, so that test fails.
+
+``templates_commit`` must name a commit that ``git clone`` reaches, because
+the fetch path checks it out of a fresh clone. A squash merge leaves the
+commit that edits a template off ``main``, and once its branch is deleted no
+clone reaches it. So put the template edit and the re-pin in separate commits
+of one pull request, pin the template commit, and ask a maintainer to merge
+the pull request with a merge commit ("Create a merge commit", not a squash or
+a rebase), which keeps the pinned commit on ``main``. C-Star squash-merges by
+default, so a maintainer enables merge commits in the repository settings for
+that merge. Re-pin after the branch's last rebase and its last change to the
+template, since either one changes the commit or the hash.
+
+If a merge commit is not possible, re-pin in two pull requests: the first
+edits the template and pins its own branch commit, which keeps the bundled
+copy on the fast path; after it merges, a second moves every pin to the
+squash commit on ``main``, where the files, and so ``file_hashes``, are the
+same. Keep the first branch until the second merges, and cut no release in
+between.
 
 Staging: bundled copy vs. fetching the pinned commit
 --------------------------------------------------------

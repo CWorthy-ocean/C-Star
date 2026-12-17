@@ -3,10 +3,12 @@ import contextlib
 import errno
 import fcntl
 import functools
+import json
 import os
 import random
 import shlex
 import shutil
+import socket
 import stat
 import sys
 import threading
@@ -16,10 +18,12 @@ import uuid
 from collections.abc import AsyncGenerator, Generator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+import psutil
 from requests import RequestException, request
 
 from cstar.base.application_names import canonical_application, legacy_names
@@ -36,6 +40,7 @@ from cstar.base.env import (
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import LoggingMixin, get_logger
 from cstar.base.utils import _run_cmd, slugify
+from cstar.system.scheduler import scheduler_job_id
 
 if t.TYPE_CHECKING:
     from cstar.base.env import EnvItem
@@ -1072,11 +1077,240 @@ _REGISTRY_GUARD = threading.Lock()
 
 
 class LockTimeoutError(TimeoutError):
-    """Another holder still had a lock when the caller's timeout ran out."""
+    """Another holder still had a lock when the caller's timeout ran out.
+
+    Attributes
+    ----------
+    holder : str
+        A short description of the holder from the lock file's record (see
+        `locked`), which may run to two sentences, or empty when the file has
+        no valid record. It is a hint only: the record may be out of date.
+    """
+
+    def __init__(self, message: str, holder: str = "") -> None:
+        super().__init__(message)
+        self.holder = holder
 
 
 class LockUnsupportedError(OSError):
     """The file system holding a lock file does not support `flock`."""
+
+
+_HOLDER_READ_LIMIT: t.Final[int] = 4096
+"""Most bytes of a lock file read as its holder record."""
+
+_HOLDER_COMMAND_LIMIT: t.Final[int] = 80
+"""Most characters of the command a holder record names."""
+
+_HOLDER_TIME_FORMAT: t.Final[str] = "%Y-%m-%dT%H:%M:%SZ"
+"""How a holder record writes the time the lock was taken (UTC)."""
+
+_PID_REUSE_SLACK: t.Final[float] = 60.0
+"""Seconds a process may start after a record's time before it is a reused PID.
+
+psutil derives a process's start time from the boot time, which moves when the
+wall clock is stepped (common on freshly booted compute nodes), so a tight slack
+could call a live holder exited; a PID reused within a minute of the record is
+rare.
+"""
+
+
+@dataclass(frozen=True)
+class _LockHolder:
+    """The record an exclusive holder leaves in its lock file, as one JSON line.
+
+    Attributes
+    ----------
+    host : str
+        The holder's host name.
+    pid : int
+        The holder's process id.
+    since : datetime
+        When the holder took the lock (timezone-aware).
+    command : str
+        A short label for the holder's command line.
+    job : str
+        The holder's SLURM or PBS job id; empty outside a job.
+    """
+
+    host: str
+    pid: int
+    since: datetime
+    command: str = ""
+    job: str = ""
+
+    @classmethod
+    def current(cls) -> "_LockHolder":
+        """Describe this process."""
+        words = [Path(sys.argv[0]).name, *sys.argv[1:3]] if sys.argv else []
+        command = " ".join(w for w in words if w)[:_HOLDER_COMMAND_LIMIT]
+        return cls(
+            host=socket.gethostname(),
+            pid=os.getpid(),
+            since=datetime.now(UTC),
+            command=command,
+            job=scheduler_job_id(os.environ),
+        )
+
+    def to_line(self) -> bytes:
+        """Encode the record as one newline-terminated JSON line."""
+        record = {
+            "host": self.host,
+            "pid": self.pid,
+            "since": self.since.strftime(_HOLDER_TIME_FORMAT),
+            "command": self.command,
+            "job": self.job,
+        }
+        return (json.dumps(record, separators=(",", ":")) + "\n").encode()
+
+    @classmethod
+    def from_line(cls, line: str) -> "_LockHolder | None":
+        """Decode a record; return `None`, never raise, if it is not a valid one."""
+        try:
+            return cls._decode(line)
+        except (ValueError, TypeError):
+            return None
+
+    @classmethod
+    def _decode(cls, line: str) -> "_LockHolder | None":
+        record = json.loads(line)
+        if not isinstance(record, dict):
+            return None
+        host, pid, since = record.get("host"), record.get("pid"), record.get("since")
+        command, job = record.get("command", ""), record.get("job", "")
+        if not (isinstance(host, str) and host and isinstance(since, str)):
+            return None
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return None
+        if not (isinstance(command, str) and isinstance(job, str)):
+            return None
+        # these go into a log line, and a hostname or job id is plain text
+        if not (host.isprintable() and job.isprintable()):
+            return None
+        when = datetime.fromisoformat(since)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return cls(host, pid, when, command, job)
+
+
+def _read_holder(path: Path) -> _LockHolder | None:
+    """Read the holder record from the lock file at `path`, if it has a valid one.
+
+    Parameters
+    ----------
+    path : Path
+        The lock file.
+
+    Returns
+    -------
+    _LockHolder | None
+        The record, or `None` if the file is missing, empty or not a record.
+    """
+    try:
+        with path.open("rb") as f:
+            raw = f.read(_HOLDER_READ_LIMIT)
+        return _LockHolder.from_line(raw.decode().split("\n", 1)[0])
+    except Exception as ex:
+        log.debug("No holder record in the lock file %s: %s", path, ex)
+        return None
+
+
+def _describe_holder(path: Path) -> str:
+    """Describe the holder of the lock file at `path`, in at most two sentences.
+
+    Parameters
+    ----------
+    path : Path
+        The lock file.
+
+    Returns
+    -------
+    str
+        What the file's holder record says and how to check it; empty when the
+        file has no valid record.
+    """
+    holder = _read_holder(path)
+    if holder is None:
+        return ""
+
+    try:
+        taken = holder.since.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        # json.dumps quotes the command and escapes any control characters in it
+        label = f" for {json.dumps(holder.command)}" if holder.command else ""
+        pid = holder.pid
+        if holder.host != socket.gethostname():
+            where = f"{holder.host} (job {holder.job})" if holder.job else holder.host
+            ended = (
+                "that job has ended"
+                if holder.job
+                else f"`ps -p {pid}` on {holder.host} shows nothing"
+            )
+            # name the live-holder reading first: taking the other one for
+            # granted is how a lock file gets removed while it is still held
+            return (
+                f"The lock file names PID {pid} on {where}, which took it at "
+                f"{taken}{label} (a hint, not proof). If {ended}, the record is "
+                "out of date: another process holds the lock "
+                f"(`lsof {shlex.quote(str(path))}` lists any on this host), or an "
+                "NFS server still keeps one for a node that went away."
+            )
+
+        running = psutil.pid_exists(pid)
+        if running:
+            try:
+                started = psutil.Process(pid).create_time()
+                running = started <= holder.since.timestamp() + _PID_REUSE_SLACK
+            except psutil.NoSuchProcess:
+                running = False
+            except psutil.Error:
+                pass  # it exists; its start time is out of reach
+        said = (
+            f"The lock file names PID {pid} on this host, which took it at "
+            f"{taken}{label}"
+        )
+        if running:
+            return f"{said} (a hint, not proof; `ps -p {pid}` shows that process)."
+        return (
+            f"{said}, but that process has exited, so the record is out of date. "
+            f"`lsof {shlex.quote(str(path))}` shows what holds the lock, perhaps "
+            "a process it started."
+        )
+    except Exception as ex:
+        log.debug("Could not describe the holder of %s: %s", path, ex)
+        return ""
+
+
+def _write_holder(lock_file: t.IO[str]) -> None:
+    """Record this process in `lock_file`, which it holds exclusively; never raises.
+
+    Parameters
+    ----------
+    lock_file : IO[str]
+        The open lock file, opened for appending. The write lands at its start
+        because the file was just emptied (append mode writes at the end).
+    """
+    try:
+        fd = lock_file.fileno()
+        os.ftruncate(fd, 0)
+        os.write(fd, _LockHolder.current().to_line())
+        # a waiter on another NFS client sees the bytes only once the server has them
+        os.fsync(fd)
+    except Exception as ex:
+        log.debug("Could not record the holder in %s: %s", lock_file.name, ex)
+
+
+def _clear_holder(lock_file: t.IO[str]) -> None:
+    """Empty `lock_file` before its lock is released; never raises.
+
+    Parameters
+    ----------
+    lock_file : IO[str]
+        The open lock file, held exclusively.
+    """
+    try:
+        os.ftruncate(lock_file.fileno(), 0)
+    except Exception as ex:
+        log.debug("Could not clear the holder record in %s: %s", lock_file.name, ex)
 
 
 def _flock(lock_file: t.IO[str], path: Path, operation: int) -> None:
@@ -1126,7 +1360,8 @@ def _acquire(
     Raises
     ------
     LockTimeoutError
-        If another holder still has the lock after `timeout` seconds.
+        If another holder still has the lock after `timeout` seconds; its
+        `holder` names who the lock file's record says holds it.
     LockUnsupportedError
         If the file system does not support `flock`.
     """
@@ -1150,14 +1385,19 @@ def _acquire(
         now = time.monotonic()
         waited = now - start
         if waited >= timeout:
+            holder = _describe_holder(path)
             msg = f"Another holder kept the lock at {path} for {waited:.0f} s"
-            raise LockTimeoutError(msg)
+            # no closing full stop, as before: callers embed the message mid-sentence
+            text = f"{msg}. {holder.rstrip('.')}" if holder else msg
+            raise LockTimeoutError(text, holder)
         if now >= next_log:
+            holder = _describe_holder(path)
             log.info(
-                "Waiting for the lock at %s (%.0f s so far, giving up after %.0f s)",
+                "Waiting for the lock at %s (%.0f s so far, giving up after %.0f s)%s",
                 path,
                 waited,
                 timeout,
+                f". {holder}" if holder else "",
             )
             next_log = now + LOCK_LOG_INTERVAL
         # most holders keep a lock for milliseconds, so try again soon; the
@@ -1177,6 +1417,13 @@ def locked(
     as well as processes, and the kernel releases it if the holder dies. A shared
     lock admits other shared holders and keeps out an exclusive one: readers of a
     file hold it while a writer waits.
+
+    An exclusive holder also writes one line of JSON into the lock file (its host,
+    PID, start time, command and scheduler job) and empties the file before it
+    releases the lock, so a process that waits can say who holds it. The record
+    is a hint only (a killed holder leaves its line behind), which is why the
+    lock file must be dedicated to locking: its content is the record. Shared
+    holders write nothing. Writing or clearing the record never fails the lock.
 
     Without a `timeout` the call blocks until the lock is free. With one, it tries
     again after a pause of up to `LOCK_FIRST_RETRY` seconds, doubling the pause
@@ -1202,17 +1449,25 @@ def locked(
     Raises
     ------
     LockTimeoutError
-        If another holder still has the lock after `timeout` seconds.
+        If another holder still has the lock after `timeout` seconds; its
+        `holder` names who the lock file's record says holds it.
     LockUnsupportedError
         If the file system holding `path` does not support `flock`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    # append mode: opening must not truncate a file another process may hold
     with path.open("a") as lock_file:
         _acquire(lock_file, path, timeout, shared=shared)
         try:
+            if not shared:
+                _write_holder(lock_file)
             yield
         finally:
-            fcntl.flock(lock_file, fcntl.LOCK_UN)
+            try:
+                if not shared:
+                    _clear_holder(lock_file)
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def _thread_lock(path: Path) -> threading.Lock:

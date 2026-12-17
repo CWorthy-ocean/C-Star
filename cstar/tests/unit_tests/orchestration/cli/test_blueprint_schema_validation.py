@@ -10,6 +10,9 @@ import pytest
 import yaml
 
 import cstar
+from cstar.applications.carbonate_process_model.blueprint import (
+    CarbonateProcessModelBlueprint,
+)
 from cstar.applications.cdr_metrics import CdrMetricsBlueprint
 from cstar.applications.compress.blueprint import (
     CompressBlueprint,
@@ -125,6 +128,26 @@ def _cdr_metrics(tmp_path: Path) -> Blueprint:
     )
 
 
+def _carbonate_process_model(tmp_path: Path) -> Blueprint:
+    return CarbonateProcessModelBlueprint.model_validate(
+        {
+            "name": "test-carbonate",
+            "description": "A test carbonate-process-model blueprint.",
+            "working_dir": str(tmp_path / "work"),
+            "code": {
+                "location": "https://github.com/CWorthy-ocean/carbonate-process-model.git",
+                "commit": "0" * 40,
+            },
+            "engine": {"name": "kei_co2_python"},
+            "box": {"cell_depth": 10.0, "dt": 900.0},
+            "run": {"days": 5},
+            "doses": {"slurry": {"start_hour": 0, "reagent": "Mg(OH)2"}},
+            "forcing": {"location": str(tmp_path / "forcing.csv")},
+            "baseline": True,
+        }
+    )
+
+
 def _compress(tmp_path: Path) -> Blueprint:
     run = tmp_path / "run"
     run.mkdir()
@@ -152,6 +175,7 @@ FACTORIES: dict[str, Callable[[Path], Blueprint]] = {
     "nest_ic": _nest_ic,
     "upscaler": _upscaler,
     "cdr_metrics": _cdr_metrics,
+    "carbonate_process_model": _carbonate_process_model,
     "compress": _compress,
 }
 """Factories building a minimal valid blueprint at its current schema version."""

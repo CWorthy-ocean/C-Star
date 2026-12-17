@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import IO
 from unittest import mock
 
 import pytest
@@ -68,7 +69,7 @@ def _publish(
 
 
 @contextmanager
-def _lock_held(entry: Path) -> Iterator[None]:
+def _lock_held(entry: Path) -> Iterator[IO[str]]:
     entry.parent.mkdir(parents=True, exist_ok=True)
     with (
         entry_lock_path(entry).open("a") as holder,
@@ -77,7 +78,7 @@ def _lock_held(entry: Path) -> Iterator[None]:
         mock.patch("cstar.io.build_cache.CACHE_LOCK_TIMEOUT", 0.2),
     ):
         fcntl.flock(holder, fcntl.LOCK_EX)
-        yield
+        yield holder
 
 
 def test_layout(cache_home: Path) -> None:
@@ -246,8 +247,14 @@ def test_lock_timeout_builds_unshared(
 ) -> None:
     """A held lock sends the build outside the shared cache."""
     entry = builds_root(APP) / DIGEST
-    with _lock_held(entry), caplog.at_level(logging.WARNING):
+    with _lock_held(entry) as holder, caplog.at_level(logging.WARNING):
+        holder.write(
+            '{"host":"c-17","pid":41233,"since":"2026-12-08T19:02:13Z",'
+            '"command":"cstar blueprint run","job":"98765"}\n'
+        )
+        holder.flush()
         result, staging, builder = _publish()
+    assert "PID 41233 on c-17 (job 98765)" in caplog.text
     assert builder.calls == 1
     assert result.name.startswith(f"{DIGEST}{UNSHARED_INFIX}")
     assert not result.name.startswith(STAGING_PREFIX)

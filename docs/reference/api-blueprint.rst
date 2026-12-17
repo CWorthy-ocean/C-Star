@@ -18,6 +18,7 @@ Blueprint Components
    cstar.orchestration.models.VersionedResource
    cstar.orchestration.models.Dataset
    cstar.orchestration.models.PathFilter
+   cstar.orchestration.models.CodeRepository
    cstar.orchestration.models.Blueprint
    cstar.orchestration.models.BlueprintState
    cstar.orchestration.models.Provenance
@@ -32,7 +33,6 @@ Simulation Components
    :toctree: ../generated/
 
    cstar.applications.ucla_roms.models.ForcingConfiguration
-   cstar.applications.ucla_roms.models.CodeRepository
    cstar.applications.ucla_roms.models.ParameterSet
    cstar.applications.ucla_roms.models.RuntimeParameterSet
    cstar.applications.ucla_roms.models.PartitioningParameterSet

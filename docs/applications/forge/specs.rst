@@ -105,8 +105,9 @@ A ModelSpec file has this shape:
    Build modes rather than settings. They prepopulate the wizard, and Forge
    derives the matching compile-time switches from them and decides whether
    the MARBL and PIO code are pulled in, so PIO needs a ``code.pio`` pin.
-   ``bgc_mode: cdr_lite`` builds ucla-roms' dedicated CDR-lite tracers
-   without MARBL: it needs ucla-roms 0.10.0 or later and a CDR forcing, and
+   ``bgc_mode: cdr_lite`` builds ucla-roms' dedicated
+   :ref:`CDR-LiTE <cdr-lite>` tracers without MARBL: it needs ucla-roms 0.10.0
+   or later and a CDR forcing, and
    takes no biogeochemical forcing.
 
 ``archived``
@@ -133,6 +134,12 @@ A ModelSpec file has this shape:
    templates it was validated against even as C-Star's bundled copy moves on.
    Details are in
    :doc:`../../developers/forge_templates`.
+
+   A ``marbl_in`` you supply yourself must be in MKS units (lengths in m),
+   like Forge's: generate it with MARBL's
+   ``MARBL_generate_settings_file.py -u mks``. The generator's default is
+   cgs, which ROMS would use unconverted, and ucla-roms 0.18.0 and later
+   stop at start-up on a cgs file.
 
    The ucla-roms pin decides which namelist Forge writes. A release tag
    (``commit: 0.13.0``) selects that release's namelist exactly; a commit hash

@@ -469,7 +469,7 @@ code:
     branch: null
   templates_compile_time:
     location: https://github.com/CWorthy-ocean/C-Star.git
-    commit: 1d3f643e03651e493369a68871012e5b980d66ee
+    commit: 6647c10171c169154f8cf5c6f23d97fd4394664a
     branch: null
     directory: cstar/additional_files/templates/forge/compile-time
     files:
@@ -478,13 +478,13 @@ code:
       cppdefs.opt.j2: 883be2e2a9d87837300e0b7c995e639d8edd90af1b3bd1fd03dede5c514bd004
   templates_run_time:
     location: https://github.com/CWorthy-ocean/C-Star.git
-    commit: 1d3f643e03651e493369a68871012e5b980d66ee
+    commit: 6647c10171c169154f8cf5c6f23d97fd4394664a
     branch: null
     directory: cstar/additional_files/templates/forge/run-time
     files:
     - marbl_in
     file_hashes:
-      marbl_in: 218976e818e81001b798c1eecbbc2f659c6e3f311db24da50d990cd69c300f8f
+      marbl_in: cb87cdfc9c92be978822c8c808104a9cd329f0e909514d7777163d7639c41654
 composition:
   model:
     name: roms-marbl-0.13-default
@@ -516,5 +516,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:a89980cda7aef8b64340a22184999cd3935d3168d42ad024532f7d63a5624da3
+  content_hash: bp-v2:611854dfbb7c2259ef3833c51c0fa9b2df1b58b756d91324a1e8bb581d54b912
   notes: null

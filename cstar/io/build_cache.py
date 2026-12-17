@@ -282,7 +282,7 @@ def publish_build(
     entry = staging.parent / digest
     try:
         stack = _acquire(entry)
-    except LockTimeoutError:
+    except LockTimeoutError as ex:
         if not keep_unshared:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -292,10 +292,11 @@ def publish_build(
         log.warning(
             "The build cache entry %s stayed locked for %.0f s; built in %s "
             "outside the shared cache instead. It is kept until the cache home "
-            "is emptied.",
+            "is emptied.%s",
             entry,
             CACHE_LOCK_TIMEOUT,
             unshared,
+            f" {ex.holder}" if ex.holder else "",
         )
         return Published(unshared, True)
 

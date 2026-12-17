@@ -183,6 +183,59 @@ def test_stdout_no_dupes_under_parent_logger(
     assert capsys.readouterr().out.count(msg) == 1
 
 
+def test_trace_level_from_environment_prints_on_stdout(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ``CSTAR_LOG_LEVEL=TRACE`` prints a logger's trace entries on STDOUT
+    and keeps WARNING entries off it.
+    """
+    monkeypatch.setenv(ENV_CSTAR_LOG_LEVEL, "TRACE")
+    logger = get_logger(f"test_trace_env_{uuid.uuid4().hex}")
+    trace_msg, warning_msg = uuid.uuid4().hex, uuid.uuid4().hex
+
+    logger.trace(trace_msg)
+    logger.warning(warning_msg)
+
+    captured = capsys.readouterr()
+    assert trace_msg in captured.out
+    assert trace_msg not in captured.err
+    assert warning_msg not in captured.out
+
+
+def test_trace_level_from_reset_prints_on_stdout(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a logger created at INFO prints trace entries on STDOUT after
+    `reset_log_level` (what ``--log-level TRACE`` and a configured level call).
+    """
+    monkeypatch.delenv(ENV_CSTAR_LOG_LEVEL, raising=False)
+    logger = get_logger(f"test_trace_reset_{uuid.uuid4().hex}", logging.INFO)
+    before = uuid.uuid4().hex
+    logger.trace(before)
+    assert before not in capsys.readouterr().out
+
+    reset_log_level(LogLevelChoices.TRACE)
+    after = uuid.uuid4().hex
+    logger.trace(after)
+
+    assert after in capsys.readouterr().out
+
+
+def test_trace_entry_names_its_caller(caplog: pytest.LogCaptureFixture) -> None:
+    """Verify a trace entry reports the file and line that called `trace`, as a
+    debug entry does, not the line inside `TraceLogger.trace`.
+    """
+    logger = get_logger(f"test_trace_caller_{uuid.uuid4().hex}", TRACE_LOG_LEVEL)
+
+    with caplog.at_level(TRACE_LOG_LEVEL, logger=logger.name):
+        logger.trace("trace")
+        logger.debug("debug")
+
+    trace_record, debug_record = caplog.records
+    assert trace_record.filename == pathlib.Path(__file__).name
+    assert trace_record.lineno == debug_record.lineno - 1
+
+
 def test_filehandler_keeps_local_time_when_converter_is_replaced(
     request: pytest.FixtureRequest,
     tmp_path: pathlib.Path,

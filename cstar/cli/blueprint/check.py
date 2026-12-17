@@ -56,7 +56,8 @@ def check(
 
     app_def = get_application(application)
     bp_type: type[Blueprint] = app_def.blueprint
-    result = validate_serialized_entity(path, bp_type)
+    # loaded as a run loads it, so the application checks the paths it will read
+    result = validate_serialized_entity(path, bp_type, anchor=True)
 
     # a newer minor holding what this build does not know is refused as too new
     if isinstance(result.error, CstarSchemaTooNewError):

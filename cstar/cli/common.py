@@ -42,7 +42,6 @@ from cstar.execution.file_system import (
     DirectoryManager,
     get_backup_path,
     is_remote_resource,
-    local_copy,
     write_bytes_atomic,
 )
 from cstar.orchestration.formatting import (
@@ -50,8 +49,8 @@ from cstar.orchestration.formatting import (
 )
 from cstar.orchestration.models import BlueprintCore
 from cstar.orchestration.serialization import (
-    anchor_blueprint_file,
     anchor_locations,
+    anchored_local_copy,
     model_to_yaml,
     validate_serialized_entity,
 )
@@ -829,10 +828,7 @@ def localize_and_migrate(path: str, verbose: bool = False) -> tuple[Path, bool]:
     typer.BadParameter
         If executing a planned migration fails.
     """
-    with local_copy(path) as local_path:
-        if is_remote_resource(path):
-            anchor_blueprint_file(local_path, Path.cwd())
-
+    with anchored_local_copy(path) as local_path:
         request = MigrationRequest(path=local_path)
         is_migrated = False
 

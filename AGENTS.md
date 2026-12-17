@@ -39,9 +39,11 @@ clones and compiles ucla-roms and downloads data. Select tests by path:
 ```bash
 # default for every change, offline; about 4 min (16 serially)
 python -m pytest cstar/tests/unit_tests -n 4 --dist loadfile
-# Tier 1: forge with real roms-tools, no ROMS build, about 1 minute
+# Tier 1: forge with real roms-tools and carbonate-process-model, no ROMS
+# build, needs the network, about 1 minute
 python -m pytest cstar/tests/integration_tests/test_fixtures.py \
-    cstar/tests/integration_tests/forge
+    cstar/tests/integration_tests/forge \
+    cstar/tests/integration_tests/carbonate_process_model
 # Tier 2: compiles ROMS, MARBL, and ParallelIO and runs mpirun, about 10 min
 python -m pytest cstar/tests/integration_tests/e2e \
     cstar/tests/integration_tests/ucla_roms

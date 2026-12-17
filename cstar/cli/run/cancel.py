@@ -94,7 +94,7 @@ def _print_outcome(outcome: CancelOutcome, *, dry_run: bool) -> None:
         typer.echo(f"Cancelled {_describe(outcome, f'was {state}')}")
     else:
         name = outcome.after.name if outcome.after else "unknown"
-        typer.echo(f"{outcome.step!r} had already ended ({name})")
+        typer.echo(f"{outcome.step!r} ended on its own ({name})")
 
 
 def _resubmit_command(run: WorkplanRun) -> str:

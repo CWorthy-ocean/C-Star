@@ -19,7 +19,7 @@ from cstar.base.env import ENV_CSTAR_SLURM_DISABLE_MT
 from cstar.base.exceptions import CstarError
 from cstar.base.feature import is_flag_enabled
 from cstar.base.log import get_logger
-from cstar.base.utils import _run_cmd
+from cstar.base.utils import _run_cmd, utc_now
 from cstar.execution.handler import ExecutionHandler, ExecutionStatus
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
@@ -58,9 +58,11 @@ sacct_status_map = defaultdict(
         "REQUEUED": ExecutionStatus.PENDING,
         "SUSPENDED": ExecutionStatus.HELD,
         "RESIZING": ExecutionStatus.RUNNING,
+        "COMPLETING": ExecutionStatus.ENDING,
+        "CONFIGURING": ExecutionStatus.RUNNING,
     },
 )
-"""Map sacct states to ExecutionStatus enum."""
+"""Map SLURM job state names, as `sacct` and `squeue` print them, to ExecutionStatus."""
 
 
 PBS_FINISHED_STATES: t.Final = frozenset({"F", "X"})
@@ -455,12 +457,163 @@ async def get_slurm_batches(
     return SlurmBatch.from_multi_query(all_steps)
 
 
+SLURM_UNKNOWN_JOB_GRACE: t.Final = timedelta(hours=1)
+"""How long after submission a job is read as submitted when `squeue` cannot be
+asked and `sacct` does not list it yet.
+
+`sacct` lagged 16-19 minutes behind submissions on Anvil while the controller's
+queue to the accounting database was backed up; an hour leaves margin over that.
+`squeue` forgets a job `MinJobAge` (300 s by default) after it ends, so a short job
+that ended inside the lag is listed by neither.
+"""
+
+
+def _run_squeue(job_ids: Iterable[str | int]) -> str:
+    """Ask the SLURM controller for the state of the jobs it still holds.
+
+    `squeue` lists a job from submission until `MinJobAge` after it ends. It
+    prints nothing for ids it does not know, except that a single unknown id is
+    an error (exit code 1, "Invalid job id specified"), read here as nothing
+    listed; the same error for a list of ids raises. The command is run here, as
+    `_run_qstat` runs `qstat`, to see its exit code and standard error.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query; a server or job-step part after a `.` is dropped
+        (SLURM array tasks use `_`).
+
+    Returns
+    -------
+    str
+        One `<id> <STATE>` line per job listed, for every array task.
+
+    Raises
+    ------
+    RuntimeError
+        If `squeue` failed for any other reason, such as an unreachable controller.
+    """
+    id_list = [shlex.quote(str(x).split(".")[0]) for x in job_ids]
+    if not id_list:
+        return ""
+    cmd = f"squeue -h -r -t all -j {','.join(id_list)} -o '%i %T'"
+    log.trace(f"Running command: {cmd}")
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    stderr = result.stderr or ""
+    # Anvil (SLURM 26.05) exits 1 only when the one id asked about is unknown; for
+    # a list of ids it prints the jobs it knows and exits 0, so an error for a list
+    # is not read as "none listed"
+    if (
+        result.returncode == 1
+        and len(id_list) == 1
+        and "Invalid job id specified" in stderr
+    ):
+        return ""
+    if result.returncode != 0:
+        msg = (
+            f"Failed to retrieve job status using {cmd}. Return Code: "
+            f"`{result.returncode}`. STDERR:\n{stderr.strip()}"
+        )
+        raise RuntimeError(msg)
+    return result.stdout or ""
+
+
+def get_squeue_states_sync(job_ids: Iterable[str | int]) -> dict[str, ExecutionStatus]:
+    """Read the state of the jobs the SLURM controller still holds.
+
+    Parameters
+    ----------
+    job_ids : Iterable[str | int]
+        The job ids to query.
+
+    Returns
+    -------
+    dict[str, ExecutionStatus]
+        The status of each job `squeue` lists, by job id;
+        `ExecutionStatus.UNKNOWN` for a state `sacct_status_map` does not list.
+
+    Raises
+    ------
+    RuntimeError
+        If `squeue` failed; see `_run_squeue`.
+    """
+    states: dict[str, ExecutionStatus] = {}
+    for line in _run_squeue(job_ids).splitlines():
+        if not line.strip():
+            continue
+        job_id, _, state = line.strip().partition(" ")
+        # `.get` on a `defaultdict` skips its default factory
+        states[job_id] = sacct_status_map.get(state.strip(), ExecutionStatus.UNKNOWN)
+    return states
+
+
+async def get_squeue_states(job_ids: Iterable[str | int]) -> dict[str, ExecutionStatus]:
+    """Read the state of the jobs the SLURM controller still holds.
+
+    See `get_squeue_states_sync`.
+    """
+    return await asyncio.to_thread(get_squeue_states_sync, job_ids)
+
+
 PBS_UNKNOWN_JOB: t.Final = re.compile(r"Unknown Job Id\s+(\S+)")
 """A `qstat` error line for a job id the server does not know.
 
 OpenPBS `prt_job_err` writes `qstat: Unknown Job Id <id>` (PBSE_UNKJOBID) for a
 job that left the server's history (`job_history_duration`) or never existed.
 """
+
+PBS_UNKNOWN_JOB_STDOUT: t.Final = re.compile(r"qstat: Unknown Job Id (\S+)\n?")
+"""The same error as NCAR's caching `qstat` prints it, on standard output.
+
+The wrapper prints it where the record would have gone, glued to the end of the
+previous line of the JSON (captured on Derecho, exit code 153, empty stderr), so
+it is removed as text, not as a line, and only for an id that was asked about.
+"""
+
+ENV_QSCACHE_BYPASS: t.Final = "QSCACHE_BYPASS"
+"""The variable that makes NCAR's caching `qstat` call the real one.
+
+On Derecho `qstat` is NCAR's qstat-cache wrapper, which answers `qstat -x` from
+a copy of the server's job history refreshed about every minute, and names a job
+submitted since then an unknown id. The wrapper calls the real `qstat` when this
+variable is set, to any value; PBS's own `qstat` ignores it. C-Star sets it only
+for its own `qstat` calls, never in its own environment, which `#PBS -V` would
+copy into every job.
+
+The cost: every C-Star `qstat` reaches the PBS server, after a 1 s pause the
+wrapper adds. The launcher asks about up to `QSTAT_CHUNK` jobs per call, when it
+submits or resumes a run's steps, shows a run, or waits for a cancelled job to
+end; `PBSJob.status` asks each time it is read.
+"""
+
+PBS_UNKNOWN_JOB_GRACE: t.Final = timedelta(minutes=15)
+"""How long after submission an id `qstat` calls unknown is read as not seen yet.
+
+A server knows a job once `qsub` returns, but a caching `qstat` that ignores
+`ENV_QSCACHE_BYPASS` lags; NCAR's serves job history up to 10 minutes old (its
+default `[history] MaxAge`), counted from after the time it takes to write
+it, before it calls the real `qstat` itself.
+"""
+
+
+def within_unknown_job_grace(submitted_at: datetime | None, grace: timedelta) -> bool:
+    """Whether a job submitted at `submitted_at` is too new to be read as forgotten.
+
+    Parameters
+    ----------
+    submitted_at : datetime | None
+        When the job was submitted.
+    grace : timedelta
+        How long after submission the job is too new, such as
+        `PBS_UNKNOWN_JOB_GRACE` or `SLURM_UNKNOWN_JOB_GRACE`.
+
+    Returns
+    -------
+    bool
+        `False` for a job with no submission time.
+    """
+    return submitted_at is not None and utc_now() - submitted_at < grace
+
 
 PBS_JOB_ID: t.Final = re.compile(r"^\d+(\.[\w.-]+)?$")
 """A PBS job id as `qsub` prints it: `<sequence>.<server>`, e.g. `1234567.desched1`."""
@@ -506,7 +659,9 @@ class PBSJobInfo(BaseModel):
     """Whether the server no longer knows the job.
 
     A finished job stays in the server's history for `job_history_duration` (a
-    server setting), then `qstat -x` names it an unknown job id.
+    server setting), then `qstat -x` names it an unknown job id. A caching `qstat`
+    can name a job unknown too, before it has seen it; a caller that submitted
+    the job reads it as not seen yet for `PBS_UNKNOWN_JOB_GRACE`.
     """
 
     @property
@@ -547,7 +702,10 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
     `qstat` reports each id on its own: it writes an error line for an id the
     server does not know, prints the records of the others, and exits with the
     last error code. `_run_cmd` would keep only one of those, so the command is
-    run here.
+    run here, with `ENV_QSCACHE_BYPASS` set so that a caching `qstat` asks the
+    server. A caching `qstat` that answers anyway writes its error lines on
+    standard output (see `PBS_UNKNOWN_JOB_STDOUT`); they are read as unknown
+    ids and removed from the output returned.
 
     Parameters
     ----------
@@ -559,8 +717,8 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
     Returns
     -------
     tuple[str, set[str]]
-        The command's standard output, and the sequence numbers of the ids it
-        named as unknown.
+        The command's standard output without unknown-id lines, and the sequence
+        numbers of the ids it named as unknown.
 
     Raises
     ------
@@ -571,10 +729,29 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
     output_format = " -F json" if as_json else ""
     cmd = f"qstat -x -f{output_format} {' '.join(map(shlex.quote, job_ids))}"
     log.trace(f"Running command: {cmd}")
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    result = subprocess.run(
+        cmd,
+        shell=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, ENV_QSCACHE_BYPASS: "1"},
+    )
+
+    # the wrapper's error text, counted only for an id asked about, so the same
+    # text for another id inside a record (an exported variable) is left alone
+    asked = {pbs_sequence_number(job_id) for job_id in job_ids}
+    unknown: set[str] = set()
+
+    def _take_unknown(match: re.Match[str]) -> str:
+        sequence = pbs_sequence_number(match.group(1))
+        if sequence not in asked:
+            return match.group(0)
+        unknown.add(sequence)
+        return ""
+
+    stdout = PBS_UNKNOWN_JOB_STDOUT.sub(_take_unknown, result.stdout or "")
 
     stderr = result.stderr or ""
-    unknown: set[str] = set()
     errors: list[str] = []
     for line in filter(str.strip, stderr.splitlines()):
         if match := PBS_UNKNOWN_JOB.search(line):
@@ -589,7 +766,7 @@ def _run_qstat(job_ids: list[str], *, as_json: bool) -> tuple[str, set[str]]:
         )
         raise RuntimeError(msg)
 
-    return result.stdout or "", unknown
+    return stdout, unknown
 
 
 def _parse_qstat_json(stdout: str) -> dict[str, Mapping[str, t.Any]]:
@@ -1550,13 +1727,20 @@ class SlurmJob(SchedulerJob):
     """
 
     _batch: SlurmBatch | None = None
+    _final_status: ExecutionStatus | None = None
+    _submitted_at: datetime | None = None
 
     @property
     def status(self) -> ExecutionStatus:
         """Retrieve the current status of the job from the SLURM scheduler.
 
-        This property queries SLURM using the `sacct` command to determine the job's
-        state and maps it to a corresponding `ExecutionStatus` enumeration.
+        A job read as ended keeps that status, whichever command said so.
+        Otherwise the job is looked up with `squeue`, which lists a job from
+        submission until shortly after it ends, then with `sacct`, which lags
+        behind a busy controller. A job neither lists reads `UNSUBMITTED`, as the
+        controller no longer holds it. If `squeue` fails, only `sacct` is used, with
+        a warning, and a job it does not list reads `PENDING` for
+        `SLURM_UNKNOWN_JOB_GRACE` after submission.
 
         Returns
         -------
@@ -1564,19 +1748,48 @@ class SlurmJob(SchedulerJob):
             The current status of the job. Possible values include:
             - `ExecutionStatus.PENDING`: The job has been submitted but is waiting to start.
             - `ExecutionStatus.RUNNING`: The job is currently executing.
+            - `ExecutionStatus.ENDING`: The job is completing.
             - `ExecutionStatus.COMPLETED`: The job finished successfully.
             - `ExecutionStatus.CANCELLED`: The job was cancelled before completion.
             - `ExecutionStatus.FAILED`: The job finished unsuccessfully.
+            - `ExecutionStatus.UNSUBMITTED`: The job has no id, or no command lists it.
             - `ExecutionStatus.UNKNOWN`: The job state could not be determined.
 
         Raises
         ------
         RuntimeError
-            If the command to retrieve the job status fails or returns an unexpected result.
+            If `sacct` fails or returns an unexpected result; a failing `squeue`
+            does not raise.
         """
-        if batch := self.get_batch():
+        if self._final_status is not None:
+            return self._final_status
+        status = self._read_status()
+        if ExecutionStatus.is_terminal(status):
+            self._final_status = status
+        return status
+
+    def _read_status(self) -> ExecutionStatus:
+        """Read the job's status from `squeue`, then `sacct`, then the grace."""
+        if self.id is None:
+            return ExecutionStatus.UNSUBMITTED
+
+        live: dict[str, ExecutionStatus] | None
+        try:
+            live = get_squeue_states_sync([self.id])
+        except RuntimeError as ex:
+            self.log.warning(f"squeue failed; reading the job status from sacct: {ex}")
+            live = None
+        if live is not None and (state := live.get(str(self.id))) is not None:
+            return state
+
+        batch = self.get_batch()
+        if batch is not None and batch.steps:
             return batch.status
 
+        if live is None and within_unknown_job_grace(
+            self._submitted_at, SLURM_UNKNOWN_JOB_GRACE
+        ):
+            return ExecutionStatus.PENDING
         return ExecutionStatus.UNSUBMITTED
 
     def get_batch(self) -> SlurmBatch | None:
@@ -1702,6 +1915,7 @@ class SlurmJob(SchedulerJob):
         matches = re.search(r"Submitted batch job (\d+)", stdout)
         if matches:
             self._id = int(matches.group(1))
+            self._submitted_at = utc_now()
             return self._id
         else:
             raise RuntimeError(f"Failed to parse job ID from sbatch output: {stdout}")
@@ -1790,6 +2004,7 @@ class PBSJob(SchedulerJob):
     """
 
     _info: PBSJobInfo | None = None
+    _submitted_at: datetime | None = None
 
     @property
     def script(self) -> str:
@@ -1853,13 +2068,16 @@ class PBSJob(SchedulerJob):
         This property queries PBS with `qstat -x` (see `get_pbs_jobs_sync`), which
         also reports a finished job while the server keeps its history, and maps
         its state through `pbs_status_map`. A job that has finished, or that the
-        server has forgotten, is not asked about again.
+        server has forgotten, is not asked about again; a job submitted here that
+        `qstat` names unknown within `PBS_UNKNOWN_JOB_GRACE` is.
 
         Returns
         -------
         status : ExecutionStatus
             The current status of the job. Possible values include:
-            - `ExecutionStatus.PENDING`: The job has been submitted but is waiting to start.
+            - `ExecutionStatus.PENDING`: The job has been submitted but is waiting to
+              start, or `qstat` has not seen it yet (it names a job submitted here
+              less than `PBS_UNKNOWN_JOB_GRACE` ago unknown).
             - `ExecutionStatus.HELD`: The job is held, as it is while it waits on its
               dependencies.
             - `ExecutionStatus.RUNNING`: The job is currently executing.
@@ -1887,7 +2105,13 @@ class PBSJob(SchedulerJob):
             info.forgotten or ExecutionStatus.is_terminal(info.status)
         ):
             job_id = str(self._id)
-            self._info = info = get_pbs_jobs_sync([job_id])[job_id]
+            info = get_pbs_jobs_sync([job_id])[job_id]
+            if info.forgotten and within_unknown_job_grace(
+                self._submitted_at, PBS_UNKNOWN_JOB_GRACE
+            ):
+                # a lagging `qstat` has not seen the job yet; ask again next time
+                return ExecutionStatus.PENDING
+            self._info = info
         return info.status
 
     def submit(self) -> str:
@@ -1931,6 +2155,7 @@ class PBSJob(SchedulerJob):
             raise RuntimeError(f"Unexpected job ID format from qsub: {stdout}")
 
         self._id = job_id
+        self._submitted_at = utc_now()
         return job_id
 
     def cancel(self):

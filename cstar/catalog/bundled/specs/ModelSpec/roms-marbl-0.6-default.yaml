@@ -13,7 +13,7 @@ code:
   pio:
     location: https://github.com/CWorthy-ocean/ParallelIO.git
     commit: 2.7.1-fork
-  templates_commit: 1d3f643e03651e493369a68871012e5b980d66ee  # C-Star: templates DIAGNOSTICS on cppdefs.diagnostics
+  templates_commit: 6647c10171c169154f8cf5c6f23d97fd4394664a  # C-Star: MKS marbl_in (ucla-roms PR 572)
   templates_compile_time:
     directory: cstar/additional_files/templates/forge/compile-time
     files:
@@ -25,7 +25,7 @@ code:
     files:
     - marbl_in
     file_hashes:
-      marbl_in: 218976e818e81001b798c1eecbbc2f659c6e3f311db24da50d990cd69c300f8f
+      marbl_in: cb87cdfc9c92be978822c8c808104a9cd329f0e909514d7777163d7639c41654
 model_settings:
   cppdefs:
     sponge_tune: false

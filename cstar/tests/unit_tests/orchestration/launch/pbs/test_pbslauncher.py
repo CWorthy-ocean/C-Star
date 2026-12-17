@@ -18,7 +18,7 @@ import pytest
 
 from cstar.base.utils import utc_now
 from cstar.execution.handler import ExecutionStatus
-from cstar.execution.scheduler_job import PBSJob, PBSJobInfo
+from cstar.execution.scheduler_job import PBS_UNKNOWN_JOB_GRACE, PBSJob, PBSJobInfo
 from cstar.orchestration.launch.pbs import QSTAT_CHUNK, PBSHandle, PBSLauncher
 from cstar.orchestration.manifest import (
     ExecutionFacts,
@@ -128,7 +128,7 @@ def pbs_logs(caplog: pytest.LogCaptureFixture) -> t.Iterator[pytest.LogCaptureFi
         pytest.param(ExecutionStatus.PENDING, Status.Submitted, id="pending"),
         pytest.param(ExecutionStatus.HELD, Status.Submitted, id="held"),
         pytest.param(ExecutionStatus.RUNNING, Status.Running, id="running"),
-        pytest.param(ExecutionStatus.ENDING, Status.Running, id="ending"),
+        pytest.param(ExecutionStatus.ENDING, Status.Ending, id="ending"),
         pytest.param(ExecutionStatus.COMPLETED, Status.Done, id="completed"),
         pytest.param(ExecutionStatus.CANCELLED, Status.Cancelled, id="cancelled"),
         pytest.param(ExecutionStatus.TIMEOUT, Status.Cancelled, id="timeout"),
@@ -403,6 +403,69 @@ async def test_pbslauncher_forgotten_job_ignores_a_record_from_before_submission
 
     with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
         assert await PBSLauncher.query_status(handle) is Status.Cancelled
+
+
+@pytest.mark.parametrize(
+    ("recorded", "expected"),
+    [
+        pytest.param(Status.Unsubmitted, Status.Submitted, id="new-handle"),
+        pytest.param(Status.Submitted, Status.Submitted, id="submitted"),
+        pytest.param(Status.Running, Status.Running, id="running"),
+    ],
+)
+async def test_pbslauncher_unknown_job_just_submitted_is_not_seen_yet(
+    tmp_path: Path,
+    pbs_logs: pytest.LogCaptureFixture,
+    recorded: Status,
+    expected: Status,
+) -> None:
+    """Verify a job submitted less than `PBS_UNKNOWN_JOB_GRACE` ago that `qstat`
+    names unknown (a lagging caching `qstat`) keeps its recorded status, at least
+    Submitted, and is never read as unsubmitted or Cancelled.
+    """
+    submitted_at = utc_now() - PBS_UNKNOWN_JOB_GRACE + timedelta(seconds=30)
+    handle = _handle(status=recorded, step_dir=tmp_path, submitted_at=submitted_at)
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
+        assert await PBSLauncher.query_status(handle) is expected
+
+    assert not pbs_logs.text
+
+
+async def test_pbslauncher_unknown_job_just_submitted_still_reads_its_record(
+    tmp_path: Path,
+) -> None:
+    """Verify the step's own record of this job wins over the grace period: a job
+    that already ended and wrote it reads as it ended.
+    """
+    write_step_record(tmp_path, _record(outcome="failed", job_id=JOB))
+    handle = _handle(step_dir=tmp_path, submitted_at=utc_now())
+
+    with mock.patch(f"{PBS}.get_pbs_jobs", _jobs(_forgotten())):
+        assert await PBSLauncher.query_status(handle) is Status.Failed
+
+
+async def test_pbslauncher_dependency_a_caching_qstat_has_not_seen(
+    pbs_fixtures_dir: Path, pbs_jobs_index: dict[str, t.Any]
+) -> None:
+    """Verify the Derecho failure of claude-docs#361: a dependency submitted a
+    moment ago, which NCAR's caching `qstat` names unknown on stdout with exit
+    153, is kept as a dependency rather than failing the run.
+    """
+    cache = pbs_jobs_index["qstat_cache"]["deleted_held"]
+    dependency = _handle(
+        cache["unknown"][0], status=Status.Unsubmitted, submitted_at=utc_now()
+    )
+    result = mock.Mock(
+        returncode=pbs_jobs_index["qstat_cache"]["exit_code"],
+        stdout=(pbs_fixtures_dir / cache["file"]).read_text(),
+        stderr="",
+    )
+
+    with mock.patch("subprocess.run", return_value=result):
+        kept = await PBSLauncher._prune_completed_dependencies([dependency])
+
+    assert kept == [dependency]
 
 
 async def test_pbslauncher_launch_adopts_a_job_pbs_has_forgotten(
