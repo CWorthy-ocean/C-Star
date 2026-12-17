@@ -43,6 +43,7 @@ from cstar.applications.forge.blueprint import (
     Forcing,
     NestedChild,
     OpenBoundaries,
+    TopographySource,
     UserProvidedFile,
     emitted_blueprint_description,
     emitted_blueprint_filename,
@@ -204,12 +205,14 @@ def _suppress_pydantic_warnings():
         yield
 
 
-# How roms-tools' messages for a grid outside its topography data start
-# (roms_tools/setup/topography.py): any source, and a custom file. Matched as
-# substrings so a wording tweak upstream degrades to the plain error.
+# Parts of roms-tools' messages for a grid its topography data does not cover,
+# or custom points that cannot be interpolated. Matched as substrings so a
+# wording tweak upstream degrades to the plain error.
 _TOPO_COVERAGE_MARKERS = (
     "NaN values found in regridded topography",
     "The custom topography ",
+    "does not intersect with dataset",
+    "do not span an area",
 )
 _GRID_LABELS = {
     "parent": "parent grid (domain.grid_kwargs_parent)",
@@ -643,16 +646,23 @@ class ForgeExecutor(BaseModel):
             except ValueError as exc:
                 if not any(marker in str(exc) for marker in _TOPO_COVERAGE_MARKERS):
                     raise
-                grid_label = _GRID_LABELS.get(label, label.removeprefix("child "))
+                grid_label = _GRID_LABELS.get(label, label)
                 if label == "self" and (self.grid_kwargs_parent or self.children):
                     grid_label = f"main {grid_label}"
+                topo = grid_kwargs.get("topography_source") or {}
+                # roms-tools' message gives the coverage rule for custom data
+                coverage = (
+                    ""
+                    if topo.get("name") == TopographySource.CUSTOM
+                    else "This grid must lie fully inside its topography file's "
+                    "longitude/latitude coverage (plus a few cells' margin) -- "
+                    "check the footprint above against that file's lon/lat range. "
+                )
                 raise ValueError(
                     f"Building {grid_label} failed: {exc}\n"
                     f"  grid: {_describe_grid_kwargs(grid_kwargs)}\n"
                     f"  topography_source: {grid_kwargs.get('topography_source')}\n"
-                    "  This grid must lie fully inside its topography file's "
-                    "longitude/latitude coverage (plus a few cells' margin) -- "
-                    "check the footprint above against that file's lon/lat range. "
+                    f"  {coverage}"
                     "A nested parent/child grid can name its own topography_source/"
                     "topography_path inside grid_kwargs_parent/children[<name>].grid_kwargs."
                 ) from exc

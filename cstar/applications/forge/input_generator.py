@@ -1162,6 +1162,10 @@ class RomsInputGenerator(InputGenerator):
         ):
             return {"filename": os.path.abspath(data["filename"])}
         del data["filename"]
+        # a custom topography file can be edited in place under the same path
+        if data["topography_source"].get("name") == "custom":
+            st = os.stat(data["topography_source"]["path"])
+            data["topography_file"] = [st.st_size, st.st_mtime_ns]
         return data
 
     def _fingerprint_shared_parts(self) -> dict[str, Any]:
