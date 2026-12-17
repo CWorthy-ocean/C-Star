@@ -87,15 +87,22 @@ edit that isn't followed by re-pinning makes the bundled copy's hash diverge
 from the authored one, so that test fails.
 
 ``templates_commit`` must name a commit that ``git clone`` reaches, because
-the fetch path checks it out of a fresh clone. C-Star squash-merges pull
-requests, so the commit that edits a template is not on ``main`` afterwards,
-and once its branch is deleted no clone reaches it. Re-pin in two pull
-requests: the first edits the template and pins its own branch commit, which
-keeps the bundled copy on the fast path; after it merges, a second moves
-every pin to the squash commit on ``main``, where the files, and so
-``file_hashes``, are the same. Keep the first branch until the second merges,
-and cut no release in between. Re-pin after the first branch's last rebase,
-since a rebase changes the commit.
+the fetch path checks it out of a fresh clone. A squash merge leaves the
+commit that edits a template off ``main``, and once its branch is deleted no
+clone reaches it. So put the template edit and the re-pin in separate commits
+of one pull request, pin the template commit, and ask a maintainer to merge
+the pull request with a merge commit ("Create a merge commit", not a squash or
+a rebase), which keeps the pinned commit on ``main``. C-Star squash-merges by
+default, so a maintainer enables merge commits in the repository settings for
+that merge. Re-pin after the branch's last rebase and its last change to the
+template, since either one changes the commit or the hash.
+
+If a merge commit is not possible, re-pin in two pull requests: the first
+edits the template and pins its own branch commit, which keeps the bundled
+copy on the fast path; after it merges, a second moves every pin to the
+squash commit on ``main``, where the files, and so ``file_hashes``, are the
+same. Keep the first branch until the second merges, and cut no release in
+between.
 
 Staging: bundled copy vs. fetching the pinned commit
 --------------------------------------------------------
