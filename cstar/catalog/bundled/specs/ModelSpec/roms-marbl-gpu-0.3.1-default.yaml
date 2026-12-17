@@ -48,8 +48,10 @@ model_settings:
     akv: 0.0
     akt_default: 0.0
     # Vertical 1-2-1 smoothing of the LMD interior mixing coefficients (ucla-roms
-    # >= 0.18.0, PR #571); on by default, as earlier releases always did.
-    lmd_vsmooth: true
+    # >= 0.18.0, PR #571). Off here, though ucla-roms leaves it on (earlier releases
+    # always smoothed): PR #571's Pacific and California Current runs held the
+    # halocline and winter mixed layer better without it.
+    lmd_vsmooth: false
   tracer_diff2:
     tnu2_default: 0.0
   bottom_drag:

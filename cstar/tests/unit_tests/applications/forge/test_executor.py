@@ -5902,7 +5902,7 @@ class TestGoldenNamelist:
         Differs from the roms0170 golden by the keys the 0.18.0 schema adds
         (``&TRACER_ADVECTION_SETTINGS``, ``bulk_tair_height``,
         ``bulk_qair_height``, ``lmd_vsmooth`` and ``marbl_tendency_limit``), all at
-        their defaults.
+        their defaults except ``lmd_vsmooth``, which the spec turns off.
 
         Test name note: contains ``roms0180`` so the legacy golden's ``-k``
         selector (``... and not roms0180``) excludes it, like the other tiers.

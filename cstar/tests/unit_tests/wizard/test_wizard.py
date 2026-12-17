@@ -3749,7 +3749,7 @@ def test_0_18_widgets_built_for_the_0_18_model(tmp_path):
     assert posdef.description == "Keep other tracers non-negative"
 
     vsmooth, _ = widgets[("vertical_mixing", "lmd_vsmooth")]
-    assert vsmooth.value is True
+    assert vsmooth.value is False  # the spec turns the smoother off
     assert vsmooth.tooltip.startswith("lmd_vsmooth")
 
     limit, _ = widgets[("marbl_bgc", "marbl_tendency_limit")]
@@ -3768,6 +3768,26 @@ def test_0_18_widgets_absent_for_the_0_17_model():
         assert ("tracer_advection", field) not in wiz.editor._widgets
     assert ("vertical_mixing", "lmd_vsmooth") not in wiz.editor._widgets
     assert ("marbl_bgc", "marbl_tendency_limit") not in wiz.editor._widgets
+
+
+def _html_texts(widget) -> str:
+    """The string values of ``widget`` and everything under it, joined."""
+    value = getattr(widget, "value", None)
+    parts = [value] if isinstance(value, str) else []
+    parts += [_html_texts(c) for c in getattr(widget, "children", ())]
+    return " ".join(parts)
+
+
+def test_tracer_advection_note_says_what_default_means():
+    """The Tracer advection section carries a note naming the scheme a vertical
+    ``default`` stands for, in the Physics & subgrid tuning pane.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    titles = list(wiz.editor._pane_sections)  # index-aligned with the panes
+    pane = wiz.editor.accordion.children[titles.index("Physics & subgrid tuning")]
+    text = _html_texts(pane)
+    assert "A vertical scheme of “default” is u3" in text
+    assert "Parabolic-spline vertical tracer advection" in text
 
 
 def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
@@ -3814,11 +3834,11 @@ def test_0_18_edits_reach_the_blueprint(tmp_path):
     wiz = _wizard_for_a_0_18_model()
     widgets = wiz.editor._widgets
     widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
-    widgets[("vertical_mixing", "lmd_vsmooth")][0].value = False
+    widgets[("vertical_mixing", "lmd_vsmooth")][0].value = True
     widgets[("marbl_bgc", "marbl_tendency_limit")][0].value = "cell"
     assert wiz.config is not None
     settings = wiz.config.model_settings
     assert settings["tracer_advection"]["passive_horizontal"] == "hsimt"
-    assert settings["vertical_mixing"]["lmd_vsmooth"] is False
+    assert settings["vertical_mixing"]["lmd_vsmooth"] is True
     assert settings["marbl_bgc"]["marbl_tendency_limit"] == "cell"
     assert "Blueprint is valid" in wiz.review_card.validation.value

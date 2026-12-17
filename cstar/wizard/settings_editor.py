@@ -369,6 +369,13 @@ _SECTION_NOTES: dict[str, str] = {
         "Child grids, extraction period and files come from the nesting options "
         "in the Grid card."
     ),
+    # What ucla-roms' namelist.nml says the vertical schemes are (0.18.0).
+    "tracer_advection": (
+        "A vertical scheme of “default” is u3 (C4 predictor, U3 corrector), or "
+        "parabolic splines while “Parabolic-spline vertical tracer advection” is on. "
+        "c4 uses C4 in both steps. With hsimt or mpdata, the horizontal scheme "
+        "advects vertically too."
+    ),
 }
 
 

@@ -173,10 +173,10 @@ The bundled model specs
 
 ``roms-marbl-0.18-default`` (ucla-roms 0.18.0) is the wizard's default. It adds the
 tracer advection schemes (``tracer_advection``), the vertical smoothing of LMD
-mixing (``vertical_mixing.lmd_vsmooth``) and the MARBL tendency filter
-(``marbl_bgc.marbl_tendency_limit``), and ROMS 0.18.0 reads the bulk-forcing air
+mixing (``vertical_mixing.lmd_vsmooth``, which it turns off) and the MARBL tendency
+filter (``marbl_bgc.marbl_tendency_limit``), and ROMS 0.18.0 reads the bulk-forcing air
 temperature and humidity at 2 m, the height roms-tools writes. ``roms-marbl-0.17-default``
-(ucla-roms 0.17.1) stays to reproduce 0.17.1 answers, which took them as 10 m. ucla-roms
+(ucla-roms 0.17.1) stays to reproduce 0.17.1 answers. ucla-roms
 0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
 the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
 files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
@@ -204,7 +204,9 @@ constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
 ``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
 ``roms-marbl-0.18-default``. To build ucla-roms ``main``, keep that Model
-preset and set its ucla-roms version to ``main``.
+preset and set its ucla-roms version to ``main``. For an earlier release, use that
+release's preset: ``roms-marbl-0.18-default`` turns off ``vertical_mixing.lmd_vsmooth``,
+which releases before 0.18.0 cannot do, so Forge refuses it there.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain
@@ -236,11 +238,15 @@ has three more settings, in the blueprint's ``model_settings`` or in the wizard'
        passive_vertical: default
        passive_posdef_limit: false  # keep the passive tracers non-negative
      vertical_mixing:
-       lmd_vsmooth: true            # vertical smoothing of the LMD mixing coefficients
+       lmd_vsmooth: false           # vertical smoothing of the LMD mixing coefficients
      marbl_bgc:
        marbl_tendency_limit: none   # none or cell: scale MARBL's tendencies to stay non-negative
 
-The values shown are the defaults, which advect and mix as earlier releases do.
+The values shown are the spec's. Apart from ``lmd_vsmooth`` they are ucla-roms's
+defaults, which advect as earlier releases do. ucla-roms smooths the mixing
+coefficients by default, as earlier releases always did; the bundled specs turn
+the smoothing off, because in ucla-roms's North Pacific and California Current
+tests (ucla-roms #571) it eroded the halocline and deepened the winter mixed layer.
 ``hsimt`` and ``mpdata`` advect vertically as well, so they take ``default`` as
 the vertical scheme. Forge refuses, before generating any input, a combination
 ROMS stops on: ``u3`` or ``c4`` vertical with ``cppdefs.parabolic_splines`` (use

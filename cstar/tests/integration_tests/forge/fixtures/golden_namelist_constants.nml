@@ -384,7 +384,7 @@
     lmd_kpp = .true.
     lmd_nonlocal = .true.
     lmd_rimix = .true.
-    lmd_vsmooth = .true.
+    lmd_vsmooth = .false.
     vmix_scheme = 'lmd'
 /
 

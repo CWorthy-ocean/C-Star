@@ -2092,22 +2092,30 @@ class CdrLiteOutputCfgV0_9_0(_CdrLiteOutputCfgCommon):
 _BOOL_ADAPTER: TypeAdapter[bool] = TypeAdapter(bool)
 
 
-def _carbonate_sensitivity_hold_requested(value: Any) -> bool:
-    """Whether a ``cdr_lite.cdr_carbonate_sensitivity_time_interpolation`` value
-    asks to hold each ddic_dco2/ddic_dalk record instead of interpolating.
+def _flag_differs(value: Any, *, default: bool) -> bool:
+    """Whether a boolean switch's value asks for something other than ``default``.
 
-    The one parse rule for the version gate (:class:`CdrLiteCfg`) and the
-    CDR-lite consistency check (:func:`check_cdr_lite_sections`): ``None`` means
-    unset, a value pydantic reads as a bool asks for a hold when it is False
-    (interpolation, the default, is what earlier releases always do), and
-    anything else unparseable is not the default, so it counts as requested.
+    The one parse rule for Forge's boolean version gates and guards: ``None``
+    means unset, a value pydantic reads as a bool is that bool, and anything else
+    unparseable is not ``default``, so it counts as a request.
     """
     if value is None:
         return False
     try:
-        return not _BOOL_ADAPTER.validate_python(value)
+        return _BOOL_ADAPTER.validate_python(value) != default
     except ValidationError:
         return True
+
+
+def _carbonate_sensitivity_hold_requested(value: Any) -> bool:
+    """Whether a ``cdr_lite.cdr_carbonate_sensitivity_time_interpolation`` value
+    asks to hold each ddic_dco2/ddic_dalk record instead of interpolating
+    (interpolation, the default, is what earlier releases always do).
+
+    Read by the version gate (:class:`CdrLiteCfg`) and the CDR-lite consistency
+    check (:func:`check_cdr_lite_sections`), with :func:`_flag_differs`' rule.
+    """
+    return _flag_differs(value, default=True)
 
 
 class _CdrLiteCfgCommon(_SettingsSection):
@@ -2242,12 +2250,9 @@ def _keys_off_default(
         if value is None:
             continue
         if info.annotation is bool:
-            try:
-                value = _BOOL_ADAPTER.validate_python(value)
-            except ValidationError:
+            if _flag_differs(value, default=info.default):
                 off_default.append(key)
-                continue
-        if value != info.default:
+        elif value != info.default:
             off_default.append(key)
     return off_default
 
@@ -2692,18 +2697,10 @@ class _VerticalMixingCfgCommon(_SettingsSection):
 
 
 def _flag_cleared(value: Any) -> bool:
-    """Whether a boolean switch that defaults to on is asked to be off.
-
-    The parse rule of :func:`_flag_requested` for a switch whose default is
-    true: a value pydantic reads as a bool is that bool, ``None`` means unset, and
-    an unparseable value is not an "on" value, so it counts as a request.
+    """Whether a boolean switch that defaults to on is asked to be off, with
+    :func:`_flag_differs`' rule.
     """
-    if value is None:
-        return False
-    try:
-        return not _BOOL_ADAPTER.validate_python(value)
-    except ValidationError:
-        return True
+    return _flag_differs(value, default=True)
 
 
 class VerticalMixingCfg(_VerticalMixingCfgCommon):
@@ -2728,8 +2725,9 @@ class VerticalMixingCfg(_VerticalMixingCfgCommon):
             raise ValueError(
                 f"vertical_mixing.lmd_vsmooth={data['lmd_vsmooth']!r} requires "
                 f"ucla-roms >= {format_roms_version(UCLA_ROMS_0_18_0)}; the pinned ucla-roms "
-                "release always smooths the interior mixing coefficients. Turn "
-                "it on, or pin a newer release."
+                "release always smooths the interior mixing coefficients. Set it "
+                "to true (the bundled ModelSpecs for 0.18.0 and later turn it off), "
+                "use a ModelSpec for the pinned release, or pin a newer release."
             )
         return data
 
@@ -2824,20 +2822,12 @@ class VSpongeCfgV0_13_0(_VSpongeCfgCommon):
 
 
 def _flag_requested(value: Any) -> bool:
-    """Whether a boolean switch's value asks for the feature on.
-
-    The one parse rule for the constant-iron gate (:class:`MarblBgcCfg`) and
-    guard (:func:`check_marbl_bgc_needs_marbl`) and the temperature/salinity averages gate
-    (:class:`TsOutputCfg`): a value pydantic reads as a bool is that bool,
-    ``None`` means unset, and anything else unparseable is not an "off" value,
-    so it counts as requested.
+    """Whether a boolean switch that defaults to off asks for the feature on, with
+    :func:`_flag_differs`' rule: for the constant-iron gate (:class:`MarblBgcCfg`)
+    and guard (:func:`check_marbl_bgc_needs_marbl`), the temperature/salinity
+    averages gate (:class:`TsOutputCfg`) and the cppdefs flags the guards read.
     """
-    if value is None:
-        return False
-    try:
-        return _BOOL_ADAPTER.validate_python(value)
-    except ValidationError:
-        return True
+    return _flag_differs(value, default=False)
 
 
 class _MarblBgcCfgCommon(_SettingsSection):
@@ -2961,6 +2951,21 @@ class MarblBgcCfgV0_18_0(_MarblBgcCfgConstantFe):
     """
 
     marbl_tendency_limit: ForgeMarblTendencyLimit = Field(default="none")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refer_count_to_namelist_overrides(cls, data: Any) -> Any:
+        """Refuse ``'count'`` saying where it lives: ROMS reads it, so the bare
+        "Input should be 'none' or 'cell'" would read as if it did not exist.
+        """
+        if isinstance(data, dict) and data.get("marbl_tendency_limit") == "count":
+            raise ValueError(
+                "marbl_bgc.marbl_tendency_limit='count' is a log-only diagnostic "
+                "that Forge does not offer (use 'none' or 'cell'). To log, set "
+                "marbl_biogeochemistry_settings.marbl_tendency_limit in the "
+                "ucla_roms blueprint's namelist_overrides."
+            )
+        return data
 
 
 def check_marbl_bgc_needs_marbl(
@@ -4259,12 +4264,14 @@ def validate_run_time_sections(
         prune_version_gated_sections(dict(settings or {}), settings_cls)
     except ValueError as exc:
         errors.append(str(exc))
+    invalid: set[str] = set()  # sections reported below; cross-checks skip them
     for key, value in (settings or {}).items():
         if key not in fields:
             continue  # not a run-time section (e.g. cppdefs) — nothing to check here
         try:
             TypeAdapter(fields[key].annotation).validate_python(value)
         except ValidationError as exc:
+            invalid.add(key)
             for err in exc.errors():
                 loc = ".".join(str(p) for p in (key, *err["loc"]))
                 errors.append(f"{loc}: {err['msg']}")
@@ -4344,8 +4351,13 @@ def validate_run_time_sections(
             errors.append(str(exc))
     # And tracer advection vs the settings ROMS stops on it with (cppdefs, param,
     # diagnostics, upscale_output): each is read when present, so a partial dict
-    # checks what it carries. A tier without the section skips it.
-    if "tracer_advection" in settings and "tracer_advection" in fields:
+    # checks what it carries. A tier without the section skips it, and so does an
+    # invalid section, which the loop above has reported.
+    if (
+        "tracer_advection" in settings
+        and "tracer_advection" in fields
+        and "tracer_advection" not in invalid
+    ):
         try:
             check_tracer_advection(settings)
         except ValueError as exc:

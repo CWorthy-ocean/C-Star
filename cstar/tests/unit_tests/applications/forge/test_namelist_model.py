@@ -3825,9 +3825,24 @@ def test_run_time_settings_v0_18_0_defaults_the_new_keys_when_omitted():
 
 
 def test_forge_refuses_the_count_tendency_limit():
-    """``'count'`` (a log-only diagnostic) is the namelist's, not a Forge choice."""
-    with pytest.raises(ValidationError, match="marbl_tendency_limit"):
+    """``'count'`` (a log-only diagnostic) is the namelist's, not a Forge choice:
+    the refusal says where to set it.
+    """
+    with pytest.raises(
+        ValidationError,
+        match=r"marbl_tendency_limit='count' is a log-only diagnostic.*"
+        r"namelist_overrides",
+    ):
         MarblBgcCfgV0_18_0(**{**_MARBL_BGC, "marbl_tendency_limit": "count"})
+
+
+def test_validate_run_time_sections_names_namelist_overrides_for_count():
+    errs = validate_run_time_sections(
+        {"marbl_bgc": {**_MARBL_BGC, "marbl_tendency_limit": "count"}},
+        roms_ref="0.18.0",
+    )
+    assert len(errs) == 1
+    assert "namelist_overrides" in errs[0]
 
 
 @pytest.mark.parametrize(
@@ -3854,7 +3869,8 @@ def test_pre_0_18_0_tiers_reject_lmd_vsmooth_off(settings_cls, requested):
     d["vertical_mixing"]["lmd_vsmooth"] = requested
     with pytest.raises(
         ValidationError,
-        match=r"vertical_mixing\.lmd_vsmooth=.* requires ucla-roms >= 0\.18\.0",
+        match=r"vertical_mixing\.lmd_vsmooth=.* requires ucla-roms >= 0\.18\.0"
+        r".*use a ModelSpec for the pinned release",
     ):
         settings_cls.model_validate(d)
 
@@ -3997,6 +4013,18 @@ def test_validate_run_time_sections_refuses_tracer_advection_before_0_18_0():
         )
         == []
     )
+
+
+def test_validate_run_time_sections_reports_an_invalid_tracer_advection_once():
+    """A value outside the choices is reported by the section's own validation,
+    not again by the cross-section check as a raw pydantic dump.
+    """
+    errs = validate_run_time_sections(
+        {"tracer_advection": {"active_horizontal": "U3"}}, roms_ref="0.18.0"
+    )
+    assert errs == [
+        "tracer_advection.active_horizontal: Input should be 'u3' or 'hsimt'"
+    ]
 
 
 def test_validate_run_time_sections_accepts_tracer_advection_from_0_18_0():

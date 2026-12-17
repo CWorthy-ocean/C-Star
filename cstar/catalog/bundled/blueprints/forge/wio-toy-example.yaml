@@ -251,7 +251,7 @@ model_settings:
   vertical_mixing:
     akv: 0.0
     akt_default: 0.0
-    lmd_vsmooth: true
+    lmd_vsmooth: false
   tracer_diff2:
     tnu2_default: 0.0
   bottom_drag:
@@ -606,5 +606,5 @@ provenance:
   cstar_version: null
   roms_tools_version: null
   override_files_applied: []
-  content_hash: bp-v2:62ac26f637e56b9cd4abb69ab9873c736d6171c0425b735cc233ac5fdb73dcf8
+  content_hash: bp-v2:4e2933bd95ad68684cb4577408675c2ae7be8306ecc551890f0e05c072c6ca21
   notes: null

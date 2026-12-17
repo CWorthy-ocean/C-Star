@@ -3218,9 +3218,9 @@ def test_golden_model_settings_test_tiny_roms0180():
     (ucla-roms 0.18.0), resolved from the same test-tiny domain/forcing/output
     setup as ``test_golden_model_settings_test_tiny_roms0170``.
 
-    The fixture differs from that one by the keys the 0.18 tier exposes, at their
-    defaults: the ``tracer_advection`` section, ``vertical_mixing.lmd_vsmooth`` and
-    ``marbl_bgc.marbl_tendency_limit``. Regenerate it as the 0.17 one says, from
+    The fixture differs from that one by the keys the 0.18 tier exposes: the
+    ``tracer_advection`` section and ``marbl_bgc.marbl_tendency_limit`` at their
+    defaults, and ``vertical_mixing.lmd_vsmooth``, which the spec turns off. Regenerate it as the 0.17 one says, from
     ``_build(model_path=_MODEL_PATH_ROMS0180)``.
     """
     import json

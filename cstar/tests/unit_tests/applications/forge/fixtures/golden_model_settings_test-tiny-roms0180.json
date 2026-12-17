@@ -342,7 +342,7 @@
   "vertical_mixing": {
     "akt_default": 0.0,
     "akv": 0.0,
-    "lmd_vsmooth": true
+    "lmd_vsmooth": false
   },
   "zslice": {
     "do_zslice": false,
