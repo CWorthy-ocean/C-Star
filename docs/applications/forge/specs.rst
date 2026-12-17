@@ -135,6 +135,12 @@ A ModelSpec file has this shape:
    Details are in
    :doc:`../../developers/forge_templates`.
 
+   A ``marbl_in`` you supply yourself must be in MKS units (lengths in m),
+   like Forge's: generate it with MARBL's
+   ``MARBL_generate_settings_file.py -u mks``. The generator's default is
+   cgs, which ROMS would use unconverted, and ucla-roms 0.18.0 and later
+   stop at start-up on a cgs file.
+
    The ucla-roms pin decides which namelist Forge writes. A release tag
    (``commit: 0.13.0``) selects that release's namelist exactly; a commit hash
    selects the release it descends from; a branch gets the newest namelist
