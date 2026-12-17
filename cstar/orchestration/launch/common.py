@@ -27,6 +27,7 @@ from cstar.base.log import get_logger
 from cstar.base.utils import _run_cmd, utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.file_system import rotate_file
+from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
@@ -1177,6 +1178,45 @@ class SchedulerLauncher(Launcher[_THandle]):
             step=step,
             handle=handle,
         )
+
+    @staticmethod
+    def _map_status(status: ExecutionStatus) -> Status | None:
+        """Map the scheduler's execution status to a C-Star status.
+
+        Parameters
+        ----------
+        status : ExecutionStatus
+            The status the scheduler reported.
+
+        Returns
+        -------
+        Status | None
+            `None` for a state the launcher does not map.
+        """
+        raise NotImplementedError
+
+    @classmethod
+    def _recorded_outcome(cls, handle: _THandle) -> Status | None:
+        """Read the terminal outcome the step's own record holds for this submission.
+
+        Parameters
+        ----------
+        handle : ProcessHandle
+            The handle of the job.
+
+        Returns
+        -------
+        Status | None
+            `None` when the step left no record of this submission or the record
+            holds no terminal outcome.
+        """
+        report = cls.step_report(handle)
+        if report is None or report.record is None:
+            return None
+        outcome = ExecutionStatus.__members__.get(report.record.outcome.upper())
+        if outcome is None or not ExecutionStatus.is_terminal(outcome):
+            return None
+        return cls._map_status(outcome)
 
     @classmethod
     async def _query_jobs(cls, handles: "Sequence[_THandle]") -> list[Status]:
