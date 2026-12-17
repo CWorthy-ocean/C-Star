@@ -47,6 +47,7 @@ from cstar.applications.forge.namelist_model import (
     ImplicitFsCfg,
     MarblBgcCfg,
     MarblBgcCfgV0_11_0,
+    MarblBgcCfgV0_18_0,
     NamelistConsistencyError,
     PioSettingsCfg,
     PioSettingsCfgV0_16_0,
@@ -64,8 +65,11 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_16_0,
     RunTimeSettingsV0_17_0,
     RunTimeSettingsV0_18_0,
+    TracerAdvectionCfg,
     TsOutputCfg,
     TsOutputCfgV0_14_0,
+    VerticalMixingCfg,
+    VerticalMixingCfgV0_18_0,
     VSpongeCfg,
     VSpongeCfgV0_13_0,
     _settings_spellings,
@@ -80,13 +84,14 @@ from cstar.applications.forge.namelist_model import (
     check_cdr_lite_mode_roms,
     check_cdr_lite_sections,
     check_cdr_output_sections,
-    check_constant_fe,
     check_diagnostics_pio,
     check_marbl_bgc_inputs,
+    check_marbl_bgc_needs_marbl,
     check_marbl_only_outputs,
     check_output_streams_divide_rst,
     check_restoring_flux_output,
     check_river_tracer_counts,
+    check_tracer_advection,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
     drop_shared_ts_output_keys,
@@ -108,6 +113,7 @@ from cstar.roms.namelist import (
     NEWEST_KNOWN_UCLA_ROMS,
     UCLA_ROMS_0_14_0,
     UCLA_ROMS_0_16_0,
+    UCLA_ROMS_0_18_0,
     ImplicitFsSettings,
     PioSettingsV0_16_0,
     RomsNamelist,
@@ -122,6 +128,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
     RomsNamelistV0_18_0,
+    TracerAdvectionSettings,
     format_roms_version,
     release_ref_for_remote,
 )
@@ -609,26 +616,42 @@ def test_cdr_nz_chd_from_file(roms_ref, from_file):
 
 
 # ---------------------------------------------------------------------------
-# check_constant_fe
+# check_marbl_bgc_needs_marbl
 # ---------------------------------------------------------------------------
-def test_check_constant_fe_rejects_constant_iron_without_marbl():
-    with pytest.raises(ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"):
-        check_constant_fe({"use_constant_fe": True}, bgc_mode_is_marbl=False)
+@pytest.mark.parametrize(
+    ("marbl_bgc", "keys"),
+    [
+        ({"use_constant_fe": True}, r"marbl_bgc\.use_constant_fe set"),
+        ({"marbl_tendency_limit": "cell"}, r"marbl_bgc\.marbl_tendency_limit set"),
+        (
+            {"use_constant_fe": True, "marbl_tendency_limit": "cell"},
+            r"marbl_bgc\.use_constant_fe, marbl_bgc\.marbl_tendency_limit set",
+        ),
+    ],
+)
+def test_check_marbl_bgc_needs_marbl_rejects_requests_without_marbl(marbl_bgc, keys):
+    with pytest.raises(ValueError, match=rf"{keys} but MARBL is off"):
+        check_marbl_bgc_needs_marbl(marbl_bgc, bgc_mode_is_marbl=False)
 
 
 @pytest.mark.parametrize(
     ("marbl_bgc", "bgc_mode_is_marbl"),
     [
         ({"use_constant_fe": True}, True),
+        ({"marbl_tendency_limit": "cell"}, True),
         ({"use_constant_fe": False}, False),
         ({"use_constant_fe": "false"}, False),
         ({"use_constant_fe": 0}, False),
         ({"use_constant_fe": None}, False),
+        ({"marbl_tendency_limit": "none"}, False),
+        ({"marbl_tendency_limit": None}, False),
         ({}, False),
     ],
 )
-def test_check_constant_fe_accepts_consistent_settings(marbl_bgc, bgc_mode_is_marbl):
-    check_constant_fe(marbl_bgc, bgc_mode_is_marbl=bgc_mode_is_marbl)
+def test_check_marbl_bgc_needs_marbl_accepts_consistent_settings(
+    marbl_bgc, bgc_mode_is_marbl
+):
+    check_marbl_bgc_needs_marbl(marbl_bgc, bgc_mode_is_marbl=bgc_mode_is_marbl)
 
 
 def test_defaults_come_from_yaml_not_the_model():
@@ -3371,13 +3394,13 @@ def test_run_time_settings_v0_17_0_adds_no_section():
     )
 
 
-def test_run_time_settings_v0_18_0_adds_no_section():
-    """The tier mirrors `RomsNamelistV0_18_0` without a Forge setting yet: the keys
-    the schema gains are written at their defaults.
+def test_run_time_settings_v0_18_0_adds_tracer_advection():
+    """The tier mirrors `RomsNamelistV0_18_0`: it adds the ``tracer_advection``
+    section; the other keys the schema gains are written at their defaults.
     """
-    assert set(RunTimeSettingsV0_18_0.model_fields) == set(
+    assert set(RunTimeSettingsV0_18_0.model_fields) - set(
         RunTimeSettingsV0_17_0.model_fields
-    )
+    ) == {"tracer_advection"}
     assert _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[RomsNamelistV0_18_0] is (
         RunTimeSettingsV0_18_0
     )
@@ -3723,3 +3746,382 @@ def test_write_roms_namelist_v0_17_0_round_trips(tmp_path):
     assert nml.boundary_settings.obc_west is False
     assert "parallel_io" not in (tmp_path / "namelist.nml").read_text()
     assert nml.marbl_biogeochemistry_settings.use_marbl is True
+
+
+# ---------------------------------------------------------------------------
+# ucla-roms >= 0.18.0: RunTimeSettingsV0_18_0 (tracer_advection, lmd_vsmooth,
+# marbl_tendency_limit)
+# ---------------------------------------------------------------------------
+_PRE_0_18_0_TIERS = _ALL_SETTINGS_TIERS[
+    : _ALL_SETTINGS_TIERS.index(RunTimeSettingsV0_18_0)
+]
+_TRACER_ADVECTION_DEFAULTS = {
+    "active_horizontal": "u3",
+    "active_vertical": "default",
+    "passive_horizontal": "u3",
+    "passive_vertical": "default",
+    "passive_posdef_limit": False,
+}
+_TRACER_ADVECTION_CHOSEN = {
+    "active_horizontal": "hsimt",
+    "active_vertical": "default",
+    "passive_horizontal": "mpdata",
+    "passive_vertical": "default",
+    "passive_posdef_limit": True,
+}
+
+
+def test_tracer_advection_cfg_defaults_equal_the_namelist_group_defaults():
+    """The Forge section and the C-Star group each carry the Fortran defaults."""
+    group = TracerAdvectionSettings().model_dump()
+    assert TracerAdvectionCfg().model_dump() == {
+        key: group[key] for key in TracerAdvectionCfg.model_fields
+    }
+    assert TracerAdvectionCfg().model_dump() == _TRACER_ADVECTION_DEFAULTS
+
+
+def test_build_namelist_v0_18_0_writes_the_forge_settings(tmp_path):
+    """The three Forge settings reach the namelist, and the tracer-advection keys
+    Forge does not expose are written at the namelist's defaults.
+    """
+    d = _populated_rt_dict()
+    d["tracer_advection"] = dict(_TRACER_ADVECTION_CHOSEN)
+    d["vertical_mixing"]["lmd_vsmooth"] = False
+    d["marbl_bgc"]["marbl_tendency_limit"] = "cell"
+    rt = RunTimeSettingsV0_18_0.model_validate(d)
+    nml = build_namelist(rt, n_tracers=34, cppdefs=_CPPDEFS_OFF)
+    assert type(nml) is RomsNamelistV0_18_0
+
+    nml.write(tmp_path / "namelist.nml")
+    back = RomsNamelistV0_18_0.read(tmp_path / "namelist.nml")
+    group = TracerAdvectionSettings(**_TRACER_ADVECTION_CHOSEN)
+    assert back.tracer_advection_settings == group
+    assert back.tracer_advection_settings.mpdata_iters == 1
+    assert back.tracer_advection_settings.mpdata_plain is False
+    assert back.tracer_advection_settings.posdef_report is False
+    assert back.vertical_mixing_settings.lmd_vsmooth is False
+    assert back.marbl_biogeochemistry_settings.marbl_tendency_limit == "cell"
+    text = (tmp_path / "namelist.nml").read_text()
+    assert "&tracer_advection_settings" in text
+    assert "lmd_vsmooth = .false." in text
+    assert "marbl_tendency_limit = 'cell'" in text
+
+
+def test_run_time_settings_v0_18_0_defaults_the_new_keys_when_omitted():
+    """A blueprint saved before the keys existed validates to the namelist's
+    defaults.
+    """
+    d = _populated_rt_dict()
+    d.pop("tracer_advection", None)
+    d["vertical_mixing"].pop("lmd_vsmooth", None)
+    d["marbl_bgc"].pop("marbl_tendency_limit", None)
+    rt = RunTimeSettingsV0_18_0.model_validate(d)
+    assert rt.tracer_advection.model_dump() == _TRACER_ADVECTION_DEFAULTS
+    assert rt.vertical_mixing.lmd_vsmooth is True
+    assert rt.marbl_bgc.marbl_tendency_limit == "none"
+    nml = build_namelist(rt, n_tracers=34, cppdefs=_CPPDEFS_OFF)
+    assert nml.vertical_mixing_settings.lmd_vsmooth is True
+    assert nml.marbl_biogeochemistry_settings.marbl_tendency_limit == "none"
+
+
+def test_forge_refuses_the_count_tendency_limit():
+    """``'count'`` (a log-only diagnostic) is the namelist's, not a Forge choice."""
+    with pytest.raises(ValidationError, match="marbl_tendency_limit"):
+        MarblBgcCfgV0_18_0(**{**_MARBL_BGC, "marbl_tendency_limit": "count"})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"active_horizontal": "mpdata"},
+        {"passive_horizontal": "c4"},
+        {"active_vertical": "hsimt"},
+        {"passive_posdef_limit": "not-a-bool"},
+    ],
+)
+def test_tracer_advection_cfg_refuses_values_outside_the_choices(bad):
+    with pytest.raises(ValidationError):
+        TracerAdvectionCfg(**bad)
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize("requested", [False, "false", 0, "not-a-bool"])
+def test_pre_0_18_0_tiers_reject_lmd_vsmooth_off(settings_cls, requested):
+    """A release before 0.18.0 always smooths: ``extra="ignore"`` would drop the
+    request, so it is refused, naming the release that adds the switch.
+    """
+    d = _populated_rt_dict()
+    d["vertical_mixing"]["lmd_vsmooth"] = requested
+    with pytest.raises(
+        ValidationError,
+        match=r"vertical_mixing\.lmd_vsmooth=.* requires ucla-roms >= 0\.18\.0",
+    ):
+        settings_cls.model_validate(d)
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize("passes", [True, "true", 1, None, "missing"])
+def test_pre_0_18_0_tiers_drop_lmd_vsmooth_on(settings_cls, passes):
+    d = _populated_rt_dict()
+    if passes != "missing":
+        d["vertical_mixing"]["lmd_vsmooth"] = passes
+    rt = settings_cls.model_validate(d)
+    assert isinstance(rt.vertical_mixing, VerticalMixingCfg)
+    assert "lmd_vsmooth" not in rt.vertical_mixing.model_dump()
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize("requested", ["cell", "count", "bogus"])
+def test_pre_0_18_0_tiers_reject_a_requested_marbl_tendency_limit(
+    settings_cls, requested
+):
+    d = _populated_rt_dict()
+    d["marbl_bgc"]["marbl_tendency_limit"] = requested
+    with pytest.raises(
+        ValidationError,
+        match=r"marbl_bgc\.marbl_tendency_limit=.* requires ucla-roms >= 0\.18\.0",
+    ):
+        settings_cls.model_validate(d)
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize("passes", ["none", None, "missing"])
+def test_pre_0_18_0_tiers_drop_marbl_tendency_limit_none(settings_cls, passes):
+    d = _populated_rt_dict()
+    if passes != "missing":
+        d["marbl_bgc"]["marbl_tendency_limit"] = passes
+    rt = settings_cls.model_validate(d)
+    assert "marbl_tendency_limit" not in rt.marbl_bgc.model_dump()
+
+
+def test_the_0_18_0_gates_name_the_version_from_the_constant():
+    """The messages format ``UCLA_ROMS_0_18_0``, never a literal."""
+    version = ".".join(map(str, UCLA_ROMS_0_18_0))
+    with pytest.raises(ValidationError, match=rf"requires ucla-roms >= {version}"):
+        VerticalMixingCfg.model_validate(
+            {"akv": 1e-5, "akt_default": 1e-6, "lmd_vsmooth": False}
+        )
+    with pytest.raises(ValidationError, match=rf"requires ucla-roms >= {version}"):
+        MarblBgcCfg.model_validate({**_MARBL_BGC, "marbl_tendency_limit": "cell"})
+    with pytest.raises(ValidationError, match=rf"requires ucla-roms >= {version}"):
+        MarblBgcCfgV0_11_0.model_validate(
+            {**_MARBL_BGC, "marbl_tendency_limit": "cell"}
+        )
+
+
+def test_the_0_18_0_marbl_bgc_tier_keeps_the_constant_iron_keys():
+    assert set(MarblBgcCfgV0_18_0.model_fields) - set(
+        MarblBgcCfgV0_11_0.model_fields
+    ) == {"marbl_tendency_limit"}
+    assert set(VerticalMixingCfgV0_18_0.model_fields) - set(
+        VerticalMixingCfg.model_fields
+    ) == {"lmd_vsmooth"}
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"active_horizontal": "hsimt"},
+        {"passive_horizontal": "mpdata"},
+        {"passive_vertical": "spline"},
+        {"passive_posdef_limit": True},
+        {"passive_posdef_limit": "not-a-bool"},
+    ],
+)
+def test_pre_0_18_0_tiers_reject_a_requested_tracer_advection(settings_cls, section):
+    """A release before 0.18.0 stops on the group, so any value off its default is
+    refused, naming the key and the release that adds the section.
+    """
+    settings = {"tracer_advection": dict(section)}
+    (key,) = section
+    with pytest.raises(ValueError, match=rf"tracer_advection\.{key}") as exc:
+        prune_version_gated_sections(settings, settings_cls)
+    assert "tracer_advection needs ucla-roms >= 0.18.0" in str(exc.value)
+    assert settings == {"tracer_advection": section}  # nothing was mutated
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize(
+    "section",
+    [
+        dict(_TRACER_ADVECTION_DEFAULTS),
+        {"passive_posdef_limit": "false"},
+        {"active_horizontal": None},
+        {},
+    ],
+)
+def test_pre_0_18_0_tiers_drop_a_default_tracer_advection(settings_cls, section):
+    settings = {"tracer_advection": dict(section), "ocean_vars": {}}
+    assert prune_version_gated_sections(settings, settings_cls) == ["tracer_advection"]
+    assert list(settings) == ["ocean_vars"]
+
+
+def test_prune_lists_every_requested_tracer_advection_key():
+    settings = {
+        "tracer_advection": {
+            "active_horizontal": "hsimt",
+            "passive_posdef_limit": True,
+        }
+    }
+    with pytest.raises(ValueError) as exc:
+        prune_version_gated_sections(settings, RunTimeSettingsV0_17_0)
+    message = str(exc.value)
+    assert "tracer_advection.active_horizontal" in message
+    assert "tracer_advection.passive_posdef_limit" in message
+    assert "passive_horizontal" not in message
+
+
+def test_prune_rejects_a_misspelled_tracer_advection_key():
+    settings = {"tracer_advection": {"Passive_Horizontal": "mpdata"}}
+    with pytest.raises(ValueError, match="did you mean passive_horizontal"):
+        prune_version_gated_sections(settings, RunTimeSettingsV0_17_0)
+
+
+def test_prune_keeps_tracer_advection_on_the_0_18_0_tier():
+    settings = {"tracer_advection": dict(_TRACER_ADVECTION_CHOSEN)}
+    assert prune_version_gated_sections(settings, RunTimeSettingsV0_18_0) == []
+    assert settings == {"tracer_advection": _TRACER_ADVECTION_CHOSEN}
+
+
+def test_validate_run_time_sections_refuses_tracer_advection_before_0_18_0():
+    errs = validate_run_time_sections(
+        {"tracer_advection": {"passive_horizontal": "mpdata"}}, roms_ref="0.17.0"
+    )
+    assert len(errs) == 1
+    assert "tracer_advection.passive_horizontal" in errs[0]
+    assert "needs ucla-roms >= 0.18.0" in errs[0]
+    assert (
+        validate_run_time_sections(
+            {"tracer_advection": dict(_TRACER_ADVECTION_DEFAULTS)}, roms_ref="0.17.0"
+        )
+        == []
+    )
+
+
+def test_validate_run_time_sections_accepts_tracer_advection_from_0_18_0():
+    assert (
+        validate_run_time_sections(
+            {"tracer_advection": {"passive_horizontal": "mpdata"}}, roms_ref="0.18.0"
+        )
+        == []
+    )
+
+
+# ---- check_tracer_advection ------------------------------------------------
+def test_check_tracer_advection_returns_without_the_section():
+    check_tracer_advection({})
+    check_tracer_advection({"cppdefs": {"parabolic_splines": True}})
+
+
+def test_check_tracer_advection_accepts_the_defaults():
+    check_tracer_advection(
+        {
+            "tracer_advection": dict(_TRACER_ADVECTION_DEFAULTS),
+            "cppdefs": {"parabolic_splines": True, "diagnostics": True},
+            "diagnostics": {"diag_trc": True},
+            "upscale_output": {"do_upscale": True},
+            "param": {"nt_cdr_oae": 2, "nt_cdr_dor": 1},
+        }
+    )
+
+
+def test_check_tracer_advection_reads_parabolic_splines_from_cppdefs():
+    section = {"passive_vertical": "c4"}
+    check_tracer_advection({"tracer_advection": section, "cppdefs": {}})
+    with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
+        check_tracer_advection(
+            {"tracer_advection": section, "cppdefs": {"parabolic_splines": True}}
+        )
+
+
+def test_check_tracer_advection_reads_diag_trc_only_with_diagnostics_on():
+    section = {"active_horizontal": "hsimt"}
+    diagnostics = {"diag_trc": True}
+    for cppdefs in ({"diagnostics": False}, {}):
+        check_tracer_advection(
+            {
+                "tracer_advection": section,
+                "cppdefs": cppdefs,
+                "diagnostics": diagnostics,
+            }
+        )
+    with pytest.raises(ValueError, match=r"tracer_advection: .*diag_trc"):
+        check_tracer_advection(
+            {
+                "tracer_advection": section,
+                "cppdefs": {"diagnostics": True},
+                "diagnostics": diagnostics,
+            }
+        )
+
+
+def test_check_tracer_advection_reads_do_upscale_from_upscale_output():
+    section = {"passive_horizontal": "hsimt"}
+    check_tracer_advection(
+        {"tracer_advection": section, "upscale_output": {"do_upscale": False}}
+    )
+    with pytest.raises(ValueError, match=r"tracer_advection: .*do_upscale"):
+        check_tracer_advection(
+            {"tracer_advection": section, "upscale_output": {"do_upscale": True}}
+        )
+
+
+@pytest.mark.parametrize("param", [{"nt_cdr_oae": 1}, {"nt_cdr_dor": 2}])
+def test_check_tracer_advection_counts_the_cdr_lite_tracers(param):
+    section = {"passive_horizontal": "mpdata"}
+    check_tracer_advection({"tracer_advection": section, "param": {"nt_cdr_oae": 0}})
+    check_tracer_advection({"tracer_advection": section, "param": {"nt_cdr_dor": None}})
+    with pytest.raises(ValueError, match=r"tracer_advection: .*CDR_LITE"):
+        check_tracer_advection({"tracer_advection": section, "param": param})
+
+
+def test_check_tracer_advection_lists_every_problem():
+    with pytest.raises(ValueError) as exc:
+        check_tracer_advection(
+            {
+                "tracer_advection": {
+                    "passive_horizontal": "mpdata",
+                    "passive_vertical": "c4",
+                },
+                "cppdefs": {"parabolic_splines": True},
+                "param": {"nt_cdr_oae": 1},
+            }
+        )
+    message = str(exc.value)
+    assert "advects vertically as well" in message
+    assert "parabolic_splines" in message
+    assert "CDR_LITE" in message
+
+
+def test_validate_run_time_sections_checks_tracer_advection_conflicts():
+    """A stored blueprint with a tracer-advection conflict is reported up front,
+    not first at configure_build.
+    """
+    settings = {
+        "tracer_advection": {"passive_vertical": "c4"},
+        "cppdefs": {"parabolic_splines": True},
+    }
+    errs = validate_run_time_sections(settings, roms_ref="0.18.0")
+    assert len(errs) == 1
+    assert "tracer_advection: " in errs[0]
+    assert "parabolic_splines" in errs[0]
+    ok = {**settings, "cppdefs": {"parabolic_splines": False}}
+    assert validate_run_time_sections(ok, roms_ref="0.18.0") == []
+    assert validate_run_time_sections({"cppdefs": {}}, roms_ref="0.18.0") == []
+
+
+def test_validate_run_time_sections_checks_the_tendency_limit_against_marbl():
+    marbl_bgc = {**_MARBL_BGC, "marbl_tendency_limit": "cell"}
+    errs = validate_run_time_sections(
+        {"marbl_bgc": marbl_bgc, "cppdefs": {"marbl": False}}, roms_ref="0.18.0"
+    )
+    assert len(errs) == 1
+    assert "marbl_bgc.marbl_tendency_limit" in errs[0]
+    assert "MARBL is off" in errs[0]
+    assert (
+        validate_run_time_sections(
+            {"marbl_bgc": marbl_bgc, "cppdefs": {"marbl": True}}, roms_ref="0.18.0"
+        )
+        == []
+    )

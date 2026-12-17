@@ -4739,6 +4739,7 @@ class TestGoldenNamelist:
         model_path=_MODEL_PATH_ROMS070,
         stored_model_settings=None,
         param_overrides=None,
+        roms_ref=None,
     ):
         """Builds against ``model_path`` (default: the 0.7.0-pinned
         ``_MODEL_PATH_ROMS070``, so ``cdr_lite_output``/``cdr_gas_exch_output``
@@ -4762,10 +4763,11 @@ class TestGoldenNamelist:
         stored (hand-edited or older) blueprint carries them rather than as a
         post-resolve edit. ``param_overrides`` (e.g. CDR tracer counts) are merged
         into ``model_settings["param"]`` the same way, so the executor's tracer
-        count sees them.
+        count sees them. ``roms_ref`` overrides the spec's ucla-roms pin.
         """
         cfg = build_forge_blueprint(
             model_path=model_path,
+            roms_ref=roms_ref,
             grid_name="test-tiny",
             grid_kwargs=self._GRID_KWARGS,
             open_boundaries=self._BOUNDARIES,
@@ -4996,25 +4998,52 @@ class TestGoldenNamelist:
         with pytest.raises(ValueError, match="param.ntrc_bio"):
             self._configure_build_for(cfg, builder)
 
-    def test_configure_build_rejects_constant_fe_without_marbl_end_to_end(
-        self, mock_grid, tmp_path
+    @pytest.mark.parametrize(
+        ("model_path", "roms_ref", "request_key", "value"),
+        [
+            (_MODEL_PATH_ROMS0110, None, "use_constant_fe", True),
+            (_MODEL_PATH_ROMS0170, "0.18.0", "marbl_tendency_limit", "cell"),
+        ],
+    )
+    def test_configure_build_rejects_marbl_bgc_requests_without_marbl_end_to_end(
+        self, mock_grid, tmp_path, model_path, roms_ref, request_key, value
     ):
-        """A stored blueprint with MARBL off but constant iron requested must
-        fail at configure_build: ucla-roms never reads
+        """A stored blueprint with MARBL off but constant iron or the tendency
+        filter requested must fail at configure_build: ucla-roms never reads
         ``&MARBL_BIOGEOCHEMISTRY_SETTINGS`` without MARBL, so the request would
         be silently ignored. ``ntrc_bio`` is zeroed so the tracer-count net, which
         runs first, does not fire instead.
         """
         cfg, builder = self._generate_inputs_no_cdr_forcing(
-            mock_grid, tmp_path, model_path=_MODEL_PATH_ROMS0110
+            mock_grid, tmp_path, model_path=model_path, roms_ref=roms_ref
         )
         cfg.model_settings["cppdefs"]["marbl"] = False
         cfg.model_settings["param"]["ntrc_bio"] = 0
-        cfg.model_settings["marbl_bgc"]["use_constant_fe"] = True
+        cfg.model_settings["marbl_bgc"][request_key] = value
 
         with pytest.raises(
-            ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"
+            ValueError, match=rf"marbl_bgc\.{request_key}.*MARBL is off"
         ):
+            self._configure_build_for(cfg, builder)
+
+    def test_configure_build_rejects_tracer_advection_conflicts_end_to_end(
+        self, mock_grid, tmp_path
+    ):
+        """A stored blueprint whose tracer-advection scheme ROMS stops on with
+        another setting (a vertical scheme with ``cppdefs.parabolic_splines``) must
+        fail at configure_build, before the build is spent.
+        """
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path,
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            stored_model_settings={"tracer_advection": {"passive_vertical": "c4"}},
+        )
+        self._configure_build_for(cfg, builder)  # parabolic_splines is off in the spec
+
+        cfg.model_settings["cppdefs"]["parabolic_splines"] = True
+        with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
             self._configure_build_for(cfg, builder)
 
     @pytest.mark.parametrize(

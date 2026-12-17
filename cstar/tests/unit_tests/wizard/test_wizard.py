@@ -25,6 +25,7 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
     RunTimeSettingsV0_14_0,
     RunTimeSettingsV0_17_0,
+    RunTimeSettingsV0_18_0,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint, cfl_dt
 from cstar.catalog.spec_schema import known_spec_keys
@@ -3697,3 +3698,144 @@ class TestSwitchingTheOceanModel:
             "n_procs_x": 2,
             "n_procs_y": 2,
         }
+
+
+# ---------------------------------------------------------------------------
+# ucla-roms >= 0.18.0: tracer_advection, lmd_vsmooth, marbl_tendency_limit
+# ---------------------------------------------------------------------------
+_TRACER_ADVECTION_FIELDS = (
+    "active_horizontal",
+    "active_vertical",
+    "passive_horizontal",
+    "passive_vertical",
+    "passive_posdef_limit",
+)
+
+
+def _wizard_for_a_0_18_model(tmp_path: Path) -> ForgeBlueprintWizard:
+    """A wizard over a catalog copy that holds a 0.18 ModelSpec: the bundled 0.17
+    one pinned to ``0.18.0`` that declares the keys the 0.18 tier adds (no bundled
+    spec pins 0.18 yet).
+    """
+    import shutil
+
+    from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
+
+    root = tmp_path / "catalog"
+    shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+    spec_dir = root / "specs" / "ModelSpec"
+    data = yaml.safe_load((spec_dir / "roms-marbl-0.17-default.yaml").read_text())
+    data["code"]["roms"]["commit"] = "0.18.0"
+    settings = data["model_settings"]
+    settings["tracer_advection"] = {
+        "active_horizontal": "u3",
+        "active_vertical": "default",
+        "passive_horizontal": "u3",
+        "passive_vertical": "default",
+        "passive_posdef_limit": False,
+    }
+    settings["vertical_mixing"]["lmd_vsmooth"] = True
+    settings["marbl_bgc"]["marbl_tendency_limit"] = "none"
+    (spec_dir / "roms-marbl-0.18-test.yaml").write_text(
+        yaml.safe_dump(data, sort_keys=False)
+    )
+    wiz = ForgeBlueprintWizard(DomainCatalog(catalog_root=root))
+    wiz.run_card.start.value = date(2012, 1, 1)
+    wiz.run_card.end.value = date(2012, 1, 2)
+    wiz.model_card.show_archived_models.value = True
+    wiz.model_card.model_dd.value = "roms-marbl-0.18-test"
+    wiz._rebuild()
+    return wiz
+
+
+def test_0_18_widgets_built_for_the_0_18_model(tmp_path):
+    """The five tracer-advection settings, ``lmd_vsmooth`` and
+    ``marbl_tendency_limit`` get Advanced-settings widgets: dropdowns of the
+    schema's choices (Forge offers ``none`` and ``cell`` for the tendency limit),
+    a label from the labels file with the symbol appended, and the C-Star
+    docstring as tooltip.
+    """
+    wiz = _wizard_for_a_0_18_model(tmp_path)
+    assert wiz.config is not None
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_18_0
+    widgets = wiz.editor._widgets
+
+    choices = {
+        "active_horizontal": ("u3", "hsimt"),
+        "active_vertical": ("default", "u3", "c4", "spline"),
+        "passive_horizontal": ("u3", "hsimt", "mpdata"),
+        "passive_vertical": ("default", "u3", "c4", "spline"),
+    }
+    for field, options in choices.items():
+        widget, _ = widgets[("tracer_advection", field)]
+        assert tuple(_dd_values(widget)) == options
+        assert widget.tooltip
+    posdef, _ = widgets[("tracer_advection", "passive_posdef_limit")]
+    assert posdef.value is False
+    assert posdef.description == "Keep other tracers non-negative"
+
+    vsmooth, _ = widgets[("vertical_mixing", "lmd_vsmooth")]
+    assert vsmooth.value is True
+    assert vsmooth.tooltip.startswith("lmd_vsmooth")
+
+    limit, _ = widgets[("marbl_bgc", "marbl_tendency_limit")]
+    assert limit.value == "none"
+    assert tuple(_dd_values(limit)) == ("none", "cell")
+    assert limit.tooltip.startswith("marbl_tendency_limit")
+
+
+def test_0_18_widgets_absent_for_the_0_17_model():
+    """The bundled 0.17 ModelSpec does not declare the keys, so the editor builds
+    none of their widgets.
+    """
+    wiz = _implicit_fs_wizard("roms-marbl-0.17-default")
+    assert wiz.config is not None
+    for field in _TRACER_ADVECTION_FIELDS:
+        assert ("tracer_advection", field) not in wiz.editor._widgets
+    assert ("vertical_mixing", "lmd_vsmooth") not in wiz.editor._widgets
+    assert ("marbl_bgc", "marbl_tendency_limit") not in wiz.editor._widgets
+
+
+def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
+    """A block's vertical scheme is read only while its horizontal scheme is
+    ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides it
+    otherwise -- display only: neither value changes.
+    """
+    wiz = _wizard_for_a_0_18_model(tmp_path)
+    widgets = wiz.editor._widgets
+    for horizontal, vertical, other in (
+        ("active_horizontal", "active_vertical", "hsimt"),
+        ("passive_horizontal", "passive_vertical", "mpdata"),
+    ):
+        master, _ = widgets[("tracer_advection", horizontal)]
+        dependent, _ = widgets[("tracer_advection", vertical)]
+        assert master.value == "u3"
+        assert dependent.layout.display != "none"
+
+        dependent.value = "spline"
+        master.value = other
+        assert dependent.layout.display == "none"
+        assert dependent.value == "spline"
+
+        master.value = "u3"
+        assert dependent.layout.display == ""
+        assert dependent.value == "spline"
+
+    # Each block follows its own master.
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"
+    assert widgets[("tracer_advection", "active_vertical")][0].layout.display != "none"
+    assert widgets[("tracer_advection", "passive_vertical")][0].layout.display == "none"
+
+
+def test_0_18_edits_reach_the_blueprint(tmp_path):
+    wiz = _wizard_for_a_0_18_model(tmp_path)
+    widgets = wiz.editor._widgets
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
+    widgets[("vertical_mixing", "lmd_vsmooth")][0].value = False
+    widgets[("marbl_bgc", "marbl_tendency_limit")][0].value = "cell"
+    assert wiz.config is not None
+    settings = wiz.config.model_settings
+    assert settings["tracer_advection"]["passive_horizontal"] == "hsimt"
+    assert settings["vertical_mixing"]["lmd_vsmooth"] is False
+    assert settings["marbl_bgc"]["marbl_tendency_limit"] == "cell"
+    assert "Blueprint is valid" in wiz.review_card.validation.value

@@ -55,6 +55,8 @@ from cstar.roms.namelist import (
     UCLA_ROMS_0_14_0,
     UCLA_ROMS_0_16_0,
     UCLA_ROMS_0_17_0,
+    UCLA_ROMS_0_18_0,
+    ActiveHorizontal,
     FsMode,
     PioDirectRead,
     RomsNamelist,
@@ -72,6 +74,9 @@ from cstar.roms.namelist import (
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
     RomsNamelistV0_18_0,
+    TracerAdvectionHorizontal,
+    TracerAdvectionSettings,
+    TracerAdvectionVertical,
     extract_children_problems,
     format_roms_version,
     gpu_namelist_schema_for_ref,
@@ -79,6 +84,7 @@ from cstar.roms.namelist import (
     namelist_schema_for_ref,
     namelist_schema_release,
     roms_version_from_ref,
+    tracer_advection_problems,
 )
 from cstar.roms.precheck import ALWAYS_BUILT_CPPDEFS
 from cstar.roms.precheck import NamelistConsistencyError as NamelistConsistencyError
@@ -736,6 +742,27 @@ class ImplicitFsCfg(_SettingsSection):
     fs_rho_inf: float = Field(default=0.5, ge=0.0, lt=1.0)
     fs_tol: float = Field(default=1.0e-8, gt=0.0)
     fs_verbose: int = Field(default=0, ge=0)
+
+
+class TracerAdvectionCfg(_SettingsSection):
+    """``tracer_advection`` settings for ucla-roms >= 0.18.0
+    (``&TRACER_ADVECTION_SETTINGS``, PR #568): the horizontal and vertical scheme
+    of the active tracers (temperature, salinity) and of the passive ones (every
+    other tracer), and the positivity limiter on the passive tracers. The MPDATA
+    and limiter-report keys stay at the namelist's defaults.
+
+    Deliberate defaults, equal to the namelist's: blueprints and ModelSpecs
+    written before the section existed bypass the resolver and hit
+    ``model_validate`` directly, and the defaults advect as the older releases do.
+    The rules between these keys and other settings are
+    :func:`check_tracer_advection`'s.
+    """
+
+    active_horizontal: ActiveHorizontal = Field(default="u3")
+    active_vertical: TracerAdvectionVertical = Field(default="default")
+    passive_horizontal: TracerAdvectionHorizontal = Field(default="u3")
+    passive_vertical: TracerAdvectionVertical = Field(default="default")
+    passive_posdef_limit: bool = Field(default=False)
 
 
 class InitialCfg(_SettingsSection):
@@ -2200,6 +2227,37 @@ _SWITCH_REQUESTED: dict[str, Callable[[Any], bool]] = {
 }
 
 
+def _keys_off_default(
+    cfg_cls: type[_SettingsSection], section: Mapping[str, Any]
+) -> list[str]:
+    """The keys of ``section`` whose value is not the default of ``cfg_cls``'s
+    field, in field order: a value an older release cannot honor. ``None`` is
+    unset, and an unparseable flag is not the default.
+    """
+    off_default = []
+    for key, info in cfg_cls.model_fields.items():
+        value = section.get(key)
+        if value is None:
+            continue
+        if info.annotation is bool:
+            try:
+                value = _BOOL_ADAPTER.validate_python(value)
+            except ValidationError:
+                off_default.append(key)
+                continue
+        if value != info.default:
+            off_default.append(key)
+    return off_default
+
+
+# The version-gated sections with no single switch: a key off its default is a
+# request, and the section's every key is a switch. The Cfg class of the first
+# tier that models it. Read only by :func:`prune_version_gated_sections`.
+_WHOLE_GATED_SECTIONS: dict[str, type[_SettingsSection]] = {
+    "tracer_advection": TracerAdvectionCfg,
+}
+
+
 def _tier_types_section(
     settings_cls: type[_RunTimeSettingsCommon],
     section: str,
@@ -2556,7 +2614,7 @@ def check_restoring_flux_output(
     ``cppdefs.sal_restore`` switches on. Releases before 0.13.0 refuse the
     switch in their own :class:`SurfFluxCfg`, so they are not checked here.
     Shared by the resolver, :func:`validate_run_time_sections` and the
-    executor's ``configure_build``, like :func:`check_constant_fe`.
+    executor's ``configure_build``, like :func:`check_marbl_bgc_needs_marbl`.
     """
     if not issubclass(settings_cls, RunTimeSettingsV0_13_0):
         return
@@ -2626,9 +2684,70 @@ class LateralViscCfg(_SettingsSection):
     rho0: float
 
 
-class VerticalMixingCfg(_SettingsSection):
+class _VerticalMixingCfgCommon(_SettingsSection):
     akv: float = Field(serialization_alias="akv_bak")
     akt_default: float
+
+
+def _flag_cleared(value: Any) -> bool:
+    """Whether a boolean switch that defaults to on is asked to be off.
+
+    The parse rule of :func:`_flag_requested` for a switch whose default is
+    true: a value pydantic reads as a bool is that bool, ``None`` means unset, and
+    an unparseable value is not an "on" value, so it counts as a request.
+    """
+    if value is None:
+        return False
+    try:
+        return not _BOOL_ADAPTER.validate_python(value)
+    except ValidationError:
+        return True
+
+
+def _ucla_roms_0_18_0() -> str:
+    """The release (``0.18.0``) that first models the settings of the 0.18 tier."""
+    return ".".join(str(part) for part in UCLA_ROMS_0_18_0)
+
+
+class VerticalMixingCfg(_VerticalMixingCfgCommon):
+    """``vertical_mixing`` settings for ucla-roms < 0.18.0, which always smooths
+    the interior mixing coefficients.
+    """
+
+    @classmethod
+    def _other_tier_keys(cls) -> Iterable[str]:
+        # VerticalMixingCfgV0_18_0's smoother switch: _reject_lmd_vsmooth_off is
+        # its gate.
+        return ("lmd_vsmooth",)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_lmd_vsmooth_off(cls, data: Any) -> Any:
+        """Fail loudly on ``lmd_vsmooth`` switched off rather than letting
+        ``extra="ignore"`` drop it: the run would smooth anyway. An on value
+        passes (a shared spec may carry it) and is dropped.
+        """
+        if isinstance(data, dict) and _flag_cleared(data.get("lmd_vsmooth")):
+            raise ValueError(
+                f"vertical_mixing.lmd_vsmooth={data['lmd_vsmooth']!r} requires "
+                f"ucla-roms >= {_ucla_roms_0_18_0()}; the pinned ucla-roms "
+                "release always smooths the interior mixing coefficients. Turn "
+                "it on, or pin a newer release."
+            )
+        return data
+
+
+class VerticalMixingCfgV0_18_0(_VerticalMixingCfgCommon):
+    """``vertical_mixing`` settings for ucla-roms >= 0.18.0: adds ``lmd_vsmooth``,
+    the vertical 1-2-1 smoothing of the interior viscosity and diffusivities
+    (PR #571).
+
+    Deliberate default (like :class:`VSpongeCfgV0_13_0`): blueprints and
+    ModelSpecs written before the key existed bypass the resolver and hit
+    ``model_validate`` directly; the value is the ucla-roms one.
+    """
+
+    lmd_vsmooth: bool = Field(default=True)
 
 
 class TracerDiff2Cfg(_SettingsSection):
@@ -2711,7 +2830,7 @@ def _flag_requested(value: Any) -> bool:
     """Whether a boolean switch's value asks for the feature on.
 
     The one parse rule for the constant-iron gate (:class:`MarblBgcCfg`) and
-    guard (:func:`check_constant_fe`) and the temperature/salinity averages gate
+    guard (:func:`check_marbl_bgc_needs_marbl`) and the temperature/salinity averages gate
     (:class:`TsOutputCfg`): a value pydantic reads as a bool is that bool,
     ``None`` means unset, and anything else unparseable is not an "off" value,
     so it counts as requested.
@@ -2736,6 +2855,38 @@ class _MarblBgcCfgCommon(_SettingsSection):
         return ("marbl_timestep_ratio",)
 
 
+ForgeMarblTendencyLimit = Literal["none", "cell"]
+"""The ``marbl_bgc.marbl_tendency_limit`` choices Forge offers: ``'none'`` (off) and
+``'cell'`` (the positivity scaling of each cell's tendencies). The namelist also
+knows ``'count'``, a log-only diagnostic, which is left to the ucla_roms
+blueprint's ``namelist_overrides``."""
+
+
+def _tendency_limit_requested(value: Any) -> bool:
+    """Whether a ``marbl_bgc.marbl_tendency_limit`` value asks for the filter:
+    anything but ``None`` (unset) and ``'none'``, an unknown value included.
+    """
+    return value not in (None, "none")
+
+
+def _reject_tendency_limit(data: Any) -> Any:
+    """The gate of a tier before 0.18.0 on ``marbl_bgc.marbl_tendency_limit``:
+    fail loudly on a requested value rather than letting ``extra="ignore"`` drop
+    it, as the run would not filter the tendencies. ``'none'`` passes (a shared
+    spec may carry it) and is dropped.
+    """
+    if isinstance(data, dict) and _tendency_limit_requested(
+        data.get("marbl_tendency_limit")
+    ):
+        raise ValueError(
+            f"marbl_bgc.marbl_tendency_limit={data['marbl_tendency_limit']!r} "
+            f"requires ucla-roms >= {_ucla_roms_0_18_0()}; the pinned ucla-roms "
+            "release does not filter MARBL's tendencies. Use 'none', or pin a "
+            "newer release."
+        )
+    return data
+
+
 class MarblBgcCfg(_MarblBgcCfgCommon):
     """``marbl_bgc`` settings for ucla-roms < 0.11.0, which has no constant-iron
     option.
@@ -2743,8 +2894,9 @@ class MarblBgcCfg(_MarblBgcCfgCommon):
 
     @classmethod
     def _other_tier_keys(cls) -> Iterable[str]:
-        # MarblBgcCfgV0_11_0's constant-iron keys: _reject_constant_fe is their gate.
-        return ("use_constant_fe", "constant_fe_value")
+        # The constant-iron keys of MarblBgcCfgV0_11_0 (_reject_constant_fe is their
+        # gate) and the tendency limit of MarblBgcCfgV0_18_0 (_reject_tendency_limit).
+        return ("use_constant_fe", "constant_fe_value", "marbl_tendency_limit")
 
     @model_validator(mode="before")
     @classmethod
@@ -2762,10 +2914,16 @@ class MarblBgcCfg(_MarblBgcCfgCommon):
             )
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_marbl_tendency_limit(cls, data: Any) -> Any:
+        """See :func:`_reject_tendency_limit`."""
+        return _reject_tendency_limit(data)
 
-class MarblBgcCfgV0_11_0(_MarblBgcCfgCommon):
-    """``marbl_bgc`` settings for ucla-roms >= 0.11.0: adds the constant-iron
-    option (PR #391).
+
+class _MarblBgcCfgConstantFe(_MarblBgcCfgCommon):
+    """The ``marbl_bgc`` keys of ucla-roms >= 0.11.0: the constant-iron option
+    (PR #391).
 
     Deliberate defaults (like :class:`PioSettingsCfg`): blueprints and ModelSpecs
     written before these keys existed bypass the resolver and hit
@@ -2776,25 +2934,115 @@ class MarblBgcCfgV0_11_0(_MarblBgcCfgCommon):
     constant_fe_value: float = Field(default=3.0e-3, ge=0.0)
 
 
-def check_constant_fe(marbl_bgc: Mapping[str, Any], *, bgc_mode_is_marbl: bool) -> None:
-    """Reject ``marbl_bgc.use_constant_fe`` in a build without MARBL.
+class MarblBgcCfgV0_11_0(_MarblBgcCfgConstantFe):
+    """``marbl_bgc`` settings for 0.11.0 <= ucla-roms < 0.18.0: the constant-iron
+    option, without the tendency filter.
+    """
+
+    @classmethod
+    def _other_tier_keys(cls) -> Iterable[str]:
+        # MarblBgcCfgV0_18_0's tendency limit: _reject_marbl_tendency_limit is its
+        # gate.
+        return ("marbl_tendency_limit",)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_marbl_tendency_limit(cls, data: Any) -> Any:
+        """See :func:`_reject_tendency_limit`."""
+        return _reject_tendency_limit(data)
+
+
+class MarblBgcCfgV0_18_0(_MarblBgcCfgConstantFe):
+    """``marbl_bgc`` settings for ucla-roms >= 0.18.0: adds
+    ``marbl_tendency_limit``, which scales MARBL's interior tendencies so that no
+    tracer goes negative (PR #569; :data:`ForgeMarblTendencyLimit` names the
+    choices Forge offers).
+
+    Deliberate default (like :class:`VSpongeCfgV0_13_0`): blueprints and
+    ModelSpecs written before the key existed bypass the resolver and hit
+    ``model_validate`` directly; the value is the ucla-roms one.
+    """
+
+    marbl_tendency_limit: ForgeMarblTendencyLimit = Field(default="none")
+
+
+def check_marbl_bgc_needs_marbl(
+    marbl_bgc: Mapping[str, Any], *, bgc_mode_is_marbl: bool
+) -> None:
+    """Reject ``marbl_bgc`` switches that need MARBL in a build without it:
+    ``use_constant_fe`` and ``marbl_tendency_limit``.
 
     ucla-roms compiles the whole MARBL driver, the only reader of
     ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``, under the MARBL cppkey, and without it
-    there is no MARBL Fe tracer to hold constant. Shared by the resolver
-    (authoring time), :func:`validate_run_time_sections` (stored blueprints,
-    before data staging), and the executor's ``configure_build`` (the
-    build-time net), like :func:`check_bgc_tracer_count`.
+    there is no MARBL Fe tracer to hold constant and no MARBL tendency to filter.
+    Shared by the resolver (authoring time), :func:`validate_run_time_sections`
+    (stored blueprints, before data staging), and the executor's
+    ``configure_build`` (the build-time net), like :func:`check_bgc_tracer_count`.
 
-    Raises ``ValueError`` if ``use_constant_fe`` is requested while
+    Raises ``ValueError``, naming every such key that is requested, while
     ``bgc_mode_is_marbl`` is False.
     """
-    if not bgc_mode_is_marbl and _flag_requested(marbl_bgc.get("use_constant_fe")):
+    if bgc_mode_is_marbl:
+        return
+    requested = [
+        key
+        for key, is_requested in (
+            ("use_constant_fe", _flag_requested(marbl_bgc.get("use_constant_fe"))),
+            (
+                "marbl_tendency_limit",
+                _tendency_limit_requested(marbl_bgc.get("marbl_tendency_limit")),
+            ),
+        )
+        if is_requested
+    ]
+    if requested:
+        keys = ", ".join(f"marbl_bgc.{key}" for key in requested)
         raise ValueError(
-            "marbl_bgc.use_constant_fe is set but MARBL is off (cppdefs.marbl=False): "
-            "ucla-roms never reads &MARBL_BIOGEOCHEMISTRY_SETTINGS without MARBL "
-            "and there is no MARBL Fe tracer to hold constant. Turn it off, or "
-            'use bgc_mode "marbl".'
+            f"{keys} set but MARBL is off (cppdefs.marbl=False): ucla-roms never "
+            "reads &MARBL_BIOGEOCHEMISTRY_SETTINGS without MARBL, so the setting "
+            'would do nothing. Turn it off, or use bgc_mode "marbl".'
+        )
+
+
+def check_tracer_advection(settings: Mapping[str, Any]) -> None:
+    """Reject a ``tracer_advection`` section that ucla-roms 0.18.0 stops on, given
+    the settings of the sections it conflicts with.
+
+    The rules are :func:`~cstar.roms.namelist.tracer_advection_problems`'s; this
+    adapts Forge's settings into its call. Shared by the resolver (authoring
+    time), :func:`validate_run_time_sections` (stored blueprints, before data
+    staging), and the executor's ``configure_build`` (the build-time net).
+    Returns at once for settings without the section (a tier before 0.18.0, whose
+    default-valued section is pruned).
+
+    Raises ``ValueError``, listing every problem.
+    """
+    section = settings.get("tracer_advection")
+    if section is None:
+        return
+    cppdefs = settings.get("cppdefs") or {}
+    param = settings.get("param") or {}
+    diagnostics = settings.get("diagnostics") or {}
+    problems = tracer_advection_problems(
+        TracerAdvectionSettings(
+            **TracerAdvectionCfg.model_validate(section).model_dump()
+        ),
+        parabolic_splines=bool(cppdefs.get("parabolic_splines", False)),
+        adv_isoneutral=False,  # Forge has no such setting; the namelist default
+        # diag_trc is read only with the DIAGNOSTICS partner key on, which is what
+        # _cppdefs_namelist_values writes.
+        diag_trc=bool(cppdefs.get("diagnostics", False))
+        and bool(diagnostics.get("diag_trc", False)),
+        do_upscale=bool((settings.get("upscale_output") or {}).get("do_upscale")),
+        n_cdr_lite_tracers=int(param.get("nt_cdr_oae") or 0)
+        + int(param.get("nt_cdr_dor") or 0),
+    )
+    if problems:
+        raise ValueError(
+            "tracer_advection: " + "; ".join(problems) + ". In Forge's settings "
+            "these are tracer_advection, cppdefs.parabolic_splines, "
+            "diagnostics.diag_trc, upscale_output.do_upscale and param's nt_cdr_* "
+            "keys."
         )
 
 
@@ -2807,8 +3055,10 @@ class _RunTimeSettingsCommon(_SettingsSection):
     Not meant to be used directly: the version-varying sections (``param``,
     ``ocean_vars``, ``particles``) are typed as the loose common models here,
     ``marbl_bgc`` as the pre-0.11.0 :class:`MarblBgcCfg` (retyped by
-    :class:`RunTimeSettingsV0_11_0`), ``v_sponge`` and ``surf_flux`` as the pre-0.13.0
-    :class:`VSpongeCfg` and :class:`SurfFluxCfg` (retyped by
+    :class:`RunTimeSettingsV0_11_0` and :class:`RunTimeSettingsV0_18_0`),
+    ``vertical_mixing`` as the pre-0.18.0 :class:`VerticalMixingCfg` (retyped by
+    :class:`RunTimeSettingsV0_18_0`), ``v_sponge`` and ``surf_flux`` as the
+    pre-0.13.0 :class:`VSpongeCfg` and :class:`SurfFluxCfg` (retyped by
     :class:`RunTimeSettingsV0_13_0`), ``ts_output`` as the pre-0.14.0
     :class:`TsOutputCfg` (retyped by :class:`RunTimeSettingsV0_14_0`), and
     version-varying sections that some schemas lack entirely (``pio_settings``, added by
@@ -2816,7 +3066,8 @@ class _RunTimeSettingsCommon(_SettingsSection):
     ``cdr_lite_output``/``cdr_gas_exch_output``, added by
     :class:`RunTimeSettingsV0_7_0`; ``cdr_lite``, added by
     :class:`RunTimeSettingsV0_9_0` and retyped by :class:`RunTimeSettingsV0_12_0`;
-    ``implicit_fs``, added by :class:`RunTimeSettingsV0_15_0`)
+    ``implicit_fs``, added by :class:`RunTimeSettingsV0_15_0`;
+    ``tracer_advection``, added by :class:`RunTimeSettingsV0_18_0`)
     are simply absent here; use
     :class:`RunTimeSettings` (ucla-roms < 0.4.0), :class:`RunTimeSettingsV0_4_0`
     (0.4.0 <= ucla-roms < 0.5.0), :class:`RunTimeSettingsV0_5_0`
@@ -3074,10 +3325,19 @@ class RunTimeSettingsV0_17_0(RunTimeSettingsV0_16_0):
 class RunTimeSettingsV0_18_0(RunTimeSettingsV0_17_0):
     """Forge's run-time settings dict for ucla-roms >= 0.18.0, typed + validated.
 
-    Mirrors C-Star's ``RomsNamelistV0_18_0``. It adds no settings section yet: the
-    keys the schema gains (``&TRACER_ADVECTION_SETTINGS`` and four keys of existing
-    groups) are written at their defaults.
+    Mirrors C-Star's ``RomsNamelistV0_18_0``. Adds ``tracer_advection``
+    (:class:`TracerAdvectionCfg`, ``&TRACER_ADVECTION_SETTINGS``) with its
+    defaults, and retypes ``vertical_mixing`` as :class:`VerticalMixingCfgV0_18_0`
+    (``lmd_vsmooth``) and ``marbl_bgc`` as :class:`MarblBgcCfgV0_18_0`
+    (``marbl_tendency_limit``); every new key carries a default, so a blueprint
+    saved before they existed still validates. The other keys the schema gains
+    (``mpdata_iters``, ``mpdata_plain``, ``posdef_report`` and the bulk heights)
+    are not Forge settings and are written at their defaults.
     """
+
+    tracer_advection: TracerAdvectionCfg = Field(default_factory=TracerAdvectionCfg)
+    vertical_mixing: VerticalMixingCfgV0_18_0
+    marbl_bgc: MarblBgcCfgV0_18_0
 
 
 # Maps each namelist schema class (C-Star, keyed by ucla-roms version range) to
@@ -3217,7 +3477,8 @@ def prune_version_gated_sections(
     blueprint's request is refused before any data is staged.
 
     A section whose switch (:data:`_GATED_SECTION_SWITCHES`) asks for its feature
-    (:data:`_SWITCH_REQUESTED`) is not dropped but rejected, naming the release
+    (:data:`_SWITCH_REQUESTED`), or any key of a section with no single switch
+    (:data:`_WHOLE_GATED_SECTIONS`) off its default, is not dropped but rejected, naming the release
     that first models the section -- the pinned release cannot honor the request.
     So is a section spelling its switch in another case: no tier reads that key
     (see :meth:`_SettingsSection._reject_misspelled_keys`), and pruning would
@@ -3234,15 +3495,30 @@ def prune_version_gated_sections(
     misspelled: list[str] = []
     for name in pruned:
         section = run_time_settings[name]
-        if name not in _GATED_SECTION_SWITCHES or not isinstance(section, dict):
+        if not isinstance(section, dict):
             continue
-        switch = _GATED_SECTION_SWITCHES[name]
-        if _SWITCH_REQUESTED.get(name, bool)(section.get(switch)):
-            requested.append(f"{name}.{switch}")
+        if name in _WHOLE_GATED_SECTIONS:
+            cfg_cls = _WHOLE_GATED_SECTIONS[name]
+            switches = set(cfg_cls.model_fields)
+            asked = _keys_off_default(cfg_cls, section)
+        elif name in _GATED_SECTION_SWITCHES:
+            switch = _GATED_SECTION_SWITCHES[name]
+            switches = {switch}
+            asked = (
+                [switch]
+                if _SWITCH_REQUESTED.get(name, bool)(section.get(switch))
+                else []
+            )
+        else:
+            continue
+        if asked:
+            requested += [f"{name}.{key}" for key in asked]
             first_release[name] = _first_release_modeling(name)
         misspelled += [
             f"{name}.{key}"
-            for key in _misspelled_keys(section, {switch.casefold(): switch}, {switch})
+            for key in _misspelled_keys(
+                section, {key.casefold(): key for key in switches}, switches
+            )
         ]
     problems = [_misspelled_keys_message(misspelled)] if misspelled else []
     if requested:
@@ -3482,6 +3758,7 @@ _ONE_TO_ONE_GROUPS: dict[str, tuple[str, ...]] = {
     "sst_correction": ("sst_correction",),
     "dic_alk_correction": ("dic_alk_correction",),
     "implicit_fs": ("implicit_fs",),
+    "tracer_advection": ("tracer_advection_settings",),
     "diagnostics": ("diagnostics_settings",),
     "stdout_diag": ("stdout_diag_settings",),
     "random_output": ("random_output_settings",),
@@ -4037,13 +4314,21 @@ def validate_run_time_sections(
             )
         except ValueError as exc:
             errors.append(str(exc))
-    # Same for constant iron vs MARBL (marbl_bgc vs cppdefs).
+    # Same for constant iron and the tendency filter vs MARBL (marbl_bgc vs cppdefs).
     if "marbl_bgc" in settings and "cppdefs" in settings:
         try:
-            check_constant_fe(
+            check_marbl_bgc_needs_marbl(
                 settings["marbl_bgc"] or {},
                 bgc_mode_is_marbl=bool((settings["cppdefs"] or {}).get("marbl", False)),
             )
+        except ValueError as exc:
+            errors.append(str(exc))
+    # And tracer advection vs the settings ROMS stops on it with (cppdefs, param,
+    # diagnostics, upscale_output): each is read when present, so a partial dict
+    # checks what it carries. A tier without the section skips it.
+    if "tracer_advection" in settings and "tracer_advection" in fields:
+        try:
+            check_tracer_advection(settings)
         except ValueError as exc:
             errors.append(str(exc))
     # And the restoring-flux output vs the restoring terms (surf_flux vs cppdefs).

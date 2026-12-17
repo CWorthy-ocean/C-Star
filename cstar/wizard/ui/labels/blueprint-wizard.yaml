@@ -137,6 +137,9 @@ sections:
   settings.tracer_diff2:
     title: Tracer diffusion
     required: false
+  settings.tracer_advection:
+    title: Tracer advection
+    required: false
   settings.bottom_drag:
     title: Bottom drag
     required: false
@@ -732,10 +735,28 @@ fields:
     label: Background vertical diffusivity
     symbol: akt_default
     unit: m²/s
+  settings.vertical_mixing.lmd_vsmooth:
+    label: Smooth the mixing coefficients vertically
+    symbol: lmd_vsmooth
   settings.tracer_diff2.tnu2_default:
     label: Horizontal tracer diffusivity
     symbol: tnu2_default
     unit: m²/s
+  settings.tracer_advection.active_horizontal:
+    label: Temperature and salinity, horizontal scheme
+    symbol: active_horizontal
+  settings.tracer_advection.active_vertical:
+    label: Temperature and salinity, vertical scheme
+    symbol: active_vertical
+  settings.tracer_advection.passive_horizontal:
+    label: Other tracers, horizontal scheme
+    symbol: passive_horizontal
+  settings.tracer_advection.passive_vertical:
+    label: Other tracers, vertical scheme
+    symbol: passive_vertical
+  settings.tracer_advection.passive_posdef_limit:
+    label: Keep other tracers non-negative
+    symbol: passive_posdef_limit
   settings.bottom_drag.rdrg:
     label: Linear bottom drag
     symbol: rdrg
@@ -896,6 +917,9 @@ fields:
     label: Constant iron concentration
     symbol: constant_fe_value
     unit: mmol/m³
+  settings.marbl_bgc.marbl_tendency_limit:
+    label: Limit MARBL tendencies to stay non-negative
+    symbol: marbl_tendency_limit
   settings.cdr_output.do_cdr_output:
     label: Write CDR output
     symbol: do_cdr_output

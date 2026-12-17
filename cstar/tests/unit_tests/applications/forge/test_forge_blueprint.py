@@ -3607,17 +3607,39 @@ def test_resolver_keys_the_bgc_inputs_check_on_the_merged_cppdefs():
     assert cfg.model_settings["cppdefs"]["marbl"] is False
 
 
-def test_resolver_rejects_constant_fe_without_marbl():
+# A marbl_bgc request that needs MARBL, with the ModelSpec and ucla-roms pin that
+# model it.
+_MARBL_BGC_REQUESTS = [
+    pytest.param(
+        _MODEL_PATH_ROMS0110, None, _CONSTANT_FE_ON, "use_constant_fe", id="constant_fe"
+    ),
+    pytest.param(
+        _MODEL_PATH_ROMS0170,
+        "0.18.0",
+        {"marbl_bgc": {"marbl_tendency_limit": "cell"}},
+        "marbl_tendency_limit",
+        id="tendency_limit",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("model_path", "roms_ref", "request_", "key"), _MARBL_BGC_REQUESTS
+)
+def test_resolver_rejects_marbl_bgc_requests_without_marbl(
+    model_path, roms_ref, request_, key
+):
     """``marbl_bgc`` survives into a ``bgc_mode`` "none" build (the ModelSpec
-    default), so an override can request constant iron there; ucla-roms never
-    reads the group without MARBL, so the resolver refuses.
+    default), so an override can request constant iron or the tendency filter
+    there; ucla-roms never reads the group without MARBL, so the resolver refuses.
     """
-    with pytest.raises(ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"):
+    with pytest.raises(ValueError, match=rf"marbl_bgc\.{key}.*MARBL is off"):
         _build(
-            model_path=_MODEL_PATH_ROMS0110,
+            model_path=model_path,
+            roms_ref=roms_ref,
             bgc_mode="none",
             forcing_inputs=_PHYSICS_ONLY_FORCING,
-            run_time_overrides=_CONSTANT_FE_ON,
+            run_time_overrides=request_,
         )
 
 
@@ -3628,16 +3650,58 @@ def test_resolver_rejects_constant_fe_in_cdr_lite_mode():
         )
 
 
-def test_resolver_constant_fe_guard_reads_the_merged_cppdefs():
+@pytest.mark.parametrize(
+    ("model_path", "roms_ref", "request_", "key"), _MARBL_BGC_REQUESTS
+)
+def test_resolver_marbl_bgc_guard_reads_the_merged_cppdefs(
+    model_path, roms_ref, request_, key
+):
     """A compile-time override can turn MARBL off after ``bgc_mode`` set it, like
     the BGC tracer count it sits beside: the guard follows the merged cppdefs
     (what will compile), so the resolver agrees with ``configure_build``.
     """
-    with pytest.raises(ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"):
+    with pytest.raises(ValueError, match=rf"marbl_bgc\.{key}.*MARBL is off"):
         _build(
-            model_path=_MODEL_PATH_ROMS0110,
+            model_path=model_path,
+            roms_ref=roms_ref,
             compile_time_overrides={"cppdefs": {"marbl": False}},
-            run_time_overrides={"param": {"ntrc_bio": 0}, **_CONSTANT_FE_ON},
+            run_time_overrides={"param": {"ntrc_bio": 0}, **request_},
+        )
+
+
+def test_resolver_accepts_the_tendency_limit_with_marbl():
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.18.0",
+        run_time_overrides={"marbl_bgc": {"marbl_tendency_limit": "cell"}},
+    )
+    assert cfg.model_settings["marbl_bgc"]["marbl_tendency_limit"] == "cell"
+
+
+def test_resolver_rejects_a_tracer_advection_conflict():
+    """The resolver refuses a tracer-advection scheme ROMS stops on with another
+    setting, reading the merged cppdefs like ``configure_build``.
+    """
+    with pytest.raises(ValueError, match=r"tracer_advection: .*parabolic_splines"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            compile_time_overrides={"cppdefs": {"parabolic_splines": True}},
+            run_time_overrides={"tracer_advection": {"passive_vertical": "c4"}},
+        )
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.18.0",
+        run_time_overrides={"tracer_advection": {"passive_vertical": "c4"}},
+    )
+    assert cfg.model_settings["tracer_advection"] == {"passive_vertical": "c4"}
+
+
+def test_resolver_refuses_tracer_advection_before_0_18_0():
+    with pytest.raises(ValueError, match=r"tracer_advection\.passive_horizontal"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            run_time_overrides={"tracer_advection": {"passive_horizontal": "mpdata"}},
         )
 
 
