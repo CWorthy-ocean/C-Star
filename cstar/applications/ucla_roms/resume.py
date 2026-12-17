@@ -62,9 +62,9 @@ named for t, and reads the pair back: `nrrec` is fixed at 2 in
 `roms_read_write.F90` (since ucla-roms 0.2.0, and no C-Star namelist sets it),
 `main.F90` calls `get_init(nrrec-1, 2)` and then `get_init(nrrec, 1)`, and
 `get_init` stops when the file's unlimited dimension (`checkdims`) holds fewer
-records than it asks for. roms-marbl-gpu reads the last record instead, which is
-the one at t (the time a resume starts from, read from the file name) only when
-the pair is whole.
+records than it asks for. roms-marbl-gpu writes the same pair (`his_io.F90`) but
+reads the last record, which is the one at t (the time a resume starts from,
+read from the file name) only when the pair is whole.
 """
 
 
@@ -72,8 +72,8 @@ def _why_unusable(path: Path) -> str | None:
     """Say why ROMS cannot start from the restart file `path`.
 
     Reads the file's header only, never its data: the record count is the
-    length of the unlimited dimension, as ucla-roms counts it (0 when the file
-    has none).
+    length of the unlimited dimension, as ucla-roms counts it (0 for a file
+    without one, which no ROMS restart is).
 
     Parameters
     ----------
