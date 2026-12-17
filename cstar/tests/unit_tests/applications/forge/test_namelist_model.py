@@ -63,6 +63,7 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_15_0,
     RunTimeSettingsV0_16_0,
     RunTimeSettingsV0_17_0,
+    RunTimeSettingsV0_18_0,
     TsOutputCfg,
     TsOutputCfgV0_14_0,
     VSpongeCfg,
@@ -120,6 +121,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
     format_roms_version,
     release_ref_for_remote,
 )
@@ -140,6 +142,7 @@ _ALL_SETTINGS_TIERS = (
     RunTimeSettingsV0_15_0,
     RunTimeSettingsV0_16_0,
     RunTimeSettingsV0_17_0,
+    RunTimeSettingsV0_18_0,
 )
 
 
@@ -1252,9 +1255,15 @@ def test_run_time_settings_for_ref_0_16_0_up_to_0_17_0_selects_v0_16_0(recwarn):
     assert len(recwarn) == 0
 
 
-def test_run_time_settings_for_ref_0_17_0_and_later_selects_v0_17_0(recwarn):
-    for ref in ("0.17.0", "v0.17.0"):
+def test_run_time_settings_for_ref_0_17_0_up_to_0_18_0_selects_v0_17_0(recwarn):
+    for ref in ("0.17.0", "v0.17.0", "0.17.1"):
         assert run_time_settings_for_ref(ref) is RunTimeSettingsV0_17_0
+    assert len(recwarn) == 0
+
+
+def test_run_time_settings_for_ref_0_18_0_and_later_selects_v0_18_0(recwarn):
+    for ref in ("0.18.0", "v0.18.0"):
+        assert run_time_settings_for_ref(ref) is RunTimeSettingsV0_18_0
     assert len(recwarn) == 0
 
 
@@ -1277,12 +1286,12 @@ def test_run_time_settings_for_ref_newer_than_known_release_warns(ref):
     """
     with pytest.warns(UserWarning) as record:
         cls = run_time_settings_for_ref(ref)
-    assert cls is RunTimeSettingsV0_17_0
+    assert cls is RunTimeSettingsV0_18_0
     assert len(record) == 1
     message = str(record[0].message)
     assert f"ucla-roms release {ref} is {_NEWER_THAN_KNOWN}" in message
     assert f"({format_roms_version(NEWEST_KNOWN_UCLA_ROMS)})" in message
-    assert RomsNamelistV0_17_0.__name__ in message
+    assert RomsNamelistV0_18_0.__name__ in message
 
 
 def test_run_time_settings_for_ref_hash_at_newer_than_known_release_warns():
@@ -1298,7 +1307,7 @@ def test_run_time_settings_for_ref_hash_at_newer_than_known_release_warns():
         UserWarning, match=f"release {_NEWER_TAG} is {_NEWER_THAN_KNOWN}"
     ):
         cls = run_time_settings_for_ref(ref)
-    assert cls is RunTimeSettingsV0_17_0
+    assert cls is RunTimeSettingsV0_18_0
 
 
 def test_write_roms_namelist_newer_than_known_release_warns(tmp_path):
@@ -1314,13 +1323,13 @@ def test_write_roms_namelist_newer_than_known_release_warns(tmp_path):
             roms_ref=_NEWER_TAG,
             cppdefs=_CPPDEFS_OFF,
         )
-    RomsNamelistV0_17_0.read(tmp_path / "namelist.nml")
+    RomsNamelistV0_18_0.read(tmp_path / "namelist.nml")
 
 
 def test_run_time_settings_for_ref_branch_warns_and_uses_latest():
     with pytest.warns(UserWarning, match="not a release tag"):
         cls = run_time_settings_for_ref("main")
-    assert cls is RunTimeSettingsV0_17_0
+    assert cls is RunTimeSettingsV0_18_0
 
 
 def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
@@ -1329,7 +1338,7 @@ def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
     """
     with pytest.warns(UserWarning, match="not a release tag"):
         cls = run_time_settings_for_ref("a1b2c3d4")
-    assert cls is RunTimeSettingsV0_17_0
+    assert cls is RunTimeSettingsV0_18_0
 
 
 def test_run_time_settings_for_ref_empty_string_selects_legacy():
@@ -1487,6 +1496,7 @@ def test_output_precheck_applies_to_v0_4_0_settings_cls_is_false():
         RunTimeSettingsV0_15_0,
         RunTimeSettingsV0_16_0,
         RunTimeSettingsV0_17_0,
+        RunTimeSettingsV0_18_0,
     ],
 )
 def test_output_precheck_applies_to_versioned_settings_cls_is_true(settings_cls):
@@ -3359,6 +3369,22 @@ def test_run_time_settings_v0_17_0_adds_no_section():
     assert _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[RomsNamelistV0_17_0] is (
         RunTimeSettingsV0_17_0
     )
+
+
+def test_run_time_settings_v0_18_0_adds_no_section():
+    """The tier mirrors `RomsNamelistV0_18_0` without a Forge setting yet: the keys
+    the schema gains are written at their defaults.
+    """
+    assert set(RunTimeSettingsV0_18_0.model_fields) == set(
+        RunTimeSettingsV0_17_0.model_fields
+    )
+    assert _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[RomsNamelistV0_18_0] is (
+        RunTimeSettingsV0_18_0
+    )
+    rt = RunTimeSettingsV0_18_0.model_validate(_populated_rt_dict())
+    nml = build_namelist(rt, n_tracers=34, cppdefs=_CPPDEFS_OFF)
+    assert type(nml) is RomsNamelistV0_18_0
+    assert nml.tracer_advection_settings.active_horizontal == "u3"
 
 
 def test_every_cppdefs_key_is_classified():

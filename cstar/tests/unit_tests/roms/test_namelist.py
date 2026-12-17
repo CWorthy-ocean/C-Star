@@ -42,6 +42,8 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
+    TracerAdvectionSettings,
     TsOutputSettingsV0_14_0,
     VSpongeSettingsV0_13_0,
     _parse_gpu_release,
@@ -52,6 +54,7 @@ from cstar.roms.namelist import (
     namelist_schema_for_ref,
     namelist_schema_release,
     release_ref_for_remote,
+    tracer_advection_problems,
 )
 
 OLD_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist.nml"
@@ -66,6 +69,7 @@ V0_14_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_14_
 V0_15_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_15_0.nml"
 V0_16_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_16_0.nml"
 V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
+V0_18_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_18_0.nml"
 
 PIO_SETTINGS_BLOCK = "&pio_settings\n    pio_stride = 1\n/\n\n"
 
@@ -178,16 +182,25 @@ def test_namelist_schema_for_ref_post_0_16_0(checkout_target):
     assert namelist_schema_for_ref(checkout_target) is RomsNamelistV0_16_0
 
 
+@pytest.mark.parametrize(
+    "checkout_target",
+    ["0.17.0", "v0.17.0", "0.17.2", "v0.17.9"],
+)
+def test_namelist_schema_for_ref_post_0_17_0(checkout_target):
+    """Refs in `[0.17.0, 0.18.0)` select `RomsNamelistV0_17_0`."""
+    assert namelist_schema_for_ref(checkout_target) is RomsNamelistV0_17_0
+
+
 @pytest.mark.filterwarnings("ignore:ucla-roms release")
 @pytest.mark.parametrize(
     "checkout_target",
-    ["0.17.0", "v0.17.0", "0.17.2", "v0.18.0"],
+    ["0.18.0", "v0.18.0", "0.18.2", "v0.19.0"],
 )
-def test_namelist_schema_for_ref_post_0_17_0(checkout_target):
-    """Refs at or above 0.17.0 select `RomsNamelistV0_17_0` (newer releases
+def test_namelist_schema_for_ref_post_0_18_0(checkout_target):
+    """Refs at or above 0.18.0 select `RomsNamelistV0_18_0` (newer releases
     too, with a warning: see the newer-than-known tests below).
     """
-    assert namelist_schema_for_ref(checkout_target) is RomsNamelistV0_17_0
+    assert namelist_schema_for_ref(checkout_target) is RomsNamelistV0_18_0
 
 
 @pytest.mark.parametrize(
@@ -206,7 +219,7 @@ def test_namelist_schema_for_ref_fallback_warns(checkout_target):
     """Non-release-tag refs fall back to the latest schema and warn about it."""
     with pytest.warns(UserWarning, match="use at your own risk"):
         schema = namelist_schema_for_ref(checkout_target)
-    assert schema is RomsNamelistV0_17_0
+    assert schema is RomsNamelistV0_18_0
 
 
 def test_namelist_schema_for_ref_resolves_hash_at_release_tag(
@@ -253,7 +266,7 @@ def test_namelist_schema_for_ref_branch_ignores_repo_path(tagged_ucla_roms_clone
     info = tagged_ucla_roms_clone
     with pytest.warns(UserWarning, match="use at your own risk"):
         schema = namelist_schema_for_ref("main", repo_path=info["repo"])
-    assert schema is RomsNamelistV0_17_0
+    assert schema is RomsNamelistV0_18_0
 
 
 def test_namelist_schema_for_ref_unresolvable_hash_falls_back():
@@ -267,12 +280,12 @@ def test_namelist_schema_for_ref_unresolvable_hash_falls_back():
         pytest.warns(UserWarning, match="use at your own risk"),
     ):
         schema = namelist_schema_for_ref("a" * 40, repo_path="/some/repo")
-    assert schema is RomsNamelistV0_17_0
+    assert schema is RomsNamelistV0_18_0
 
     with mock.patch("cstar.roms.namelist._describe_nearest_tag", return_value=None):
         with pytest.warns(UserWarning, match="use at your own risk"):
             schema = namelist_schema_for_ref("a" * 40, repo_path="/some/repo")
-    assert schema is RomsNamelistV0_17_0
+    assert schema is RomsNamelistV0_18_0
 
 
 NEWER_THAN_KNOWN = "newer than the newest release this C-Star knows"
@@ -523,7 +536,7 @@ def test_release_ref_for_remote_unreachable_location_warns_and_keeps_hash():
     with pytest.warns(
         UserWarning,
         match=rf"Could not resolve .*{'a' * 40}.* latest known namelist schema "
-        rf"\({RomsNamelistV0_17_0.__name__}\)",
+        rf"\({RomsNamelistV0_18_0.__name__}\)",
     ):
         ref = release_ref_for_remote(
             "https://github.com/CWorthy-ocean/ucla-roms", "a" * 40
@@ -1075,14 +1088,16 @@ def _minimal_v0_17_0() -> dict:
     return {group: dict(keys) for group, keys in V0_17_0_REQUIRED.items()}
 
 
-def _template_notes() -> tuple[list[str], dict[str, dict[str, str]]]:
+def _template_notes(
+    path: Path = V0_17_0_NAMELIST,
+) -> tuple[list[str], dict[str, dict[str, str]]]:
     """The groups of the template namelist in order, and per group each key's
     comment (lowercase keys), which says "(required ...)" for a key without default.
     """
     order: list[str] = []
     notes: dict[str, dict[str, str]] = {}
     group = None
-    for line in V0_17_0_NAMELIST.read_text().splitlines():
+    for line in path.read_text().splitlines():
         if match := re.match(r"&(\w+)", line):
             group = match.group(1).lower()
             order.append(group)
@@ -1095,6 +1110,7 @@ def _template_notes() -> tuple[list[str], dict[str, dict[str, str]]]:
 
 
 TEMPLATE_ORDER, TEMPLATE_NOTES = _template_notes()
+TEMPLATE_ORDER_V0_18_0, TEMPLATE_NOTES_V0_18_0 = _template_notes(V0_18_0_NAMELIST)
 
 
 def _template_values() -> dict[str, dict]:
@@ -1399,10 +1415,11 @@ def test_retired_table_points_at_the_new_schema():
 
 
 def test_retired_names_are_a_tier_attribute():
-    """Only the 0.17.0 tier retires names; the older tiers keep them all."""
+    """The 0.17.0 tier and the tiers built on it retire names; the older tiers keep them all."""
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
-        assert bool(schema.retired_names) is (schema is RomsNamelistV0_17_0)
+        assert bool(schema.retired_names) is issubclass(schema, RomsNamelistV0_17_0)
     assert RomsNamelistV0_17_0.retired_names is RETIRED_IN_0_17_0
+    assert RomsNamelistV0_18_0.retired_names is RETIRED_IN_0_17_0
 
 
 RETIRED_GROUPS = [
@@ -1422,12 +1439,14 @@ RETIRED_GROUPS = [
 
 def test_the_groups_0_17_0_retired_stay_in_every_older_tier():
     """The eleven groups sit on a separate base of the two older roots, so every older
-    tier has them and 0.17.0 has none.
+    tier has them and 0.17.0 and later have none.
     """
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
         for group in RETIRED_GROUPS:
-            assert (group in schema.model_fields) is (schema is not RomsNamelistV0_17_0)
-        if schema is not RomsNamelistV0_17_0:
+            assert (group in schema.model_fields) is (
+                not issubclass(schema, RomsNamelistV0_17_0)
+            )
+        if not issubclass(schema, RomsNamelistV0_17_0):
             assert not any(
                 group in schema.model_fields
                 for group in ("boundary_settings", "eos_settings")
@@ -1538,7 +1557,7 @@ def test_roms_namelist_v0_16_0_rejects_v0_17_0_fixture():
 
 def test_sponge_tune_switch_is_renamed_at_0_17_0():
     """Every earlier tier writes `ub_tune` (first, as before) and never
-    `apply_sponge_tune`; the 0.17.0 tier writes the reverse.
+    `apply_sponge_tune`; the 0.17.0 tier and later ones write the reverse.
     """
     old = RomsNamelistV0_16_0.read(V0_16_0_NAMELIST).to_f90nml_dict()
     assert next(iter(old["sponge_tune_settings"])) == "ub_tune"
@@ -1550,16 +1569,17 @@ def test_sponge_tune_switch_is_renamed_at_0_17_0():
         annotation = schema.model_fields["sponge_tune_settings"].annotation
         assert annotation is not None
         fields = annotation.model_fields
-        assert ("ub_tune" in fields) is (schema is not RomsNamelistV0_17_0)
-        assert ("apply_sponge_tune" in fields) is (schema is RomsNamelistV0_17_0)
+        from_0_17_0 = issubclass(schema, RomsNamelistV0_17_0)
+        assert ("ub_tune" in fields) is not from_0_17_0
+        assert ("apply_sponge_tune" in fields) is from_0_17_0
 
 
 def test_reads_cppdefs_opt_only_before_0_17_0():
-    """Every registered tier but the 0.17.0 one reads `cppdefs.opt`; the flag is a
-    plain class attribute, never a field and never written to a namelist.
+    """Every registered tier but the 0.17.0 and later ones reads `cppdefs.opt`; the
+    flag is a plain class attribute, never a field and never written to a namelist.
     """
     for _, _, schema in NAMELIST_SCHEMA_REGISTRY:
-        assert schema.reads_cppdefs_opt is (schema is not RomsNamelistV0_17_0)
+        assert schema.reads_cppdefs_opt is not issubclass(schema, RomsNamelistV0_17_0)
         assert "reads_cppdefs_opt" not in schema.model_fields
     properties = RomsNamelistV0_17_0.model_json_schema()["properties"]
     assert "reads_cppdefs_opt" not in properties
@@ -1927,6 +1947,22 @@ class TestUnknownOverrideKeys:
         assert RomsNamelistV0_17_0.unknown_override_keys(overrides) == []
         assert len(RomsNamelistV0_16_0.unknown_override_keys(overrides)) == 1
 
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"tracer_advection_settings": {"passive_horizontal": "mpdata"}},
+            {"vertical_mixing_settings": {"lmd_vsmooth": False}},
+            {"surf_frc_settings": {"bulk_tair_height": 10.0}},
+            {"surf_frc_settings": {"bulk_qair_height": 10.0}},
+            {"marbl_biogeochemistry_settings": {"marbl_tendency_limit": "cell"}},
+        ],
+        ids=lambda o: next(iter(o)) + "." + next(iter(next(iter(o.values())))),
+    )
+    def test_v0_18_0_keys_and_groups(self, overrides):
+        """Known from 0.18.0 on; unknown to `RomsNamelistV0_17_0`."""
+        assert RomsNamelistV0_18_0.unknown_override_keys(overrides) == []
+        assert len(RomsNamelistV0_17_0.unknown_override_keys(overrides)) == 1
+
     def test_ub_tune_is_known_before_0_17_0_only(self):
         """`ub_tune` was renamed `apply_sponge_tune`: ROMS 0.17.0 stops on it, and
         the violation names the new key.
@@ -2265,3 +2301,373 @@ def test_v0_17_0_tracer_lists_hold_at_most_512_values(group, key):
     data[group] = {key: [0.0] * 513}
     with pytest.raises(ValidationError, match="at most 512"):
         RomsNamelistV0_17_0.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# ucla-roms 0.18.0: tracer advection, tendency limit, air heights, lmd_vsmooth
+# ---------------------------------------------------------------------------
+V0_18_0_NEW_KEYS: dict[str, set[str]] = {
+    "tracer_advection_settings": {
+        "active_horizontal",
+        "active_vertical",
+        "passive_horizontal",
+        "passive_vertical",
+        "passive_posdef_limit",
+        "mpdata_iters",
+        "mpdata_plain",
+        "posdef_report",
+    },
+    "surf_frc_settings": {"bulk_tair_height", "bulk_qair_height"},
+    "vertical_mixing_settings": {"lmd_vsmooth"},
+    "marbl_biogeochemistry_settings": {"marbl_tendency_limit"},
+}
+
+
+def _minimal_v0_18_0(**groups: dict) -> dict:
+    """The required groups of the 0.17.0 tier, with ``groups`` set or replaced."""
+    return {**_minimal_v0_17_0(), **groups}
+
+
+def test_v0_18_0_names_equal_the_template():
+    """The tier has exactly the template's groups and keys, and roms-marbl-gpu's
+    groups that ucla-roms ignores.
+    """
+    assert (
+        set(RomsNamelistV0_18_0.model_fields)
+        == set(TEMPLATE_ORDER_V0_18_0) | GPU_ONLY_GROUPS
+    )
+    for group, notes in TEMPLATE_NOTES_V0_18_0.items():
+        annotation = RomsNamelistV0_18_0.model_fields[group].annotation
+        assert annotation is not None
+        assert set(annotation.model_fields) == set(notes), group
+
+
+def test_v0_18_0_adds_exactly_the_new_keys_to_0_17_0():
+    """The template differs from 0.17.0's by the new group and four keys."""
+    assert set(TEMPLATE_ORDER_V0_18_0) - set(TEMPLATE_ORDER) == {
+        "tracer_advection_settings"
+    }
+    for group, notes in TEMPLATE_NOTES_V0_18_0.items():
+        added = set(notes) - set(TEMPLATE_NOTES.get(group, {}))
+        assert added == V0_18_0_NEW_KEYS.get(group, set()), group
+
+
+def test_v0_18_0_defaults_equal_the_template():
+    """A key the template does not mark "(required ...)" has the template's value
+    as its default; a key whose value is the unset sentinel has None.
+    """
+    nml = RomsNamelistV0_18_0.model_validate(
+        {**_minimal_v0_18_0(), "surf_frc_settings": {}}
+    )
+    template = _fixture_dict(V0_18_0_NAMELIST)
+    checked = 0
+    for group, notes in TEMPLATE_NOTES_V0_18_0.items():
+        for key, note in notes.items():
+            if note.startswith("(required"):
+                continue
+            if (group, key) in NO_DEFAULT_IN_ROMS:
+                continue
+            value = getattr(getattr(nml, group), key)
+            expected = template[group][key]
+            if expected in (UNSET_RATE, UNSET_EOS_COEFFICIENT):
+                assert value is None, (group, key)
+            elif isinstance(value, list):
+                assert value == [e for e in _as_list(expected) if e != ""], (group, key)
+            else:
+                assert value == expected, (group, key)
+            checked += 1
+    assert checked > 200
+
+
+def test_v0_18_0_template_validates_and_round_trips(tmp_path):
+    """The template validates as it is, and a write -> read round trip is lossless."""
+    nml = RomsNamelistV0_18_0.read(V0_18_0_NAMELIST)
+    out = tmp_path / "namelist.nml"
+    nml.write(out)
+    assert RomsNamelistV0_18_0.read(out) == nml
+    assert nml.tracer_advection_settings == TracerAdvectionSettings()
+    assert RomsNamelistV0_18_0.reads_cppdefs_opt is False
+    assert RomsNamelistV0_18_0.retired_names is RETIRED_IN_0_17_0
+
+
+def test_v0_18_0_reads_roms_spelling_and_writes_lowercase(tmp_path):
+    """ROMS reads keys in any case and Fortran logicals as `.T.`/`.true.`; the model
+    keeps the value spelling it was given and writes lowercase keys.
+    """
+    path = tmp_path / "namelist.nml"
+    text = V0_18_0_NAMELIST.read_text().replace(
+        "active_horizontal = 'u3'", "ACTIVE_HORIZONTAL = 'hsimt'"
+    )
+    text = text.replace("passive_posdef_limit = .false.", "Passive_Posdef_Limit = .T.")
+    text = text.replace(
+        "marbl_tendency_limit = 'none'", "MARBL_TENDENCY_LIMIT = 'cell'"
+    )
+    text = text.replace("lmd_vsmooth = .true.", "LMD_VSMOOTH = .F.")
+    path.write_text(text)
+    nml = RomsNamelistV0_18_0.read(path)
+    assert nml.tracer_advection_settings.active_horizontal == "hsimt"
+    assert nml.tracer_advection_settings.passive_posdef_limit is True
+    assert nml.marbl_biogeochemistry_settings.marbl_tendency_limit == "cell"
+    assert nml.vertical_mixing_settings.lmd_vsmooth is False
+    out = tmp_path / "out.nml"
+    nml.write(out)
+    written = f90nml.read(str(out))
+    assert written["tracer_advection_settings"]["active_horizontal"] == "hsimt"
+    assert written["tracer_advection_settings"]["passive_posdef_limit"] is True
+    assert "ACTIVE_HORIZONTAL" not in out.read_text()
+    assert RomsNamelistV0_18_0.read(out) == nml
+
+
+def test_v0_17_0_refuses_the_0_18_0_template_and_cannot_write_its_keys():
+    """ucla-roms before 0.18.0 stops on the new keys, so the 0.17.0 tier has none
+    of them: it refuses a namelist that sets them and never writes them.
+    """
+    with pytest.raises(ValidationError, match="tracer_advection_settings"):
+        RomsNamelistV0_17_0.read(V0_18_0_NAMELIST)
+    written = RomsNamelistV0_17_0.read(V0_17_0_NAMELIST).to_f90nml_dict()
+    assert "tracer_advection_settings" not in written
+    for group, keys in V0_18_0_NEW_KEYS.items():
+        if group in written:
+            assert not keys & set(written[group])
+
+
+def test_v0_18_0_new_keys_default_when_omitted_and_are_always_written():
+    """A 0.17.0 namelist validates under the 0.18.0 tier with the template's values,
+    and the written namelist carries every new key.
+    """
+    nml = RomsNamelistV0_18_0.read(V0_17_0_NAMELIST)
+    assert nml.tracer_advection_settings == TracerAdvectionSettings()
+    assert nml.surf_frc_settings.bulk_tair_height == 2.0
+    assert nml.surf_frc_settings.bulk_qair_height == 2.0
+    assert nml.vertical_mixing_settings.lmd_vsmooth is True
+    assert nml.marbl_biogeochemistry_settings.marbl_tendency_limit == "none"
+    written = nml.to_f90nml_dict()
+    for group, keys in V0_18_0_NEW_KEYS.items():
+        assert keys <= set(written[group]), group
+
+
+@pytest.mark.parametrize(
+    ("height", "ok"), [(0.4, False), (0.5, True), (100.0, True), (100.1, False)]
+)
+@pytest.mark.parametrize("key", ["bulk_tair_height", "bulk_qair_height"])
+def test_v0_18_0_air_heights_are_bounded_as_ucla_roms_checks(key, height, ok):
+    """ROMS stops unless 0.5 <= height <= 100 m (`src/bulk_frc.F90`)."""
+    data = _minimal_v0_18_0(surf_frc_settings={key: height})
+    if ok:
+        nml = RomsNamelistV0_18_0.model_validate(data)
+        assert getattr(nml.surf_frc_settings, key) == height
+    else:
+        with pytest.raises(ValidationError, match=key):
+            RomsNamelistV0_18_0.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"mpdata_iters": 0},
+        {"active_horizontal": "mpdata"},
+        {"active_horizontal": "c4"},
+        {"passive_horizontal": "spline"},
+        {"active_vertical": "hsimt"},
+        {"passive_vertical": "mpdata"},
+        {"active_horizontal": "U3"},
+    ],
+)
+def test_v0_18_0_tracer_advection_refuses_what_ucla_roms_stops_on(values):
+    """A scheme outside the key's list, `mpdata` for the active tracers and fewer
+    than one MPDATA pass are refused where the key is set.
+    """
+    with pytest.raises(ValidationError):
+        TracerAdvectionSettings(**values)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({"active_horizontal": "hsimt"}, "hsimt"),
+        ({"passive_horizontal": "mpdata", "mpdata_iters": 3}, "mpdata"),
+        ({"active_vertical": "spline", "passive_vertical": "c4"}, "spline"),
+    ],
+)
+def test_v0_18_0_tracer_advection_accepts_what_ucla_roms_accepts(values, expected):
+    """The offered schemes load."""
+    settings = TracerAdvectionSettings(**values)
+    assert expected in settings.model_dump().values()
+
+
+@pytest.mark.parametrize(
+    ("group", "key", "value"),
+    [
+        ("marbl_biogeochemistry_settings", "marbl_tendency_limit", "all"),
+        ("marbl_biogeochemistry_settings", "marbl_tendency_limit", ""),
+    ],
+)
+def test_v0_18_0_choice_keys_reject_values_ucla_roms_stops_on(group, key, value):
+    """A value outside the key's list is refused."""
+    with pytest.raises(ValidationError, match=key):
+        RomsNamelistV0_18_0.model_validate(_minimal_v0_18_0(**{group: {key: value}}))
+
+
+def _adv_problems(**tracer_adv_keys: object) -> list[str]:
+    """`tracer_advection_problems` with the other groups off, unless overridden."""
+    context = {
+        "parabolic_splines": False,
+        "adv_isoneutral": False,
+        "diag_trc": False,
+        "do_upscale": False,
+        "n_cdr_lite_tracers": 0,
+    }
+    for key in context:
+        if key in tracer_adv_keys:
+            context[key] = tracer_adv_keys.pop(key)  # type: ignore[assignment]
+    return tracer_advection_problems(
+        TracerAdvectionSettings(**tracer_adv_keys),  # type: ignore[arg-type]
+        **context,  # type: ignore[arg-type]
+    )
+
+
+def test_tracer_advection_problems_none_at_defaults():
+    """The defaults, and the other groups on, stop nothing."""
+    assert _adv_problems() == []
+    assert (
+        _adv_problems(
+            parabolic_splines=True,
+            adv_isoneutral=True,
+            diag_trc=True,
+            do_upscale=True,
+            n_cdr_lite_tracers=2,
+        )
+        == []
+    )
+
+
+def test_tracer_advection_problems_spline_goes_with_parabolic_splines():
+    """`'spline'` and `'default'` are fine with `parabolic_splines`."""
+    assert (
+        _adv_problems(
+            parabolic_splines=True, active_vertical="spline", passive_vertical="spline"
+        )
+        == []
+    )
+
+
+def test_tracer_advection_problems_r1_report_needs_the_limiter():
+    """R1: `posdef_report` without `passive_posdef_limit`."""
+    (problem,) = _adv_problems(posdef_report=True)
+    assert "posdef_report" in problem
+    assert "passive_posdef_limit" in problem
+    assert _adv_problems(posdef_report=True, passive_posdef_limit=True) == []
+
+
+@pytest.mark.parametrize(
+    ("block", "values"),
+    [
+        ("active", {"active_horizontal": "hsimt", "active_vertical": "c4"}),
+        ("passive", {"passive_horizontal": "mpdata", "passive_vertical": "spline"}),
+    ],
+)
+def test_tracer_advection_problems_r2_a_vertical_scheme_with_hsimt_or_mpdata(
+    block, values
+):
+    """R2: `hsimt` and `mpdata` advect vertically as well, per block."""
+    (problem,) = _adv_problems(**values)
+    assert f"{block}_horizontal" in problem
+    assert f"leave {block}_vertical = 'default'" in problem
+    assert _adv_problems(**{f"{block}_horizontal": values[f"{block}_horizontal"]}) == []
+
+
+@pytest.mark.parametrize("block", ["active", "passive"])
+@pytest.mark.parametrize("vertical", ["u3", "c4"])
+def test_tracer_advection_problems_r3_u3_and_c4_conflict_with_parabolic_splines(
+    block, vertical
+):
+    """R3: `'u3'` or `'c4'` vertical with `parabolic_splines`, per block."""
+    (problem,) = _adv_problems(
+        parabolic_splines=True, **{f"{block}_vertical": vertical}
+    )
+    assert f"{block}_vertical = '{vertical}'" in problem
+    assert "parabolic_splines" in problem
+
+
+@pytest.mark.parametrize(
+    "values",
+    [{"passive_posdef_limit": True}, {"passive_horizontal": "mpdata"}],
+)
+def test_tracer_advection_problems_r4_cdr_lite_tracers_are_signed(values):
+    """R4: the limiter and MPDATA stop the run with CDR_LITE tracers."""
+    (problem,) = _adv_problems(n_cdr_lite_tracers=1, **values)
+    assert "CDR_LITE" in problem
+    assert _adv_problems(n_cdr_lite_tracers=0, **values) == []
+    assert _adv_problems(n_cdr_lite_tracers=1, passive_horizontal="hsimt") == []
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"active_horizontal": "hsimt"},
+        {"passive_horizontal": "hsimt"},
+        {"passive_horizontal": "mpdata"},
+        {"passive_posdef_limit": True},
+    ],
+)
+@pytest.mark.parametrize("other", ["adv_isoneutral", "diag_trc", "do_upscale"])
+def test_tracer_advection_problems_r5_split_schemes_exclude_some_switches(
+    values, other
+):
+    """R5: a split scheme stops the run with `adv_isoneutral`, `diag_trc` or
+    `do_upscale`, and names the one that is on.
+    """
+    (problem,) = _adv_problems(**values, **{other: True})
+    assert other in problem
+    assert _adv_problems(**values) == []
+    assert _adv_problems(**{other: True}) == []
+
+
+def test_tracer_advection_problems_report_every_problem():
+    """One message per problem, in one pass."""
+    problems = _adv_problems(
+        posdef_report=True,
+        active_horizontal="hsimt",
+        active_vertical="u3",
+        diag_trc=True,
+    )
+    assert len(problems) == 3
+
+
+def test_v0_18_0_namelist_refuses_a_tracer_advection_conflict_across_groups():
+    """The tier applies `tracer_advection_problems` to the settings of its other
+    groups: a C4 vertical scheme with `parabolic_splines` stops ROMS.
+    """
+    conflicting = _minimal_v0_18_0(
+        numerics_settings={"parabolic_splines": True},
+        tracer_advection_settings={"active_vertical": "c4"},
+    )
+    with pytest.raises(ValidationError, match="active_vertical = 'c4'"):
+        RomsNamelistV0_18_0.model_validate(conflicting)
+    fixed = _minimal_v0_18_0(
+        numerics_settings={"parabolic_splines": True},
+        tracer_advection_settings={"active_vertical": "spline"},
+    )
+    RomsNamelistV0_18_0.model_validate(fixed)
+
+
+def test_v0_18_0_namelist_reads_its_context_from_the_other_groups():
+    """CDR_LITE tracer counts, `diag_trc` and `do_upscale` reach the check."""
+    with pytest.raises(ValidationError, match="CDR_LITE"):
+        RomsNamelistV0_18_0.model_validate(
+            _minimal_v0_18_0(
+                param_settings={**V0_17_0_REQUIRED["param_settings"], "nt_cdr_dor": 1},
+                tracer_advection_settings={"passive_posdef_limit": True},
+            )
+        )
+    for group, key in (
+        ("diagnostics_settings", "diag_trc"),
+        ("upscale_settings", "do_upscale"),
+    ):
+        with pytest.raises(ValidationError, match=key):
+            RomsNamelistV0_18_0.model_validate(
+                _minimal_v0_18_0(
+                    **{group: {key: True}},
+                    tracer_advection_settings={"active_horizontal": "hsimt"},
+                )
+            )

@@ -71,6 +71,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
     extract_children_problems,
     format_roms_version,
     gpu_namelist_schema_for_ref,
@@ -2828,8 +2829,9 @@ class _RunTimeSettingsCommon(_SettingsSection):
     (0.13.0 <= ucla-roms < 0.14.0), :class:`RunTimeSettingsV0_14_0`
     (0.14.0 <= ucla-roms < 0.15.0), :class:`RunTimeSettingsV0_15_0`
     (0.15.0 <= ucla-roms < 0.16.0), :class:`RunTimeSettingsV0_16_0`
-    (0.16.0 <= ucla-roms < 0.17.0), or :class:`RunTimeSettingsV0_17_0`
-    (>= 0.17.0), or select one with :func:`run_time_settings_for_ref`.
+    (0.16.0 <= ucla-roms < 0.17.0), :class:`RunTimeSettingsV0_17_0`
+    (0.17.0 <= ucla-roms < 0.18.0), or :class:`RunTimeSettingsV0_18_0`
+    (>= 0.18.0), or select one with :func:`run_time_settings_for_ref`.
     """
 
     title: TitleCfg
@@ -3057,7 +3059,7 @@ class RunTimeSettingsV0_16_0(RunTimeSettingsV0_15_0):
 
 
 class RunTimeSettingsV0_17_0(RunTimeSettingsV0_16_0):
-    """Forge's run-time settings dict for ucla-roms >= 0.17.0, typed + validated.
+    """Forge's run-time settings dict for 0.17.0 <= ucla-roms < 0.18.0, typed + validated.
 
     Mirrors C-Star's ``RomsNamelistV0_17_0``, the first release without
     ``cppdefs.opt``. It adds no settings section: Forge keeps its own names, and
@@ -3066,6 +3068,15 @@ class RunTimeSettingsV0_17_0(RunTimeSettingsV0_16_0):
     with the ``cppdefs`` section (:data:`_CPPDEFS_TO_NAMELIST`) as namelist keys
     and the three ``cdr_frc`` flags as ``cdr_forcing_type``. The keys the schema
     gains are written at their defaults.
+    """
+
+
+class RunTimeSettingsV0_18_0(RunTimeSettingsV0_17_0):
+    """Forge's run-time settings dict for ucla-roms >= 0.18.0, typed + validated.
+
+    Mirrors C-Star's ``RomsNamelistV0_18_0``. It adds no settings section yet: the
+    keys the schema gains (``&TRACER_ADVECTION_SETTINGS`` and four keys of existing
+    groups) are written at their defaults.
     """
 
 
@@ -3087,6 +3098,7 @@ _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: dict[
     RomsNamelistV0_15_0: RunTimeSettingsV0_15_0,
     RomsNamelistV0_16_0: RunTimeSettingsV0_16_0,
     RomsNamelistV0_17_0: RunTimeSettingsV0_17_0,
+    RomsNamelistV0_18_0: RunTimeSettingsV0_18_0,
 }
 
 # The inverse of _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA: the namelist schema a
@@ -3331,7 +3343,8 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         :class:`RunTimeSettingsV0_14_0` for 0.14.0 <= ucla-roms < 0.15.0;
         :class:`RunTimeSettingsV0_15_0` for 0.15.0 <= ucla-roms < 0.16.0;
         :class:`RunTimeSettingsV0_16_0` for 0.16.0 <= ucla-roms < 0.17.0;
-        :class:`RunTimeSettingsV0_17_0` for ucla-roms >= 0.17.0.
+        :class:`RunTimeSettingsV0_17_0` for 0.17.0 <= ucla-roms < 0.18.0;
+        :class:`RunTimeSettingsV0_18_0` for ucla-roms >= 0.18.0.
 
     Warns
     -----

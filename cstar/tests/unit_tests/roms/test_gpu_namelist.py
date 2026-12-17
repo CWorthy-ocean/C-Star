@@ -24,6 +24,7 @@ from cstar.roms.namelist import (
     RomsNamelistV0_11_0,
     RomsNamelistV0_12_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
     _parse_gpu_release,
     gpu_namelist_schema_for_ref,
     namelist_schema_named,
@@ -386,3 +387,24 @@ def test_the_namelist_written_for_gpu_0_2_0_has_no_name_it_stops_on(source, tmp_
         group: sorted(keys - set(GPU_KEYS[group])) for group, keys in written.items()
     }
     assert {group: keys for group, keys in unknown.items() if keys} == {}
+
+
+@pytest.mark.parametrize(
+    ("group", "key"),
+    [
+        ("tracer_advection_settings", "passive_horizontal"),
+        ("surf_frc_settings", "bulk_tair_height"),
+        ("surf_frc_settings", "bulk_qair_height"),
+        ("vertical_mixing_settings", "lmd_vsmooth"),
+        ("marbl_biogeochemistry_settings", "marbl_tendency_limit"),
+    ],
+)
+def test_the_gpu_tier_refuses_the_ucla_roms_0_18_0_keys(group, key):
+    """roms-marbl-gpu 0.2.0 reads the 0.17.0 vocabulary and stops on a key it does
+    not know, so the GPU tier has none of the keys ucla-roms 0.18.0 adds.
+    """
+    assert RomsNamelistV0_18_0.unknown_override_keys({group: {key: 1}}) == []
+    (violation,) = RomsGpuNamelistV0_2_0.unknown_override_keys({group: {key: 1}})
+    assert group in violation
+    with pytest.raises(ValidationError, match=group):
+        RomsGpuNamelistV0_2_0.read(FIXTURES / "example_namelist_v0_18_0.nml")

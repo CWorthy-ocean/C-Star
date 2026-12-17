@@ -95,6 +95,8 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
+    TracerAdvectionSettings,
 )
 from cstar.system.scheduler import SCHEDULER_PBS, SCHEDULER_SLURM
 
@@ -5773,7 +5775,7 @@ class TestGoldenNamelist:
         assert nml.pio_settings.pio_direct_read == "on"
 
     def test_golden_namelist_test_tiny_roms0160_main(self, mock_grid, tmp_path):
-        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.17.0, no
+        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.18.0, no
         ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
         compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
 
@@ -5802,7 +5804,7 @@ class TestGoldenNamelist:
 
         namelist_path = tmp_path / "golden_roms0160_main.nml"
         namelist_path.write_text(normalized)
-        nml = RomsNamelistV0_17_0.read(namelist_path)
+        nml = RomsNamelistV0_18_0.read(namelist_path)
         assert not hasattr(nml.pio_settings, "parallel_io")
         assert nml.sponge_tune_settings.apply_sponge_tune is False
         assert nml.cdr_frc_settings.cdr_forcing_type == "parameterized"
@@ -5855,6 +5857,30 @@ class TestGoldenNamelist:
         namelist_path.write_text(normalized)
         nml = RomsNamelistV0_17_0.read(namelist_path)
         assert nml.eos_settings.rho0 == 1000.0
+
+    def test_golden_namelist_test_tiny_roms0170_main(self, mock_grid, tmp_path):
+        """The 0.17 ModelSpec's case on ucla-roms ``main`` (>= 0.18.0): the 0.17
+        golden plus the keys the 0.18.0 schema adds (``&TRACER_ADVECTION_SETTINGS``,
+        ``bulk_tair_height``, ``bulk_qair_height``, ``lmd_vsmooth`` and
+        ``marbl_tendency_limit``), all at their defaults.
+
+        Test name note: contains ``roms0170`` so the legacy golden's ``-k``
+        selector (``... and not roms0170``) excludes it, like the other tiers.
+        """
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0170,
+            "golden_namelist_test-tiny-roms0170-main.nml",
+            roms_ref="main",
+        )
+
+        # Read back through the 0.18 schema: every group validates (extra="forbid").
+        namelist_path = tmp_path / "golden_roms0170_main.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_18_0.read(namelist_path)
+        assert nml.eos_settings.rho0 == 1000.0
+        assert nml.tracer_advection_settings == TracerAdvectionSettings()
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

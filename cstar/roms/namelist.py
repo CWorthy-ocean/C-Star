@@ -45,7 +45,7 @@ subclasses:
 - :class:`RomsNamelistV0_16_0` — the schema for ucla-roms **>= 0.16.0, < 0.17.0**.
   Adds ``pio_direct_read`` to ``&PIO_SETTINGS`` (how the grid and initial/restart
   files are read; ucla-roms PR #462), on top of 0.15.0.
-- :class:`RomsNamelistV0_17_0` — the schema for ucla-roms **>= 0.17.0**, the first
+- :class:`RomsNamelistV0_17_0` — the schema for ucla-roms **>= 0.17.0, < 0.18.0**, the first
   release without ``cppdefs.opt`` (ucla-roms PRs #503-#521). Every former CPP key is
   a namelist setting, and the groups follow the release's template ``namelist.nml``:
   only eight groups and the keys marked "(required ...)" must be given. It merges
@@ -60,6 +60,13 @@ subclasses:
   schema (:func:`namelist_schema_release` orders schemas), and refuses the names of
   :data:`RETIRED_IN_0_17_0`. Its :attr:`~RomsNamelistBase.reads_cppdefs_opt` is
   ``False``.
+- :class:`RomsNamelistV0_18_0` — the schema for ucla-roms **>= 0.18.0**. Adds the
+  optional ``&TRACER_ADVECTION_SETTINGS`` group (the horizontal and vertical
+  advection schemes of the active and the passive tracers),
+  ``marbl_tendency_limit`` to ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``,
+  ``bulk_tair_height`` and ``bulk_qair_height`` to ``&SURF_FRC_SETTINGS`` and
+  ``lmd_vsmooth`` to ``&VERTICAL_MIXING_SETTINGS`` (ucla-roms PRs #568-#571), on
+  top of 0.17.0.
 
 Later breaking releases add a further ``RomsNamelistV<major>_<minor>_<patch>``
 subclass following the same ``V<major>_<minor>_<patch>`` suffix convention.
@@ -133,6 +140,7 @@ UCLA_ROMS_0_14_0: Final[tuple[int, int, int]] = (0, 14, 0)
 UCLA_ROMS_0_15_0: Final[tuple[int, int, int]] = (0, 15, 0)
 UCLA_ROMS_0_16_0: Final[tuple[int, int, int]] = (0, 16, 0)
 UCLA_ROMS_0_17_0: Final[tuple[int, int, int]] = (0, 17, 0)
+UCLA_ROMS_0_18_0: Final[tuple[int, int, int]] = (0, 18, 0)
 
 
 def _namelist_str_list(
@@ -2233,8 +2241,10 @@ class RomsNamelistBase(BaseModel):
     :class:`RomsNamelistV0_15_0` for ucla-roms >= 0.15.0, < 0.16.0, which adds
     ``&IMPLICIT_FS``, or :class:`RomsNamelistV0_16_0` for ucla-roms >= 0.16.0,
     < 0.17.0, which adds ``pio_direct_read`` to ``&PIO_SETTINGS``, or
-    :class:`RomsNamelistV0_17_0` for ucla-roms >= 0.17.0, which takes every former
-    cpp key from the namelist and reorganizes the groups) or select one
+    :class:`RomsNamelistV0_17_0` for ucla-roms >= 0.17.0, < 0.18.0, which takes
+    every former cpp key from the namelist and reorganizes the groups, or
+    :class:`RomsNamelistV0_18_0` for ucla-roms >= 0.18.0, which adds
+    ``&TRACER_ADVECTION_SETTINGS`` and four keys to existing groups) or select one
     automatically with :func:`namelist_schema_for_ref`.
     """
 
@@ -2664,7 +2674,7 @@ class RomsNamelistV0_16_0(RomsNamelistV0_15_0):
 
 
 class RomsNamelistV0_17_0(RomsNamelistBase):
-    """The ROMS namelist schema for ucla-roms >= 0.17.0.
+    """The ROMS namelist schema for ucla-roms >= 0.17.0, < 0.18.0.
 
     The first release without ``cppdefs.opt`` (ucla-roms PRs #503-#521): every
     former CPP key is a namelist setting, and MARBL and ParallelIO are build
@@ -2858,6 +2868,235 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
         return self
 
 
+# ---- Groups of ucla-roms >= 0.18.0 (RomsNamelistV0_18_0) ----
+
+TracerAdvectionHorizontal = Literal["u3", "hsimt", "mpdata"]
+"""The horizontal tracer-advection schemes `&TRACER_ADVECTION_SETTINGS` offers; the
+active tracers take only 'u3' and 'hsimt' (:data:`ActiveHorizontal`)."""
+
+ActiveHorizontal = Literal["u3", "hsimt"]
+"""The horizontal schemes for temperature and salinity (`active_horizontal`): ROMS
+stops on 'mpdata', which needs non-negative fields."""
+
+TracerAdvectionVertical = Literal["default", "u3", "c4", "spline"]
+"""The vertical tracer-advection schemes `&TRACER_ADVECTION_SETTINGS` offers
+(`active_vertical`, `passive_vertical`)."""
+
+MarblTendencyLimit = Literal["none", "count", "cell"]
+"""The positivity scalings of MARBL's interior tendencies `marbl_tendency_limit`
+offers (ucla-roms `&MARBL_BIOGEOCHEMISTRY_SETTINGS`)."""
+
+BULK_AIR_HEIGHT_MIN: Final[float] = 0.5
+"""The lowest `bulk_tair_height` and `bulk_qair_height` (m) ROMS accepts
+(``src/bulk_frc.F90``)."""
+
+BULK_AIR_HEIGHT_MAX: Final[float] = 100.0
+"""The highest `bulk_tair_height` and `bulk_qair_height` (m) ROMS accepts
+(``src/bulk_frc.F90``)."""
+
+
+class TracerAdvectionSettings(_NmlGroup):
+    """Tracer advection for two blocks (``&TRACER_ADVECTION_SETTINGS``, ucla-roms
+    >= 0.18.0): the active tracers (temperature and salinity, ``active_*``) and the
+    passive tracers (every other tracer, ``passive_*``: the ``passive_tracer<n>``
+    dye tracers, the CDR_LITE tracers and the MARBL tracers). Optional in ucla-roms:
+    an absent group, or these defaults, advect as before the group existed.
+
+    ``'hsimt'`` and ``'mpdata'`` advect vertically as well, so they need
+    ``*_vertical = 'default'``; ``'u3'`` or ``'c4'`` vertical schemes conflict with
+    ``parabolic_splines`` (``&NUMERICS_SETTINGS``); the limiter and MPDATA stop the
+    run with CDR_LITE tracers; and ``hsimt``, ``mpdata`` and ``passive_posdef_limit``
+    stop it with ``adv_isoneutral``, ``diag_trc`` or ``do_upscale``.
+    :func:`tracer_advection_problems` checks these, and :class:`RomsNamelistV0_18_0`
+    applies it.
+    """
+
+    active_horizontal: ActiveHorizontal = Field(default="u3")
+    """Temperature and salinity: 'u3' or 'hsimt'"""
+    active_vertical: TracerAdvectionVertical = Field(default="default")
+    """'default', 'u3', 'c4' or 'spline'"""
+    passive_horizontal: TracerAdvectionHorizontal = Field(default="u3")
+    """Passive tracers (dye, CDR_LITE, MARBL): 'u3', 'hsimt' or 'mpdata'"""
+    passive_vertical: TracerAdvectionVertical = Field(default="default")
+    """'default', 'u3', 'c4' or 'spline'"""
+    passive_posdef_limit: bool = Field(default=False)
+    """T: positivity-only flux limiter on the passive tracers"""
+    mpdata_iters: int = Field(default=1, ge=1)
+    """Antidiffusive passes of MPDATA (>= 1)"""
+    mpdata_plain: bool = Field(default=False)
+    """T: MPDATA without third-order terms and beta-ratio limiter (cheaper)"""
+    posdef_report: bool = Field(default=False)
+    """T: daily log of the limiter's activity per tracer (needs passive_posdef_limit)"""
+
+
+class SurfFrcSettingsV0_18_0(SurfFrcSettingsV0_17_0):
+    """``&SURF_FRC_SETTINGS`` for ucla-roms >= 0.18.0: adds the heights of the bulk
+    formulae's air temperature and humidity. ROMS stops on a height outside
+    0.5-100 m.
+    """
+
+    bulk_tair_height: float = Field(
+        default=2.0, ge=BULK_AIR_HEIGHT_MIN, le=BULK_AIR_HEIGHT_MAX
+    )
+    """Height (m) of the input air temperature Tair (2 m in roms-tools forcing)"""
+    bulk_qair_height: float = Field(
+        default=2.0, ge=BULK_AIR_HEIGHT_MIN, le=BULK_AIR_HEIGHT_MAX
+    )
+    """Height (m) of the input humidity qair (2 m in roms-tools forcing)"""
+
+
+class VerticalMixingSettingsV0_18_0(VerticalMixingSettingsV0_17_0):
+    """``&VERTICAL_MIXING_SETTINGS`` for ucla-roms >= 0.18.0: adds ``lmd_vsmooth``."""
+
+    lmd_vsmooth: bool = Field(default=True)
+    """T: with vmix_scheme = 'lmd', vertical 1-2-1 smoothing of the interior viscosity and diffusivities"""
+
+
+class MarblBiogeochemistrySettingsV0_18_0(MarblBiogeochemistrySettingsV0_17_0):
+    """``&MARBL_BIOGEOCHEMISTRY_SETTINGS`` for ucla-roms >= 0.18.0: adds ``marbl_tendency_limit``."""
+
+    marbl_tendency_limit: MarblTendencyLimit = Field(default="none")
+    """Positivity scaling of MARBL's interior tendencies: 'none', 'count' or 'cell'"""
+
+
+def tracer_advection_problems(
+    tracer_adv: TracerAdvectionSettings,
+    *,
+    parabolic_splines: bool,
+    adv_isoneutral: bool,
+    diag_trc: bool,
+    do_upscale: bool,
+    n_cdr_lite_tracers: int,
+) -> list[str]:
+    """The settings of ``&TRACER_ADVECTION_SETTINGS`` that stop ucla-roms 0.18.0 at
+    start-up (``init_tracer_adv`` in ``src/tracer_adv_mod.F90``), given the settings
+    of the other groups they conflict with.
+
+    ROMS applies the passive settings only in a run with passive tracers, and the
+    namelist does not carry the MARBL tracer count, so a non-default passive setting
+    counts as in effect here: this can refuse a setting ROMS would ignore in a run
+    without passive tracers.
+
+    Parameters
+    ----------
+    tracer_adv : TracerAdvectionSettings
+        The group to check.
+    parabolic_splines : bool
+        ``&NUMERICS_SETTINGS`` ``parabolic_splines``.
+    adv_isoneutral : bool
+        ``&NUMERICS_SETTINGS`` ``adv_isoneutral``.
+    diag_trc : bool
+        ``&DIAGNOSTICS_SETTINGS`` ``diag_trc``.
+    do_upscale : bool
+        ``&UPSCALE_SETTINGS`` ``do_upscale``.
+    n_cdr_lite_tracers : int
+        The number of CDR_LITE tracers: ``nt_cdr_oae`` plus ``nt_cdr_dor`` of
+        ``&PARAM_SETTINGS``.
+
+    Returns
+    -------
+    list[str]
+        One message per problem; empty when ROMS accepts the settings.
+    """
+    problems: list[str] = []
+    if tracer_adv.posdef_report and not tracer_adv.passive_posdef_limit:
+        problems.append(
+            "tracer_advection_settings.posdef_report needs passive_posdef_limit "
+            "to be true"
+        )
+    blocks = (
+        ("active", tracer_adv.active_horizontal, tracer_adv.active_vertical),
+        ("passive", tracer_adv.passive_horizontal, tracer_adv.passive_vertical),
+    )
+    for block, horizontal, vertical in blocks:
+        if horizontal != "u3" and vertical != "default":
+            problems.append(
+                f"tracer_advection_settings.{block}_horizontal = '{horizontal}' "
+                f"advects vertically as well; leave {block}_vertical = 'default'"
+            )
+        if vertical in ("u3", "c4") and parabolic_splines:
+            problems.append(
+                f"tracer_advection_settings.{block}_vertical = '{vertical}' "
+                "conflicts with numerics_settings.parabolic_splines; set it to "
+                "false and choose each block's vertical scheme here ('spline' for "
+                "splines)"
+            )
+    if n_cdr_lite_tracers > 0 and (
+        tracer_adv.passive_posdef_limit or tracer_adv.passive_horizontal == "mpdata"
+    ):
+        problems.append(
+            "tracer_advection_settings.passive_posdef_limit and passive_horizontal "
+            "= 'mpdata' need non-negative tracers, and the CDR_LITE tracers "
+            "(param_settings.nt_cdr_oae, nt_cdr_dor) are signed anomalies; use "
+            "'u3' or 'hsimt' without the limiter, or run without CDR_LITE tracers"
+        )
+    split = (
+        tracer_adv.active_horizontal != "u3"
+        or tracer_adv.passive_horizontal != "u3"
+        or tracer_adv.passive_posdef_limit
+    )
+    if split:
+        conflicts = [
+            name
+            for name, on in (
+                ("numerics_settings.adv_isoneutral", adv_isoneutral),
+                ("diagnostics_settings.diag_trc", diag_trc),
+                ("upscale_settings.do_upscale", do_upscale),
+            )
+            if on
+        ]
+        if conflicts:
+            problems.append(
+                "tracer_advection_settings: 'hsimt', 'mpdata' and "
+                f"passive_posdef_limit do not work with {', '.join(conflicts)}; "
+                "use 'u3' and passive_posdef_limit = false, or switch those off"
+            )
+    return problems
+
+
+class RomsNamelistV0_18_0(RomsNamelistV0_17_0):
+    """The ROMS namelist schema for ucla-roms >= 0.18.0.
+
+    Adds the optional ``&TRACER_ADVECTION_SETTINGS`` group,
+    ``marbl_tendency_limit`` to ``&MARBL_BIOGEOCHEMISTRY_SETTINGS``,
+    ``bulk_tair_height`` and ``bulk_qair_height`` to ``&SURF_FRC_SETTINGS`` and
+    ``lmd_vsmooth`` to ``&VERTICAL_MIXING_SETTINGS`` (ucla-roms PRs #568-#571), on
+    top of 0.17.0. The tracer-advection settings ROMS stops on across groups are checked
+    by :func:`tracer_advection_problems`. All new keys are always written, which is
+    why earlier releases (which stop on unknown keys) keep the 0.17.0 schema.
+    """
+
+    surf_frc_settings: SurfFrcSettingsV0_18_0 = Field(
+        default_factory=lambda: SurfFrcSettingsV0_18_0(surf_frc_type="none")
+    )
+    vertical_mixing_settings: VerticalMixingSettingsV0_18_0 = Field(
+        default_factory=VerticalMixingSettingsV0_18_0
+    )
+    marbl_biogeochemistry_settings: MarblBiogeochemistrySettingsV0_18_0 = Field(
+        default_factory=MarblBiogeochemistrySettingsV0_18_0
+    )
+    tracer_advection_settings: TracerAdvectionSettings = Field(
+        default_factory=TracerAdvectionSettings
+    )
+
+    @model_validator(mode="after")
+    def _check_tracer_advection(self) -> Self:
+        """Refuse the tracer-advection settings ROMS stops on."""
+        problems = tracer_advection_problems(
+            self.tracer_advection_settings,
+            parabolic_splines=self.numerics_settings.parabolic_splines,
+            adv_isoneutral=self.numerics_settings.adv_isoneutral,
+            diag_trc=self.diagnostics_settings.diag_trc,
+            do_upscale=self.upscale_settings.do_upscale,
+            n_cdr_lite_tracers=(
+                self.param_settings.nt_cdr_oae + self.param_settings.nt_cdr_dor
+            ),
+        )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
 # ---- Schema version selection ----
 
 
@@ -2866,13 +3105,13 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
 # and non-overlapping, ordered oldest-first; the last entry's upper bound
 # must be `None` (it covers "latest known release and beyond").
 #
-# Recipe for the next breaking namelist release (e.g. 0.18.0):
+# Recipe for the next breaking namelist release (e.g. 0.19.0):
 #   1. Add the release constant:
-#        UCLA_ROMS_0_18_0: Final[tuple[int, int, int]] = (0, 18, 0)
+#        UCLA_ROMS_0_19_0: Final[tuple[int, int, int]] = (0, 19, 0)
 #   2. Cap the current last entry's upper bound at the new version:
-#        (UCLA_ROMS_0_17_0, UCLA_ROMS_0_18_0, RomsNamelistV0_17_0),
+#        (UCLA_ROMS_0_18_0, UCLA_ROMS_0_19_0, RomsNamelistV0_18_0),
 #   3. Append a new open-ended entry for the new schema:
-#        (UCLA_ROMS_0_18_0, None, RomsNamelistV0_18_0),
+#        (UCLA_ROMS_0_19_0, None, RomsNamelistV0_19_0),
 #   4. Bump NEWEST_KNOWN_UCLA_ROMS (below) to the new release.
 NAMELIST_SCHEMA_REGISTRY: tuple[
     tuple[
@@ -2892,7 +3131,8 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
     (UCLA_ROMS_0_14_0, UCLA_ROMS_0_15_0, RomsNamelistV0_14_0),
     (UCLA_ROMS_0_15_0, UCLA_ROMS_0_16_0, RomsNamelistV0_15_0),
     (UCLA_ROMS_0_16_0, UCLA_ROMS_0_17_0, RomsNamelistV0_16_0),
-    (UCLA_ROMS_0_17_0, None, RomsNamelistV0_17_0),
+    (UCLA_ROMS_0_17_0, UCLA_ROMS_0_18_0, RomsNamelistV0_17_0),
+    (UCLA_ROMS_0_18_0, None, RomsNamelistV0_18_0),
 )
 
 # The newest ucla-roms release whose namelist C-Star has been checked against.
@@ -2901,7 +3141,7 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
 # with every new tier (recipe step 4 above) and also for a release that changes
 # no namelist key (a patch release such as 0.12.1), once checked. Never below the last entry's
 # lower bound.
-NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = (0, 17, 1)  # no namelist change
+NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_18_0
 
 
 def namelist_schema_release(schema: type[RomsNamelistBase]) -> tuple[int, int, int]:
