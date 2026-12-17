@@ -1,0 +1,1 @@
+GPU runs (``ucla_roms_gpu``) can pin roms-marbl-gpu 0.3.0, which reads the ucla-roms 0.18.0 namelist without ``lmd_vsmooth``; Forge refuses ``spline`` vertical advection and ``lmd_vsmooth: false`` for it, and 0.2.0 stays the default.
