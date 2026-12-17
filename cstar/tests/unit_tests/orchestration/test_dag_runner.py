@@ -5930,6 +5930,57 @@ def test_apply_attempt_settings_names_the_step_of_an_unfillable_value(
     assert _scheduler(wp) == {"max_walltime": "01:00:00"}
 
 
+def test_apply_attempt_settings_matches_a_step_by_its_filled_name(
+    tmp_path: Path,
+) -> None:
+    """Verify an authored step whose name is a `{{placeholder}}` takes its edit in
+    the transformed step that holds the name filled from the run's variables.
+    """
+    authored, _ = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="{{case}}_roms"
+    )
+    _, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="spin_roms"
+    )
+    edited = _edited(authored, scheduler={"max_walltime": "02:00:00"})
+
+    changes = apply_attempt_settings(wp, edited, {"case": "spin"})
+
+    assert [(c.step, c.key, c.old, c.new) for c in changes] == [
+        ("spin_roms", "max_walltime", "01:00:00", "02:00:00")
+    ]
+    assert _scheduler(wp) == {"max_walltime": "02:00:00"}
+
+
+@pytest.mark.parametrize(
+    ("variables", "match"),
+    [
+        ({"case": "other"}, r"'other_roms' of the edited workplan are not in"),
+        ({}, re.escape("Step '{{case}}_roms': cannot fill the step's name")),
+    ],
+)
+def test_apply_attempt_settings_refuses_a_step_it_cannot_match(
+    tmp_path: Path, variables: dict[str, str], match: str
+) -> None:
+    """Verify an authored step whose filled name is not in the transformed workplan,
+    or whose name cannot be filled, is a `ValueError` naming it that says how to
+    keep the recorded settings, and the workplan is unchanged.
+    """
+    authored, _ = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="{{case}}_roms"
+    )
+    _, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="spin_roms"
+    )
+    edited = _edited(authored, scheduler={"max_walltime": "02:00:00"})
+
+    with pytest.raises(ValueError, match=match) as excinfo:
+        apply_attempt_settings(wp, edited, variables)
+
+    assert "Resume by run-id without a workplan path" in str(excinfo.value)
+    assert _scheduler(wp) == {"max_walltime": "01:00:00"}
+
+
 def test_apply_attempt_settings_refuses_an_invalid_walltime(tmp_path: Path) -> None:
     """Verify a value that is not a valid walltime is a `ValueError` naming the
     step, and the workplan is unchanged.

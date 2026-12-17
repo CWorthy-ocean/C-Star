@@ -5068,10 +5068,11 @@ def _authored_settings_workplan(
     tmp_path: Path,
     blueprint: Path,
     runtime_vars: "Sequence[str]" = (),
+    step_name: str = "roms",
     **roms: t.Any,
 ) -> tuple[Path, Workplan]:
-    """Write a two-step workplan whose `roms` step declares `roms` as its scheduler
-    overrides, beside a `post` step with none.
+    """Write a two-step workplan whose `roms` step (named `step_name`) declares
+    `roms` as its scheduler overrides, beside a `post` step with none.
     """
     wp = Workplan(
         name=RESUME_RUN_ID,
@@ -5079,7 +5080,7 @@ def _authored_settings_workplan(
         runtime_vars=list(runtime_vars),
         steps=[
             Step(
-                name="roms",
+                name=step_name,
                 application="hello_world",
                 blueprint=blueprint.as_posix(),
                 compute_overrides={"scheduler": roms},
@@ -5206,13 +5207,18 @@ def _scheduled_settings(
     blueprint: Path,
     monkeypatch: pytest.MonkeyPatch,
     variables: "Mapping[str, str] | None" = None,
+    step_name: str = "roms",
     **roms: t.Any,
 ) -> tuple[Path, WorkplanRun]:
     """Schedule a first attempt of a workplan whose `roms` step declares `roms`."""
     monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "10:00:00")
     monkeypatch.setenv(ENV_CSTAR_RUNID, RESUME_RUN_ID)
     wp_path, _ = _authored_settings_workplan(
-        tmp_path, blueprint, runtime_vars=list(variables or {}), **roms
+        tmp_path,
+        blueprint,
+        runtime_vars=list(variables or {}),
+        step_name=step_name,
+        **roms,
     )
     return wp_path, _schedule_settings_run(wp_path, variables)
 
@@ -5621,6 +5627,38 @@ def test_resume_fills_placeholders_from_the_variables_the_run_was_prepared_with(
     edited = _resume([wp_path.as_posix(), ARG_RESUME])
     assert edited.result.exit_code == 0, edited.result.output
     assert _scheduler_of(_planned(edited)["roms"])["queue_name"] == "q1-2"
+
+
+def test_resume_applies_an_edit_to_a_step_whose_name_is_a_placeholder(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify an edited walltime reaches a step whose authored name holds a
+    `{{placeholder}}`, which the run's transformed workplan holds filled, and is
+    recorded there.
+    """
+    wp_path, record = _scheduled_settings(
+        tmp_path,
+        hello_world_bp_path,
+        monkeypatch,
+        variables={"case": "spin"},
+        step_name="{{case}}_roms",
+        max_walltime="01:00:00",
+    )
+    _edit_walltime(wp_path, "02:00:00")
+
+    resumed = _resume([wp_path.as_posix(), ARG_RESUME])
+
+    assert resumed.result.exit_code == 0, resumed.result.output
+    step = _planned(resumed)["spin_roms"]
+    assert SlurmLauncher._get_compute_spec(step).max_walltime == "02:00:00"
+    after = yaml.safe_load(record.trx_workplan_path.read_text())
+    assert after["steps"][0]["name"] == "spin_roms"
+    assert (
+        after["steps"][0]["compute_overrides"]["scheduler"]["max_walltime"]
+        == "02:00:00"
+    )
 
 
 def _scheduled_chain(

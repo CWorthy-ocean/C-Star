@@ -1638,10 +1638,11 @@ def apply_attempt_settings(
         The loaded transformed workplan; its steps are changed in place.
     supplied : Workplan
         The edited authored workplan. It holds the same steps as the one the run
-        was started from: only the attempt settings differ.
+        was started from: only the attempt settings differ. Its steps are matched
+        to `wp`'s by name, with placeholders filled as the transform filled them.
     user_variables : Mapping[str, str] | None
         The variables the run was started with, to fill placeholders in the
-        edited values.
+        edited values and step names.
 
     Returns
     -------
@@ -1651,8 +1652,9 @@ def apply_attempt_settings(
     Raises
     ------
     ValueError
-        If an edited value fails to fill or is not a valid scheduler setting;
-        `wp` is then unchanged.
+        If a step name or an edited value fails to fill, a step of `supplied`
+        matches no step of `wp`, or an edited value is not a valid scheduler
+        setting; `wp` is then unchanged.
     """
     env = resolve_compute_environment(supplied.compute_environment)
     fill = TemplateFillTransform(
@@ -1660,7 +1662,29 @@ def apply_attempt_settings(
             (lambda name: user_variables[name]) if user_variables is not None else None
         )
     )
-    authored = {step.name: step for step in supplied.steps}
+    keep = (
+        "Resume by run-id without a workplan path to keep the settings the run "
+        "recorded."
+    )
+
+    # the transformed workplan holds each step under its filled name
+    authored: dict[str, Step] = {}
+    for source in supplied.steps:
+        try:
+            authored[fill.fill_text(source.name)] = source
+        except (KeyError, CstarExpectationFailed, ValueError) as ex:
+            msg = (
+                f"Step {source.name!r}: cannot fill the step's name from the "
+                f"variables recorded for the run: {ex}. {keep}"
+            )
+            raise ValueError(msg) from ex
+    if missing := sorted(set(authored) - {step.name for step in wp.steps}):
+        msg = (
+            f"Step(s) {', '.join(map(repr, missing))} of the edited workplan are not "
+            "in the run's transformed workplan, so their scheduler settings cannot "
+            f"be applied. {keep}"
+        )
+        raise ValueError(msg)
 
     changes: list[AttemptSettingChange] = []
     updates: list[tuple[Step, dict[str, t.Any]]] = []
