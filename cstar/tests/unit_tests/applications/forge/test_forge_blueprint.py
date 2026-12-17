@@ -138,6 +138,12 @@ _MODEL_PATH_ROMS0150 = (
 _MODEL_PATH_ROMS0160 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.16-default.yaml"
 )
+_MODEL_PATH_ROMS0170 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
+)
+_MODEL_PATH_ROMS0180 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.18-default.yaml"
+)
 _GRID_KWARGS = dict(
     nx=6,
     ny=2,
@@ -3179,6 +3185,63 @@ def test_golden_model_settings_test_tiny_roms0160():
     )
 
 
+def test_golden_model_settings_test_tiny_roms0170():
+    """Behavior-preservation snapshot for the ``roms-marbl-0.17-default`` ModelSpec
+    (ucla-roms 0.17.1), resolved from the same test-tiny domain/forcing/output
+    setup as ``test_golden_model_settings_test_tiny_roms0160``.
+
+    Regenerate the fixture with ``json.dumps(cfg.model_settings, indent=2,
+    sort_keys=True, default=str)`` plus a trailing newline, from
+    ``_build(model_path=_MODEL_PATH_ROMS0170)``.
+    """
+    import json
+
+    golden_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "golden_model_settings_test-tiny-roms0170.json"
+    )
+    golden = json.loads(golden_path.read_text())
+    cfg = _build(model_path=_MODEL_PATH_ROMS0170)  # test-tiny, dt=7200
+    got = json.loads(json.dumps(cfg.model_settings, sort_keys=True, default=str))
+    assert got == golden, (
+        "Resolved model_settings for test-tiny (roms-marbl-0.17-default) drifted "
+        "from the golden fixture. If this is an intentional schema/default "
+        "change, regenerate tests/fixtures/golden_model_settings_test-tiny-"
+        "roms0170.json; otherwise the change is a regression in the settings the "
+        "executor feeds to namelist.nml."
+    )
+
+
+def test_golden_model_settings_test_tiny_roms0180():
+    """Behavior-preservation snapshot for the ``roms-marbl-0.18-default`` ModelSpec
+    (ucla-roms 0.18.0), resolved from the same test-tiny domain/forcing/output
+    setup as ``test_golden_model_settings_test_tiny_roms0170``.
+
+    The fixture differs from that one by the keys the 0.18 tier exposes: the
+    ``tracer_advection`` section and ``marbl_bgc.marbl_tendency_limit`` at their
+    defaults, and ``vertical_mixing.lmd_vsmooth``, which the spec turns off. Regenerate it as the 0.17 one says, from
+    ``_build(model_path=_MODEL_PATH_ROMS0180)``.
+    """
+    import json
+
+    golden_path = (
+        Path(__file__).parent
+        / "fixtures"
+        / "golden_model_settings_test-tiny-roms0180.json"
+    )
+    golden = json.loads(golden_path.read_text())
+    cfg = _build(model_path=_MODEL_PATH_ROMS0180)  # test-tiny, dt=7200
+    got = json.loads(json.dumps(cfg.model_settings, sort_keys=True, default=str))
+    assert got == golden, (
+        "Resolved model_settings for test-tiny (roms-marbl-0.18-default) drifted "
+        "from the golden fixture. If this is an intentional schema/default "
+        "change, regenerate tests/fixtures/golden_model_settings_test-tiny-"
+        "roms0180.json; otherwise the change is a regression in the settings the "
+        "executor feeds to namelist.nml."
+    )
+
+
 def test_resolver_0_13_model_spec_carries_v_sponge_trc_beside_the_derived_v_sponge():
     """v_sponge stays domain-owned (derived from the grid spacing); v_sponge_trc is
     the ModelSpec's, and is not derived.
@@ -3576,17 +3639,39 @@ def test_resolver_keys_the_bgc_inputs_check_on_the_merged_cppdefs():
     assert cfg.model_settings["cppdefs"]["marbl"] is False
 
 
-def test_resolver_rejects_constant_fe_without_marbl():
+# A marbl_bgc request that needs MARBL, with the ModelSpec and ucla-roms pin that
+# model it.
+_MARBL_BGC_REQUESTS = [
+    pytest.param(
+        _MODEL_PATH_ROMS0110, None, _CONSTANT_FE_ON, "use_constant_fe", id="constant_fe"
+    ),
+    pytest.param(
+        _MODEL_PATH_ROMS0170,
+        "0.18.0",
+        {"marbl_bgc": {"marbl_tendency_limit": "cell"}},
+        "marbl_tendency_limit",
+        id="tendency_limit",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("model_path", "roms_ref", "request_", "key"), _MARBL_BGC_REQUESTS
+)
+def test_resolver_rejects_marbl_bgc_requests_without_marbl(
+    model_path, roms_ref, request_, key
+):
     """``marbl_bgc`` survives into a ``bgc_mode`` "none" build (the ModelSpec
-    default), so an override can request constant iron there; ucla-roms never
-    reads the group without MARBL, so the resolver refuses.
+    default), so an override can request constant iron or the tendency filter
+    there; ucla-roms never reads the group without MARBL, so the resolver refuses.
     """
-    with pytest.raises(ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"):
+    with pytest.raises(ValueError, match=rf"marbl_bgc\.{key}.*MARBL is off"):
         _build(
-            model_path=_MODEL_PATH_ROMS0110,
+            model_path=model_path,
+            roms_ref=roms_ref,
             bgc_mode="none",
             forcing_inputs=_PHYSICS_ONLY_FORCING,
-            run_time_overrides=_CONSTANT_FE_ON,
+            run_time_overrides=request_,
         )
 
 
@@ -3597,16 +3682,113 @@ def test_resolver_rejects_constant_fe_in_cdr_lite_mode():
         )
 
 
-def test_resolver_constant_fe_guard_reads_the_merged_cppdefs():
+@pytest.mark.parametrize(
+    ("model_path", "roms_ref", "request_", "key"), _MARBL_BGC_REQUESTS
+)
+def test_resolver_marbl_bgc_guard_reads_the_merged_cppdefs(
+    model_path, roms_ref, request_, key
+):
     """A compile-time override can turn MARBL off after ``bgc_mode`` set it, like
     the BGC tracer count it sits beside: the guard follows the merged cppdefs
     (what will compile), so the resolver agrees with ``configure_build``.
     """
-    with pytest.raises(ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"):
+    with pytest.raises(ValueError, match=rf"marbl_bgc\.{key}.*MARBL is off"):
         _build(
-            model_path=_MODEL_PATH_ROMS0110,
+            model_path=model_path,
+            roms_ref=roms_ref,
             compile_time_overrides={"cppdefs": {"marbl": False}},
-            run_time_overrides={"param": {"ntrc_bio": 0}, **_CONSTANT_FE_ON},
+            run_time_overrides={"param": {"ntrc_bio": 0}, **request_},
+        )
+
+
+def test_resolver_accepts_the_tendency_limit_with_marbl():
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.18.0",
+        run_time_overrides={"marbl_bgc": {"marbl_tendency_limit": "cell"}},
+    )
+    assert cfg.model_settings["marbl_bgc"]["marbl_tendency_limit"] == "cell"
+
+
+def test_resolver_rejects_a_tracer_advection_conflict():
+    """The resolver refuses a tracer-advection scheme ROMS stops on with another
+    setting, reading the merged cppdefs like ``configure_build``.
+    """
+    with pytest.raises(ValueError, match=r"tracer_advection: .*advects vertically"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            run_time_overrides={
+                "tracer_advection": {
+                    "passive_horizontal": "mpdata",
+                    "passive_vertical": "c4",
+                }
+            },
+        )
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.18.0",
+        run_time_overrides={"tracer_advection": {"passive_vertical": "c4"}},
+    )
+    assert cfg.model_settings["tracer_advection"] == {"passive_vertical": "c4"}
+
+
+def test_resolver_refuses_parabolic_splines_from_0_18_0():
+    """From 0.18.0 the resolver refuses the spline switch on the merged cppdefs,
+    whatever the spec (here the 0.17 spec, which has no tracer_advection section);
+    0.17.1 keeps it.
+    """
+    overrides = {"cppdefs": {"parabolic_splines": True}}
+    with pytest.raises(ValueError, match=r"parabolic_splines.*choose 'spline'"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            compile_time_overrides=overrides,
+        )
+    cfg = _build(
+        model_path=_MODEL_PATH_ROMS0170,
+        roms_ref="0.17.1",
+        compile_time_overrides=overrides,
+    )
+    assert cfg.model_settings["cppdefs"]["parabolic_splines"] is True
+
+
+@pytest.mark.parametrize(
+    "section",
+    [{"passive_horizontal": "mpdata"}, {"passive_posdef_limit": True}],
+)
+def test_resolver_counts_cdr_lite_tracers_in_cdr_lite_mode(section):
+    """Under ``bgc_mode: cdr_lite`` the resolver stores zero CDR-LiTE tracer counts
+    (generation derives them), so the tracer-advection check reads the build's
+    CDR_LITE instead, and refuses the settings ROMS stops on with those tracers
+    before any data is generated.
+    """
+    with pytest.raises(ValueError, match=r"tracer_advection: .*CDR_LITE"):
+        _build_cdr_lite(
+            model_path=_MODEL_PATH_ROMS0180,
+            run_time_overrides={"tracer_advection": section},
+        )
+    cfg = _build_cdr_lite(
+        model_path=_MODEL_PATH_ROMS0180,
+        run_time_overrides={"tracer_advection": {"passive_horizontal": "hsimt"}},
+    )
+    assert cfg.model_settings["param"].get("nt_cdr_oae", 0) == 0
+
+
+def test_validate_run_time_sections_counts_cdr_lite_tracers_with_cdr_lite_on():
+    cfg = _build_cdr_lite(model_path=_MODEL_PATH_ROMS0180)
+    settings = copy.deepcopy(cfg.model_settings)
+    settings["tracer_advection"] = {"passive_horizontal": "mpdata"}
+    assert settings["param"].get("nt_cdr_oae", 0) == 0
+    errs = validate_run_time_sections(settings, roms_ref="0.18.0")
+    assert any("tracer_advection: " in e and "CDR_LITE" in e for e in errs), errs
+
+
+def test_resolver_refuses_tracer_advection_before_0_18_0():
+    with pytest.raises(ValueError, match=r"tracer_advection\.passive_horizontal"):
+        _build(
+            model_path=_MODEL_PATH_ROMS0170,
+            run_time_overrides={"tracer_advection": {"passive_horizontal": "mpdata"}},
         )
 
 
@@ -4916,6 +5098,7 @@ def test_bundled_output_specs_satisfy_roms_divides_rst_precheck(spec_name):
         "roms-marbl-0.15-default",
         "roms-marbl-0.16-default",
         "roms-marbl-0.17-default",
+        "roms-marbl-0.18-default",
     ],
 )
 def test_model_spec_streams_satisfy_roms_divides_rst_precheck(
@@ -7312,8 +7495,10 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
         ("roms-marbl-0.17-default", True),
+        ("roms-marbl-0.18-default", True),
         # roms-marbl-gpu reads no cppdefs.opt, so its spec has no compile-time stage.
         ("roms-marbl-gpu-0.2.0-default", None),
+        ("roms-marbl-gpu-0.3.1-default", None),
     ],
 )
 def test_bundled_modelspec_fast_path_eligibility_by_stage(
@@ -7429,7 +7614,7 @@ def test_committed_example_validates():
     if not example.exists():
         pytest.skip("example file not present")
     cfg = ForgeBlueprint.from_yaml(example)
-    assert cfg.composition.model.name == "roms-marbl-0.17-default"
+    assert cfg.composition.model.name == "roms-marbl-0.18-default"
     assert cfg.composition.model.origin == "catalog"
 
 

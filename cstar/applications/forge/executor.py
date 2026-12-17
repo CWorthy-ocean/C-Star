@@ -62,6 +62,7 @@ from cstar.applications.forge.file_system import (
 )
 from cstar.applications.forge.host import HostPaths
 from cstar.applications.forge.namelist_model import (
+    APPLICATION_CONTEXT,
     bgc_mode_from_cppdefs,
     build_namelist,
     cdr_nz_chd_from_file,
@@ -71,18 +72,20 @@ from cstar.applications.forge.namelist_model import (
     check_cdr_lite_sections,
     check_cdr_output_sections,
     check_cdr_releases,
-    check_constant_fe,
     check_diagnostics_pio,
     check_forcing_coverage,
     check_marbl_bgc_inputs,
+    check_marbl_bgc_needs_marbl,
     check_marbl_only_outputs,
     check_marbl_step_averages,
     check_output_cadence,
     check_output_streams_divide_rst,
+    check_parabolic_splines,
     check_restoring_flux_output,
     check_river_tracer_counts,
     check_rst_period_divisible,
     check_settings_supported,
+    check_tracer_advection,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
     ensure_cdr_output_marbl_diagnostics,
@@ -2555,8 +2558,16 @@ class ForgeExecutor(BaseModel):
         # the base lacks), and before the CDR nets and output-stream precheck
         # below, which read the raw dict and would otherwise act on it.
         pruned = set(
-            prune_version_gated_sections(self._settings_run_time, settings_cls)
-        ) | set(prune_version_gated_sections(run_time_settings, settings_cls))
+            prune_version_gated_sections(
+                self._settings_run_time,
+                settings_cls,
+                application=self.emitted_application,
+            )
+        ) | set(
+            prune_version_gated_sections(
+                run_time_settings, settings_cls, application=self.emitted_application
+            )
+        )
         if pruned:
             log.info(
                 "configure_build: pruned run-time settings section(s) %s: the pinned "
@@ -2768,13 +2779,20 @@ class ForgeExecutor(BaseModel):
             bgc_mode_is_marbl=cppdefs.get("marbl", False),
         )
 
-        # Constant iron net, mirroring the resolver's: a stored or hand-edited
-        # blueprint can request marbl_bgc.use_constant_fe with MARBL off, where
-        # ucla-roms never reads the group. Shared via check_constant_fe.
-        check_constant_fe(
+        # Constant iron and tendency filter net, mirroring the resolver's: a stored
+        # or hand-edited blueprint can request marbl_bgc.use_constant_fe or
+        # marbl_tendency_limit with MARBL off, where ucla-roms never reads the
+        # group. Shared via check_marbl_bgc_needs_marbl.
+        check_marbl_bgc_needs_marbl(
             self._settings_run_time.get("marbl_bgc") or {},
             bgc_mode_is_marbl=cppdefs.get("marbl", False),
         )
+
+        # Tracer advection net, mirroring the resolver's: a stored blueprint can
+        # carry a scheme ROMS stops on with the other settings. Shared via
+        # check_tracer_advection; from 0.18.0 the spline switch is refused.
+        check_parabolic_splines(cppdefs, settings_cls=settings_cls)
+        check_tracer_advection({**self._settings_run_time, "cppdefs": cppdefs})
 
         # MARBL code, boundary block and CHL/Fe providers, mirroring the resolver's
         # (first, as there). Shared via check_forcing_coverage.
@@ -2869,7 +2887,10 @@ class ForgeExecutor(BaseModel):
         # can't reuse an object built later in this method.)
         gpu = self.emitted_application == GPU_APP_NAME
         if gpu or output_precheck_applies_to(settings_cls):
-            rt = settings_cls.model_validate(self._settings_run_time)
+            rt = settings_cls.model_validate(
+                self._settings_run_time,
+                context={APPLICATION_CONTEXT: self.emitted_application},
+            )
             nml = build_namelist(
                 rt, n_tracers, self._settings_compile_time.get("cppdefs", {})
             )

@@ -4,7 +4,8 @@
 Rule F mirrors the GPU model's start-up checks of the namelist, one guard per era:
 v0.1.3-beta's ``src/host/feature_guard.F90`` (sixteen switches stop the run, five
 more only warn) and 0.2.0's ``src/host/cpu_only_groups.F90`` with its namelist
-readers (switches and values stop the run). The tables below restate upstream's
+readers (switches and values stop the run), and 0.3.1's, which adds the
+ucla-roms 0.18.0 setting it reads but does not implement (parabolic splines). The tables below restate upstream's
 calls as literals, so that a drift in the module's data shows up as a failing test.
 """
 
@@ -15,8 +16,10 @@ import pytest
 
 from cstar.roms.namelist import (
     RomsGpuNamelistV0_2_0,
+    RomsGpuNamelistV0_3_1,
     RomsNamelistV0_5_0,
     RomsNamelistV0_11_0,
+    RomsNamelistV0_18_0,
 )
 from cstar.roms.precheck import (
     _GPU_ARRAY_SIZES,
@@ -24,8 +27,10 @@ from cstar.roms.precheck import (
     _GPU_STOP_SWITCHES_V0_1_3,
     _GPU_STOP_SWITCHES_V0_2_0,
     _GPU_VALUE_STOPS_V0_2_0,
+    _GPU_VALUE_STOPS_V0_3_1,
     _GPU_WARN_SWITCHES_V0_1_3,
     NamelistConsistencyError,
+    _gpu_guard,
     check_gpu_array_sizes,
     check_gpu_features,
 )
@@ -38,6 +43,7 @@ V0_17_0_NAMELIST = FIXTURES / "example_namelist_v0_17_0.nml"
 # The schema of the GPU release that has each guard.
 V0_1_3 = RomsNamelistV0_11_0
 V0_2_0 = RomsGpuNamelistV0_2_0
+V0_3_1 = RomsGpuNamelistV0_3_1
 
 # (group, key, what, gate) for each `need_off` call, in upstream's order. The gate is
 # the `(group, key)` of the `is_true` around the call, or None.
@@ -712,6 +718,143 @@ def test_the_guard_follows_the_schema_not_the_values():
     """A 0.1.3 schema knows nothing of the 0.2.0 value stops, nor 0.2.0 of 0.1.3's."""
     _no_warnings({"eos_settings": {"eos": "linear"}}, V0_1_3)
     _no_warnings(_on(("cdr_tracer_output_settings", "do_cdr_tracer_output")), V0_2_0)
+
+
+# ---- 0.3.1: 0.2.0's guard and the spline stops of the 0.18.0 namelist ----
+
+SPLINE_BLOCKS = ["active_vertical", "passive_vertical"]
+
+
+def _stops_v0_3_1(settings):
+    """The error ``check_gpu_features`` raises for ``settings`` on 0.3.1."""
+    with pytest.raises(NamelistConsistencyError) as raised:
+        check_gpu_features(settings, V0_3_1)
+    return raised.value
+
+
+def test_the_guard_is_selected_by_the_release_the_schema_reads():
+    assert _gpu_guard(V0_1_3).source == "feature_guard"
+    # roms-marbl-gpu 0.3.0 reads the 0.17.0 namelist (RomsGpuNamelistV0_2_0)
+    assert _gpu_guard(V0_2_0).value_stops == _GPU_VALUE_STOPS_V0_2_0
+    assert _gpu_guard(V0_3_1).value_stops == _GPU_VALUE_STOPS_V0_3_1
+    assert _gpu_guard(V0_3_1).stop_switches == _gpu_guard(V0_2_0).stop_switches
+    assert _GPU_VALUE_STOPS_V0_3_1[: len(_GPU_VALUE_STOPS_V0_2_0)] == (
+        _GPU_VALUE_STOPS_V0_2_0
+    )
+    assert len(_GPU_VALUE_STOPS_V0_3_1) == len(_GPU_VALUE_STOPS_V0_2_0) + 3
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+def test_a_spline_vertical_scheme_stops_on_0_3_1(key):
+    error = _stops_v0_3_1({"tracer_advection_settings": {key: "spline"}})
+    assert (
+        f"&tracer_advection_settings {key} = 'spline': parabolic splines are UCLA"
+        in (str(error))
+    )
+    assert (error.rule, error.section, error.keys) == (
+        "gpu_features",
+        "tracer_advection_settings",
+        (key,),
+    )
+
+
+def test_both_blocks_on_spline_are_listed_in_one_error():
+    error = _stops_v0_3_1(
+        {"tracer_advection_settings": dict.fromkeys(SPLINE_BLOCKS, "spline")}
+    )
+    assert all(f"{key} = 'spline'" in str(error) for key in SPLINE_BLOCKS)
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+@pytest.mark.parametrize("scheme", ["default", "u3", "c4"])
+def test_the_other_vertical_schemes_pass_on_0_3_1(key, scheme):
+    _no_warnings({"tracer_advection_settings": {key: scheme}}, V0_3_1)
+
+
+@pytest.mark.parametrize("key", SPLINE_BLOCKS)
+def test_a_spline_vertical_scheme_is_not_a_stop_of_0_2_0(key):
+    """0.2.0 and 0.3.0 do not read the group (their schema has none), so no such stop."""
+    _no_warnings({"tracer_advection_settings": {key: "spline"}}, V0_2_0)
+
+
+def test_live_0_18_0_namelists_pass_on_0_3_1_but_for_a_spline_scheme():
+    """The GPU reads ``lmd_vsmooth`` from 0.3.1, either value."""
+    gpu = V0_3_1.read(FIXTURES / "gpu_namelist_template_0_3_1.nml")
+    _no_warnings(gpu, V0_3_1)
+    cpu = RomsNamelistV0_18_0.read(FIXTURES / "example_namelist_v0_18_0.nml")
+    cpu.vertical_mixing_settings.lmd_vsmooth = False
+    _no_warnings(cpu, V0_3_1)
+    cpu.tracer_advection_settings.passive_vertical = "spline"
+    assert "passive_vertical = 'spline'" in str(_stops_v0_3_1(cpu))
+
+
+def _mpdata_settings(
+    scheme="mpdata", passive=0, bgc=0, oae=0, dor=0
+) -> dict[str, dict[str, object]]:
+    return {
+        "tracer_advection_settings": {"passive_horizontal": scheme},
+        "param_settings": {
+            "nt_passive": passive,
+            "nt_bgc": bgc,
+            "nt_cdr_oae": oae,
+            "nt_cdr_dor": dor,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"passive": 128},
+        {"passive": 96, "bgc": 32},
+        {"passive": 100, "bgc": 20, "oae": 2, "dor": 4},  # 100 + 20 + 4 + 4 = 128
+    ],
+)
+def test_mpdata_runs_on_128_passive_tracers(counts):
+    _no_warnings(_mpdata_settings(**counts), V0_3_1)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"passive": 129},
+        {"passive": 97, "bgc": 32},
+        {"bgc": 32, "oae": 48, "dor": 1},  # 32 + 96 + 1 = 129
+        {"passive": 100, "bgc": 20, "oae": 2, "dor": 5},  # 129
+    ],
+)
+def test_mpdata_stops_on_more_than_128_passive_tracers(counts):
+    error = _stops_v0_3_1(_mpdata_settings(**counts))
+    assert "passive_horizontal = 'mpdata': MPDATA runs at most 128 passive" in str(
+        error
+    )
+    assert (error.section, error.keys) == (
+        "tracer_advection_settings",
+        ("passive_horizontal",),
+    )
+
+
+@pytest.mark.parametrize("scheme", ["u3", "hsimt"])
+def test_other_horizontal_schemes_have_no_tracer_limit(scheme):
+    _no_warnings(_mpdata_settings(scheme, passive=300), V0_3_1)
+
+
+def test_the_mpdata_limit_needs_every_count():
+    """A partial mapping without a count does not fire (the composed namelist is
+    checked again before launch).
+    """
+    settings = _mpdata_settings(passive=300)
+    del settings["param_settings"]["nt_cdr_dor"]
+    _no_warnings(settings, V0_3_1)
+
+
+def test_the_mpdata_limit_is_no_stop_of_0_2_0():
+    _no_warnings(_mpdata_settings(passive=300), V0_2_0)
+
+
+def test_the_0_3_1_guard_keeps_every_0_2_0_value_stop():
+    error = _stops_v0_3_1({"eos_settings": {"eos": "linear"}})
+    assert "&eos_settings eos is not 'nonlinear'" in str(error)
 
 
 # Rule G: (group, key, size, remedy) of the arrays the GPU model declares smaller

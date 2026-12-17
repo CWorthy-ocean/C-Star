@@ -19,6 +19,8 @@ from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_14_0,
     RunTimeSettingsV0_15_0,
     RunTimeSettingsV0_16_0,
+    RunTimeSettingsV0_17_0,
+    RunTimeSettingsV0_18_0,
 )
 from cstar.tests.unit_tests.wizard.helpers import (
     _INTERP_KEY,
@@ -228,6 +230,8 @@ def test_settings_editor_sync_preserves_in_progress_list_text():
         RunTimeSettingsV0_14_0,
         RunTimeSettingsV0_15_0,
         RunTimeSettingsV0_16_0,
+        RunTimeSettingsV0_17_0,
+        RunTimeSettingsV0_18_0,
     ],
 )
 def test_namelist_tooltip_for_every_settings_field(settings_cls):

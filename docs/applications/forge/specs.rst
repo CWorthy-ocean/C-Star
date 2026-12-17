@@ -127,8 +127,9 @@ A ModelSpec file has this shape:
    template out of the blueprint. A spec pinned to such a release may omit
    ``templates_compile_time``, but keeping it lets you set an older ucla-roms
    version on that model; a spec pinned to an earlier release needs it.
-   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so
-   ``roms-marbl-gpu-0.2.0-default`` has no ``templates_compile_time``.
+   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so the GPU
+   specs (``roms-marbl-gpu-0.3.1-default``, the default, and
+   ``roms-marbl-gpu-0.2.0-default``) have no ``templates_compile_time``.
    Templates are pinned to a commit and, per file,
    to a checksum of its content, so a model spec always renders with the
    templates it was validated against even as C-Star's bundled copy moves on.
@@ -170,7 +171,12 @@ spec omits them, so older specs are unaffected by additions.
 The bundled model specs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``roms-marbl-0.17-default`` (ucla-roms 0.17.1) is the wizard's default. ucla-roms
+``roms-marbl-0.18-default`` (ucla-roms 0.18.0) is the wizard's default. It adds the
+tracer advection schemes (``tracer_advection``), the vertical smoothing of LMD
+mixing (``vertical_mixing.lmd_vsmooth``, which it turns off) and the MARBL tendency
+filter (``marbl_bgc.marbl_tendency_limit``), and ROMS 0.18.0 reads the bulk-forcing air
+temperature and humidity at 2 m, the height roms-tools writes. ``roms-marbl-0.17-default``
+(ucla-roms 0.17.1) stays to reproduce 0.17.1 answers. ucla-roms
 0.17.0 has no ``cppdefs.opt``: Forge writes the ``cppdefs`` settings of a spec into
 the namelist, so the spec keeps the same ``model_settings`` as 0.16 and the output
 files record the settings in a global attribute. Older ``roms-marbl-0.N-default``
@@ -197,9 +203,10 @@ stays for ucla-roms 0.12.0, which predates the sponge's tracer diffusivity
 constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
 ``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
-``roms-marbl-0.17-default``. To build ucla-roms ``main``, pick
-``roms-marbl-0.17-default`` as the Model preset and set its ucla-roms version to
-``main``.
+``roms-marbl-0.18-default``. To build ucla-roms ``main``, keep that Model
+preset and set its ucla-roms version to ``main``. For an earlier release, use that
+release's preset: ``roms-marbl-0.18-default`` turns off ``vertical_mixing.lmd_vsmooth``,
+which releases before 0.18.0 cannot do, so Forge refuses it there.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
 ``cson_roms-marbl_v0.1`` are marked ``archived: true``. They remain
@@ -208,9 +215,52 @@ dropdown lists them only when "Show archived" is checked (loading a blueprint
 that uses one checks the box for you). ``archived`` works the same way in a
 spec of your own catalog.
 
-.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.17-default.yaml
+.. literalinclude:: ../../../cstar/catalog/bundled/specs/ModelSpec/roms-marbl-0.18-default.yaml
    :language: yaml
    :lines: 1-36
+
+Tracer advection and other 0.18 settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A model pinned to ucla-roms 0.18.0 or later, such as ``roms-marbl-0.18-default``,
+or to roms-marbl-gpu 0.3.1 or later, such as ``roms-marbl-gpu-0.3.1-default``,
+has three more settings, in the blueprint's ``model_settings`` or in the wizard's
+"Physics & subgrid tuning" pane (``marbl_tendency_limit`` is in its
+"Biogeochemistry (BGC / MARBL)" pane):
+
+.. code-block:: yaml
+
+   model_settings:
+     tracer_advection:
+       active_horizontal: u3        # temperature and salinity: u3 or hsimt
+       active_vertical: default     # default, u3, c4 or spline (with u3 horizontal only)
+       passive_horizontal: u3       # every other tracer: u3, hsimt or mpdata
+       passive_vertical: default
+       passive_posdef_limit: false  # keep the passive tracers non-negative
+     vertical_mixing:
+       lmd_vsmooth: false           # vertical smoothing of the LMD mixing coefficients
+     marbl_bgc:
+       marbl_tendency_limit: none   # none or cell: scale MARBL's tendencies to stay non-negative
+
+The values shown are the spec's. Apart from ``lmd_vsmooth`` they are ucla-roms's
+defaults, which advect as earlier releases do. ucla-roms smooths the mixing
+coefficients by default, as earlier releases always did; the bundled specs turn
+the smoothing off, because in ucla-roms's North Pacific and California Current
+tests (ucla-roms #571) it eroded the halocline and deepened the winter mixed layer.
+``hsimt`` and ``mpdata`` advect vertically as well, so they take ``default`` as
+the vertical scheme. To advect with parabolic splines, choose ``spline`` as a
+block's vertical scheme: from 0.18.0 Forge refuses ``cppdefs.parabolic_splines``
+on, and the wizard shows that switch only for earlier releases, or while a loaded
+blueprint has it on, so it can be turned off. (A ucla_roms
+blueprint can still set ``numerics_settings.parabolic_splines`` in its
+``namelist_overrides``; ROMS then also gives ``hsimt`` and ``mpdata`` blocks a
+spline predictor.) Forge refuses, before generating any input, a combination
+ROMS stops on: ``mpdata`` or the limiter with CDR-LiTE tracers, and ``hsimt``,
+``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
+``hsimt``, ``mpdata`` and the limiter add work per step; ``mpdata`` is the
+most expensive. The GPU model has no parabolic splines, so Forge refuses ``spline``
+for it. A model pinned to an earlier release refuses any of these
+settings off its default.
 
 To load a ModelSpec file into a validated object from Python, see
 :doc:`../../reference/python`.

@@ -253,6 +253,16 @@ class TestOtherTierKeys:
         )
         assert blueprint_problems(bp) == []
 
+    def test_a_0_18_setting_on_an_older_ucla_roms_pin_names_ucla_roms(self) -> None:
+        """The ucla_roms side of the roms-marbl-gpu wording (``test_resolve_gpu``):
+        the 0.18 spec pinned to 0.17.1 names ucla-roms 0.18.0, and no GPU release.
+        """
+        bp = _resolve("roms-marbl-0.18-default", roms_ref="0.17.1")
+        problems = blueprint_problems(bp)
+        (refusal,) = [p for p in problems if "lmd_vsmooth" in p]
+        assert "lmd_vsmooth=False requires ucla-roms >= 0.18.0" in refusal
+        assert "roms-marbl-gpu" not in refusal
+
     def test_newer_section_is_not_unknown(self) -> None:
         settings_cls = run_time_settings_for_ref("0.14.0")
         assert (
@@ -455,10 +465,10 @@ class TestNestedChildrenProblems:
         assert [p for p in problems if "longer than 12 characters" in p], problems
 
     def test_two_gpu_children(self) -> None:
-        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3, "salish": 3})
+        bp = self._saved("roms-marbl-gpu-0.3.1-default", {"monterey": 3, "salish": 3})
         problems = blueprint_problems(bp)
         assert [p for p in problems if "roms-marbl-gpu" in p], problems
 
     def test_one_gpu_child_with_any_name_is_clean(self) -> None:
-        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3})
+        bp = self._saved("roms-marbl-gpu-0.3.1-default", {"monterey": 3})
         assert blueprint_problems(bp) == []

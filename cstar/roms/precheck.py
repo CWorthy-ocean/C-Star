@@ -58,7 +58,8 @@ schema, so gets the larger limit, as for Rules A and C.
 
 Rule F -- :func:`check_gpu_features` mirrors the GPU model's start-up checks of
 the namelist, which differ by era; the schema the GPU release reads selects the
-guard (``reads_cppdefs_opt``). v0.1.3-beta (the 0.11.0 vocabulary) has a feature
+guard (``reads_cppdefs_opt``, then the ucla-roms release the schema reads, from
+:func:`namelist_schema_release`). v0.1.3-beta (the 0.11.0 vocabulary) has a feature
 guard (roms-marbl-gpu ``src/host/feature_guard.F90``): the model reads only the
 namelist groups it knows, so a CPU namelist that switches on a UCLA ROMS feature it
 does not have (``river_analytical``, ``pipe_source``, ``do_zslice``, monthly
@@ -72,9 +73,11 @@ of the CPU-only features and stops on an "on" switch, and the namelist readers
 a value the model does not implement (``eos = 'linear'``, ``vmix_scheme``, an
 open-boundary scheme other than its own, ...); the rule restates the stops the
 namelist alone decides, and skips one that needs a value it cannot see in a
-partial mapping, since the composed namelist is checked again before launch. It
-applies to the ``ucla_roms_gpu`` application only, and runs on the blueprint's
-namelist overrides at validation and on the composed namelist before launch, so the
+partial mapping, since the composed namelist is checked again before launch. 0.3.1
+(the 0.18.0 vocabulary) adds the stop of the one ucla-roms 0.18.0 setting it does
+not implement: a ``'spline'`` vertical tracer advection scheme
+(``src/host/tracer_adv_nml.F90``). It applies to the ``ucla_roms_gpu`` application
+only, and runs on the blueprint's namelist overrides at validation and on the composed namelist before launch, so the
 run fails at the desk rather than at start-up on the machine. A group C-Star's
 schema does not have (``tides_settings``) just never matches.
 
@@ -136,12 +139,13 @@ import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from cstar.roms.namelist import (
     UCLA_ROMS_0_5_0,
     UCLA_ROMS_0_13_0,
     UCLA_ROMS_0_17_0,
+    UCLA_ROMS_0_18_0,
     RomsNamelistBase,
     is_commit_hash,
     namelist_schema_release,
@@ -1919,6 +1923,54 @@ and ``fs_selftest``, which the schema does not model. The ``nt_bgc`` stop at
 see: it catches only ``nt_bgc = 0``."""
 
 
+def _spline_stop(key: str) -> _GpuValueStop:
+    """The row for a ``&tracer_advection_settings`` vertical scheme: the model has no
+    parabolic splines (``resolve_block``, ``src/host/tracer_adv_nml.F90:133-135``).
+    """
+    return _GpuValueStop(
+        "tracer_advection_settings",
+        (key,),
+        f"{key} = 'spline': parabolic splines are UCLA ROMS only; the GPU has "
+        "thickness-aware C4 / U3",
+        lambda scheme: str(scheme).strip() == "spline",
+    )
+
+
+GPU_MPDATA_MAX_TRACERS: Final = 128
+"""Most passive tracers roms-marbl-gpu runs MPDATA on (``mpdata_init``,
+``src/device/mpdata.F90:99``: the kernel block size)."""
+
+
+_GPU_VALUE_STOPS_V0_3_1: tuple[_GpuValueStop, ...] = (
+    *_GPU_VALUE_STOPS_V0_2_0,
+    _spline_stop("active_vertical"),
+    _spline_stop("passive_vertical"),
+    _GpuValueStop(
+        "tracer_advection_settings",
+        ("passive_horizontal",),
+        f"passive_horizontal = 'mpdata': MPDATA runs at most {GPU_MPDATA_MAX_TRACERS} "
+        "passive tracers (the kernel block size), and the passive tracers are "
+        "nt_passive + nt_bgc + 2 * nt_cdr_oae + nt_cdr_dor (not temperature and "
+        "salinity)",
+        lambda scheme, passive, bgc, oae, dor: (
+            str(scheme).strip() == "mpdata"
+            and max(passive, 0) + bgc + 2 * oae + dor > GPU_MPDATA_MAX_TRACERS
+        ),
+        also_reads=(
+            ("param_settings", "nt_passive"),
+            ("param_settings", "nt_bgc"),
+            ("param_settings", "nt_cdr_oae"),
+            ("param_settings", "nt_cdr_dor"),
+        ),
+    ),  # passive.F90:250 (alloc_passive), mpdata.F90:99
+)
+"""The stops of roms-marbl-gpu 0.3.1: those of 0.2.0, the parabolic splines it reads
+from the ucla-roms 0.18.0 namelist but does not implement, and the MPDATA tracer
+limit (``ntp`` of ``alloc_passive`` is the MARBL tracers, ``nt_passive`` and the
+CDR_LITE tracers). A partial mapping without every count does not fire; the composed
+namelist is checked again before launch."""
+
+
 @dataclass(frozen=True)
 class _GpuGuard:
     """The start-up checks of one era of roms-marbl-gpu (see :func:`_gpu_guard`)."""
@@ -1947,15 +1999,26 @@ _GPU_GUARD_V0_2_0 = _GpuGuard(
     "Set the switches to .false., and the other settings to values the GPU model "
     "supports, to run on the GPU.",
 )
+_GPU_GUARD_V0_3_1 = _GpuGuard(
+    _GPU_GUARD_V0_2_0.source,
+    _GPU_STOP_SWITCHES_V0_2_0,
+    (),
+    _GPU_VALUE_STOPS_V0_3_1,
+    _GPU_GUARD_V0_2_0.remedy,
+)
 
 
 def _gpu_guard(schema: type[RomsNamelistBase]) -> _GpuGuard:
     """The GPU model's guard for the era of its namelist ``schema``: a schema of
     the ``cppdefs.opt`` era (``reads_cppdefs_opt``, the 0.11.0 vocabulary that
     roms-marbl-gpu reads up to v0.1.3-beta) gets v0.1.3-beta's guard; the 0.17.0
-    namelist (from 0.2.0) gets 0.2.0's.
+    namelist (0.2.0 and 0.3.0) gets 0.2.0's, and the 0.18.0 one (from 0.3.1) gets 0.3.1's.
     """
-    return _GPU_GUARD_V0_1_3 if schema.reads_cppdefs_opt else _GPU_GUARD_V0_2_0
+    if schema.reads_cppdefs_opt:
+        return _GPU_GUARD_V0_1_3
+    if namelist_schema_release(schema) >= UCLA_ROMS_0_18_0:
+        return _GPU_GUARD_V0_3_1
+    return _GPU_GUARD_V0_2_0
 
 
 def check_gpu_features(
@@ -1977,7 +2040,7 @@ def check_gpu_features(
         does not fire.
     schema
         The namelist schema the GPU release reads, which selects the guard
-        (``schema.reads_cppdefs_opt``: v0.1.3-beta's or 0.2.0's).
+        (:func:`_gpu_guard`: v0.1.3-beta's, 0.2.0's or 0.3.1's).
 
     Raises
     ------

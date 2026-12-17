@@ -42,7 +42,7 @@ from cstar.applications.ucla_roms_gpu.models import (
 )
 from cstar.catalog.domain_catalog import default_catalog
 from cstar.orchestration.models import Resource
-from cstar.roms.namelist import RomsGpuNamelistV0_2_0
+from cstar.roms.namelist import RomsGpuNamelistV0_2_0, RomsGpuNamelistV0_3_1
 from cstar.roms.precheck import (
     NamelistConsistencyError,
     check_gpu_array_sizes,
@@ -81,9 +81,12 @@ def _mock_grid() -> t.Iterator[None]:
         yield
 
 
-def _resolve(**partitioning: t.Any):
+_SPEC_0_3_1 = _SPECS / "roms-marbl-gpu-0.3.1-default.yaml"
+
+
+def _resolve(model_path: Path | None = None, **partitioning: t.Any):
     return build_forge_blueprint(
-        model_path=_SPECS / "roms-marbl-gpu-0.2.0-default.yaml",
+        model_path=model_path or _SPECS / "roms-marbl-gpu-0.2.0-default.yaml",
         grid_name="test-tiny",
         grid_kwargs=_GRID_KWARGS,
         open_boundaries={"south": False, "east": True, "north": True, "west": False},
@@ -329,3 +332,85 @@ class TestConfigureBuild:
             _configure(
                 builder, cfg, run_time={"forcing": {"surface_forcing_bgc_path": files}}
             )
+
+
+class TestGpu0_3_1:
+    """A roms-marbl-gpu 0.3.1 blueprint: Forge builds the ucla-roms 0.18.0 namelist,
+    which the GPU reads whole, ``lmd_vsmooth`` included.
+    """
+
+    @pytest.fixture
+    def cfg_0_3_1(self):
+        return _resolve(_SPEC_0_3_1)
+
+    @pytest.fixture
+    def builder_0_3_1(self, cfg_0_3_1, tmp_path) -> ForgeExecutor:
+        return _complete(
+            ForgeExecutor.from_forge_blueprint(cfg_0_3_1, host=_host()), tmp_path
+        )
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_the_namelist_has_the_0_18_keys_and_the_gpu_reads_it(
+        self, builder_0_3_1, cfg_0_3_1, value
+    ):
+        with patch(
+            "cstar.applications.forge.executor.run_time_settings_for_ref",
+            wraps=run_time_settings_for_ref,
+        ) as tier:
+            _configure(
+                builder_0_3_1,
+                cfg_0_3_1,
+                run_time={
+                    "vertical_mixing": {
+                        "akv": 0.0,
+                        "akt_default": 0.0,
+                        "lmd_vsmooth": value,
+                    }
+                },
+            )
+
+        assert tier.call_args.args == ("0.18.0",)
+        path = builder_0_3_1.run_time_code_dir / "namelist.nml"
+        nml = RomsGpuNamelistV0_3_1.read(path)
+        assert nml.vertical_mixing_settings.lmd_vsmooth is value
+        assert nml.tracer_advection_settings.active_vertical == "default"
+        check_gpu_features(nml, RomsGpuNamelistV0_3_1)
+        check_gpu_array_sizes(nml)
+
+    def test_the_0_2_0_namelist_is_unchanged(self, builder, cfg):
+        _configure(builder, cfg)
+
+        text = (builder.run_time_code_dir / "namelist.nml").read_text().lower()
+        assert "lmd_vsmooth" not in text
+        assert "tracer_advection_settings" not in text
+        RomsGpuNamelistV0_2_0.read(builder.run_time_code_dir / "namelist.nml")
+
+    def test_a_spline_scheme_is_refused_before_the_namelist_is_written(
+        self, builder_0_3_1, cfg_0_3_1
+    ):
+        with pytest.raises(
+            NamelistConsistencyError, match="passive_vertical = 'spline'"
+        ):
+            _configure(
+                builder_0_3_1,
+                cfg_0_3_1,
+                run_time={"tracer_advection": {"passive_vertical": "spline"}},
+            )
+        assert not (builder_0_3_1.run_time_code_dir / "namelist.nml").exists()
+
+    def test_mpdata_over_128_passive_tracers_is_refused_before_the_namelist(
+        self, builder_0_3_1, cfg_0_3_1
+    ):
+        """MARBL 32 + 97 passive = 129. The CDR_LITE counts are known only once the
+        inputs are generated; the namelist ``configure_build`` checks holds them.
+        """
+        with pytest.raises(NamelistConsistencyError, match="at most 128 passive"):
+            _configure(
+                builder_0_3_1,
+                cfg_0_3_1,
+                run_time={
+                    "param": {"nt_passive": 97},
+                    "tracer_advection": {"passive_horizontal": "mpdata"},
+                },
+            )
+        assert not (builder_0_3_1.run_time_code_dir / "namelist.nml").exists()

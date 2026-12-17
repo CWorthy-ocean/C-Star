@@ -1339,13 +1339,15 @@ def _write_model(root: Path, name: str, text: str | None = None, **extra) -> Pat
 
 
 class TestModelApplications:
-    def test_bundled_gpu_spec_is_the_only_gpu_model(self):
+    def test_bundled_gpu_specs_are_the_only_gpu_models(self):
         applications = DomainCatalog(read_only=True).model_applications
         default = ModelSpec.model_fields["application"].default
         assert applications["roms-marbl-gpu-0.2.0-default"] == "ucla_roms_gpu"
+        assert applications["roms-marbl-gpu-0.3.1-default"] == "ucla_roms_gpu"
         assert applications["roms-marbl-0.17-default"] == default
         assert [n for n, a in applications.items() if a != default] == [
-            "roms-marbl-gpu-0.2.0-default"
+            "roms-marbl-gpu-0.2.0-default",
+            "roms-marbl-gpu-0.3.1-default",
         ]
         assert sorted(applications) == DomainCatalog(read_only=True).model_names
 

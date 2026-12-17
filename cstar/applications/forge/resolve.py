@@ -85,7 +85,6 @@ from cstar.applications.forge.engine import (
 # Canonical CDR-output diagnostics helper lives in namelist_model (forge side) so
 # the executor can share it.
 from cstar.applications.forge.namelist_model import (
-    GPU_PRECHECK_SECTIONS,
     BgcMode,
     NamelistConsistencyError,
     bgc_mode_from_cppdefs,
@@ -98,17 +97,20 @@ from cstar.applications.forge.namelist_model import (
     check_cdr_lite_sections,
     check_cdr_output_sections,
     check_cdr_releases,
-    check_constant_fe,
     check_diagnostics_pio,
     check_forcing_coverage,
+    check_gpu_settings,
     check_marbl_bgc_inputs,
+    check_marbl_bgc_needs_marbl,
     check_marbl_only_outputs,
     check_marbl_step_averages,
     check_output_cadence,
     check_output_streams_divide_rst,
+    check_parabolic_splines,
     check_restoring_flux_output,
     check_rst_period_divisible,
     check_settings_supported,
+    check_tracer_advection,
     check_upscaled_cdr_lite_tracer_counts,
     cppdefs_for_precheck,
     drop_shared_ts_output_keys,
@@ -134,13 +136,11 @@ from cstar.applications.forge.source_registry import (
 from cstar.applications.ucla_roms_gpu.models import APP_NAME as GPU_APP_NAME
 from cstar.base.utils import netcdf_format
 from cstar.roms.namelist import (
-    gpu_namelist_schema_for_ref,
     is_commit_hash,
     roms_version_from_ref,
 )
 from cstar.roms.precheck import (
     AVERAGES_END_ON_MARBL_STEP_MIN_ROMS,
-    check_gpu_features,
     is_whole_multiple,
     marbl_step,
 )
@@ -1558,7 +1558,7 @@ def build_forge_blueprint(
     # understand. Silent here for a switched-off section: this is the expected
     # shared-OutputSpec case. A section whose enable switch is on raises
     # instead -- the pinned release cannot honor it.
-    prune_version_gated_sections(settings, settings_cls)
+    prune_version_gated_sections(settings, settings_cls, application=application)
     check_settings_supported(settings, settings_cls)
 
     # ----- CDR tracer / gas-exchange output consistency (ucla-roms >= 0.7.0) --
@@ -1622,14 +1622,21 @@ def build_forge_blueprint(
         bgc_mode_is_marbl=settings["cppdefs"].get("marbl", False),
     )
 
-    # ----- constant iron needs MARBL -----------------------------------------
+    # ----- constant iron and the tendency filter need MARBL ------------------
     # marbl_bgc stays in a non-MARBL build's settings (the ModelSpec default), so
-    # an override can request marbl_bgc.use_constant_fe there. Keyed on the merged
-    # cppdefs, like the tracer count above, so it agrees with configure_build.
-    check_constant_fe(
+    # an override can request marbl_bgc.use_constant_fe or marbl_tendency_limit
+    # there. Keyed on the merged cppdefs, like the tracer count above, so it
+    # agrees with configure_build.
+    check_marbl_bgc_needs_marbl(
         settings.get("marbl_bgc") or {},
         bgc_mode_is_marbl=settings["cppdefs"].get("marbl", False),
     )
+
+    # ----- tracer advection vs the settings ROMS stops on it with ------------
+    # Read off the merged settings (cppdefs, param, diagnostics, upscale_output),
+    # like configure_build; from 0.18.0 the spline switch is refused.
+    check_parabolic_splines(settings["cppdefs"], settings_cls=settings_cls)
+    check_tracer_advection(settings)
 
     # ----- DIAGNOSTICS with ParallelIO needs ucla-roms >= 0.13.1 -------------
     # Keyed on the merged cppdefs (use_pio set above, diagnostics from the ModelSpec
@@ -2014,17 +2021,7 @@ def _check_gpu_target(
             "This run cannot use the experimental roms-marbl-gpu target:\n  - "
             + "\n  - ".join(problems)
         )
-    canonical = canonical_output_sections_for_precheck(
-        settings,
-        settings_cls,
-        sections=GPU_PRECHECK_SECTIONS,
-        cppdefs=settings["cppdefs"],
-    )
-    with warnings.catch_warnings():
-        # The ref was probed once already (namelist_ref_for_application).
-        warnings.simplefilter("ignore", UserWarning)
-        schema = gpu_namelist_schema_for_ref(roms_ref)
-    check_gpu_features(canonical, schema)
+    check_gpu_settings(settings, settings_cls, roms_ref)
 
 
 def _build_forcing(

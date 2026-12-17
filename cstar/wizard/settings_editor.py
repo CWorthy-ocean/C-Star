@@ -24,9 +24,11 @@ from cstar.applications.forge.namelist_model import (
     version_gated_section_names,
 )
 from cstar.applications.forge.resolve import PARTIAL_OUTPUT_SECTIONS
+from cstar.roms.namelist import default_vertical_scheme
 from cstar.wizard.fields import (
     _BOOL_DROPDOWN_FIELDS,
     _base_type,
+    _dd_values,
     _is_optional_number_widget,
     _is_optional_numeric,
     _literal_choices,
@@ -239,8 +241,11 @@ _FORCED_ON_BY_BGC_MODE: dict[str, dict[tuple[str, str], str]] = {
 # (``roms-marbl-0.8-default``, ``roms-marbl-0.9-default``, ``roms-marbl-0.10-default``,
 # ``roms-marbl-0.11-default``, ``roms-marbl-0.12-default``, ``roms-marbl-0.13-default``,
 # ``roms-marbl-0.14-default``, ``roms-marbl-0.15-default``, ``roms-marbl-0.16-default``,
-# ``roms-marbl-0.17-default``) -- the editor type-infers a checkbox from
-# the composed bool, so a spec that omits the key shows no widget for it.
+# ``roms-marbl-0.17-default``, ``roms-marbl-0.18-default``) -- the editor type-infers
+# a checkbox from the composed bool, so a spec that omits the key shows no widget for it.
+# From ucla-roms 0.18.0 splines are ``tracer_advection``'s ``spline`` vertical scheme
+# and Forge refuses ``parabolic_splines`` on (``check_parabolic_splines``), so
+# ``_apply_field_rules`` shows that switch there only while it is on.
 #
 # ``bgc``/``marbl_bgc`` are SPLIT at field granularity along the existing
 # ``PARTIAL_OUTPUT_SECTIONS`` seam (the same split the OutputSpec dropdown seeds):
@@ -253,6 +258,9 @@ _ADVANCED_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "lateral_visc",
             "vertical_mixing",
             "tracer_diff2",
+            # ucla-roms >= 0.18.0, the tracer advection schemes; renders only for
+            # ModelSpecs that declare it.
+            "tracer_advection",
             "bottom_drag",
             # v_sponge's own field is a first-class domain property with a dedicated
             # widget in "Domain-derived properties" (self.v_sponge), left out of this
@@ -366,6 +374,12 @@ _SECTION_NOTES: dict[str, str] = {
         "Child grids, extraction period and files come from the nesting options "
         "in the Grid card."
     ),
+    # What ucla-roms' namelist.nml says the vertical schemes are (0.18.0).
+    "tracer_advection": (
+        "Vertical schemes: u3 is a C4 predictor with a U3 corrector, c4 uses C4 in "
+        "both steps, and spline uses parabolic splines. With hsimt or mpdata, the "
+        "horizontal scheme advects vertically too."
+    ),
 }
 
 
@@ -380,6 +394,14 @@ _TS_DIAGNOSTICS_FLAGS = (("ts_output", "wrt_temp_dia"), ("ts_output", "wrt_salt_
 # The ``implicit_fs`` settings read only with ``fs_mode`` other than split (``fs_verbose``
 # also matters in split mode); named for ``_apply_field_rules``.
 _IMPLICIT_FS_SOLVER_FIELDS = ("fs_nsub", "fs_rho_inf", "fs_tol")
+# The ``tracer_advection`` vertical schemes, each read only while its block's
+# horizontal scheme is ``u3`` (the others advect vertically too): hidden while the
+# horizontal scheme is not ``u3`` and the vertical one is ``default``; named for
+# ``_apply_field_rules``.
+_TRACER_ADVECTION_BLOCKS = (
+    ("active_horizontal", "active_vertical"),
+    ("passive_horizontal", "passive_vertical"),
+)
 
 # List settings long enough to need a wrapping text area, so the whole list shows.
 _MULTILINE_LIST_FIELDS = frozenset(
@@ -1166,6 +1188,9 @@ class _SettingsEditor:
         # _register_field_rule_observers) so a sync-driven value push never mutates
         # a sibling widget the way a real user edit is allowed to.
         self._syncing_internal = False
+        # True while _label_default_option swaps a dropdown's options and puts its
+        # value back: neither change is an edit, nor a reason to re-run the rules.
+        self._relabeling = False
         # One per output-table row, refreshed when the run window changes.
         self._readouts: list[_StreamReadout] = []
         panes, titles = [], []
@@ -1216,9 +1241,14 @@ class _SettingsEditor:
                 widget.disabled = True
                 widget.tooltip = f"{widget.tooltip or ''} {why}".strip()
         if on_edit is not None:
+
+            def _edited(section: str, field: str | None) -> None:
+                if not self._relabeling:
+                    on_edit(section, field)
+
             for (section, field), (widget, _base) in self._widgets.items():
                 widget.observe(
-                    lambda _ch, s=section, f=field: on_edit(s, f), names="value"
+                    lambda _ch, s=section, f=field: _edited(s, f), names="value"
                 )
         self._register_field_rule_observers()
         self._apply_field_rules()
@@ -1349,7 +1379,7 @@ class _SettingsEditor:
                         # A Dropdown refuses a value outside its options (a
                         # hand-edited blueprint); the validation reports it.
                         options = getattr(widget, "options", None)
-                        if options is None or value in options:
+                        if options is None or value in _dd_values(widget):
                             widget.value = base(value)
                 except (ValueError, TypeError):
                     pass
@@ -1369,13 +1399,20 @@ class _SettingsEditor:
         """
 
         def _rerun(_change=None):
-            self._apply_field_rules()
+            if not self._relabeling:
+                self._apply_field_rules()
 
         keys = [
             ("ocean_vars", "wrt_file_rst"),
             ("ocean_vars", "monthly_restarts"),
             ("marbl_bgc", "use_constant_fe"),
             ("implicit_fs", "fs_mode"),
+            *[
+                ("tracer_advection", key)
+                for block in _TRACER_ADVECTION_BLOCKS
+                for key in block
+            ],
+            ("cppdefs", "parabolic_splines"),
             _DIAGNOSTICS_SWITCH,
             ("diagnostics", "diag_trc"),
         ]
@@ -1406,10 +1443,37 @@ class _SettingsEditor:
 
             monthly_entry[0].observe(_force_wrt_on_monthly, names="value")
 
+    def _label_default_option(self, widget: Any, scheme: str) -> None:
+        """Label ``widget``'s ``'default'`` option with the ``scheme`` it stands for,
+        e.g. ``default (u3)``, keeping the selection.
+
+        Replacing a dropdown's options resets its value to the first option, so
+        the value is put back while :attr:`_relabeling` keeps both changes from
+        counting as edits. A Text box (a hand-edited value outside the choices)
+        is left alone.
+        """
+        if not hasattr(widget, "options"):
+            return
+        options = tuple(
+            (f"default ({scheme})" if value == "default" else value, value)
+            for value in _dd_values(widget)
+        )
+        if tuple(widget.options) == options:
+            return
+        value = widget.value
+        self._relabeling = True
+        try:
+            widget.options = options
+            widget.value = value
+        finally:
+            self._relabeling = False
+
     def _apply_field_rules(self) -> None:
         """Show/hide and enable/disable ocean_vars/CDR-output-stream widgets (and
-        ``marbl_bgc.constant_fe_value``, the ``implicit_fs`` solver settings) from
-        their CURRENT values -- never mutates a value, only visibility/``disabled``.
+        ``marbl_bgc.constant_fe_value``, the ``implicit_fs`` solver settings, the
+        ``tracer_advection`` vertical schemes, ``cppdefs.parabolic_splines`` from
+        0.18.0) from their CURRENT values -- never mutates a value, only visibility/``disabled``
+        and the label of the vertical schemes' ``'default'`` option.
 
         Rationale: the dependent fields are meaningless (and ignored by the
         namelist) once their master switch is off, and `output_period_*` has no
@@ -1458,6 +1522,29 @@ class _SettingsEditor:
                 _show(
                     self._widgets.get(("implicit_fs", solver_field)),
                     fs_mode[0].value != FS_MODE_SPLIT,
+                )
+
+        # From ucla-roms 0.18.0 (the tiers with tracer_advection) splines are a
+        # vertical scheme and Forge refuses the switch: it shows only while on, so
+        # a loaded blueprint's can be turned off. Forge writes it off there, so a
+        # vertical "default" is never splines.
+        splines_superseded = "tracer_advection" in self._settings_cls.model_fields
+        splines = self._widgets.get(("cppdefs", "parabolic_splines"))
+        if splines_superseded:
+            _show(splines, bool(splines and splines[0].value))
+        for horizontal, vertical in _TRACER_ADVECTION_BLOCKS:
+            master = self._widgets.get(("tracer_advection", horizontal))
+            dependent = self._widgets.get(("tracer_advection", vertical))
+            if master is not None and dependent is not None:
+                # A non-default vertical scheme stays visible, so a conflict the
+                # validation names can be fixed.
+                _show(
+                    dependent,
+                    master[0].value == "u3" or dependent[0].value != "default",
+                )
+                self._label_default_option(
+                    dependent[0],
+                    default_vertical_scheme(master[0].value, parabolic_splines=False),
                 )
 
         for section, master_flag in _CDR_STREAM_MASTER_FLAGS.items():

@@ -21,9 +21,9 @@ RUN_START = datetime(2012, 1, 1, 12)
 RUN_END = datetime(2012, 1, 1, 13)
 MODEL_REFERENCE_DATE = datetime(2000, 1, 1)
 DT = 60.0
-MODEL_SPEC = "roms-marbl-0.17-default"
-PINNED_ROMS_REF = "0.17.1"
-# the ucla-roms ref the bundled ``roms-marbl-0.17-default`` ModelSpec pins
+MODEL_SPEC = "roms-marbl-0.18-default"
+PINNED_ROMS_REF = "0.18.0"
+# the ucla-roms ref the bundled ``roms-marbl-0.18-default`` ModelSpec pins
 ROMS_REF = os.environ.get("CSTAR_IT_ROMS_REF") or PINNED_ROMS_REF
 """The ucla-roms ref under test; ``CSTAR_IT_ROMS_REF`` is the weekly extended workflow's override."""
 UCLA_ROMS_URL = "https://github.com/CWorthy-ocean/ucla-roms.git"
@@ -126,10 +126,10 @@ FORGE_CASES = {
         cdr={"mode": "simple", "cdr_forcing": CDR_LITE_FORCING},
     ),
     "blend": ForgeCase("na-test-8x8", "test-glorys-era5-blend"),
-    # experimental: roms-marbl-gpu 0.2.0
+    # experimental: roms-marbl-gpu 0.3.1
     "gpu": ForgeCase(
         "na-test-8x8",
         "test-glorys-era5-unified",
-        model_spec="roms-marbl-gpu-0.2.0-default",
+        model_spec="roms-marbl-gpu-0.3.1-default",
     ),
 }

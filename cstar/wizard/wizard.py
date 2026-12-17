@@ -1649,7 +1649,9 @@ class ForgeBlueprintWizard:
             loaded_problems = [str(exc)]
         else:
             loaded_problems = validate_run_time_sections(
-                cfg.model_settings, roms_ref=schema_ref
+                cfg.model_settings,
+                roms_ref=schema_ref,
+                application=cfg.emitted_application,
             )
         with self._suspend():
             # One call per card, in page order. The Model card loads before the Run
@@ -2024,7 +2026,9 @@ class ForgeBlueprintWizard:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             section_problems = validate_run_time_sections(
-                cfg.model_settings, roms_ref=effective_roms_ref
+                cfg.model_settings,
+                roms_ref=effective_roms_ref,
+                application=cfg.emitted_application,
             )
         # What the run would use that nothing refuses but its author likely did not
         # mean (zero BGC inputs on an older ucla-roms). The resolver only logs these,
