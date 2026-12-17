@@ -7312,6 +7312,8 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.15-default", True),
         ("roms-marbl-0.16-default", True),
         ("roms-marbl-0.17-default", True),
+        # roms-marbl-gpu reads no cppdefs.opt, so its spec has no compile-time stage.
+        ("roms-marbl-gpu-0.2.0-default", None),
     ],
 )
 def test_bundled_modelspec_fast_path_eligibility_by_stage(
@@ -7321,7 +7323,8 @@ def test_bundled_modelspec_fast_path_eligibility_by_stage(
     fetch-and-verify) is decided per stage by comparing each ModelSpec's authored
     ``file_hashes`` against the bundled copy actually shipped with this C-Star
     build. With every bundled ModelSpec pinned at the commit the bundled copy
-    matches, both stages qualify for every spec.
+    matches, both stages qualify for every spec. ``compile_time_fast_path`` is
+    ``None`` for a spec without a compile-time stage.
     """
     from cstar.applications.forge.templates import (
         bundled_template_dir,
@@ -7338,6 +7341,9 @@ def test_bundled_modelspec_fast_path_eligibility_by_stage(
         "templates_run_time": True,
     }
     for stage_field, want_fast_path in expected.items():
+        if want_fast_path is None:
+            assert stage_field not in code
+            continue
         stage = code[stage_field]
         bundled_dir = bundled_template_dir(stage["directory"])
         assert bundled_dir is not None
