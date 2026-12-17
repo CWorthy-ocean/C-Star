@@ -263,6 +263,7 @@ lmd_bkpp = .true.      ! T: with vmix_scheme = 'lmd', the KPP bottom boundary la
 lmd_nonlocal = .true.  ! T: with lmd_kpp, the nonlocal flux of the surface boundary layer
 lmd_rimix = .true.     ! T: with vmix_scheme = 'lmd', interior mixing by shear instability (gradient Richardson number)
 lmd_convec = .false.   ! T: with lmd_rimix, convective adjustment where the Richardson number is negative
+lmd_vsmooth = .true.   ! T: with vmix_scheme = 'lmd', vertical 1-2-1 smoothing of the interior viscosity and diffusivities
 /
 
 &HORIZONTAL_MIXING_SETTINGS                                          !scalars.F90

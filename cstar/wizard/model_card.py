@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 _DEFAULT_MODEL = "roms-marbl-0.17-default"
 
 # The same for the experimental GPU application (roms-marbl-gpu).
-_DEFAULT_GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+_DEFAULT_GPU_MODEL = "roms-marbl-gpu-0.3.1-default"
 
 # The model each application preselects (see `ModelCard._preferred_model`).
 _DEFAULT_MODELS: Final[dict[str, str]] = {

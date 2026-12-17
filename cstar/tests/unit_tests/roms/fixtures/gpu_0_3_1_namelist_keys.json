@@ -1,5 +1,5 @@
 {
-  "source": "roms-marbl-gpu 0.3.0 (7db559c)",
+  "source": "roms-marbl-gpu 0.3.1 (a381cfc)",
   "how": "Every `namelist /<group>/ <keys>` declaration in src/ (continuation lines joined, lower case); a group read in two places lists the union. The GPU model stops at the read on a key it does not declare in a group it reads, and at start-up on a group no reader knows.",
   "groups": {
     "basic_output_settings": [
@@ -378,6 +378,7 @@
       "lmd_kpp",
       "lmd_nonlocal",
       "lmd_rimix",
+      "lmd_vsmooth",
       "vmix_scheme"
     ],
     "zslice_settings": [

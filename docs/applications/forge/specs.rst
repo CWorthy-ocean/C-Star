@@ -127,8 +127,9 @@ A ModelSpec file has this shape:
    template out of the blueprint. A spec pinned to such a release may omit
    ``templates_compile_time``, but keeping it lets you set an older ucla-roms
    version on that model; a spec pinned to an earlier release needs it.
-   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so
-   ``roms-marbl-gpu-0.2.0-default`` has no ``templates_compile_time``.
+   roms-marbl-gpu 0.2.0 and later read no ``cppdefs.opt`` either, so the GPU
+   specs (``roms-marbl-gpu-0.3.1-default``, the default, and
+   ``roms-marbl-gpu-0.2.0-default``) have no ``templates_compile_time``.
    Templates are pinned to a commit and, per file,
    to a checksum of its content, so a model spec always renders with the
    templates it was validated against even as C-Star's bundled copy moves on.
@@ -220,6 +221,7 @@ Tracer advection and other 0.18 settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A model pinned to ucla-roms 0.18.0 or later, such as ``roms-marbl-0.18-default``,
+or to roms-marbl-gpu 0.3.1 or later, such as ``roms-marbl-gpu-0.3.1-default``,
 has three more settings, in the blueprint's ``model_settings`` or in the wizard's
 "Physics & subgrid tuning" pane (``marbl_tendency_limit`` is in its
 "Biogeochemistry (BGC / MARBL)" pane):
@@ -245,7 +247,8 @@ ROMS stops on: ``u3`` or ``c4`` vertical with ``cppdefs.parabolic_splines`` (use
 ``spline`` instead), ``mpdata`` or the limiter with CDR-LiTE tracers, and
 ``hsimt``, ``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
 ``hsimt``, ``mpdata`` and the limiter add work per step; ``mpdata`` is the
-most expensive. A model pinned to an earlier release refuses any of these
+most expensive. The GPU model has no parabolic splines, so Forge refuses ``spline``
+for it. A model pinned to an earlier release refuses any of these
 settings off its default.
 
 To load a ModelSpec file into a validated object from Python, see

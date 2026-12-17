@@ -2875,18 +2875,18 @@ class ForgeExecutor(BaseModel):
         # any build side effects (the mkdir/render calls just below), so it
         # can't reuse an object built later in this method.)
         gpu = self.emitted_application == GPU_APP_NAME
-        with warnings.catch_warnings():
-            # The ref was probed once already (namelist_ref_for_application).
-            warnings.simplefilter("ignore", UserWarning)
-            gpu_schema = gpu_namelist_schema_for_ref(code_roms_ref) if gpu else None
         if gpu or output_precheck_applies_to(settings_cls):
             rt = settings_cls.model_validate(self._settings_run_time)
             nml = build_namelist(
                 rt, n_tracers, self._settings_compile_time.get("cppdefs", {})
             )
-        if gpu_schema is not None:
+        if gpu:
             # The GPU model's own limits (stored blueprints reach here without
             # re-resolving): features and values it stops on, array sizes.
+            with warnings.catch_warnings():
+                # The ref was probed once already (namelist_ref_for_application).
+                warnings.simplefilter("ignore", UserWarning)
+                gpu_schema = gpu_namelist_schema_for_ref(code_roms_ref)
             check_gpu_features(nml, gpu_schema)
             check_gpu_array_sizes(nml)
         if output_precheck_applies_to(settings_cls):
@@ -2992,9 +2992,6 @@ class ForgeExecutor(BaseModel):
             # the legacy (< 0.4.0) schema.
             roms_ref=effective_roms_ref,
             cppdefs=self._settings_compile_time.get("cppdefs", {}),
-            # The GPU model re-reads the file with its own schema, which can lack
-            # a key of the tier Forge writes (checked above).
-            reader=gpu_schema,
         )
 
         # Build the run-time code descriptor: namelist + any copied static files.

@@ -271,7 +271,7 @@ def _nested_config_at_1800():
 
 
 GPU_APP = "ucla_roms_gpu"
-GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+GPU_MODEL = "roms-marbl-gpu-0.3.1-default"
 
 
 def _gpu_wizard(catalog=None) -> ForgeBlueprintWizard:

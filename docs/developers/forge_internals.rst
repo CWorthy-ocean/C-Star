@@ -554,7 +554,7 @@ older ROMS stops on a key it doesn't know.
   ``RomsNamelistV0_5_0`` and ``RomsNamelistV0_17_0`` subclass
   ``RomsNamelistBase``: ``namelist_schema_release`` orders the tiers by the
   registry, not by inheritance. The GPU model's tiers have a registry of their
-  own, whose 0.2.0 and 0.3.0 schemas subclass the 0.17.0 and 0.18.0 tiers (`The
+  own, whose 0.2.0 and 0.3.1 schemas subclass the 0.17.0 and 0.18.0 tiers (`The
   GPU target (experimental)`_).
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
@@ -627,25 +627,25 @@ means that one for such a Forge blueprint.
 - **Namelists.** ``GPU_NAMELIST_SCHEMA_REGISTRY`` in ``cstar/roms/namelist.py``
   is keyed on roms-marbl-gpu releases, and ``gpu_namelist_schema_for_ref``
   selects from it. Each release reads the namelist of one ucla-roms release:
-  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, from 0.2.0
-  ``RomsGpuNamelistV0_2_0``, a subclass of ``RomsNamelistV0_17_0`` that adds the
-  GPU tuning keys of ``&IMPLICIT_FS``, and from 0.3.0 ``RomsGpuNamelistV0_3_0``,
-  the same on ``RomsNamelistV0_18_0`` without ``lmd_vsmooth``. A change to the
-  0.17.0 or 0.18.0 tier therefore changes what the GPU model is given, and the
-  GPU model stops on a key it does not know. Forge builds the 0.18.0 namelist for
-  a 0.3.0 pin and writes it without the keys the GPU schema lacks
-  (``RomsNamelistBase.write(reader=)``); ``lmd_vsmooth = false`` and a
-  ``'spline'`` tracer-advection scheme, which the GPU cannot run, are stops of the
-  0.3.0 guard in ``cstar.roms.precheck``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.0)
-  is the newest release C-Star has checked and
-  ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it drives. The comment
-  above the registry is the recipe for a release that moves to a newer ucla-roms
-  namelist.
+  ``RomsNamelistV0_11_0`` up to v0.1.3-beta, ``RomsGpuNamelistV0_2_0`` for 0.2.0
+  and 0.3.0 (a subclass of ``RomsNamelistV0_17_0`` that adds the GPU tuning keys
+  of ``&IMPLICIT_FS``; 0.3.0 has no ``lmd_vsmooth``, so it cannot read the 0.18.0
+  namelist whole), and from 0.3.1 ``RomsGpuNamelistV0_3_1``, the same on
+  ``RomsNamelistV0_18_0``. A change to the 0.17.0 or 0.18.0 tier therefore
+  changes what the GPU model is given, and the GPU model stops on a key it does
+  not know. A ``'spline'`` tracer-advection scheme, which the GPU cannot run, is
+  a stop of the 0.3.1 guard in ``cstar.roms.precheck``; the resolver and the
+  stored-blueprint check (``blueprint_problems``) both run it through
+  ``check_gpu_settings``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.1) is the newest
+  release C-Star has checked and ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the
+  oldest it drives. The comment above the registry is the recipe for a release
+  that moves to a newer ucla-roms namelist.
 - **Forge.** A ModelSpec with ``application: ucla_roms_gpu``
-  (``roms-marbl-gpu-0.2.0-default``) makes the resolver set the Forge blueprint's
+  (``roms-marbl-gpu-0.3.1-default``, and the older ``roms-marbl-gpu-0.2.0-default``)
+  makes the resolver set the Forge blueprint's
   ``emitted_application``. ``namelist_ref_for_application`` maps the
   roms-marbl-gpu pin to the ucla-roms release whose tier Forge writes (0.17.0
-  for 0.2.0, 0.18.0 for 0.3.0) and refuses a release that reads ``cppdefs.opt``, so Forge emits
+  for 0.2.0 and 0.3.0, 0.18.0 for 0.3.1) and refuses a release that reads ``cppdefs.opt``, so Forge emits
   GPU blueprints for 0.2.0 and later only (the GPU spec has no compile-time
   template, see :doc:`forge_templates`).
   ``ForgeBlueprint._application_fits_partitioning`` requires
@@ -653,7 +653,7 @@ means that one for such a Forge blueprint.
   ``domain.partitioning.nodes`` and ``writers_per_node`` set the emitted
   blueprint's ``tiling`` and are refused for ``ucla_roms``.
 - **Tests.** The Tier 1 ``gpu`` case (``forge/test_forge_gpu.py``) runs Forge
-  for roms-marbl-gpu 0.2.0 without building the model and compares the emitted
+  for roms-marbl-gpu 0.3.1 without building the model and compares the emitted
   namelist and blueprint with ``golden_namelist_gpu.nml`` and
   ``golden_blueprint_gpu.yaml``.
 

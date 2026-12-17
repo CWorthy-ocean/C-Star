@@ -455,10 +455,10 @@ class TestNestedChildrenProblems:
         assert [p for p in problems if "longer than 12 characters" in p], problems
 
     def test_two_gpu_children(self) -> None:
-        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3, "salish": 3})
+        bp = self._saved("roms-marbl-gpu-0.3.1-default", {"monterey": 3, "salish": 3})
         problems = blueprint_problems(bp)
         assert [p for p in problems if "roms-marbl-gpu" in p], problems
 
     def test_one_gpu_child_with_any_name_is_clean(self) -> None:
-        bp = self._saved("roms-marbl-gpu-0.2.0-default", {"monterey": 3})
+        bp = self._saved("roms-marbl-gpu-0.3.1-default", {"monterey": 3})
         assert blueprint_problems(bp) == []

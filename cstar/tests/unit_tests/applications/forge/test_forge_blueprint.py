@@ -7474,6 +7474,7 @@ def test_resolved_templates_carry_modelspec_authored_hashes():
         ("roms-marbl-0.18-default", True),
         # roms-marbl-gpu reads no cppdefs.opt, so its spec has no compile-time stage.
         ("roms-marbl-gpu-0.2.0-default", None),
+        ("roms-marbl-gpu-0.3.1-default", None),
     ],
 )
 def test_bundled_modelspec_fast_path_eligibility_by_stage(

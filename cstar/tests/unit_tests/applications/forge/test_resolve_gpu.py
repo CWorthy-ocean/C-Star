@@ -2,7 +2,7 @@
 
 The bundled GPU spec (roms-marbl-gpu 0.2.0) resolves, records the application, and
 keys its tier on the ucla-roms release roms-marbl-gpu reads (0.17.0; 0.18.0 for a
-0.3.0 pin, which has no lmd_vsmooth and no 'spline' scheme). What the GPU
+0.3.1 pin, which has no parabolic splines; a 0.3.0 pin reads the 0.17.0 one). What the GPU
 model stops on at start-up, including the former CPP keys that the 0.17 namelist
 takes as its own keys, is refused at resolve time, before any input is generated.
 """
@@ -34,6 +34,7 @@ if t.TYPE_CHECKING:
 
 _SPECS = Path(cstar.catalog.__file__).parent / "bundled" / "specs" / "ModelSpec"
 _GPU_MODEL = "roms-marbl-gpu-0.2.0-default"
+_GPU_MODEL_0_3_1 = "roms-marbl-gpu-0.3.1-default"
 _CPU_MODEL = "roms-marbl-0.17-default"
 _GRID_KWARGS = {
     "nx": 8,
@@ -85,21 +86,11 @@ def _spec_with(tmp_path: Path, **cppdefs: t.Any) -> Path:
 
 
 def _spec_0_3_0(tmp_path: Path) -> Path:
-    """A copy of the bundled GPU ModelSpec pinned to roms-marbl-gpu 0.3.0 (the bundled
-    spec stays on 0.2.0), with the 0.18 settings of ``roms-marbl-0.18-default``.
+    """The 0.2.0 GPU ModelSpec pinned to roms-marbl-gpu 0.3.0, which reads the
+    0.17.0 namelist.
     """
     data = yaml.safe_load((_SPECS / f"{_GPU_MODEL}.yaml").read_text())
     data["code"]["roms"]["commit"] = "0.3.0"
-    settings = data["model_settings"]
-    settings["vertical_mixing"]["lmd_vsmooth"] = True
-    settings["tracer_advection"] = {
-        "active_horizontal": "u3",
-        "active_vertical": "default",
-        "passive_horizontal": "u3",
-        "passive_vertical": "default",
-        "passive_posdef_limit": False,
-    }
-    settings["marbl_bgc"]["marbl_tendency_limit"] = "none"
     path = tmp_path / "gpu-0.3.0-spec.yaml"
     path.write_text(yaml.safe_dump(data))
     return path
@@ -229,61 +220,79 @@ def test_gpu_precheck_sections_are_sections_of_the_tier(gpu_bp: ForgeBlueprint) 
     ) == {"tracer_advection"}
 
 
-@pytest.mark.parametrize(("pin", "ref"), [("0.2.0", "0.17.0"), ("0.3.0", "0.18.0")])
+@pytest.mark.parametrize(
+    ("pin", "ref"), [("0.2.0", "0.17.0"), ("0.3.0", "0.17.0"), ("0.3.1", "0.18.0")]
+)
 def test_the_gpu_pin_selects_the_ucla_roms_tier_it_reads(pin: str, ref: str) -> None:
     assert namelist_ref_for_application("ucla_roms_gpu", pin) == ref
 
 
 class TestGpu0_3_0:
-    """roms-marbl-gpu 0.3.0 reads the 0.18.0 namelist but has no ``lmd_vsmooth`` (it
-    always smooths) and no parabolic splines.
+    """roms-marbl-gpu 0.3.0 has no ``lmd_vsmooth``, so it reads the 0.17.0 namelist:
+    Forge's 0.18 settings are refused by the old-tier gates.
     """
 
-    def test_resolves_on_the_0_18_tier_with_the_defaults(self, tmp_path: Path) -> None:
+    def test_resolves_on_the_0_17_tier(self, tmp_path: Path) -> None:
         bp = _resolve(_spec_0_3_0(tmp_path))
         assert bp.emitted_application == "ucla_roms_gpu"
         assert bp.code.roms.commit == "0.3.0"
+        assert validate_run_time_sections(bp.model_settings, roms_ref="0.17.0") == []
+
+    @pytest.mark.parametrize(
+        ("overrides", "text"),
+        [
+            ({"tracer_advection": {"passive_horizontal": "hsimt"}}, "tracer_advection"),
+            ({"marbl_bgc": {"marbl_tendency_limit": "cell"}}, "marbl_tendency_limit"),
+        ],
+    )
+    def test_the_0_18_settings_are_refused(
+        self, tmp_path: Path, overrides: dict[str, t.Any], text: str
+    ) -> None:
+        with pytest.raises(ValueError, match=text):
+            _resolve(_spec_0_3_0(tmp_path), run_time_overrides=overrides)
+
+    def test_a_stored_lmd_vsmooth_off_is_refused_before_any_input(
+        self, tmp_path: Path
+    ) -> None:
+        bp = _resolve(_spec_0_3_0(tmp_path))
+        settings = copy.deepcopy(bp.model_settings)
+        settings["vertical_mixing"]["lmd_vsmooth"] = False
+        stored = bp.model_copy(update={"model_settings": settings})
+        problems = blueprint_problems(stored)
+        assert any("lmd_vsmooth" in p and "always smooths" in p for p in problems)
+
+
+class TestGpu0_3_1:
+    """roms-marbl-gpu 0.3.1 reads the 0.18.0 namelist, ``lmd_vsmooth`` included, but
+    has no parabolic splines.
+    """
+
+    def test_the_bundled_spec_resolves_on_the_0_18_tier(self) -> None:
+        bp = _resolve(_GPU_MODEL_0_3_1)
+        assert bp.emitted_application == "ucla_roms_gpu"
+        assert bp.code.roms.commit == "0.3.1"
         assert validate_run_time_sections(bp.model_settings, roms_ref="0.18.0") == []
 
     @pytest.mark.parametrize("scheme", ["default", "u3", "c4"])
-    def test_a_vertical_scheme_the_gpu_has_resolves(
-        self, tmp_path: Path, scheme: str
-    ) -> None:
+    def test_a_vertical_scheme_the_gpu_has_resolves(self, scheme: str) -> None:
         _resolve(
-            _spec_0_3_0(tmp_path),
+            _GPU_MODEL_0_3_1,
             run_time_overrides={"tracer_advection": {"active_vertical": scheme}},
         )
 
-    def test_lmd_vsmooth_on_is_fine(self, tmp_path: Path) -> None:
-        _resolve(
-            _spec_0_3_0(tmp_path),
-            run_time_overrides={"vertical_mixing": {"lmd_vsmooth": True}},
+    @pytest.mark.parametrize("value", [True, False])
+    def test_lmd_vsmooth_either_way_resolves(self, value: bool) -> None:
+        bp = _resolve(
+            _GPU_MODEL_0_3_1,
+            run_time_overrides={"vertical_mixing": {"lmd_vsmooth": value}},
         )
-
-    @pytest.mark.parametrize("value", [False, "no", "banana"])
-    def test_lmd_vsmooth_off_is_refused_before_any_input(
-        self, tmp_path: Path, value: object
-    ) -> None:
-        with pytest.raises((NamelistConsistencyError, ValueError), match="lmd_vsmooth"):
-            _resolve(
-                _spec_0_3_0(tmp_path),
-                run_time_overrides={"vertical_mixing": {"lmd_vsmooth": value}},
-            )
-
-    def test_lmd_vsmooth_off_names_the_gpu_model(self, tmp_path: Path) -> None:
-        with pytest.raises(NamelistConsistencyError, match="always smooths"):
-            _resolve(
-                _spec_0_3_0(tmp_path),
-                run_time_overrides={"vertical_mixing": {"lmd_vsmooth": False}},
-            )
+        assert bp.model_settings["vertical_mixing"]["lmd_vsmooth"] is value
 
     @pytest.mark.parametrize("block", ["active_vertical", "passive_vertical"])
-    def test_a_spline_scheme_is_refused_before_any_input(
-        self, tmp_path: Path, block: str
-    ) -> None:
+    def test_a_spline_scheme_is_refused_before_any_input(self, block: str) -> None:
         with pytest.raises(NamelistConsistencyError, match=f"{block} = 'spline'"):
             _resolve(
-                _spec_0_3_0(tmp_path),
+                _GPU_MODEL_0_3_1,
                 run_time_overrides={"tracer_advection": {block: "spline"}},
             )
 
@@ -317,40 +326,38 @@ class TestStoredBlueprints:
     """
 
     @staticmethod
-    def _stored(tmp_path: Path, pin: str, edit: dict[str, t.Any]) -> ForgeBlueprint:
-        spec = _spec_0_3_0(tmp_path) if pin == "0.3.0" else None
-        bp = _resolve(spec) if spec else _resolve()
+    def _stored(pin: str, edit: dict[str, t.Any]) -> ForgeBlueprint:
+        bp = _resolve(_GPU_MODEL_0_3_1 if pin == "0.3.1" else _GPU_MODEL)
         settings = copy.deepcopy(bp.model_settings)
         for section, values in edit.items():
             settings.setdefault(section, {}).update(values)
         return bp.model_copy(update={"model_settings": settings})
 
     _CASES: t.ClassVar[list[tuple[str, dict[str, t.Any], str]]] = [
-        ("0.3.0", {"vertical_mixing": {"lmd_vsmooth": False}}, "always smooths"),
-        ("0.3.0", {"vertical_mixing": {"lmd_vsmooth": "false"}}, "always smooths"),
         (
-            "0.3.0",
+            "0.3.1",
             {"tracer_advection": {"active_vertical": "spline"}},
             "active_vertical = 'spline'",
         ),
         (
-            "0.3.0",
+            "0.3.1",
             {"tracer_advection": {"passive_vertical": "spline"}},
             "passive_vertical = 'spline'",
         ),
+        ("0.3.1", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
         ("0.2.0", {"cppdefs": {"parabolic_splines": True}}, "parabolic_splines"),
     ]
 
     @pytest.mark.parametrize(("pin", "edit", "text"), _CASES)
     def test_blueprint_problems_names_the_stop(
-        self, tmp_path: Path, pin: str, edit: dict[str, t.Any], text: str
+        self, pin: str, edit: dict[str, t.Any], text: str
     ) -> None:
-        problems = blueprint_problems(self._stored(tmp_path, pin, edit))
+        problems = blueprint_problems(self._stored(pin, edit))
         assert any(text in p and "GPU model stops" in p for p in problems), problems
 
     @pytest.mark.parametrize(("pin", "edit", "text"), _CASES)
     def test_process_refuses_before_the_executor(
-        self, tmp_path: Path, pin: str, edit: dict[str, t.Any], text: str
+        self, pin: str, edit: dict[str, t.Any], text: str
     ) -> None:
         calls: list[t.Any] = []
 
@@ -359,11 +366,14 @@ class TestStoredBlueprints:
             raise AssertionError("the executor was built")
 
         with pytest.raises(InvalidForgeBlueprintError, match=text):
-            process_forge_blueprint(
-                self._stored(tmp_path, pin, edit), executor_factory=factory
-            )
+            process_forge_blueprint(self._stored(pin, edit), executor_factory=factory)
         assert calls == []
 
-    def test_the_defaults_are_accepted(self, tmp_path: Path) -> None:
-        assert blueprint_problems(self._stored(tmp_path, "0.3.0", {})) == []
-        assert blueprint_problems(self._stored(tmp_path, "0.2.0", {})) == []
+    @pytest.mark.parametrize("value", [False, "false"])
+    def test_lmd_vsmooth_off_is_accepted_on_0_3_1(self, value: object) -> None:
+        stored = self._stored("0.3.1", {"vertical_mixing": {"lmd_vsmooth": value}})
+        assert blueprint_problems(stored) == []
+
+    def test_the_defaults_are_accepted(self) -> None:
+        assert blueprint_problems(self._stored("0.3.1", {})) == []
+        assert blueprint_problems(self._stored("0.2.0", {})) == []

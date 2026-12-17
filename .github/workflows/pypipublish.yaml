@@ -96,6 +96,8 @@ jobs:
               "roms-marbl-0.16-default",
               "roms-marbl-0.17-default",
               "roms-marbl-0.18-default",
+              "roms-marbl-gpu-0.2.0-default",
+              "roms-marbl-gpu-0.3.1-default",
           }
           missing_specs = expected_specs - found_specs
           assert not missing_specs, f"missing bundled ModelSpecs: {sorted(missing_specs)}"

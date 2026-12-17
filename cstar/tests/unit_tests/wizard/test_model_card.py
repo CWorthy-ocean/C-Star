@@ -24,6 +24,8 @@ from cstar.tests.unit_tests.wizard.helpers import (
 from cstar.wizard.fields import _dd_values
 from cstar.wizard.wizard import ForgeBlueprintWizard
 
+GPU_MODEL_0_2_0 = "roms-marbl-gpu-0.2.0-default"
+
 
 def test_roms_ref_prefilled_and_placed_next_to_model_dropdown():
     """ucla-roms ref is prefilled from the selected model's pinned default
@@ -184,7 +186,7 @@ class TestOceanModelChoice:
         assert GPU_MODEL not in _dd_values(card.model_dd)
 
         card.application_dd.value = GPU_APP
-        assert _dd_values(card.model_dd) == [GPU_MODEL]
+        assert _dd_values(card.model_dd) == [GPU_MODEL_0_2_0, GPU_MODEL]
 
         card.application_dd.value = card.application_dd.options[0][1]
         listed = _dd_values(card.model_dd)
@@ -200,7 +202,7 @@ class TestOceanModelChoice:
         assert set(archived) <= set(_dd_values(card.model_dd))
         assert GPU_MODEL not in _dd_values(card.model_dd)
         card.application_dd.value = GPU_APP
-        assert _dd_values(card.model_dd) == [GPU_MODEL]
+        assert _dd_values(card.model_dd) == [GPU_MODEL_0_2_0, GPU_MODEL]
 
     def test_gpu_hides_the_marbl_ref(self):
         wiz = ForgeBlueprintWizard()
@@ -226,7 +228,7 @@ class TestOceanModelChoice:
         card = wiz.model_card
         # the GPU ref is a roms-marbl-gpu release, read in ucla-roms' vocabulary
         assert card.default_roms_ref() != card.effective_roms_ref()
-        assert card.effective_roms_ref() == "0.17.0"
+        assert card.effective_roms_ref() == "0.18.0"
 
     def test_a_spec_that_cannot_be_read_stays_listed(self, monkeypatch):
         wiz = ForgeBlueprintWizard()

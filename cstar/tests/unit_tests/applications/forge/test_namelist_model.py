@@ -4164,19 +4164,44 @@ def test_check_tracer_advection_reads_flags_as_the_namelist_does(settings, secti
 
 @pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
 @pytest.mark.parametrize(
-    "section", [{"pasive_horizontal": "mpdata"}, {"mpdata_iters": 2}]
+    ("section", "hint"),
+    [
+        (
+            {"pasive_horizontal": "mpdata"},
+            "did you mean tracer_advection.passive_horizontal",
+        ),
+        ({"mpdata_iters": 2}, ""),
+    ],
 )
-def test_pre_0_18_0_tiers_reject_a_tracer_advection_key_they_do_not_model(
-    settings_cls, section
+def test_pre_0_18_0_tiers_report_a_tracer_advection_key_that_is_no_setting(
+    settings_cls, section, hint
 ):
-    """A key outside ``TracerAdvectionCfg`` is refused on 0.18, so it is not
-    pruned silently below it.
+    """A key outside ``TracerAdvectionCfg`` is refused on 0.18 as unknown, so it is
+    reported as not a Forge setting, not as a request that needs 0.18.0.
     """
     settings = {"tracer_advection": dict(section)}
     (key,) = section
-    with pytest.raises(ValueError, match=rf"tracer_advection\.{key}") as exc:
+    with pytest.raises(
+        ValueError, match=rf"not Forge settings.*tracer_advection\.{key}"
+    ) as exc:
         prune_version_gated_sections(settings, settings_cls)
-    assert "tracer_advection needs ucla-roms >= 0.18.0" in str(exc.value)
+    assert hint in str(exc.value)
+    assert "needs ucla-roms" not in str(exc.value)
+    assert settings == {"tracer_advection": section}
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+def test_pre_0_18_0_tiers_list_a_request_and_an_unknown_key_separately(settings_cls):
+    settings = {"tracer_advection": {"passive_posdef_limit": True, "mpdata_iters": 2}}
+    with pytest.raises(ValueError) as exc:
+        prune_version_gated_sections(settings, settings_cls)
+    message = str(exc.value)
+    assert "tracer_advection.passive_posdef_limit enabled" in message
+    assert "tracer_advection needs ucla-roms >= 0.18.0" in message
+    assert (
+        "not Forge settings (unknown settings keys): tracer_advection.mpdata_iters"
+        in message
+    )
 
 
 def test_prune_reports_a_case_variant_as_a_misspelling_only():

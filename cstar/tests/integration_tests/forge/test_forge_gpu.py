@@ -1,8 +1,8 @@
 """Tier 1: forge input generation for an experimental ``ucla_roms_gpu`` blueprint.
 
-The ``gpu`` case (roms-marbl-gpu 0.2.0) runs ``process_forge_blueprint`` once against real roms-tools (no
+The ``gpu`` case (roms-marbl-gpu 0.3.1) runs ``process_forge_blueprint`` once against real roms-tools (no
 ROMS build, no run) and the tests inspect the emitted ``ucla_roms_gpu`` blueprint, the
-rendered namelist (the ucla-roms 0.17.0 namelist, which replaces ``cppdefs.opt``).
+rendered namelist (the ucla-roms 0.18.0 namelist, which replaces ``cppdefs.opt``).
 
 Regenerate the goldens after an intentional change with
 ``UPDATE_GOLDEN=1 pytest cstar/tests/integration_tests/forge/test_forge_gpu.py``
@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 from cstar.applications.ucla_roms_gpu.models import UclaRomsGpuBlueprint
 from cstar.cli.blueprint.check import app as check_app
 from cstar.orchestration.serialization import load_blueprint
-from cstar.roms.namelist import RomsGpuNamelistV0_2_0, gpu_namelist_schema_for_ref
+from cstar.roms.namelist import RomsGpuNamelistV0_3_1, gpu_namelist_schema_for_ref
 from cstar.roms.precheck import check_gpu_array_sizes, check_gpu_features
 from cstar.tests.integration_tests.forge.test_forge_inputs import (
     Run,
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.requires_tools("nccopy")  # converts the input files to CDF-5
 
 FIXTURES = Path(__file__).parent / "fixtures"
-GPU_REF = "0.2.0"
+GPU_REF = "0.3.1"
 
 
 @pytest.fixture(scope="module")
@@ -108,7 +108,7 @@ class TestGpuRenderedFiles:
     """What the executor wrote beside the blueprint."""
 
     def test_no_cppdefs_rendered(self, run: Run) -> None:
-        # the 0.17 namelist takes every former CPP key; nothing is rendered for the build
+        # the 0.18 namelist takes every former CPP key; nothing is rendered for the build
         compile_time = run.working_dir / "builds" / "compile-time"
         assert not compile_time.exists() or not list(compile_time.iterdir())
 
@@ -119,11 +119,11 @@ class TestGpuRenderedFiles:
 
 
 class TestGpuNamelist:
-    """The rendered ``namelist.nml``, the ucla-roms 0.17.0 tier the GPU 0.2.0 reads."""
+    """The rendered ``namelist.nml``, the ucla-roms 0.18.0 tier the GPU 0.3.1 reads."""
 
     def test_schema_and_checks(self, run: Run) -> None:
         schema = gpu_namelist_schema_for_ref(GPU_REF)
-        assert schema is RomsGpuNamelistV0_2_0
+        assert schema is RomsGpuNamelistV0_3_1
         nml = schema.read(_namelist_path(run))
         assert nml.time_stepping.dt > 0
         check_gpu_features(nml, schema)

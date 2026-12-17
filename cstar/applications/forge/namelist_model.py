@@ -2233,8 +2233,8 @@ def _keys_off_default(
     """The keys of ``section`` whose value is not the default of ``cfg_cls``'s
     field, in field order: a value an older release cannot honor. ``None`` is
     unset, and an unparseable flag is not the default. A key that is no field of
-    ``cfg_cls`` (a namelist-only key, a misspelling) follows, as a newer tier
-    refuses it; a case variant of a field is left to the misspelling report.
+    ``cfg_cls`` is no request: :func:`prune_version_gated_sections` reports it as
+    unknown.
     """
     off_default = []
     for key, info in cfg_cls.model_fields.items():
@@ -2249,13 +2249,6 @@ def _keys_off_default(
                 continue
         if value != info.default:
             off_default.append(key)
-    spellings = {name.casefold() for name in cfg_cls.model_fields}
-    off_default += [
-        key
-        for key in section
-        if key not in cfg_cls.model_fields
-        and not (isinstance(key, str) and key.casefold() in spellings)
-    ]
     return off_default
 
 
@@ -3505,6 +3498,7 @@ def prune_version_gated_sections(
     requested: list[str] = []
     first_release: dict[str, str] = {}
     misspelled: list[str] = []
+    unknown: list[str] = []
     for name in pruned:
         section = run_time_settings[name]
         if not isinstance(section, dict):
@@ -3513,6 +3507,14 @@ def prune_version_gated_sections(
             cfg_cls = _WHOLE_GATED_SECTIONS[name]
             switches = set(cfg_cls.model_fields)
             asked = _keys_off_default(cfg_cls, section)
+            # A key no tier models (a namelist-only key, a typo) is no request for
+            # the section: the newest tier refuses it too.
+            unknown += _unknown_keys(
+                name,
+                section,
+                cfg_cls.model_fields,
+                {key.casefold(): key for key in cfg_cls.model_fields},
+            )
         elif name in _GATED_SECTION_SWITCHES:
             switch = _GATED_SECTION_SWITCHES[name]
             switches = {switch}
@@ -3533,6 +3535,11 @@ def prune_version_gated_sections(
             )
         ]
     problems = [_misspelled_keys_message(misspelled)] if misspelled else []
+    if unknown:
+        problems.append(
+            f"These are not Forge settings (unknown settings keys): "
+            f"{', '.join(unknown)}."
+        )
     if requested:
         problems.append(
             f"{', '.join(requested)} enabled, but the pinned ucla-roms release "
@@ -4419,7 +4426,6 @@ GPU_PRECHECK_SECTIONS: tuple[str, ...] = (
     "bgc",
     "marbl_bgc",
     "tracer_advection",
-    "vertical_mixing",
 )
 """The Forge sections whose canonical groups the roms-marbl-gpu guard reads
 (:func:`cstar.roms.precheck.check_gpu_features`) and that Forge can fill before any
@@ -4429,8 +4435,7 @@ value stops name: ``param`` (``&param_settings``), ``diagnostics``, ``particles`
 ``river_frc``, ``tides`` (``&tidal_frc_settings``), ``ocean_vars``
 (``&basic_output_settings``), the three CDR output streams, and ``bgc`` and
 ``marbl_bgc`` (``&bgc_settings``, ``&marbl_biogeochemistry_settings``), and, for
-the 0.3.0 guard, ``tracer_advection`` and ``vertical_mixing`` (``lmd_vsmooth``);
-a tier before 0.18.0 has no such stops. The ``cppdefs`` section supplies the rest through ``canonical_output_sections_for_precheck(cppdefs=)``:
+the 0.3.1 guard, ``tracer_advection``; a tier before 0.18.0 has no such stops. The ``cppdefs`` section supplies the rest through ``canonical_output_sections_for_precheck(cppdefs=)``:
 ``use_marbl``, the ``numerics_settings`` ``parabolic_splines`` and the
 ``diagnostics_settings`` partner rule. Groups the guard reads that Forge
 completes only later (``grid_settings``, ``initial_conditions``), or builds from
@@ -4496,9 +4501,8 @@ def canonical_output_sections_for_precheck(
     output-stream field, so this only validates+aliases the sections the
     checker actually reads (`sections`, :data:`_PRECHECK_SECTIONS` by default), each through the Cfg
     class and into the group of ``settings_cls``, the tier of the pinned
-    ucla-roms release (a section :func:`build_namelist` transforms structurally,
-    such as ``vertical_mixing``, lands in its group, as there). A section absent
-    from ``settings`` or from that tier is simply omitted from the result -- the checker already treats an absent
+    ucla-roms release. A section absent from ``settings`` or from that tier is
+    simply omitted from the result -- the checker already treats an absent
     section as "skip that stream".
 
     Always includes ``extract_data`` (the nesting `extract` stream) when
@@ -4525,18 +4529,10 @@ def canonical_output_sections_for_precheck(
         if info is None or section is None:
             continue
         cfg_cls = cast("type[_SettingsSection]", info.annotation)
-        group = _STRUCTURAL_GROUPS.get(section_name) or _one_to_one_group(
-            namelist_cls, section_name
-        )
+        group = _one_to_one_group(namelist_cls, section_name)
         dumped = cfg_cls.model_validate(section).model_dump(by_alias=True)
         for key, value in dumped.items():
-            if (section_name, key) in _STRUCTURAL_FIELDS:
-                target = _namelist_name(
-                    namelist_cls, *_STRUCTURAL_FIELDS[(section_name, key)]
-                )
-            else:
-                target = _namelist_name(namelist_cls, group, key)
-            if target is not None:
+            if (target := _namelist_name(namelist_cls, group, key)) is not None:
                 out.setdefault(target[0], {})[target[1]] = value
     if cppdefs is not None and not namelist_cls.reads_cppdefs_opt:
         ub_tune = bool((settings.get("sponge_tune") or {}).get("ub_tune"))

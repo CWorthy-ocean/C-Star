@@ -126,10 +126,10 @@ FORGE_CASES = {
         cdr={"mode": "simple", "cdr_forcing": CDR_LITE_FORCING},
     ),
     "blend": ForgeCase("na-test-8x8", "test-glorys-era5-blend"),
-    # experimental: roms-marbl-gpu 0.2.0
+    # experimental: roms-marbl-gpu 0.3.1
     "gpu": ForgeCase(
         "na-test-8x8",
         "test-glorys-era5-unified",
-        model_spec="roms-marbl-gpu-0.2.0-default",
+        model_spec="roms-marbl-gpu-0.3.1-default",
     ),
 }

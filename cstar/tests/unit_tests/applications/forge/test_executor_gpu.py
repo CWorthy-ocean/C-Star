@@ -42,7 +42,7 @@ from cstar.applications.ucla_roms_gpu.models import (
 )
 from cstar.catalog.domain_catalog import default_catalog
 from cstar.orchestration.models import Resource
-from cstar.roms.namelist import RomsGpuNamelistV0_2_0, RomsGpuNamelistV0_3_0
+from cstar.roms.namelist import RomsGpuNamelistV0_2_0, RomsGpuNamelistV0_3_1
 from cstar.roms.precheck import (
     NamelistConsistencyError,
     check_gpu_array_sizes,
@@ -81,23 +81,7 @@ def _mock_grid() -> t.Iterator[None]:
         yield
 
 
-def _spec_0_3_0(tmp_path: Path) -> Path:
-    """The bundled GPU ModelSpec pinned to roms-marbl-gpu 0.3.0."""
-    data = yaml.safe_load((_SPECS / "roms-marbl-gpu-0.2.0-default.yaml").read_text())
-    data["code"]["roms"]["commit"] = "0.3.0"
-    settings = data["model_settings"]
-    settings["vertical_mixing"]["lmd_vsmooth"] = True
-    settings["tracer_advection"] = {
-        "active_horizontal": "u3",
-        "active_vertical": "default",
-        "passive_horizontal": "u3",
-        "passive_vertical": "default",
-        "passive_posdef_limit": False,
-    }
-    settings["marbl_bgc"]["marbl_tendency_limit"] = "none"
-    path = tmp_path / "gpu-0.3.0-spec.yaml"
-    path.write_text(yaml.safe_dump(data))
-    return path
+_SPEC_0_3_1 = _SPECS / "roms-marbl-gpu-0.3.1-default.yaml"
 
 
 def _resolve(model_path: Path | None = None, **partitioning: t.Any):
@@ -350,36 +334,47 @@ class TestConfigureBuild:
             )
 
 
-class TestGpu0_3_0:
-    """A roms-marbl-gpu 0.3.0 blueprint: Forge builds the ucla-roms 0.18.0 namelist,
-    and the GPU, which has no ``lmd_vsmooth``, is never given the key.
+class TestGpu0_3_1:
+    """A roms-marbl-gpu 0.3.1 blueprint: Forge builds the ucla-roms 0.18.0 namelist,
+    which the GPU reads whole, ``lmd_vsmooth`` included.
     """
 
     @pytest.fixture
-    def cfg_0_3_0(self, tmp_path):
-        return _resolve(_spec_0_3_0(tmp_path))
+    def cfg_0_3_1(self):
+        return _resolve(_SPEC_0_3_1)
 
     @pytest.fixture
-    def builder_0_3_0(self, cfg_0_3_0, tmp_path) -> ForgeExecutor:
+    def builder_0_3_1(self, cfg_0_3_1, tmp_path) -> ForgeExecutor:
         return _complete(
-            ForgeExecutor.from_forge_blueprint(cfg_0_3_0, host=_host()), tmp_path
+            ForgeExecutor.from_forge_blueprint(cfg_0_3_1, host=_host()), tmp_path
         )
 
-    def test_the_namelist_has_no_lmd_vsmooth_and_the_gpu_reads_it(
-        self, builder_0_3_0, cfg_0_3_0
+    @pytest.mark.parametrize("value", [True, False])
+    def test_the_namelist_has_the_0_18_keys_and_the_gpu_reads_it(
+        self, builder_0_3_1, cfg_0_3_1, value
     ):
         with patch(
             "cstar.applications.forge.executor.run_time_settings_for_ref",
             wraps=run_time_settings_for_ref,
         ) as tier:
-            _configure(builder_0_3_0, cfg_0_3_0)
+            _configure(
+                builder_0_3_1,
+                cfg_0_3_1,
+                run_time={
+                    "vertical_mixing": {
+                        "akv": 0.0,
+                        "akt_default": 0.0,
+                        "lmd_vsmooth": value,
+                    }
+                },
+            )
 
         assert tier.call_args.args == ("0.18.0",)
-        path = builder_0_3_0.run_time_code_dir / "namelist.nml"
-        assert "lmd_vsmooth" not in path.read_text().lower()
-        nml = RomsGpuNamelistV0_3_0.read(path)
+        path = builder_0_3_1.run_time_code_dir / "namelist.nml"
+        nml = RomsGpuNamelistV0_3_1.read(path)
+        assert nml.vertical_mixing_settings.lmd_vsmooth is value
         assert nml.tracer_advection_settings.active_vertical == "default"
-        check_gpu_features(nml, RomsGpuNamelistV0_3_0)
+        check_gpu_features(nml, RomsGpuNamelistV0_3_1)
         check_gpu_array_sizes(nml)
 
     def test_the_0_2_0_namelist_is_unchanged(self, builder, cfg):
@@ -390,33 +385,15 @@ class TestGpu0_3_0:
         assert "tracer_advection_settings" not in text
         RomsGpuNamelistV0_2_0.read(builder.run_time_code_dir / "namelist.nml")
 
-    def test_lmd_vsmooth_off_is_refused_before_the_namelist_is_written(
-        self, builder_0_3_0, cfg_0_3_0
-    ):
-        with pytest.raises(NamelistConsistencyError, match="always smooths"):
-            _configure(
-                builder_0_3_0,
-                cfg_0_3_0,
-                run_time={
-                    "vertical_mixing": {
-                        "akv": 1e-5,
-                        "akt_default": 1e-6,
-                        "lmd_vsmooth": False,
-                    }
-                },
-            )
-        assert not (builder_0_3_0.run_time_code_dir / "namelist.nml").exists()
-        assert not builder_0_3_0.path_ucla_roms_blueprint().exists()
-
     def test_a_spline_scheme_is_refused_before_the_namelist_is_written(
-        self, builder_0_3_0, cfg_0_3_0
+        self, builder_0_3_1, cfg_0_3_1
     ):
         with pytest.raises(
             NamelistConsistencyError, match="passive_vertical = 'spline'"
         ):
             _configure(
-                builder_0_3_0,
-                cfg_0_3_0,
+                builder_0_3_1,
+                cfg_0_3_1,
                 run_time={"tracer_advection": {"passive_vertical": "spline"}},
             )
-        assert not (builder_0_3_0.run_time_code_dir / "namelist.nml").exists()
+        assert not (builder_0_3_1.run_time_code_dir / "namelist.nml").exists()
