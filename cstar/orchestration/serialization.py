@@ -15,7 +15,7 @@ from yaml.scanner import ScannerError
 
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
-from cstar.execution.file_system import local_copy
+from cstar.execution.file_system import is_remote_resource, local_copy
 from cstar.orchestration.formatting import format_validation_errors
 from cstar.system.migration import KEY_SV, CstarSchemaTooNewError, for_writing
 
@@ -71,7 +71,7 @@ class ValidationResult(t.Generic[_T]):
     path: Path | None = None
     """The local file the item was read from (a temporary copy of a remote
     URI); `None` if validation fails."""
-    error: ValueError | CstarSchemaTooNewError | None = None
+    error: ValueError | CstarSchemaTooNewError | CstarExpectationFailed | None = None
     """The exception behind `error_msg`, when validation failed; a pydantic
     `ValidationError` locates each problem in the document, and a
     `CstarSchemaTooNewError` says the file was written by a newer release."""
@@ -734,6 +734,8 @@ def serialize(path: Path, model: SerializableModel) -> int:
 def validate_serialized_entity(
     path: str | Path,
     item_type: type[_T],
+    *,
+    anchor: bool = False,
 ) -> ValidationResult[_T]:
     """Perform content validation on a deserialized `Workplan`.
 
@@ -743,6 +745,10 @@ def validate_serialized_entity(
         A path-like string supplied by a user.
     item_type : type[_TValidating]
         The type to deserialize the file content to
+    anchor : bool
+        Load a blueprint as a run loads it: the relative locations of a local
+        file resolve against the file's directory (`load_blueprint`), and those of
+        a downloaded one against the working directory (`anchor_blueprint_file`).
 
     Returns
     -------
@@ -753,7 +759,15 @@ def validate_serialized_entity(
 
     try:
         with local_copy(str(path)) as wp_path:
-            item = deserialize(wp_path, item_type)
+            if anchor:
+                remote = is_remote_resource(str(path))
+                if remote:
+                    # a downloaded copy has no folder of its own: as `blueprint
+                    # run` does, its relative locations are the working directory's
+                    anchor_blueprint_file(wp_path, Path.cwd())
+                item = load_blueprint(wp_path, item_type, anchor=not remote)
+            else:
+                item = deserialize(wp_path, item_type)
     except ValidationError as ex:
         # each problem with its place in the file, not pydantic's input dump
         errors = format_validation_errors(ex)
@@ -764,6 +778,8 @@ def validate_serialized_entity(
         return ValidationResult(f"The {item_type.__name__} is invalid: {ex}", error=ex)
     except CstarSchemaTooNewError as ex:
         return ValidationResult(f"The file at {path} cannot be read: {ex}", error=ex)
+    except CstarExpectationFailed as ex:
+        return ValidationResult(f"The {item_type.__name__} is invalid: {ex}", error=ex)
     except FileNotFoundError:
         return ValidationResult(f"File not found at path: {path}")
 
