@@ -14,9 +14,12 @@ it about jobs and how to cancel one.
 """
 
 import asyncio
+import logging
 import os
 import time
 import typing as t
+from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from cstar.applications.core import get_application
@@ -31,10 +34,13 @@ from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
+    ATTEMPT_COMPUTE_KEYS,
+    ATTEMPT_GPU_SETTING_ENV,
+    ATTEMPT_SETTING_ENV,
     SchedulerComputeAdapter,
     SchedulerComputeSpec,
 )
-from cstar.orchestration.models import KEY_CLOBBER, KEY_RESUME
+from cstar.orchestration.models import KEY_CLOBBER, KEY_RESUME, KEY_SCHEDULER
 from cstar.orchestration.orchestration import (
     Launcher,
     RunRequestCommandFormatter,
@@ -52,7 +58,7 @@ from cstar.orchestration.utils import (
 from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from datetime import datetime
 
     from cstar.orchestration.models import KeyValueStore, Workplan
@@ -234,6 +240,21 @@ async def prior_status(
     if Status.is_terminal(handle.status):
         return handle.status
     return await launcher.query_status(handle)
+
+
+@contextmanager
+def _warnings_withheld() -> "Iterator[None]":
+    """Keep log records of WARNING and below from being emitted, then restore.
+
+    For a dry pass over work that is done again for real, whose warnings would
+    otherwise be logged twice.
+    """
+    previous = logging.root.manager.disable
+    logging.disable(max(previous, logging.WARNING))
+    try:
+        yield
+    finally:
+        logging.disable(previous)
 
 
 def _clobbers_after_failure(application: str) -> bool:
@@ -731,17 +752,6 @@ class SchedulerLauncher(Launcher[_THandle]):
         """
         return get_env_item(ENV_CSTAR_SCHEDULER_GPU_ACCOUNT).value
 
-    _SPEC_ENV: t.ClassVar[dict[str, str]] = {
-        "account_name": ENV_CSTAR_SCHEDULER_ACCOUNT,
-        "queue_name": ENV_CSTAR_SCHEDULER_QUEUE,
-        "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
-    }
-    """The `SchedulerComputeSpec` field each `configured_*` environment variable backs.
-
-    Only the CPU settings are listed: a GPU step takes its queue from the system
-    when none is configured, so a workplan's CPU steps still need these set.
-    """
-
     @classmethod
     def workplan_settings(cls, workplan: "Workplan") -> frozenset[str]:
         """Return the environment variables the workplan supplies scheduler values for.
@@ -766,7 +776,13 @@ class SchedulerLauncher(Launcher[_THandle]):
                 spec = SchedulerComputeAdapter().adapt(store)
             except (CstarExpectationFailed, CstarAdaptationError):
                 return set()
-            return {var for field, var in cls._SPEC_ENV.items() if getattr(spec, field)}
+            # only the CPU settings: a GPU step takes its queue from the system
+            # when none is configured, so a workplan's CPU steps still need these
+            return {
+                var
+                for field, var in ATTEMPT_SETTING_ENV.items()
+                if getattr(spec, field)
+            }
 
         per_step = (
             set[str].intersection(
@@ -960,6 +976,89 @@ class SchedulerLauncher(Launcher[_THandle]):
             walltime=compute.max_walltime,
             depends_on=job_dep_ids,
         )
+
+    @classmethod
+    def _setting_sources(cls, step: "LiveStep") -> list[str]:
+        """Say where each of a step's walltime, queue and account comes from.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step whose settings to describe.
+
+        Returns
+        -------
+        list[str]
+            One `<setting> <value> (from <source>)` entry per setting that is set;
+            empty when the step's compute spec cannot be built.
+        """
+        try:
+            compute = cls._get_compute_spec(step)
+        except CstarError:
+            return []
+
+        declared = step.compute_overrides.get(KEY_SCHEDULER, {})
+        env_names = dict(ATTEMPT_SETTING_ENV)
+        if compute.num_gpus > 0:
+            # as `_get_compute_spec` resolves a GPU step's queue and account
+            env_names["queue_name"] = ATTEMPT_GPU_SETTING_ENV["queue_name"]
+            if cls.configured_gpu_account():
+                env_names["account_name"] = ATTEMPT_GPU_SETTING_ENV["account_name"]
+        entries: list[str] = []
+        for key in ATTEMPT_COMPUTE_KEYS:
+            if not (value := getattr(compute, key)):
+                continue
+            if isinstance(declared, Mapping) and key in declared:
+                # a workplan-wide default is copied into each step's overrides
+                source = (
+                    "the workplan (the step's compute_overrides.scheduler or "
+                    "compute_environment.scheduler)"
+                )
+            elif env_names[key] in os.environ:
+                source = env_names[key]
+            else:
+                source = f"C-Star's default for {env_names[key]}"
+            entries.append(f"{key} {value!r} (from {source})")
+        return entries
+
+    @classmethod
+    def submission_problems(cls, steps: "Sequence[LiveStep]") -> list[str]:
+        """Name what would stop each step from being submitted as a job.
+
+        Each step goes through `adapt_step`, which builds its job object under
+        the rules submission applies (the queue exists on the system, the walltime
+        fits the queue, an account is given where required, the toolchain is
+        there). Nothing is written or submitted: the step's directives, the only
+        file `adapt_step` writes, do not bear on those rules and are left out.
+        The scheduler is asked for each step's queue limit, as submission asks it
+        again; the warnings building a job logs are left to submission.
+
+        Parameters
+        ----------
+        steps : Sequence[LiveStep]
+            The steps about to be submitted.
+
+        Returns
+        -------
+        list[str]
+            One message per refused step, naming where its settings come from and
+            how to change them.
+        """
+        problems: list[str] = []
+        for step in steps:
+            try:
+                with _warnings_withheld():
+                    cls.adapt_step(step.model_copy(update={"directives": {}}), [])
+            except (CstarError, ValueError) as ex:
+                sources = cls._setting_sources(step)
+                used = f" Settings in use: {', '.join(sources)}." if sources else ""
+                problems.append(
+                    f"Step {step.name!r} cannot be submitted on system "
+                    f"{get_sysmgr().name!r}: {str(ex).rstrip('.')}.{used} Edit the step's (or the "
+                    "workplan's) setting and resume with that workplan, or change "
+                    "the shell or config setting, then resume."
+                )
+        return problems
 
     @classmethod
     def _new_handle(

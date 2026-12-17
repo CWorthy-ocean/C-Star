@@ -1,5 +1,7 @@
 import os
 import typing as t
+from collections.abc import Mapping
+from types import MappingProxyType
 
 from pydantic import (
     BaseModel,
@@ -23,6 +25,8 @@ from cstar.orchestration.models import (
 )
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    ENV_CSTAR_SCHEDULER_GPU_QUEUE,
     ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
     ENV_CSTAR_SCHEDULER_QUEUE,
 )
@@ -159,6 +163,32 @@ class SchedulerComputeSpec(BaseModel):
             environment[ENV_CSTAR_SCHEDULER_MAX_WALLTIME] = self.max_walltime
 
         return environment
+
+
+ATTEMPT_SETTING_ENV: t.Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "max_walltime": ENV_CSTAR_SCHEDULER_MAX_WALLTIME,
+        "queue_name": ENV_CSTAR_SCHEDULER_QUEUE,
+        "account_name": ENV_CSTAR_SCHEDULER_ACCOUNT,
+    }
+)
+"""The `SchedulerComputeSpec` fields that schedule one attempt without changing
+what the step computes, each with the setting that gives a CPU step its default
+(the scheduler launchers' `configured_*`). A resume may change these fields, and
+nothing else, in an edited workplan; a re-entry leaves these settings, and those
+in `ATTEMPT_GPU_SETTING_ENV`, to the current shell and configuration file."""
+
+ATTEMPT_GPU_SETTING_ENV: t.Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "queue_name": ENV_CSTAR_SCHEDULER_GPU_QUEUE,
+        "account_name": ENV_CSTAR_SCHEDULER_GPU_ACCOUNT,
+    }
+)
+"""The settings that give a GPU step its queue, and its account when set, in
+place of the `ATTEMPT_SETTING_ENV` ones."""
+
+ATTEMPT_COMPUTE_KEYS: t.Final[tuple[str, ...]] = tuple(ATTEMPT_SETTING_ENV)
+"""The fields of `ATTEMPT_SETTING_ENV`, in the order messages list them."""
 
 
 class SchedulerComputeAdapter(

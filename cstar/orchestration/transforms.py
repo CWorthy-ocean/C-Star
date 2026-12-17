@@ -1145,7 +1145,7 @@ class WorkplanTransformer(LoggingMixin):
         # blueprint path and carries an apply-overrides directive resolved at
         # runtime
         transformed_steps = [
-            _inject_compute_defaults(
+            inject_compute_defaults(
                 package_runtime_overrides(preflight_overrides(step)), env
             )
             for step in live_steps
@@ -1408,7 +1408,7 @@ def _inject_compute(step: LiveStep, needs: "ComputeNeeds") -> LiveStep:
     return LiveStep.from_step(step, update={"compute_overrides": new_overrides})
 
 
-def _inject_compute_defaults(step: LiveStep, env: ComputeEnvironment) -> LiveStep:
+def inject_compute_defaults(step: LiveStep, env: ComputeEnvironment) -> LiveStep:
     """Record the workplan-wide scheduler defaults in a step's `compute_overrides`.
 
     Declared step values win; the workplan's defaults fill in the rest. A step

@@ -148,3 +148,50 @@ Resume and clobber are the two ways to handle a failed step when a run is
 re-entered, and they cannot be combined on one step. The default, without
 either, is to run a failed step again from scratch; see
 :doc:`monitoring`.
+
+.. _resume_scheduler_settings:
+
+Change the walltime, queue or account when you resume
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A resumed step is submitted with the scheduler settings in effect when you
+resume, so you can give the rest of a run a shorter walltime, or move it off a
+queue whose nodes failed. Change each setting where you set it.
+
+A setting from your shell or configuration file
+(``CSTAR_SCHEDULER_MAX_WALLTIME``, ``CSTAR_SCHEDULER_QUEUE``,
+``CSTAR_SCHEDULER_ACCOUNT`` and their ``GPU`` counterparts) is read again at
+every resume:
+
+.. code-block:: console
+
+   CSTAR_SCHEDULER_MAX_WALLTIME=02:00:00 cstar blueprint submit my_blueprint.yaml --resume
+
+A setting in the workplan, under a step's ``compute_overrides.scheduler`` or
+the workplan's ``compute_environment.scheduler``, changes when you edit it and
+resume with the edited workplan:
+
+.. code-block:: yaml
+
+   steps:
+     - name: roms_run
+       application: ucla_roms
+       blueprint: my_blueprint.yaml
+       compute_overrides:
+         scheduler:
+           max_walltime: "02:00:00"
+
+.. code-block:: console
+
+   cstar workplan submit my_workplan.yaml --resume
+
+Only ``max_walltime``, ``queue_name`` and ``account_name`` may differ from the
+workplan the run started with; any other edit is refused. The run keeps the
+new values: a later resume uses them unless you resume with a workplan that
+sets others, such as the original one.
+
+Before anything is queued, C-Star checks each step it is about to submit
+against the system's queues and their walltime limits. A step that is still
+running keeps its job and its old settings, and so does a queued step unless a
+step it waits on is submitted again. See :ref:`configuration_precedence` for
+which setting wins when several are given.

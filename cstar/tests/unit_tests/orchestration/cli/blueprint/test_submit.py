@@ -29,7 +29,8 @@ from cstar.orchestration.dag_runner import DagStatus
 from cstar.orchestration.models import KEY_PRE_RUN, Step, Workplan
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan, Status
 from cstar.orchestration.serialization import deserialize, serialize
-from cstar.orchestration.tracking import WorkplanRun
+from cstar.orchestration.tracking import TrackingRepository, WorkplanRun
+from cstar.orchestration.utils import ENV_CSTAR_SCHEDULER_MAX_WALLTIME
 from cstar.tests.unit_tests.orchestration.manifest_runs import write_identity
 
 if t.TYPE_CHECKING:
@@ -518,6 +519,53 @@ def test_resume_reloads_the_run_and_writes_nothing(
     assert not StateDirectoryManager.composed_workplans_dir().exists()
     assert {p.name for p in catalog.iterdir()} == files_before
     assert readonly_blueprint.read_bytes() == content
+
+
+def test_resume_schedules_with_the_walltime_of_the_shell(
+    tmp_path: Path,
+    readonly_blueprint: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify `--resume` under a shell whose CSTAR_SCHEDULER_MAX_WALLTIME differs
+    from the one the run recorded schedules under the shell's value (a blueprint
+    resume names no workplan file, so nothing else can change it), and says so.
+    """
+    record = _recorded_live_run(tmp_path / "run", SLUG, readonly_blueprint)
+    TrackingRepository().put_workplan_run_sync(
+        record.model_copy(
+            update={"environment": {ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "01:00:00"}}
+        )
+    )
+    monkeypatch.setenv(ENV_CSTAR_SCHEDULER_MAX_WALLTIME, "09:00:00")
+    seen: list[str | None] = []
+
+    async def _run_dag(*_args: t.Any, **_kwargs: t.Any) -> WorkplanRun:
+        seen.append(os.environ.get(ENV_CSTAR_SCHEDULER_MAX_WALLTIME))
+        return record
+
+    with (
+        mock.patch("cstar.cli.workplan.run.run_dag", side_effect=_run_dag),
+        mock.patch(
+            "cstar.cli.workplan.run.load_run_state",
+            mock.AsyncMock(return_value=DagStatus({STEP: Status.Failed})),
+        ),
+        mock.patch("cstar.cli.workplan.run.refresh_run_manifest"),
+        mock.patch(
+            "cstar.cli.workplan.run.apply_resume_overrides",
+            mock.AsyncMock(return_value=[]),
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        result = _submit(readonly_blueprint, ARG_RESUME)
+
+    assert result.exit_code == 0, result.output
+    assert seen == ["09:00:00"]
+    assert any(
+        f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME} (now '09:00:00', recorded '01:00:00')"
+        in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_resume_of_a_pre_run_names_this_command(
