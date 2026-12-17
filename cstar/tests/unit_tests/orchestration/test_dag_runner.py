@@ -5955,8 +5955,19 @@ def test_apply_attempt_settings_matches_a_step_by_its_filled_name(
 @pytest.mark.parametrize(
     ("variables", "match"),
     [
-        ({"case": "other"}, r"'other_roms' of the edited workplan are not in"),
-        ({}, re.escape("Step '{{case}}_roms': cannot fill the step's name")),
+        (
+            {"case": "other"},
+            re.escape(
+                "Step '{{case}}_roms' of the edited workplan: it is not in the "
+                "run's transformed workplan (as 'other_roms')"
+            ),
+        ),
+        (
+            {},
+            re.escape(
+                "Step '{{case}}_roms' of the edited workplan: its name cannot be filled"
+            ),
+        ),
     ],
 )
 def test_apply_attempt_settings_refuses_a_step_it_cannot_match(
@@ -5975,9 +5986,34 @@ def test_apply_attempt_settings_refuses_a_step_it_cannot_match(
     edited = _edited(authored, scheduler={"max_walltime": "02:00:00"})
 
     with pytest.raises(ValueError, match=match) as excinfo:
-        apply_attempt_settings(wp, edited, variables)
+        apply_attempt_settings(wp, edited, variables, recorded=authored)
 
     assert "Resume by run-id without a workplan path" in str(excinfo.value)
+    assert _scheduler(wp) == {"max_walltime": "01:00:00"}
+
+
+def test_apply_attempt_settings_skips_an_unchanged_step_it_cannot_match(
+    tmp_path: Path,
+) -> None:
+    """Verify a step whose name cannot be filled is left as recorded, without an
+    error, when the workplan supplied does not change it, and refused when a
+    workplan-wide setting changes it.
+    """
+    authored, _ = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="{{case}}_roms"
+    )
+    _, wp = _scheduled_workplan(
+        tmp_path, step={"max_walltime": "01:00:00"}, name="spin_roms"
+    )
+
+    assert apply_attempt_settings(wp, authored, {}, recorded=authored) == []
+    assert _scheduler(wp) == {"max_walltime": "01:00:00"}
+
+    defaults = authored.model_copy(
+        update={"compute_environment": {"scheduler": {"queue_name": "q2"}}}
+    )
+    with pytest.raises(ValueError, match=re.escape("Step '{{case}}_roms'")):
+        apply_attempt_settings(wp, defaults, {}, recorded=authored)
     assert _scheduler(wp) == {"max_walltime": "01:00:00"}
 
 

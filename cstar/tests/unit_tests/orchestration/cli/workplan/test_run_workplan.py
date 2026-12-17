@@ -67,12 +67,15 @@ from cstar.orchestration.dag_runner import (
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
 from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.manifest import (
+    ATTEMPT_VARIABLES_NAME,
     ATTEMPT_WORKPLAN_NAME,
     RUN_MANIFEST_NAME,
     Attempt,
     RunManifest,
     WorkplanIdentity,
     create_attempt_dir,
+    latest_attempt_dir,
+    read_run_manifest,
     write_run_manifest,
 )
 from cstar.orchestration.models import (
@@ -5659,6 +5662,43 @@ def test_resume_applies_an_edit_to_a_step_whose_name_is_a_placeholder(
         after["steps"][0]["compute_overrides"]["scheduler"]["max_walltime"]
         == "02:00:00"
     )
+
+
+def test_resume_of_a_step_whose_name_cannot_be_filled_refuses_only_an_edit(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a run whose step name is a `{{placeholder}}` and whose variables can
+    no longer be read resumes as recorded with the workplan it started from, and
+    refuses, before scheduling, an edit it cannot apply to that step.
+    """
+    wp_path, record = _scheduled_settings(
+        tmp_path,
+        hello_world_bp_path,
+        monkeypatch,
+        variables={"case": "spin"},
+        step_name="{{case}}_roms",
+        max_walltime="01:00:00",
+    )
+    manifest = read_run_manifest(record.output_path)
+    assert manifest is not None
+    attempt_dir = latest_attempt_dir(manifest, record.output_path)
+    assert attempt_dir is not None
+    (attempt_dir / ATTEMPT_VARIABLES_NAME).unlink()
+
+    unchanged = _resume([wp_path.as_posix(), ARG_RESUME])
+    assert unchanged.result.exit_code == 0, unchanged.result.output
+    step = _planned(unchanged)["spin_roms"]
+    assert SlurmLauncher._get_compute_spec(step).max_walltime == "01:00:00"
+
+    _edit_walltime(wp_path, "02:00:00")
+    edited = _resume([wp_path.as_posix(), ARG_RESUME])
+    assert edited.result.exit_code != 0
+    edited.run_dag.assert_not_awaited()
+    output = _flat(edited.result.output)
+    assert "its name cannot be filled" in output
+    assert "Resume by run-id without a workplan path" in output
 
 
 def _scheduled_chain(
