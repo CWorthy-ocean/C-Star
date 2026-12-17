@@ -1,0 +1,15 @@
+# A run-health check of one segment, with no comparison with observations, so it
+# downloads nothing. outputs-from fills its one refresh: source with the
+# segment's restarts and the grid they ran on.
+name: health-check
+refresh:
+  sources:
+    - name: segment
+      keep: latest-per-file
+defaults:
+  test: segment
+pages:
+  # The same pass over the output also draws `integrity`, `inventory` and
+  # `plankton` pages: add one with that draw for each you want.
+  - title: Run health
+    health: {draw: summary}

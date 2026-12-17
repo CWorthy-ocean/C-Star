@@ -2510,6 +2510,17 @@ FORGE_BLUEPRINT = (
     / "forge_blueprint_wio_spinup.yaml"
 )
 """A Forge blueprint to stand in for the user's in the template."""
+HEALTH_SUITE = (
+    Path(cstar.__file__).resolve().parents[1]
+    / "docs"
+    / "applications"
+    / "analytics"
+    / "ocean_metrics"
+    / "health_check.yaml"
+)
+"""The docs' suite file for a check in series, which the template shows too."""
+GATED_CHECK = HEALTH_SUITE.with_name("gated_check.yaml")
+"""The docs' workplan with a gated check in series, which reads `HEALTH_SUITE`."""
 
 
 class TestWorkplanTemplate:
@@ -2613,6 +2624,31 @@ class TestWorkplanTemplate:
             "continue-from": {"step": "segment-02"}
         }
         assert steps["check-02"].blueprint_overrides["gate"] is False
+
+    def test_the_check_in_series_runs_run_health_only(
+        self, wp_templates_dir: Path
+    ) -> None:
+        """Verify the check in series, in the template and in the docs' gated
+        example, reads a suite file of the user's own, not the shipped
+        mid-run-check with its observation pages, and that the suite the template
+        shows for it is the docs' run-health suite, whose pages are all run
+        health and whose one named refresh: source outputs-from fills.
+        """
+        gated = {step.name: step for step in deserialize(GATED_CHECK, Workplan).steps}
+        lines = (wp_templates_dir / TEMPLATE_NAME).read_text().splitlines()
+        start = lines.index("  #   name: health-check")
+        end = lines.index("  - name: check-02")
+        shown = "\n".join(line.removeprefix("  #   ") for line in lines[start:end])
+        suite = yaml.safe_load(HEALTH_SUITE.read_text())
+
+        for steps in (self._steps(wp_templates_dir), gated):
+            assert "check-02" in steps["segment-03"].depends_on
+            overrides = steps["check-02"].blueprint_overrides
+            assert "suite" not in overrides
+            assert "suite_file" in overrides
+        assert yaml.safe_load(shown) == suite
+        assert all(set(page) == {"title", "health"} for page in suite["pages"])
+        assert app._suite_file_problem(HEALTH_SUITE, {}) is None
 
     def test_the_final_report_reads_every_segment(self, wp_templates_dir: Path) -> None:
         """Verify the final report waits for every segment, not for the checks,

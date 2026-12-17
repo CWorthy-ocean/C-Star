@@ -80,7 +80,8 @@ limits files, the levels, and how to add a check of your own.
 Advisory or in series
 ---------------------
 
-Whether a check holds up the run depends on what depends on it:
+Whether a check holds up the run depends on what depends on it. In this layout,
+unlike the workplan above, ``check-02`` is in series:
 
 .. code-block:: text
 
@@ -106,8 +107,15 @@ there. To go on, change the limits file, or set ``gate: false``, and submit the
 workplan again with ``cstar workplan submit --run-id <run-id>``: the check runs
 again, and the segments that finished are not run again.
 
-A gated check in series every second segment, with your own limits file (the
-steps before it are as in the first workplan):
+For a check in series, write a suite file with only the run-health pages, which
+download no observations. ``outputs-from`` fills its one ``refresh:`` source
+with the segment's restarts and grid:
+
+.. literalinclude:: ocean_metrics/health_check.yaml
+   :language: yaml
+
+A gated check in series every second segment, with that suite file and your own
+limits file (the steps before it are as in the first workplan):
 
 .. literalinclude:: ocean_metrics/gated_check.yaml
    :language: yaml

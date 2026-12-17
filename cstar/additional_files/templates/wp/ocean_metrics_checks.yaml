@@ -11,11 +11,12 @@
 #   Failed in `cstar run status`; the segments are not affected.
 # - check-02 is in series: segment-03 lists it in depends_on and waits for it.
 #   That adds the check's queue wait and run time to the run, at every check in
-#   series. If the check fails, for any reason (ocean-metrics missing, a path
-#   that does not exist, an error in a page), segment-03 and every step after it
-#   do not run. `gate` decides only whether a `stop` verdict also fails the
-#   check. With `gate: true`, to go on after a stop, change the limits file or
-#   set `gate: false`, and resubmit the run.
+#   series, so check-02 runs run health only, with no observation pages. If the
+#   check fails, for any reason (ocean-metrics missing, a path that does not
+#   exist, an error in a page), segment-03 and every step after it do not run.
+#   `gate` decides only whether a `stop` verdict also fails the check. With
+#   `gate: true`, to go on after a stop, change the limits file or set
+#   `gate: false`, and resubmit the run.
 #   To make check-02 advisory, remove it from segment-03's depends_on.
 # - final-report waits for every segment, not for the checks.
 #
@@ -104,7 +105,20 @@ steps:
       scheduler:
         num_cpus: 16  # yours
 
-  # In series: segment-03 waits for this check.
+  # In series: segment-03 waits for this check. It runs run health only, from a
+  # suite of your own that downloads no observations. outputs-from fills its one
+  # refresh: source with segment-02's restarts and grid:
+  #
+  #   name: health-check
+  #   refresh:
+  #     sources:
+  #       - name: segment
+  #         keep: latest-per-file
+  #   defaults:
+  #     test: segment
+  #   pages:
+  #     - title: Run health
+  #       health: {draw: summary}
   - name: check-02
     application: ocean_metrics
     blueprint: inline
@@ -114,7 +128,8 @@ steps:
       outputs-from:
         steps: [segment-02]
     blueprint_overrides:
-      suite: mid-run-check
+      suite_file:
+        location: /path/to/your/health-check.yaml  # yours
       gate: false  # true: a stop verdict fails this check, so segment-03 does not run
 
   - name: segment-03

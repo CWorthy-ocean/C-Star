@@ -39,6 +39,7 @@ steps:
         num_cpus: 16
 
   # In series: segment-03 lists this check in depends_on, so it waits for it.
+  # It runs run health only, from health-check.yaml.
   # With gate: true, a "stop" verdict fails the check and segment-03 does not run.
   - name: check-02
     application: ocean_metrics
@@ -48,7 +49,8 @@ steps:
       outputs-from:
         steps: [segment-02]
     blueprint_overrides:
-      suite: mid-run-check
+      suite_file:
+        location: /path/to/health-check.yaml
       limits:
         location: /path/to/site-limits.yaml
       gate: true
