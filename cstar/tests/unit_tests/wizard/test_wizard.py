@@ -3769,8 +3769,9 @@ def test_0_18_widgets_absent_for_the_0_17_model():
 
 def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
     """A block's vertical scheme is read only while its horizontal scheme is
-    ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides it
-    otherwise -- display only: neither value changes.
+    ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides a
+    ``default`` one otherwise. A non-default one stays visible, so a conflict the
+    validation names can be fixed. Display only: no value changes.
     """
     wiz = _wizard_for_a_0_18_model()
     widgets = wiz.editor._widgets
@@ -3781,16 +3782,24 @@ def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_
         master, _ = widgets[("tracer_advection", horizontal)]
         dependent, _ = widgets[("tracer_advection", vertical)]
         assert master.value == "u3"
+        assert dependent.value == "default"
         assert dependent.layout.display != "none"
 
-        dependent.value = "spline"
         master.value = other
         assert dependent.layout.display == "none"
-        assert dependent.value == "spline"
+        assert dependent.value == "default"
 
+        dependent.value = "c4"  # a non-default vertical scheme stays visible
+        assert dependent.layout.display == ""
+        master.value = "u3"
+        master.value = other
+        assert dependent.layout.display == ""
+        assert dependent.value == "c4"
+
+        dependent.value = "default"
+        assert dependent.layout.display == "none"
         master.value = "u3"
         assert dependent.layout.display == ""
-        assert dependent.value == "spline"
 
     # Each block follows its own master.
     widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"

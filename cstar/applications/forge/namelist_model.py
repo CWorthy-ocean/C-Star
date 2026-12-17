@@ -2232,7 +2232,9 @@ def _keys_off_default(
 ) -> list[str]:
     """The keys of ``section`` whose value is not the default of ``cfg_cls``'s
     field, in field order: a value an older release cannot honor. ``None`` is
-    unset, and an unparseable flag is not the default.
+    unset, and an unparseable flag is not the default. A key that is no field of
+    ``cfg_cls`` (a namelist-only key, a misspelling) follows, as a newer tier
+    refuses it; a case variant of a field is left to the misspelling report.
     """
     off_default = []
     for key, info in cfg_cls.model_fields.items():
@@ -2247,6 +2249,13 @@ def _keys_off_default(
                 continue
         if value != info.default:
             off_default.append(key)
+    spellings = {name.casefold() for name in cfg_cls.model_fields}
+    off_default += [
+        key
+        for key in section
+        if key not in cfg_cls.model_fields
+        and not (isinstance(key, str) and key.casefold() in spellings)
+    ]
     return off_default
 
 
@@ -2704,11 +2713,6 @@ def _flag_cleared(value: Any) -> bool:
         return True
 
 
-def _ucla_roms_0_18_0() -> str:
-    """The release (``0.18.0``) that first models the settings of the 0.18 tier."""
-    return ".".join(str(part) for part in UCLA_ROMS_0_18_0)
-
-
 class VerticalMixingCfg(_VerticalMixingCfgCommon):
     """``vertical_mixing`` settings for ucla-roms < 0.18.0, which always smooths
     the interior mixing coefficients.
@@ -2730,7 +2734,7 @@ class VerticalMixingCfg(_VerticalMixingCfgCommon):
         if isinstance(data, dict) and _flag_cleared(data.get("lmd_vsmooth")):
             raise ValueError(
                 f"vertical_mixing.lmd_vsmooth={data['lmd_vsmooth']!r} requires "
-                f"ucla-roms >= {_ucla_roms_0_18_0()}; the pinned ucla-roms "
+                f"ucla-roms >= {format_roms_version(UCLA_ROMS_0_18_0)}; the pinned ucla-roms "
                 "release always smooths the interior mixing coefficients. Turn "
                 "it on, or pin a newer release."
             )
@@ -2880,7 +2884,7 @@ def _reject_tendency_limit(data: Any) -> Any:
     ):
         raise ValueError(
             f"marbl_bgc.marbl_tendency_limit={data['marbl_tendency_limit']!r} "
-            f"requires ucla-roms >= {_ucla_roms_0_18_0()}; the pinned ucla-roms "
+            f"requires ucla-roms >= {format_roms_version(UCLA_ROMS_0_18_0)}; the pinned ucla-roms "
             "release does not filter MARBL's tendencies. Use 'none', or pin a "
             "newer release."
         )
@@ -3023,19 +3027,27 @@ def check_tracer_advection(settings: Mapping[str, Any]) -> None:
     cppdefs = settings.get("cppdefs") or {}
     param = settings.get("param") or {}
     diagnostics = settings.get("diagnostics") or {}
+    # ``param``'s counts are stored as zero before generation derives them from
+    # the CDR forcing, so a build with CDR_LITE (cppdefs.cdr_lite, set for
+    # bgc_mode "cdr_lite" and for the online sensitivities) counts as having
+    # CDR-LiTE tracers.
+    n_cdr_lite_tracers = sum(int(param.get(key) or 0) for key in _CDR_TRACER_WEIGHTS)
+    if _flag_requested(cppdefs.get("cdr_lite")):
+        n_cdr_lite_tracers = max(n_cdr_lite_tracers, 1)
     problems = tracer_advection_problems(
         TracerAdvectionSettings(
             **TracerAdvectionCfg.model_validate(section).model_dump()
         ),
-        parabolic_splines=bool(cppdefs.get("parabolic_splines", False)),
+        parabolic_splines=_flag_requested(cppdefs.get("parabolic_splines")),
         adv_isoneutral=False,  # Forge has no such setting; the namelist default
         # diag_trc is read only with the DIAGNOSTICS partner key on, which is what
         # _cppdefs_namelist_values writes.
-        diag_trc=bool(cppdefs.get("diagnostics", False))
-        and bool(diagnostics.get("diag_trc", False)),
-        do_upscale=bool((settings.get("upscale_output") or {}).get("do_upscale")),
-        n_cdr_lite_tracers=int(param.get("nt_cdr_oae") or 0)
-        + int(param.get("nt_cdr_dor") or 0),
+        diag_trc=_flag_requested(cppdefs.get("diagnostics"))
+        and _flag_requested(diagnostics.get("diag_trc")),
+        do_upscale=_flag_requested(
+            (settings.get("upscale_output") or {}).get("do_upscale")
+        ),
+        n_cdr_lite_tracers=n_cdr_lite_tracers,
     )
     if problems:
         raise ValueError(

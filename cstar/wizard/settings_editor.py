@@ -384,7 +384,8 @@ _TS_DIAGNOSTICS_FLAGS = (("ts_output", "wrt_temp_dia"), ("ts_output", "wrt_salt_
 # also matters in split mode); named for ``_apply_field_rules``.
 _IMPLICIT_FS_SOLVER_FIELDS = ("fs_nsub", "fs_rho_inf", "fs_tol")
 # The ``tracer_advection`` vertical schemes, each read only while its block's
-# horizontal scheme is ``u3`` (the others advect vertically too); named for
+# horizontal scheme is ``u3`` (the others advect vertically too): hidden while the
+# horizontal scheme is not ``u3`` and the vertical one is ``default``; named for
 # ``_apply_field_rules``.
 _TRACER_ADVECTION_BLOCKS = (
     ("active_horizontal", "active_vertical"),
@@ -1386,7 +1387,11 @@ class _SettingsEditor:
             ("ocean_vars", "monthly_restarts"),
             ("marbl_bgc", "use_constant_fe"),
             ("implicit_fs", "fs_mode"),
-            *[("tracer_advection", master) for master, _ in _TRACER_ADVECTION_BLOCKS],
+            *[
+                ("tracer_advection", key)
+                for block in _TRACER_ADVECTION_BLOCKS
+                for key in block
+            ],
             _DIAGNOSTICS_SWITCH,
             ("diagnostics", "diag_trc"),
         ]
@@ -1472,12 +1477,14 @@ class _SettingsEditor:
                 )
 
         for horizontal, vertical in _TRACER_ADVECTION_BLOCKS:
-            if (
-                master := self._widgets.get(("tracer_advection", horizontal))
-            ) is not None:
+            master = self._widgets.get(("tracer_advection", horizontal))
+            dependent = self._widgets.get(("tracer_advection", vertical))
+            if master is not None and dependent is not None:
+                # A non-default vertical scheme stays visible, so a conflict the
+                # validation names can be fixed.
                 _show(
-                    self._widgets.get(("tracer_advection", vertical)),
-                    master[0].value == "u3",
+                    dependent,
+                    master[0].value == "u3" or dependent[0].value != "default",
                 )
 
         for section, master_flag in _CDR_STREAM_MASTER_FLAGS.items():

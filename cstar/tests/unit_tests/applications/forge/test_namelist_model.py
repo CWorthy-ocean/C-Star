@@ -4125,3 +4125,63 @@ def test_validate_run_time_sections_checks_the_tendency_limit_against_marbl():
         )
         == []
     )
+
+
+def test_check_tracer_advection_counts_cdr_lite_tracers_when_cdr_lite_is_on():
+    """Counts are stored as zero until generation derives them, so CDR_LITE in the
+    build stands for the tracers.
+    """
+    section = {"passive_horizontal": "mpdata"}
+    settings = {"tracer_advection": section, "param": {"nt_cdr_oae": 0}}
+    check_tracer_advection({**settings, "cppdefs": {"cdr_lite": False}})
+    check_tracer_advection({**settings, "cppdefs": {"cdr_lite": "false"}})
+    with pytest.raises(ValueError, match=r"tracer_advection: .*CDR_LITE"):
+        check_tracer_advection({**settings, "cppdefs": {"cdr_lite": True}})
+
+
+@pytest.mark.parametrize(
+    ("settings", "section"),
+    [
+        ({"cppdefs": {"parabolic_splines": "false"}}, {"passive_vertical": "c4"}),
+        (
+            {"cppdefs": {"diagnostics": "false"}, "diagnostics": {"diag_trc": True}},
+            {"active_horizontal": "hsimt"},
+        ),
+        (
+            {"cppdefs": {"diagnostics": True}, "diagnostics": {"diag_trc": "false"}},
+            {"active_horizontal": "hsimt"},
+        ),
+        (
+            {"upscale_output": {"do_upscale": "false"}},
+            {"passive_horizontal": "hsimt"},
+        ),
+    ],
+)
+def test_check_tracer_advection_reads_flags_as_the_namelist_does(settings, section):
+    """A flag spelled ``"false"`` is off, as the namelist writer reads it."""
+    check_tracer_advection({"tracer_advection": section, **settings})
+
+
+@pytest.mark.parametrize("settings_cls", _PRE_0_18_0_TIERS)
+@pytest.mark.parametrize(
+    "section", [{"pasive_horizontal": "mpdata"}, {"mpdata_iters": 2}]
+)
+def test_pre_0_18_0_tiers_reject_a_tracer_advection_key_they_do_not_model(
+    settings_cls, section
+):
+    """A key outside ``TracerAdvectionCfg`` is refused on 0.18, so it is not
+    pruned silently below it.
+    """
+    settings = {"tracer_advection": dict(section)}
+    (key,) = section
+    with pytest.raises(ValueError, match=rf"tracer_advection\.{key}") as exc:
+        prune_version_gated_sections(settings, settings_cls)
+    assert "tracer_advection needs ucla-roms >= 0.18.0" in str(exc.value)
+
+
+def test_prune_reports_a_case_variant_as_a_misspelling_only():
+    settings = {"tracer_advection": {"Passive_Horizontal": "u3"}}
+    with pytest.raises(ValueError) as exc:
+        prune_version_gated_sections(settings, RunTimeSettingsV0_17_0)
+    assert "did you mean passive_horizontal" in str(exc.value)
+    assert "needs ucla-roms" not in str(exc.value)

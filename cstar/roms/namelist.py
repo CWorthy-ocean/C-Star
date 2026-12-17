@@ -2512,13 +2512,24 @@ class RomsNamelistBase(BaseModel):
         reader : type[RomsNamelistBase], optional
             The schema the model that reads the file validates it with, when that is
             not this model's: a key of a group that ``reader`` does not model is left
-            out (a GPU release that reads a newer tier minus one key).
+            out (a GPU release that reads a newer tier minus one key). Callers run the
+            reader's guard first (Forge's ``configure_build`` runs
+            ``check_gpu_features`` before writing), so every group written is one
+            the reader models.
+
+        Raises
+        ------
+        TypeError
+            If a field of ``reader`` that this model writes is not a namelist group.
         """
         d = self.to_f90nml_dict()
         if reader is not None:
             for name, keys in d.items():
                 group = reader.model_fields[name].annotation
-                assert isinstance(group, type) and issubclass(group, _NmlGroup)
+                if not (isinstance(group, type) and issubclass(group, _NmlGroup)):
+                    raise TypeError(
+                        f"{reader.__name__}.{name} is not a namelist group: {group!r}"
+                    )
                 d[name] = {k: v for k, v in keys.items() if k in group.model_fields}
         f90nml.Namelist(d).write(str(path), force=True)
 
@@ -2984,9 +2995,9 @@ def tracer_advection_problems(
     start-up (``init_tracer_adv`` in ``src/tracer_adv_mod.F90``), given the settings
     of the other groups they conflict with.
 
-    ROMS applies the passive settings only in a run with passive tracers, and the
-    namelist does not carry the MARBL tracer count, so a non-default passive setting
-    counts as in effect here: this can refuse a setting ROMS would ignore in a run
+    ROMS applies the passive settings only in a run with passive tracers. This
+    function does not count the passive tracers, so a non-default passive setting
+    counts as in effect here: it can refuse a setting ROMS would ignore in a run
     without passive tracers.
 
     Parameters

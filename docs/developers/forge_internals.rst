@@ -549,19 +549,19 @@ Each ucla-roms release that changes ``namelist.nml`` gets its own schema
 older ROMS stops on a key it doesn't know.
 
 - **C-Star** keeps the tiers in ``cstar/roms/namelist.py`` (``RomsNamelist`` and
-  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_17_0``), registered in
+  ``RomsNamelistV0_4_0`` through ``RomsNamelistV0_18_0``), registered in
   ``NAMELIST_SCHEMA_REGISTRY``. Most subclass an earlier tier, but
   ``RomsNamelistV0_5_0`` and ``RomsNamelistV0_17_0`` subclass
   ``RomsNamelistBase``: ``namelist_schema_release`` orders the tiers by the
   registry, not by inheritance. The GPU model's tiers have a registry of their
-  own, and one of them subclasses the 0.17.0 tier (`The GPU target
-  (experimental)`_).
+  own, whose 0.2.0 and 0.3.0 schemas subclass the 0.17.0 and 0.18.0 tiers (`The
+  GPU target (experimental)`_).
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
   describe``); a branch, an unresolvable hash, or a release newer than
   ``NEWEST_KNOWN_UCLA_ROMS`` gets the newest tier with a warning.
 - **Forge** mirrors the tiers in ``namelist_model.py`` (``RunTimeSettings`` through
-  ``RunTimeSettingsV0_17_0``), selected by ``run_time_settings_for_ref``. C-Star's
+  ``RunTimeSettingsV0_18_0``), selected by ``run_time_settings_for_ref``. C-Star's
   registry is the single source of the version boundaries. Forge has no ucla-roms
   clone, so ``process_forge_blueprint`` and ``configure_build`` resolve a hash pin
   to its release tag with ``release_ref_for_remote``; the resolver, called on every
@@ -579,7 +579,7 @@ older ROMS stops on a key it doesn't know.
   key a ``cppdefs.opt.j2`` template has read.
 - **From ucla-roms 0.17.0 there is no ``cppdefs.opt``.** The ``cppdefs`` section
   stays Forge's vocabulary for every tier; on a tier whose schema has
-  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0``), ``build_namelist``
+  ``reads_cppdefs_opt`` false (``RunTimeSettingsV0_17_0`` and later), ``build_namelist``
   translates it into namelist keys (``_CPPDEFS_TO_NAMELIST``, after ucla-roms'
   ``Tools-Roms/convert_cppdefs.py``; an absent key is off) and
   ``configure_build`` renders no compile-time code and emits a blueprint without
@@ -636,15 +636,15 @@ means that one for such a Forge blueprint.
   a 0.3.0 pin and writes it without the keys the GPU schema lacks
   (``RomsNamelistBase.write(reader=)``); ``lmd_vsmooth = false`` and a
   ``'spline'`` tracer-advection scheme, which the GPU cannot run, are stops of the
-  0.3.0 guard in ``cstar.roms.precheck``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.0) is the newest release C-Star
-  has checked and ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it
-  drives. The comment above the registry is the recipe for a release that moves
+  0.3.0 guard in ``cstar.roms.precheck``. ``NEWEST_KNOWN_UCLA_ROMS_GPU`` (0.3.0)
+  is the newest release C-Star has checked and
+  ``OLDEST_SUPPORTED_UCLA_ROMS_GPU`` (0.1.3) the oldest it drives. The comment above the registry is the recipe for a release that moves
   to a newer ucla-roms namelist.
 - **Forge.** A ModelSpec with ``application: ucla_roms_gpu``
   (``roms-marbl-gpu-0.2.0-default``) makes the resolver set the Forge blueprint's
   ``emitted_application``. ``namelist_ref_for_application`` maps the
   roms-marbl-gpu pin to the ucla-roms release whose tier Forge writes (0.17.0
-  for 0.2.0) and refuses a release that reads ``cppdefs.opt``, so Forge emits
+  for 0.2.0, 0.18.0 for 0.3.0) and refuses a release that reads ``cppdefs.opt``, so Forge emits
   GPU blueprints for 0.2.0 and later only (the GPU spec has no compile-time
   template, see :doc:`forge_templates`).
   ``ForgeBlueprint._application_fits_partitioning`` requires
@@ -686,7 +686,7 @@ diff is a behavior change to justify, not noise:
   only the roms-tools classes mocked.
 
 Each comes in one variant per namelist tier (``-roms050`` through ``-roms0180``;
-``-roms0160-main`` is the 0.16 spec's case on the 0.17 namelist) plus a
+``-roms0160-main`` is the 0.16 spec's case on the newest namelist) plus a
 ``bgc_mode: cdr_lite`` variant, all under
 ``cstar/tests/unit_tests/applications/forge/fixtures/``. Regenerate one at a time
 with ``UPDATE_GOLDEN=1`` and ``-k <test name>``; the run fails after writing, and a

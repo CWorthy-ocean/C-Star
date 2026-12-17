@@ -3729,6 +3729,37 @@ def test_resolver_rejects_a_tracer_advection_conflict():
     assert cfg.model_settings["tracer_advection"] == {"passive_vertical": "c4"}
 
 
+@pytest.mark.parametrize(
+    "section",
+    [{"passive_horizontal": "mpdata"}, {"passive_posdef_limit": True}],
+)
+def test_resolver_counts_cdr_lite_tracers_in_cdr_lite_mode(section):
+    """Under ``bgc_mode: cdr_lite`` the resolver stores zero CDR-LiTE tracer counts
+    (generation derives them), so the tracer-advection check reads the build's
+    CDR_LITE instead, and refuses the settings ROMS stops on with those tracers
+    before any data is generated.
+    """
+    with pytest.raises(ValueError, match=r"tracer_advection: .*CDR_LITE"):
+        _build_cdr_lite(
+            model_path=_MODEL_PATH_ROMS0180,
+            run_time_overrides={"tracer_advection": section},
+        )
+    cfg = _build_cdr_lite(
+        model_path=_MODEL_PATH_ROMS0180,
+        run_time_overrides={"tracer_advection": {"passive_horizontal": "hsimt"}},
+    )
+    assert cfg.model_settings["param"].get("nt_cdr_oae", 0) == 0
+
+
+def test_validate_run_time_sections_counts_cdr_lite_tracers_with_cdr_lite_on():
+    cfg = _build_cdr_lite(model_path=_MODEL_PATH_ROMS0180)
+    settings = copy.deepcopy(cfg.model_settings)
+    settings["tracer_advection"] = {"passive_horizontal": "mpdata"}
+    assert settings["param"].get("nt_cdr_oae", 0) == 0
+    errs = validate_run_time_sections(settings, roms_ref="0.18.0")
+    assert any("tracer_advection: " in e and "CDR_LITE" in e for e in errs), errs
+
+
 def test_resolver_refuses_tracer_advection_before_0_18_0():
     with pytest.raises(ValueError, match=r"tracer_advection\.passive_horizontal"):
         _build(

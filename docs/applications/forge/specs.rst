@@ -202,7 +202,7 @@ constant-iron option;
 ``roms-marbl-0.9-default`` stays for ucla-roms 0.9.1, which predates the
 ``cdr_lite`` mode's minimum). The bundled domains and the example blueprint use
 ``roms-marbl-0.17-default``. To build ucla-roms ``main``, pick
-``roms-marbl-0.17-default`` as the Model preset and set its ucla-roms version to
+``roms-marbl-0.18-default`` as the Model preset and set its ucla-roms version to
 ``main``.
 
 ``roms-marbl-0.3-default`` through ``roms-marbl-0.11-default`` and
@@ -220,8 +220,9 @@ Tracer advection and other 0.18 settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A model pinned to ucla-roms 0.18.0 or later, such as ``roms-marbl-0.18-default``,
-has three more settings, under the wizard's "Physics & subgrid tuning" pane or in
-the blueprint's ``model_settings``:
+has three more settings, in the blueprint's ``model_settings`` or in the wizard's
+"Physics & subgrid tuning" pane (``marbl_tendency_limit`` is in its
+biogeochemistry pane):
 
 .. code-block:: yaml
 
@@ -243,9 +244,8 @@ the vertical scheme. Forge refuses, before generating any input, a combination
 ROMS stops on: ``u3`` or ``c4`` vertical with ``cppdefs.parabolic_splines`` (use
 ``spline`` instead), ``mpdata`` or the limiter with CDR-LiTE tracers, and
 ``hsimt``, ``mpdata`` or the limiter with ``diagnostics.diag_trc`` or upscaling.
-These schemes add work per step: in one single-node test of ucla-roms PR 568,
-MPDATA doubled the run time, and HSIMT and the limiter made the tracer step 7 %
-and 10 % slower. A model pinned to an earlier release refuses any of these
+``hsimt``, ``mpdata`` and the limiter add work per step; ``mpdata`` is the
+most expensive. A model pinned to an earlier release refuses any of these
 settings off its default.
 
 To load a ModelSpec file into a validated object from Python, see
