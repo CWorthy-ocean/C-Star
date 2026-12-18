@@ -56,6 +56,19 @@ ARG_BUILD_PINS_HELP: t.Final[str] = (
     "cache instead of compiling, and pins the build it adopts or makes when the "
     "run has none yet. Ignored with --resume."
 )
+ARG_AFTER_JOB: t.Final[str] = "--after-job"
+ARG_AFTER_JOB_HELP: t.Final[str] = (
+    "Experimental. The SLURM job id of the segment this task of a job array "
+    "follows, as <array>_<k> for an array task (never its raw id). Unless "
+    "that job completed, the run stops before it starts and cancels this "
+    "task and the later ones. Needs --after-step-dir."
+)
+ARG_AFTER_STEP_DIR: t.Final[str] = "--after-step-dir"
+ARG_AFTER_STEP_DIR_HELP: t.Final[str] = (
+    "Experimental. The working directory of the segment named by --after-job; "
+    "its step record there, along with what squeue and sacct report, tells "
+    "how that job ended. Needs --after-job."
+)
 ARG_REBUILD: t.Final[str] = "--rebuild"
 ARG_REBUILD_HELP: t.Final[str] = (
     "Compile ROMS afresh for this submission instead of reusing a matching build "

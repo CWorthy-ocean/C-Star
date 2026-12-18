@@ -2461,3 +2461,62 @@ async def test_slurmlauncher_status_falls_back_to_sacct_when_squeue_fails(
     assert [h.status for _, h in updates] == [Status.Running, Status.Unsubmitted]
     assert "squeue failed" in caplog.text
     assert "sacct alone" in caplog.text
+
+
+# captured on Anvil 2026-12-16 with C-Star's own sacct command: task 2 of array
+# 22799753 running, task 1 requeued and pending
+ARRAY_SACCT = """\
+          22799753_2   e11  2026-12-16T11:56:19  2026-12-16T12:23:43  Unknown  RUNNING
+    22799753_2.batch batch  2026-12-16T12:23:43  2026-12-16T12:23:43  Unknown  RUNNING
+   22799753_2.extern extern  2026-12-16T12:23:43  2026-12-16T12:23:43  Unknown  RUNNING
+          22799753_1   e11  2026-12-16T12:18:00  Unknown  Unknown  PENDING
+"""
+
+
+def _array_handle(pid: str) -> SlurmHandle:
+    return SlurmHandle(
+        pid=pid,
+        name="e11",
+        run_id="",
+        launcher_name=SlurmLauncher.name,
+        status=Status.Submitted,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pid", "expected"),
+    [("22799753_2", Status.Running), ("22799753_1", Status.Submitted)],
+)
+async def test_slurmlauncher_reads_an_array_task_from_squeue(
+    pid: str, expected: Status
+) -> None:
+    """Verify a handle holding `<array>_<k>` is found in the `squeue -r` rows, which
+    list each task of an array under that id.
+    """
+    listing = "22799753_2 RUNNING\n22799753_1 PENDING\n"
+    with mock.patch("cstar.execution.scheduler_job._run_squeue", return_value=listing):
+        assert await SlurmLauncher.query_status(_array_handle(pid)) is expected
+
+
+@pytest.mark.parametrize(
+    ("pid", "expected"),
+    [("22799753_2", Status.Running), ("22799753_1", Status.Submitted)],
+)
+async def test_slurmlauncher_reads_an_array_task_from_sacct(
+    pid: str, expected: Status
+) -> None:
+    """Verify, when `squeue` lists nothing, a handle holding `<array>_<k>` is read
+    from the `sacct` rows of its task, whose `.batch` and `.extern` steps fold into it.
+    """
+    with mock.patch("cstar.execution.scheduler_job._run_cmd", return_value=ARRAY_SACCT):
+        assert await SlurmLauncher.query_status(_array_handle(pid)) is expected
+
+
+@pytest.mark.parametrize(
+    ("job_id", "expected"),
+    [("12345", "scancel 12345"), ("123_[5-9]", "scancel '123_[5-9]'")],
+    ids=["plain", "array-range"],
+)
+def test_slurmlauncher_cancel_command_quotes_the_id(job_id: str, expected: str) -> None:
+    """Verify a plain id is unchanged and an array range is quoted against the shell."""
+    assert SlurmLauncher.cancel_command(job_id) == expected

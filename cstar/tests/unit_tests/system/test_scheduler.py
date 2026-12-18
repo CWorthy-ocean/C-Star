@@ -9,6 +9,7 @@ from cstar.system.scheduler import (
     PBSScheduler,
     Queue,
     QueueNotFoundError,
+    SlurmArrayTask,
     SlurmPartition,
     SlurmQOS,
     SlurmScheduler,
@@ -19,6 +20,7 @@ from cstar.system.scheduler import (
     query_max_walltime_via_sinfo,
     ranks_per_node,
     scheduler_job_id,
+    slurm_array_task,
     slurm_job_id,
 )
 
@@ -787,6 +789,89 @@ def test_max_walltime_of_a_queue_that_cannot_be_asked_is_none(
             queue.query_max_walltime()
 
     assert any(said in m and "'nope'" in m for m in caplog.messages)
+
+
+ARRAY_TASK = {
+    "SLURM_JOB_ID": "22832360",
+    "SLURM_ARRAY_JOB_ID": "22832356",
+    "SLURM_ARRAY_TASK_ID": "1",
+    "SLURM_ARRAY_TASK_MAX": "4",
+}
+
+
+def test_slurm_job_id_inside_an_array_task_is_the_array_form() -> None:
+    """Verify a task of a job array reads as `<array>_<k>`, the id its handle holds,
+    not as its own raw job id.
+    """
+    assert slurm_job_id(ARRAY_TASK) == "22832356_1"
+
+
+def test_slurm_job_id_outside_an_array_is_the_raw_id() -> None:
+    """Verify a job that is not an array task keeps its `SLURM_JOB_ID`."""
+    assert slurm_job_id({"SLURM_JOB_ID": "22832360"}) == "22832360"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID"],
+    ids=["no-array", "no-task"],
+)
+def test_slurm_job_id_needs_both_array_variables(missing: str) -> None:
+    """Verify one array variable alone does not make the job an array task."""
+    environ = {k: v for k, v in ARRAY_TASK.items() if k != missing}
+    assert slurm_job_id(environ) == "22832360"
+    assert slurm_array_task(environ) is None
+
+
+def test_slurm_array_task_reads_its_fields() -> None:
+    """Verify the array id, index and last index are read, and form the job id."""
+    task = slurm_array_task(ARRAY_TASK)
+    assert task == SlurmArrayTask(array_id="22832356", index=1, last=4)
+    assert task is not None
+    assert task.job_id == "22832356_1"
+
+
+@pytest.mark.parametrize(
+    "last", [None, "", "many"], ids=["unset", "empty", "unparsable"]
+)
+def test_slurm_array_task_last_is_none_when_unreadable(last: str | None) -> None:
+    """Verify an absent or unparsable `SLURM_ARRAY_TASK_MAX` leaves `last` None."""
+    environ = {k: v for k, v in ARRAY_TASK.items() if k != "SLURM_ARRAY_TASK_MAX"}
+    if last is not None:
+        environ["SLURM_ARRAY_TASK_MAX"] = last
+    task = slurm_array_task(environ)
+    assert task is not None
+    assert task.last is None
+
+
+@pytest.mark.parametrize(
+    ("array_id", "task_id"),
+    [("", "1"), ("22832356", ""), ("22832356", "x")],
+    ids=["empty-array", "empty-task", "unparsable-task"],
+)
+def test_slurm_array_task_is_none_for_unusable_values(
+    array_id: str, task_id: str
+) -> None:
+    """Verify an empty array id, or an empty or non-integer task id, is no task."""
+    environ = {"SLURM_ARRAY_JOB_ID": array_id, "SLURM_ARRAY_TASK_ID": task_id}
+    assert slurm_array_task(environ) is None
+
+
+@pytest.mark.parametrize(
+    ("last", "expected"), [(4, "22832356_[1-4]"), (None, "22832356_1")]
+)
+def test_slurm_array_task_this_and_later(last: int | None, expected: str) -> None:
+    """Verify the tasks from this one to the last are named as `scancel` takes
+    them, and just this one when the last is unknown.
+    """
+    task = SlurmArrayTask(array_id="22832356", index=1, last=last)
+    assert task.this_and_later == expected
+
+
+def test_ranks_per_node_in_an_array_task_reads_the_task_counts() -> None:
+    """Verify the array form of the job id only tells `ranks_per_node` it is in a job."""
+    environ = {**ARRAY_TASK, "SLURM_TASKS_PER_NODE": "4(x2)"}
+    assert ranks_per_node(environ, 8) == 4
 
 
 @pytest.mark.parametrize(

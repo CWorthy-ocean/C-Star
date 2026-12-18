@@ -4,6 +4,7 @@ import shutil
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from cstar.base.log import LoggingMixin, get_logger
@@ -24,6 +25,58 @@ class QueueNotFoundError(LookupError):
     """The scheduler lists no partition or QOS of the name a walltime query asked about."""
 
 
+@dataclass(frozen=True)
+class SlurmArrayTask:
+    """The place of a process in a SLURM job array, read from its environment."""
+
+    array_id: str
+    """The array's job id (`SLURM_ARRAY_JOB_ID`)."""
+    index: int
+    """This task's index in the array (`SLURM_ARRAY_TASK_ID`)."""
+    last: int | None
+    """The array's highest index (`SLURM_ARRAY_TASK_MAX`); None when unreadable."""
+
+    @property
+    def job_id(self) -> str:
+        """The id SLURM tools list this task under: `<array>_<index>`."""
+        return f"{self.array_id}_{self.index}"
+
+    @property
+    def this_and_later(self) -> str:
+        """The tasks from this one to the array's last, as `scancel` names them."""
+        if self.last is None:
+            return self.job_id
+        return f"{self.array_id}_[{self.index}-{self.last}]"
+
+
+def slurm_array_task(environ: "Mapping[str, str]") -> SlurmArrayTask | None:
+    """Read the job array task a process runs in from its environment.
+
+    Parameters
+    ----------
+    environ : Mapping[str, str]
+        The process's environment variables.
+
+    Returns
+    -------
+    SlurmArrayTask or None
+        The task when `SLURM_ARRAY_JOB_ID` and an integer `SLURM_ARRAY_TASK_ID`
+        are both set; None outside an array task.
+    """
+    array_id = environ.get("SLURM_ARRAY_JOB_ID")
+    try:
+        index = int(environ.get("SLURM_ARRAY_TASK_ID") or "")
+    except ValueError:
+        return None
+    if not array_id:
+        return None
+    try:
+        last: int | None = int(environ.get("SLURM_ARRAY_TASK_MAX") or "")
+    except ValueError:
+        last = None
+    return SlurmArrayTask(array_id=array_id, index=index, last=last)
+
+
 def slurm_job_id(environ: "Mapping[str, str]") -> str:
     """Read the id of the SLURM job a process runs in from its environment.
 
@@ -35,8 +88,13 @@ def slurm_job_id(environ: "Mapping[str, str]") -> str:
     Returns
     -------
     str
-        `SLURM_JOB_ID`, else its older alias `SLURM_JOBID`; empty outside a job.
+        `<array>_<k>` inside a job array task: the id SLURM tools list the task
+        under, and the form C-Star's handles use for it (`SLURM_JOB_ID` is the
+        task's own raw id there); else `SLURM_JOB_ID`, or its older alias
+        `SLURM_JOBID`. Empty outside a job.
     """
+    if (task := slurm_array_task(environ)) is not None:
+        return task.job_id
     return environ.get("SLURM_JOB_ID") or environ.get("SLURM_JOBID") or ""
 
 
@@ -68,7 +126,9 @@ def in_scheduler_job(environ: "Mapping[str, str]") -> bool:
     -------
     bool
         True when a SLURM job id (`SLURM_JOB_ID` or `SLURM_JOBID`) or a PBS job id
-        (`PBS_JOBID`) is set to a non-empty value.
+        (`PBS_JOBID`) is set to a non-empty value. Also True when both
+        array variables are set (a job array task), since `slurm_job_id` then
+        returns the array form.
     """
     return bool(scheduler_job_id(environ))
 

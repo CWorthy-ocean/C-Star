@@ -34,7 +34,10 @@ from cstar.base.env import (
 from cstar.base.exceptions import CstarError
 from cstar.cli.blueprint.run import app
 from cstar.entrypoint.runner import BlueprintRunner
+from cstar.entrypoint.segment_guard import SegmentGuardError, SegmentGuardStop
 from cstar.entrypoint.utils import (
+    ARG_AFTER_JOB,
+    ARG_AFTER_STEP_DIR,
     ARG_BUILD_PINS,
     ARG_CLOBBER,
     ARG_DIRECTIVES_URI_LONG,
@@ -1424,3 +1427,151 @@ def test_blueprint_run_help_hides_rebuild_request() -> None:
 
     assert result.exit_code == 0
     assert ARG_REBUILD_REQUEST not in result.output
+
+
+def _run_with_guard(
+    bp_path: Path, *args: str, guard_error: Exception | None = None
+) -> tuple[t.Any, mock.Mock]:
+    """Run hello_world with the segment guard and `apply_directives` mocked, both
+    attached to one manager so their call order is recorded.
+    """
+    Path("directives.yaml").write_text("directives: {}\n")
+    manager = mock.Mock()
+    manager.guard.side_effect = guard_error
+    manager.apply.return_value = bp_path.as_posix()
+    with (
+        mock.patch("cstar.cli.blueprint.run.check_predecessor", manager.guard),
+        mock.patch(
+            "cstar.cli.blueprint.run.DirectiveConfig.apply_directives", manager.apply
+        ),
+    ):
+        result = _run_hello_world(bp_path, *args)
+    return result, manager
+
+
+def test_blueprint_run_guard_runs_before_directives(
+    hello_world_bp_path: Path, tmp_path: Path
+) -> None:
+    """Verify with both options the guard is called, with the given job and step
+    directory, before directives are applied.
+    """
+    after_dir = tmp_path / "seg-4"
+    result, manager = _run_with_guard(
+        hello_world_bp_path,
+        ARG_AFTER_JOB,
+        "123_4",
+        ARG_AFTER_STEP_DIR,
+        after_dir.as_posix(),
+        ARG_DIRECTIVES_URI_LONG,
+        "directives.yaml",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [c[0] for c in manager.mock_calls] == ["guard", "apply"]
+    assert manager.guard.call_args.args[:2] == ("123_4", after_dir)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param([ARG_AFTER_JOB, "123_4"], id="job-only"),
+        pytest.param([ARG_AFTER_STEP_DIR, "/runs/r1/seg-4"], id="dir-only"),
+    ],
+)
+def test_blueprint_run_guard_options_come_together(
+    hello_world_bp_path: Path,
+    flatten_cli_output: Callable[[str], str],
+    args: list[str],
+) -> None:
+    """Verify one of the two options alone is a usage error, and nothing runs."""
+    result, manager = _run_with_guard(
+        hello_world_bp_path, *args, ARG_DIRECTIVES_URI_LONG, "directives.yaml"
+    )
+
+    assert result.exit_code == 2
+    assert "given together" in flatten_cli_output(result.stderr)
+    manager.guard.assert_not_called()
+    manager.apply.assert_not_called()
+
+
+def test_blueprint_run_guard_misuse_is_a_usage_error(
+    hello_world_bp_path: Path,
+    flatten_cli_output: Callable[[str], str],
+) -> None:
+    """Verify the guard's refusal outside an array task is a usage error."""
+    result, manager = _run_with_guard(
+        hello_world_bp_path,
+        ARG_AFTER_JOB,
+        "123_4",
+        ARG_AFTER_STEP_DIR,
+        "/runs/r1/seg-4",
+        guard_error=SegmentGuardError("runs only inside a SLURM job array task"),
+    )
+
+    assert result.exit_code == 2
+    assert "job array task" in flatten_cli_output(result.stderr)
+    manager.apply.assert_not_called()
+
+
+def test_blueprint_run_without_guard_options_never_calls_the_guard(
+    hello_world_bp_path: Path,
+) -> None:
+    """Verify a run without the options leaves the guard alone."""
+    result, manager = _run_with_guard(hello_world_bp_path)
+
+    assert result.exit_code == 0, result.output
+    manager.guard.assert_not_called()
+
+
+def test_blueprint_run_help_hides_the_guard_options() -> None:
+    """Verify neither guard option is listed in `--help`."""
+    result = CliRunner().invoke(app, ["--help"], color=False)
+
+    assert ARG_AFTER_JOB not in result.output
+    assert ARG_AFTER_STEP_DIR not in result.output
+
+
+def test_blueprint_run_guard_stop_exits_1_without_running(
+    hello_world_bp_path: Path,
+) -> None:
+    """Verify a stopped task exits with code 1 and runs nothing."""
+    with mock.patch.object(HelloWorldRunner, "execute", mock.AsyncMock()) as execute:
+        result, _ = _run_with_guard(
+            hello_world_bp_path,
+            ARG_AFTER_JOB,
+            "123_4",
+            ARG_AFTER_STEP_DIR,
+            "/runs/r1/seg-4",
+            guard_error=SegmentGuardStop("predecessor 123_4 is Failed"),
+        )
+
+    assert result.exit_code == 1
+    execute.assert_not_called()
+
+
+def test_blueprint_run_guard_waits_for_a_valid_blueprint(
+    tmp_path: Path, complete_blueprint_path: Path
+) -> None:
+    """Verify the guard is not called when blueprint validation fails."""
+    data = yaml.safe_load(complete_blueprint_path.read_text())
+    data.pop("$schema", None)
+    data["runtime_params"]["end_date"] = "2200-01-01T00:00:00"
+    bp_path = tmp_path / "blueprint_invalid.yaml"
+    bp_path.write_text(yaml.safe_dump(data))
+
+    manager = mock.Mock()
+    with mock.patch("cstar.cli.blueprint.run.check_predecessor", manager.guard):
+        result = CliRunner().invoke(
+            app,
+            [
+                bp_path.as_posix(),
+                ARG_AFTER_JOB,
+                "123_4",
+                ARG_AFTER_STEP_DIR,
+                "/runs/r1/seg-4",
+            ],
+            color=False,
+        )
+
+    assert result.exit_code != 0
+    manager.guard.assert_not_called()
