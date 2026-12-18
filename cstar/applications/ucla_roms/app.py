@@ -13,6 +13,7 @@ from cstar.applications.core import (
     BuildSupport,
     RunnerRequest,
     RunnerResult,
+    get_application,
     register_application,
 )
 from cstar.applications.ucla_roms.migration import (
@@ -303,13 +304,21 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
     def _build_reuse(self) -> BuildReuse | None:
         """Say how this job uses the shared build cache.
 
+        Only an application whose `build_support` is `BuildSupport.AHEAD` uses
+        the cache. Any other (the GPU model, `BuildSupport.IN_JOB`) compiles in
+        its job, and its simulation refuses a `BuildReuse`.
+
         Returns
         -------
         BuildReuse or None
             The run's pin directory and the submit's rebuild request, or `None`
-            when `CSTAR_DISABLE_BUILD_CACHE` is set: the job then compiles its
-            own build and shares nothing.
+            when the application does not build ahead or
+            `CSTAR_DISABLE_BUILD_CACHE` is set: the job then compiles its own
+            build and shares nothing.
         """
+        app = get_application(self.blueprint.application)
+        if app.build_support is not BuildSupport.AHEAD:
+            return None
         if is_flag_enabled(ENV_CSTAR_DISABLE_BUILD_CACHE):
             self.log.info(
                 f"The build cache is off ({ENV_CSTAR_DISABLE_BUILD_CACHE}=1): "
@@ -327,7 +336,10 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
         Reads the step's build record and adds a product for the executable
         carrying its digest and the record's key digest, origin, identity and
         cache entry, so the step record says whether the step compiled or adopted
-        its build. Never raises: record-keeping does not stop a run.
+        its build. A record with no executable digest (the GPU model's, which
+        never uses the build cache) adds nothing: the step record still lists the
+        executable the application declares. Never raises: record-keeping does
+        not stop a run.
         """
         try:
             sim = self.simulation
