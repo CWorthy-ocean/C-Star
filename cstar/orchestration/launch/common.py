@@ -935,9 +935,22 @@ class SchedulerLauncher(Launcher[_THandle]):
         cls,
         step: "LiveStep",
         dependencies: "list[_THandle]",
+        *,
+        command_suffix: str = "",
     ) -> SchedulerJob:
         """Create a `SchedulerJob` that will execute the desired command for a
         `Step` while also waiting for any dependencies to complete.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step the job runs.
+        dependencies : list[ProcessHandle]
+            The tasks that must complete before the job starts.
+        command_suffix : str
+            Text appended to the formatted command as it is, unquoted, so the
+            job script's shell expands it (a segment of a job array names its
+            predecessor's array task this way).
 
         Returns
         -------
@@ -951,16 +964,42 @@ class SchedulerLauncher(Launcher[_THandle]):
         cls._check_toolchain(step)
         compute = cls._get_compute_spec(step)
 
-        job_dep_ids = [d.pid for d in dependencies]
         request_adapter = StepToRunRequestAdapter()
         run_request = request_adapter.adapt(step)
         if compute.environment:
             run_request.environment.update(compute.environment)
 
-        command = RunRequestCommandFormatter().format(run_request)
+        command = RunRequestCommandFormatter().format(run_request) + command_suffix
 
-        return create_scheduler_job(
+        return cls._create_job(
+            compute,
             commands=command,
+            script_path=step.script_path,
+            job_name=step.safe_name,
+            output_file=step.log_path,
+            walltime=compute.max_walltime,
+            depends_on=[d.pid for d in dependencies],
+        )
+
+    @staticmethod
+    def _create_job(
+        compute: SchedulerComputeSpec,
+        *,
+        commands: str,
+        script_path: Path,
+        job_name: str,
+        output_file: Path,
+        walltime: str,
+        depends_on: "Sequence[str]",
+        array: str | None = None,
+    ) -> SchedulerJob:
+        """Create a job that asks for the resources of a compute spec.
+
+        The one place a compute spec becomes a `SchedulerJob`, for a step's own
+        job and for the array a chain is submitted as.
+        """
+        return create_scheduler_job(
+            commands=commands,
             account_key=compute.account_name,
             cpus=compute.num_cpus,
             nodes=compute.num_nodes,
@@ -968,13 +1007,14 @@ class SchedulerLauncher(Launcher[_THandle]):
             single_node=compute.single_node,
             gpus=compute.num_gpus,
             gpus_per_node=compute.gpus_per_node,
-            script_path=step.script_path,
-            run_path=step.script_path.parent,
-            job_name=step.safe_name,
-            output_file=step.log_path,
+            script_path=script_path,
+            run_path=script_path.parent,
+            job_name=job_name,
+            output_file=output_file,
             queue_name=compute.queue_name,
-            walltime=compute.max_walltime,
-            depends_on=job_dep_ids,
+            walltime=walltime,
+            depends_on=depends_on,
+            array=array,
         )
 
     @classmethod
@@ -1095,6 +1135,76 @@ class SchedulerLauncher(Launcher[_THandle]):
             step_dir=step.working_dir.as_posix(),
         )
 
+    @staticmethod
+    def _begin_attempt_log(step: "LiveStep", *, after_pre_run: bool = False) -> str:
+        """Rotate a step's prior log away and write the header of this attempt.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step about to be submitted.
+        after_pre_run : bool
+            Whether this submission launches a real run from a completed pre-run.
+
+        Returns
+        -------
+        str
+            The run-id the step executes under.
+        """
+        step.script_path.parent.mkdir(parents=True, exist_ok=True)
+        step.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        run_id = os.getenv(ENV_CSTAR_RUNID, "")
+        rotated_log = rotate_file(step.log_path)
+        header = build_attempt_log_header(
+            step.name,
+            run_id,
+            rotated_log,
+            resume=step.resume,
+            after_pre_run=after_pre_run,
+        )
+        step.log_path.write_text(header)
+        return run_id
+
+    @classmethod
+    async def _submit_job(cls, job: SchedulerJob, what: str) -> tuple[str, "datetime"]:
+        """Submit a job, wait for the scheduler to know it, and return its id.
+
+        Parameters
+        ----------
+        job : SchedulerJob
+            The job to submit.
+        what : str
+            What the job runs, for messages: "step `name`".
+
+        Returns
+        -------
+        tuple[str, datetime]
+            The id the scheduler gave the job, and when it was submitted.
+
+        Raises
+        ------
+        RuntimeError
+            If the scheduler gave no job id.
+        """
+        short_command = job.commands.replace("\n", "")[:40]  # shorten and omit newlines
+
+        msg = f"Submitting command `{short_command}...` for {what}."
+        log.debug(msg)
+        job.submit()
+        # stamped before the delay below, which can run to seconds
+        submitted_at = utc_now()
+
+        if job.id:
+            # introduce slight delay so the scheduler can report this job
+            await asyncio.sleep(cls.POST_SUBMIT_DELAY)
+
+            log.debug("Submission of %s created Job ID `%s`", what, job.id)
+            return str(job.id), submitted_at
+
+        msg = f"Unable to retrieve job ID for {what}. Job `{job}` failed"
+        raise RuntimeError(msg)
+
     @classmethod
     async def _submit(
         cls,
@@ -1119,38 +1229,10 @@ class SchedulerLauncher(Launcher[_THandle]):
         ProcessHandle
             A ProcessHandle identifying the newly submitted job.
         """
-        step.script_path.parent.mkdir(parents=True, exist_ok=True)
-        step.log_path.parent.mkdir(parents=True, exist_ok=True)
-
-        run_id = os.getenv(ENV_CSTAR_RUNID, "")
-        rotated_log = rotate_file(step.log_path)
-        header = build_attempt_log_header(
-            step.name,
-            run_id,
-            rotated_log,
-            resume=step.resume,
-            after_pre_run=after_pre_run,
-        )
-        step.log_path.write_text(header)
-
+        run_id = cls._begin_attempt_log(step, after_pre_run=after_pre_run)
         job = cls.adapt_step(step, dependencies)
-        short_command = job.commands.replace("\n", "")[:40]  # shorten and omit newlines
-
-        msg = f"Submitting command `{short_command}...` for step `{step.name}`."
-        log.debug(msg)
-        job.submit()
-        # stamped before the delay below, which can run to seconds
-        submitted_at = utc_now()
-
-        if job.id:
-            # introduce slight delay so the scheduler can report this job
-            await asyncio.sleep(cls.POST_SUBMIT_DELAY)
-
-            log.debug("Submission of `%s` created Job ID `%s`", step.name, job.id)
-            return cls._new_handle(step, str(job.id), run_id, submitted_at)
-
-        msg = f"Unable to retrieve job ID for step `{step.name}`. Job `{job}` failed"
-        raise RuntimeError(msg)
+        job_id, submitted_at = await cls._submit_job(job, f"step `{step.name}`")
+        return cls._new_handle(step, job_id, run_id, submitted_at)
 
     @classmethod
     async def _completed_job_ids(cls, dependencies: "list[_THandle]") -> set[str]:
@@ -1205,6 +1287,60 @@ class SchedulerLauncher(Launcher[_THandle]):
         return [d for d in dependencies if d.pid not in successes]
 
     @classmethod
+    async def _load_prior(
+        cls, step: "LiveStep", run_uuid: str
+    ) -> "tuple[_THandle | None, Status]":
+        """Read a step's prior handle of this run and ask for its current status.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step being launched.
+        run_uuid : str
+            The uuid of the run's manifest; see `Launcher.launch`.
+
+        Returns
+        -------
+        tuple[ProcessHandle | None, Status]
+            The prior handle, `None` when the step has none of this run, and its
+            status, `Unsubmitted` without a handle. The persisted handle is the
+            sentinel only; the scheduler is asked for the up-to-date status.
+        """
+        prior = prior_of_this_run(
+            await StateRepository().get_sentinel(step.name, cls.handle_klass()),
+            run_uuid,
+        )
+        if prior is None:
+            return None, Status.Unsubmitted
+        return prior, await prior_status(cls, prior)
+
+    @classmethod
+    def _resolve_prior(
+        cls,
+        step: "LiveStep",
+        prior: _THandle,
+        status: Status,
+        dependencies: "Sequence[_THandle]",
+    ) -> tuple[bool, str]:
+        """Decide whether a step's prior handle is reused (see `resolve_prior_attempt`).
+
+        Returns
+        -------
+        tuple[bool, str]
+            Whether to adopt the prior handle, and where the prior attempt runs
+            when this launcher cannot track it (see `untracked_location`).
+        """
+        untracked = untracked_location(prior, cls.name)
+        reuse = resolve_prior_attempt(
+            step,
+            status,
+            prior_pre_run=prior.pre_run,
+            prior_untracked=untracked,
+            replaced_dependency=waits_on_replaced_dependency(prior, dependencies),
+        )
+        return reuse, untracked
+
+    @classmethod
     async def launch(
         cls,
         step: "LiveStep",
@@ -1234,27 +1370,13 @@ class SchedulerLauncher(Launcher[_THandle]):
             If a prior attempt still in progress is replaced and cannot be
             cancelled (see `cancel_prior_attempt`).
         """
-        state_repo = StateRepository()
-
-        prior_handle = prior_of_this_run(
-            await state_repo.get_sentinel(step.name, cls.handle_klass()), run_uuid
-        )
+        prior_handle, last_status = await cls._load_prior(step, run_uuid)
         submit_fn = cls._submit
-        last_status: Status = Status.Unsubmitted
         reuse_prior: bool = False
 
         if prior_handle:
-            # use persisted task as sentinel only; query the scheduler for up-to-date status
-            last_status = await prior_status(cls, prior_handle)
-            untracked = untracked_location(prior_handle, cls.name)
-            reuse_prior = resolve_prior_attempt(
-                step,
-                last_status,
-                prior_pre_run=prior_handle.pre_run,
-                prior_untracked=untracked,
-                replaced_dependency=waits_on_replaced_dependency(
-                    prior_handle, dependencies
-                ),
+            reuse_prior, untracked = cls._resolve_prior(
+                step, prior_handle, last_status, dependencies
             )
             if not reuse_prior and Status.is_in_progress(last_status):
                 await cancel_prior_attempt(cls, step, prior_handle, untracked=untracked)

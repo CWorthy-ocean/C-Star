@@ -16,6 +16,7 @@ from cstar.execution.scheduler_job import (
     get_slurm_batch_sync,
     get_slurm_batches,
     get_slurm_steps,
+    get_squeue_nice_sync,
     get_squeue_states,
     get_squeue_states_sync,
 )
@@ -1963,3 +1964,42 @@ async def test_get_squeue_states_reads_what_squeue_lists(
         patch("subprocess.run", return_value=_squeue_ran(0, stdout)),
     ):
         assert await get_squeue_states(["22599158", "22801806"]) == expected
+
+
+def test_get_squeue_nice_reads_the_nice_value_of_each_task() -> None:
+    """Verify the nice values are read with `%y`, by job id, and a job the
+    controller does not list is absent.
+    """
+    with (
+        patch("cstar.execution.scheduler_job._run_squeue", wraps=run_squeue),
+        patch(
+            "subprocess.run",
+            return_value=_squeue_ran(0, "22832356_2 10000\n22832356_3 0\n"),
+        ) as run,
+    ):
+        nice = get_squeue_nice_sync(["22832356_2", "22832356_3", "22832356_4"])
+
+    assert nice == {"22832356_2": 10000, "22832356_3": 0}
+    assert run.call_args.args[0] == (
+        "squeue -h -r -t all -j 22832356_2,22832356_3,22832356_4 -o '%i %y'"
+    )
+
+
+def test_get_squeue_nice_reads_nothing_for_a_purged_task() -> None:
+    """Verify the unknown-id handling of `_run_squeue` carries over."""
+    stderr = "slurm_load_jobs error: Invalid job id specified\n"
+    with (
+        patch("cstar.execution.scheduler_job._run_squeue", wraps=run_squeue),
+        patch("subprocess.run", return_value=_squeue_ran(1, "", stderr)),
+    ):
+        assert get_squeue_nice_sync(["22832356_1"]) == {}
+
+
+def test_get_squeue_nice_raises_when_squeue_fails() -> None:
+    """Verify a failed `squeue` raises, so the caller can drop the note."""
+    with (
+        patch("cstar.execution.scheduler_job._run_squeue", wraps=run_squeue),
+        patch("subprocess.run", return_value=_squeue_ran(1, "", "Socket timed out")),
+        pytest.raises(RuntimeError, match="Socket timed out"),
+    ):
+        get_squeue_nice_sync(["1", "2"])

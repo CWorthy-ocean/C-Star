@@ -2520,3 +2520,220 @@ async def test_slurmlauncher_reads_an_array_task_from_sacct(
 def test_slurmlauncher_cancel_command_quotes_the_id(job_id: str, expected: str) -> None:
     """Verify a plain id is unchanged and an array range is quoted against the shell."""
     assert SlurmLauncher.cancel_command(job_id) == expected
+
+
+# --- launching a chain as one job array ---------------------------------------
+
+ARRAY_JOB = 4242
+"""The id the fake `sbatch` gives the array."""
+
+
+def _chain_steps(
+    single_step: LiveStep, *walltimes: str, **overrides: t.Any
+) -> list[LiveStep]:
+    """Build a chain of `seg-1`, `seg-2`, ... each depending on the one before."""
+    steps: list[LiveStep] = []
+    for i, walltime in enumerate(walltimes, start=1):
+        steps.append(
+            LiveStep.from_step(
+                single_step,
+                update={
+                    "name": f"seg-{i}",
+                    "depends_on": [f"seg-{i - 1}"] if i > 1 else [],
+                    "compute_overrides": {
+                        "scheduler": {
+                            "max_walltime": walltime,
+                            "chain_submission": "array",
+                            "queue_name": "fake-q",
+                        }
+                    },
+                    **overrides,
+                },
+            )
+        )
+    return steps
+
+
+async def _save_prior(
+    step: LiveStep, run_id: str, status: Status, pid: str, **fields: t.Any
+) -> SlurmHandle:
+    handle = SlurmHandle(
+        pid=pid,
+        name=step.name,
+        run_id=run_id,
+        launcher_name=SlurmLauncher.name,
+        status=status,
+        step_dir=step.working_dir.as_posix(),
+        **fields,
+    )
+    await StateRepository().put_sentinel(handle)
+    return handle
+
+
+@contextlib.contextmanager
+def _sbatch(tmp_path: Path) -> t.Iterator[mock.Mock]:
+    """Run launches against a SLURM system whose `sbatch` makes array `ARRAY_JOB`."""
+    sbatch = mock.Mock(return_value=f"Submitted batch job {ARRAY_JOB}")
+    with (
+        mock.patch(
+            "cstar.execution.scheduler_job.get_sysmgr",
+            mock.Mock(return_value=_queue_manager(tmp_path, "fake-q")),
+        ),
+        mock.patch("cstar.execution.scheduler_job._run_cmd", sbatch),
+        mock.patch(f"{SLURM}.get_slurm_batches", mock.AsyncMock(return_value={})),
+        mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
+    ):
+        yield sbatch
+
+
+GUARD = '--after-job "${SLURM_ARRAY_JOB_ID}_$((SLURM_ARRAY_TASK_ID-1))"'
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_submits_a_fresh_chain_as_one_array(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a fresh chain is one `sbatch` of `array.sh`, `1-3%1`, that runs each
+    segment's own script, appending to its log, and the later segments get the
+    guard flags with the shell text unexpanded; the walltime is the largest.
+    """
+    steps = _chain_steps(single_step, "01:00:00", "03:00:00", "02:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        tasks = await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.assert_called_once()
+    array_sh = steps[0].working_dir / "array.sh"
+    assert sbatch.call_args.args[0] == f"sbatch {array_sh}"
+    script = array_sh.read_text()
+    assert "#SBATCH --array=1-3%1" in script
+    assert "#SBATCH --requeue" in script
+    assert "#SBATCH --open-mode=append" in script
+    assert f"#SBATCH --output={steps[0].working_dir}/logs/array-%A_%a.out" in script
+    assert "#SBATCH --job-name=seg-1" in script
+    assert "#SBATCH --time=03:00:00" in script
+    for k, step in enumerate(steps, start=1):
+        assert f"\n{k})\n" in script
+        assert f"bash {step.script_path} >> {step.log_path} 2>&1" in script
+        assert f">> {step.log_path}\n" in script  # the pointer to SLURM's own file
+
+    scripts = [s.script_path.read_text() for s in steps]
+    assert GUARD not in scripts[0]
+    assert all(GUARD in s for s in scripts[1:])
+    assert f"--after-step-dir {steps[0].working_dir}" in scripts[1]
+    assert f"--after-step-dir {steps[1].working_dir}" in scripts[2]
+    assert all("--after-job" not in s for s in scripts[:1])
+
+    assert [x.handle.pid for x in tasks] == [f"{ARRAY_JOB}_{k}" for k in (1, 2, 3)]
+    assert [x.step.name for x in tasks] == [s.name for s in steps]
+    assert len({x.handle.submitted_at for x in tasks}) == 1
+    assert {x.handle.step_dir for x in tasks} == {
+        s.working_dir.as_posix() for s in steps
+    }
+    assert all(x.handle.launcher_name == SlurmLauncher.name for x in tasks)
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_resumes_after_a_done_segment(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a resume with segment 1 Done and 2 Failed reuses 1, submits `2-3%1`
+    keeping the task numbers, resumes 2 without a guard, and guards 3.
+    """
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00", "01:00:00")
+    steps[1].workflow_overrides["resume"] = True
+    done = await _save_prior(steps[0], mock_run_id, Status.Done, "777_1")
+    await _save_prior(steps[1], mock_run_id, Status.Failed, "777_2")
+
+    with _sbatch(tmp_path) as sbatch:
+        tasks = await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.assert_called_once()
+    assert "#SBATCH --array=2-3%1" in (steps[1].working_dir / "array.sh").read_text()
+    assert tasks[0].handle.pid == done.pid
+    assert tasks[0].status is Status.Done
+    assert [x.handle.pid for x in tasks[1:]] == [f"{ARRAY_JOB}_2", f"{ARRAY_JOB}_3"]
+    assert "--after-job" not in steps[1].script_path.read_text()
+    assert GUARD in steps[2].script_path.read_text()
+    assert "--resume" in steps[1].script_path.read_text()
+    # the Done predecessor is no `afterok` of the array
+    assert "--dependency" not in sbatch.call_args.args[0]
+
+
+@pytest.mark.parametrize("status", [Status.Running, Status.Submitted, Status.Ending])
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_refuses_a_segment_in_flight(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path, status: Status
+) -> None:
+    """Verify a segment still queued or running stops the launch before any `sbatch`."""
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00")
+    await _save_prior(steps[1], mock_run_id, status, "777_2")
+
+    with (
+        _sbatch(tmp_path) as sbatch,
+        mock.patch.object(
+            SlurmLauncher, "query_status", mock.AsyncMock(return_value=status)
+        ),
+        pytest.raises(CstarExpectationFailed, match="seg-2.*seg-1.*cstar run cancel"),
+    ):
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.assert_not_called()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_refuses_a_done_segment_behind_one_that_reruns(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a Done segment after a Failed one is never rerun by itself."""
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00", "01:00:00")
+    await _save_prior(steps[0], mock_run_id, Status.Failed, "777_1")
+    await _save_prior(steps[1], mock_run_id, Status.Done, "777_2")
+
+    with (
+        _sbatch(tmp_path) as sbatch,
+        pytest.raises(CstarExpectationFailed, match=f"seg-2.*{ARG_CLOBBER}"),
+    ):
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.assert_not_called()
+    assert not steps[0].script_path.exists()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_head_dependency_is_afterok_on_the_array(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify the head's external dependency becomes the array's `afterok`."""
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00")
+    forge = SlurmHandle(
+        pid="555", name="forge", run_id=mock_run_id, launcher_name=SlurmLauncher.name
+    )
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [forge], run_uuid="")
+
+    assert (
+        sbatch.call_args.args[0]
+        == f"sbatch --dependency=afterok:555 --kill-on-invalid-dep=yes "
+        f"{steps[0].working_dir / 'array.sh'}"
+    )
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_without_the_chain_setting_is_a_plain_job(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify `launch` still submits one plain job: no array directives, no guard."""
+    step = _step_with(single_step, queue_name="fake-q", max_walltime="01:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        task = await SlurmLauncher.launch(step, [], run_uuid="")
+
+    sbatch.assert_called_once()
+    assert sbatch.call_args.args[0] == f"sbatch {step.script_path}"
+    script = step.script_path.read_text()
+    assert "--array" not in script
+    assert "--requeue" not in script
+    assert "--after-job" not in script
+    assert task.handle.pid == str(ARRAY_JOB)

@@ -35,7 +35,9 @@ from cstar.execution.file_system import (
     local_copy,
     write_text_atomic,
 )
+from cstar.execution.scheduler_job import get_squeue_nice
 from cstar.io.build_cache import PINS_DIR_NAME
+from cstar.orchestration.chains import find_array_chains
 from cstar.orchestration.compute_environment import (
     ATTEMPT_COMPUTE_KEYS,
     ComputeEnvironment,
@@ -500,6 +502,66 @@ async def load_run_state(
     open_set = {s.name: s.status for s in sentinels if s.name not in closed_set}
 
     return DagStatus({**open_set, **closed_set}, handles={s.name: s for s in sentinels})
+
+
+async def refuse_chain_in_flight(steps: "Sequence[Step]", status: DagStatus) -> None:
+    """Refuse to re-enter a run while a segment of an array chain is queued or running.
+
+    A chain is one job array, and its segments in the queue are tasks of it:
+    submitting the chain again would replace them behind the running segment's
+    back. A segment whose task waits with a nice value above 0 is named too,
+    since a guard that stopped the chain left it so (see
+    `cstar.entrypoint.segment_guard`); a failure to read the nice values only
+    drops that note.
+
+    Parameters
+    ----------
+    steps : Sequence[Step]
+        The run's steps with their compute defaults merged (the transformed
+        workplan's), which say what the chains are.
+    status : DagStatus
+        The state of the run being re-entered, as loaded by `load_run_state`.
+
+    Raises
+    ------
+    CstarExpectationFailed
+        If a segment of a chain is `Submitted`, `Running` or `Ending`.
+    """
+    chains, _ = find_array_chains(steps)
+    problems: list[str] = []
+    for chain in chains:
+        flying = [m for m in chain.members if Status.is_in_progress(status[m])]
+        if not flying:
+            continue
+        handles = {m: status.handles.get(m) for m in flying}
+        pids = [h.pid for h in handles.values() if h is not None]
+        niced: dict[str, int] = {}
+        try:
+            niced = await get_squeue_nice(pids) if pids else {}
+        except (RuntimeError, OSError) as ex:
+            log.debug(f"Could not read the nice values of {pids}: {ex}")
+
+        named = []
+        for member in flying:
+            handle = handles[member]
+            text = f"{member!r} ({status[member].name}"
+            if handle is not None:
+                text += f", job {handle.pid}"
+                if (nice := niced.get(handle.pid, 0)) > 0:
+                    text += f", nice {nice}: a guard that stopped the chain left it low"
+            named.append(text + ")")
+        problems.append(
+            f"chain {chain.head!r}..{chain.members[-1]!r} is submitted as one job "
+            f"array and still has segments in the queue or running: {', '.join(named)}"
+        )
+
+    if problems:
+        msg = (
+            "Run cannot be re-entered yet: "
+            + "; ".join(problems)
+            + ". Wait for them to end, or run `cstar run cancel`, then try again."
+        )
+        raise CstarExpectationFailed(msg)
 
 
 @dataclass(frozen=True)
@@ -2535,6 +2597,17 @@ async def build_dag(
         refuse_edited_steps(
             wp_orig, manifest, status, facts, clobber_steps or [], clobber_hint
         )
+        # the in-flight segments are the previous attempt's, so the chains come
+        # from the workplan it prepared (its defaults are merged), read before
+        # `prepare_workplan` replaces it; a pre-run submits no array
+        previous = transformed_workplan_path(output_dir, wp_path)
+        if not pre_run and previous.is_file():
+            try:
+                prepared = await asyncio.to_thread(LiveWorkplan.load, previous)
+            except (CstarError, OSError, ValueError, yaml.YAMLError):
+                log.debug(f"Unable to read {previous}; chains are not checked")
+            else:
+                await refuse_chain_in_flight(prepared.steps, status)
 
     wp, prepared_wp_path, external, carried = await prepare_workplan(
         wp_path, output_dir, user_variables, clobber_steps, pre_run, blueprint_sources

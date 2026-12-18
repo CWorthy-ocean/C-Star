@@ -10,7 +10,10 @@ from cstar.orchestration.chains import (
     chain_problems,
     find_array_chains,
 )
+from cstar.orchestration.launch.local import LocalLauncher
+from cstar.orchestration.launch.pbs import PBSLauncher
 from cstar.orchestration.launch.registry import chosen_launcher_name
+from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.models import Step, Workplan
 from cstar.orchestration.patterns import chunk_steps
 from cstar.orchestration.transforms import WorkplanTransformer
@@ -211,15 +214,15 @@ def test_a_chain_from_chunk_steps_is_one_chain() -> None:
 def test_non_slurm_launcher_is_refused() -> None:
     steps = [step("a"), step("b", "a")]
 
-    assert chain_problems(steps, "slurm") == []
-    for name in ("pbs", "local"):
-        problems = chain_problems(steps, name)
+    assert chain_problems(steps, SlurmLauncher) == []
+    for launcher in (PBSLauncher, LocalLauncher):
+        problems = chain_problems(steps, launcher)
         assert len(problems) == 1
-        assert f"needs the SLURM launcher; {name} was chosen" in problems[0]
+        assert f"submits job arrays (slurm); {launcher.name} was chosen" in problems[0]
 
 
 def test_an_unflagged_workplan_has_no_problems_on_any_launcher() -> None:
-    assert chain_problems([step("a", flag=False)], "pbs") == []
+    assert chain_problems([step("a", flag=False)], PBSLauncher) == []
 
 
 def _sysmgr_with_limit(limit: int | None, *, known: bool = True) -> MagicMock:
@@ -241,7 +244,7 @@ def test_a_chain_longer_than_the_submit_limit_is_refused() -> None:
     with patch(
         "cstar.orchestration.chains.get_sysmgr", return_value=_sysmgr_with_limit(2)
     ):
-        problems = chain_problems(steps, "slurm")
+        problems = chain_problems(steps, SlurmLauncher)
 
     assert problems == [
         "chain 'a'..'c' has 3 segments, more than the 2 jobs queue debug "
@@ -267,14 +270,14 @@ def test_the_submit_limit_is_skipped_when_it_does_not_apply(sysmgr: MagicMock) -
     ]
 
     with patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr):
-        assert chain_problems(steps, "slurm") == []
+        assert chain_problems(steps, SlurmLauncher) == []
 
 
 def test_no_queue_name_skips_the_submit_limit() -> None:
     sysmgr = _sysmgr_with_limit(1)
 
     with patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr):
-        assert chain_problems([step("a"), step("b", "a")], "slurm") == []
+        assert chain_problems([step("a"), step("b", "a")], SlurmLauncher) == []
 
     sysmgr.scheduler.get_queue.assert_not_called()
 
@@ -310,7 +313,7 @@ def test_workplan_transformer_reports_chain_problems(
     with pytest.raises(ValueError, match=r"1 chain problem\(s\) found") as error:
         WorkplanTransformer(wp).apply()
 
-    assert "needs the SLURM launcher" in str(error.value)
+    assert "submits job arrays" in str(error.value)
 
 
 def test_directive_problems_are_reported_before_chain_problems(

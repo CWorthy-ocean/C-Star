@@ -57,6 +57,24 @@ def native_launcher() -> type[SchedulerLauncher[t.Any]] | None:
     return LAUNCHER_FOR_FAMILY.get(scheduler.family) if scheduler else None
 
 
+def chosen_launcher(requested: str) -> "type[Launcher[t.Any]]":
+    """The launcher a workplan uses, before the system vets the choice.
+
+    Parameters
+    ----------
+    requested : str
+        The workplan's `compute_environment.launcher`; empty when unset.
+
+    Returns
+    -------
+    type[Launcher[Any]]
+        The launcher `requested` names, else the native launcher, else the local one.
+    """
+    if requested:
+        return LAUNCHERS[requested]
+    return native_launcher() or LocalLauncher
+
+
 def chosen_launcher_name(requested: str) -> str:
     """The name of the launcher a workplan uses, before the system vets the choice.
 
@@ -70,7 +88,4 @@ def chosen_launcher_name(requested: str) -> str:
     str
         `requested`, else the native launcher's name, else the local launcher's.
     """
-    if requested:
-        return requested
-    native = native_launcher()
-    return native.name if native else LocalLauncher.name
+    return requested or chosen_launcher(requested).name

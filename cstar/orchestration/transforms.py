@@ -43,7 +43,7 @@ from cstar.orchestration.index import (
     run_uri,
 )
 from cstar.orchestration.launch.common import is_foreign_handle
-from cstar.orchestration.launch.registry import chosen_launcher_name
+from cstar.orchestration.launch.registry import chosen_launcher
 from cstar.orchestration.manifest import (
     RUN_MANIFEST_NAME,
     product_paths,
@@ -1153,9 +1153,7 @@ class WorkplanTransformer(LoggingMixin):
             for step in live_steps
         ]
 
-        chain_issues = chain_problems(
-            transformed_steps, chosen_launcher_name(env.launcher)
-        )
+        chain_issues = chain_problems(transformed_steps, chosen_launcher(env.launcher))
         if chain_issues:
             summary = f"{len(chain_issues)} chain problem(s) found in workplan:"
             msg = "\n".join([summary, *(f"- {problem}" for problem in chain_issues)])

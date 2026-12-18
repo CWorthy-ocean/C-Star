@@ -63,6 +63,7 @@ from cstar.orchestration.dag_runner import (
     record_attempt_settings,
     recorded_workplan,
     refresh_run_manifest,
+    refuse_chain_in_flight,
     refuse_edited_steps,
     run_dag,
     unfinished_dependencies,
@@ -98,6 +99,7 @@ from cstar.orchestration.manifest import (
     describe_steps,
     latest_attempt_dir,
     read_run_manifest,
+    transformed_workplan_path,
     transformed_workplans,
     write_run_manifest,
     write_step_progress,
@@ -156,6 +158,8 @@ from cstar.system.scheduler import (
     SUBMITTABLE_FAMILIES,
     PBSQueue,
     PBSScheduler,
+    SlurmPartition,
+    SlurmScheduler,
 )
 from cstar.tests.unit_tests.orchestration.conftest import (
     EXTERNAL_TOKEN,
@@ -6276,3 +6280,255 @@ async def test_run_dag_only_warns_when_the_plan_file_cannot_be_edited(
     manifest = read_run_manifest(wp_run.output_path)
     assert manifest is not None
     assert len(manifest.attempts) == 2
+
+
+def _chain_steps(*names: str, flagged: bool = True) -> list[Step]:
+    """Steps that each depend on the one before, flagged for one job array."""
+    spec = {"scheduler": {"chain_submission": "array"}} if flagged else {}
+    return [
+        Step(
+            name=name,
+            application="hello_world",
+            blueprint="/path/bp.yaml",
+            depends_on=[names[i - 1]] if i else [],
+            compute_overrides=spec,
+        )
+        for i, name in enumerate(names)
+    ]
+
+
+def _chain_status(**states: tuple[Status, str]) -> DagStatus:
+    """A run state with a handle, by job id, for each step."""
+    return DagStatus(
+        {name: status for name, (status, _) in states.items()},
+        handles={
+            name: ProcessHandle(pid=pid, name=name, run_id="r", status=status)
+            for name, (status, pid) in states.items()
+        },
+    )
+
+
+@pytest.mark.parametrize("flying", [Status.Submitted, Status.Running, Status.Ending])
+async def test_refuse_chain_in_flight_names_the_segments(flying: Status) -> None:
+    """Verify a chain with a segment queued or running is refused, naming it and
+    saying to wait or run `cstar run cancel`.
+    """
+    status = _chain_status(
+        a=(Status.Done, "9_1"), b=(flying, "9_2"), c=(Status.Submitted, "9_3")
+    )
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_squeue_nice",
+            mock.AsyncMock(return_value={}),
+        ),
+        pytest.raises(CstarExpectationFailed) as caught,
+    ):
+        await refuse_chain_in_flight(_chain_steps("a", "b", "c"), status)
+
+    msg = str(caught.value)
+    assert "'a'..'c'" in msg
+    assert f"'b' ({flying.name}, job 9_2)" in msg
+    assert "'c' (Submitted, job 9_3)" in msg
+    assert "'a' (" not in msg
+    assert "cstar run cancel" in msg
+
+
+async def test_refuse_chain_in_flight_names_a_niced_segment() -> None:
+    """Verify a queued segment with a nice value above 0 is named as left by a guard."""
+    status = _chain_status(a=(Status.Done, "9_1"), b=(Status.Submitted, "9_2"))
+    nice = mock.AsyncMock(return_value={"9_2": 10000})
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.get_squeue_nice", nice),
+        pytest.raises(
+            CstarExpectationFailed, match=r"'b' \(Submitted, job 9_2, nice 10000"
+        ),
+    ):
+        await refuse_chain_in_flight(_chain_steps("a", "b"), status)
+
+    nice.assert_awaited_once_with(["9_2"])
+
+
+async def test_refuse_chain_in_flight_survives_a_failed_nice_query() -> None:
+    """Verify a failed `squeue` only drops the nice note; the refusal stands."""
+    status = _chain_status(a=(Status.Running, "9_1"), b=(Status.Submitted, "9_2"))
+
+    with (
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_squeue_nice",
+            mock.AsyncMock(side_effect=RuntimeError("controller down")),
+        ),
+        pytest.raises(
+            CstarExpectationFailed, match="'a' .Running, job 9_1.*'b'"
+        ) as caught,
+    ):
+        await refuse_chain_in_flight(_chain_steps("a", "b"), status)
+
+    assert "nice" not in str(caught.value)
+
+
+async def test_refuse_chain_in_flight_allows_a_chain_at_rest() -> None:
+    """Verify a chain whose segments are all finished or failed is not refused, and
+    a plain workplan with segments in flight is not a chain at all.
+    """
+    at_rest = _chain_status(
+        a=(Status.Done, "9_1"), b=(Status.Failed, "9_2"), c=(Status.Unsubmitted, "")
+    )
+    plain = _chain_status(a=(Status.Running, "1"), b=(Status.Submitted, "2"))
+    nice = mock.AsyncMock(return_value={})
+
+    with mock.patch("cstar.orchestration.dag_runner.get_squeue_nice", nice):
+        await refuse_chain_in_flight(_chain_steps("a", "b", "c"), at_rest)
+        await refuse_chain_in_flight(_chain_steps("a", "b", flagged=False), plain)
+
+    nice.assert_not_awaited()
+
+
+class _UnqueriablePartition(SlurmPartition):
+    """A partition the system cannot be asked about."""
+
+    @property
+    def max_cpus_per_node(self) -> int | None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_run_dag_submits_a_flagged_chain_as_one_array(
+    tmp_path: Path,
+    mock_run_id: str,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a three-step chain flagged `array` is scheduled with one `sbatch`, the
+    array's, and each step's sentinel and manifest entry carries its own task id
+    `<array>_<k>`; the step behind the chain waits on the array.
+    """
+    monkeypatch.setattr("cstar.orchestration.dag_runner.POLL_DELAYS", (0.0,))
+    monkeypatch.setattr(SlurmLauncher, "POST_SUBMIT_DELAY", 0)
+    mgr = mock.Mock()
+    mgr.name = "fake-system"
+    mgr.environment.package_root = tmp_path
+    mgr.environment.settings_klass = EnvSettingsBase
+    mgr.scheduler = SlurmScheduler(
+        queues=[_UnqueriablePartition("fake-q", "cannot-query", lambda _: "48:00:00")],
+        primary_queue_name="fake-q",
+        other_scheduler_directives={},
+        requires_task_distribution=False,
+        documentation="fake slurm scheduler",
+        max_cpus_per_node=128,
+    )
+    bp = hello_world_bp_path.as_posix()
+    array = {"scheduler": {"chain_submission": "array"}}
+    wp = Workplan(
+        name="array-chain",
+        description="A chain submitted as one job array.",
+        steps=[
+            _hello_step(bp, "h-1", compute_overrides=array),
+            _hello_step(bp, "h-2", depends_on=["h-1"], compute_overrides=array),
+            _hello_step(bp, "h-3", depends_on=["h-2"], compute_overrides=array),
+            _hello_step(
+                bp,
+                "after",
+                depends_on=["h-3"],
+                compute_overrides={"scheduler": {"num_cpus": 2}},
+            ),
+        ],
+        compute_environment={
+            "launcher": "slurm",
+            "scheduler": {
+                "account_name": "acct",
+                "max_walltime": "01:00:00",
+            },
+        },
+    )
+    wp_path = tmp_path / "array-chain.yaml"
+    assert serialize(wp_path, wp)
+    sbatch = mock.Mock(
+        side_effect=["Submitted batch job 4242", "Submitted batch job 4243"]
+    )
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.check_environment"),
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_launcher", return_value=SlurmLauncher
+        ),
+        mock.patch("cstar.orchestration.chains.get_sysmgr", return_value=mgr),
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mgr),
+        mock.patch("cstar.execution.scheduler_job._run_cmd", sbatch),
+        mock.patch(
+            "cstar.orchestration.launch.slurm.get_slurm_batches",
+            mock.AsyncMock(return_value={}),
+        ),
+    ):
+        planner, trx_path, facts, carried = await build_dag(wp_path, mock_run_id)
+        wp_run = await run_dag(
+            wp_path, trx_path, mock_run_id, planner, step_facts=facts, carried=carried
+        )
+
+    # the array, then the plain step behind it
+    assert sbatch.call_count == 2
+    array_cmd, after_cmd = (c.args[0] for c in sbatch.call_args_list)
+    assert array_cmd.startswith("sbatch ")
+    assert array_cmd.endswith("/h-1/array.sh")
+    assert "--dependency" not in array_cmd
+    assert "--dependency=afterok:4242_3 " in after_cmd
+
+    manifest = read_run_manifest(wp_run.output_path)
+    assert manifest is not None
+    assert {e.name: e.job_id for e in manifest.steps} == {
+        "h-1": "4242_1",
+        "h-2": "4242_2",
+        "h-3": "4242_3",
+        "after": "4243",
+    }
+    for name in ("h-1", "h-2", "h-3"):
+        sentinel = await StateRepository().get_sentinel(name, ProcessHandle)
+        assert sentinel is not None
+        assert sentinel.pid == f"4242_{name[-1]}"
+        assert sentinel.run_uuid == manifest.id
+
+
+@pytest.mark.asyncio
+async def test_build_dag_refuses_a_chain_in_flight_before_writing_anything(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify re-entering a run whose array chain still has segments queued is
+    refused from the workplan the previous attempt prepared, and leaves that file
+    as it was.
+    """
+    wp_path, output_dir = _build_guarded(tmp_path, mock_run_id, hello_world_bp_path)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"hello": "h"}))
+    previous = transformed_workplan_path(output_dir, wp_path)
+    prepared = LiveWorkplan(
+        name="guarded",
+        description="The previous attempt.",
+        steps=[LiveStep.from_step(s) for s in _chain_steps("a", "b")],
+    )
+    assert serialize(previous, prepared)
+    before = (previous.read_bytes(), previous.stat().st_mtime_ns)
+    status = _chain_status(a=(Status.Done, "9_1"), b=(Status.Submitted, "9_2"))
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.check_environment"),
+        mock.patch("cstar.orchestration.dag_runner.refuse_edited_steps"),
+        mock.patch(
+            "cstar.orchestration.dag_runner.load_run_state",
+            mock.AsyncMock(return_value=status),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_squeue_nice",
+            mock.AsyncMock(return_value={}),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.prepare_workplan", mock.AsyncMock()
+        ) as prepare,
+        pytest.raises(CstarExpectationFailed, match="'b' .Submitted, job 9_2"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    prepare.assert_not_awaited()
+    assert (previous.read_bytes(), previous.stat().st_mtime_ns) == before
+    assert sorted(p.name for p in output_dir.iterdir()) == sorted(
+        [previous.name, RUN_MANIFEST_NAME]
+    )

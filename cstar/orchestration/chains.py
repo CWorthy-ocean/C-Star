@@ -10,12 +10,12 @@ import typing as t
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.models import KEY_SCHEDULER, StepRef
 from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
     from cstar.orchestration.models import Step
+    from cstar.orchestration.orchestration import Launcher
 
 _ARRAY: t.Final[str] = "array"
 """The `chain_submission` value that asks for a job array."""
@@ -155,7 +155,9 @@ def find_array_chains(steps: Sequence["Step"]) -> tuple[list[ArrayChain], list[s
     return chains, problems
 
 
-def chain_problems(steps: Sequence["Step"], launcher_name: str) -> list[str]:
+def chain_problems(
+    steps: Sequence["Step"], launcher: "type[Launcher[t.Any]]"
+) -> list[str]:
     """List what `cstar workplan check` refuses about `chain_submission`.
 
     Parameters
@@ -163,8 +165,8 @@ def chain_problems(steps: Sequence["Step"], launcher_name: str) -> list[str]:
     steps : Sequence[Step]
         The workplan's steps with the compute defaults merged (see
         `find_array_chains`).
-    launcher_name : str
-        The name of the launcher that will submit the steps.
+    launcher : type[Launcher[Any]]
+        The launcher that will submit the steps.
 
     Returns
     -------
@@ -174,10 +176,10 @@ def chain_problems(steps: Sequence["Step"], launcher_name: str) -> list[str]:
     chains, problems = find_array_chains(steps)
 
     flagged = [s.name for s in steps if _flagged(s)]
-    if flagged and launcher_name != SlurmLauncher.name:
+    if flagged and not launcher.submits_chains:
         problems.append(
-            f"chain_submission: array needs the {SlurmLauncher.name.upper()} "
-            f"launcher; {launcher_name} was chosen (set on: {', '.join(flagged)})"
+            f"chain_submission: array needs a launcher that submits job arrays "
+            f"(slurm); {launcher.name} was chosen (set on: {', '.join(flagged)})"
         )
 
     by_name = {s.name: s for s in steps}

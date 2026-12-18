@@ -171,6 +171,36 @@ class TestSlurmJob:
 
         assert ("#SBATCH --hint=nomultithread" in job.script) is expected
 
+    def test_script_of_an_array_job(self):
+        """Verifies an array job adds `--array`, `--requeue` and `--open-mode=append`
+        and passes `%A_%a` in its output file through; a plain job has none of them.
+        """
+        job = SlurmJob(
+            **self.common_job_params | {"output_file": "/run/logs/array-%A_%a.out"}
+        )
+        plain = job.script
+        job.array = "2-3%1"
+        lines = job.script.split("\n")
+
+        assert "#SBATCH --array=2-3%1" in lines
+        assert "#SBATCH --requeue" in lines
+        assert "#SBATCH --open-mode=append" in lines
+        assert "#SBATCH --output=/run/logs/array-%A_%a.out" in lines
+        assert "--array" not in plain
+        assert "--requeue" not in plain
+        assert "--open-mode" not in plain
+        # nothing else changes
+        assert [
+            line
+            for line in lines
+            if line
+            not in {
+                "#SBATCH --array=2-3%1",
+                "#SBATCH --requeue",
+                "#SBATCH --open-mode=append",
+            }
+        ] == plain.split("\n")
+
     def test_script_task_distribution_not_required_with_cpus_per_node(self):
         """Verifies that a user-supplied `cpus_per_node` acts as the per-node capacity
         when the node x cpu breakdown is not required.
