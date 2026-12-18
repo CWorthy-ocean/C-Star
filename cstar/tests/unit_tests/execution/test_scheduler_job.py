@@ -19,6 +19,7 @@ from cstar.execution.scheduler_job import (
     get_squeue_nice_sync,
     get_squeue_states,
     get_squeue_states_sync,
+    resolve_queue_name,
 )
 from cstar.execution.scheduler_job import _run_squeue as run_squeue
 from cstar.orchestration.utils import (
@@ -2003,3 +2004,42 @@ def test_get_squeue_nice_raises_when_squeue_fails() -> None:
         pytest.raises(RuntimeError, match="Socket timed out"),
     ):
         get_squeue_nice_sync(["1", "2"])
+
+
+@patch("cstar.system.manager.CStarSystemManager.scheduler", new_callable=PropertyMock)
+@patch(
+    "cstar.system.scheduler.PBSScheduler.global_max_cpus_per_node",
+    new_callable=PropertyMock,
+)
+def test_create_pbs_job_refuses_a_job_array(mock_global_max_cpus, mock_scheduler):
+    """Verify only SLURM takes `array`; PBS refuses it rather than dropping it."""
+    mock_global_max_cpus.return_value = 128
+    mock_scheduler.return_value = PBSScheduler(
+        queues=[PBSQueue(name="test_queue", max_walltime="02:00:00")],
+        primary_queue_name="test_queue",
+    )
+
+    with pytest.raises(TypeError, match="job array can only be submitted to SLURM"):
+        create_scheduler_job(
+            commands="echo Hello, World",
+            cpus=8,
+            account_key="pbs_account",
+            walltime="02:00:00",
+            nodes=1,
+            cpus_per_node=8,
+            queue_name="test_queue",
+            array="1-2%1",
+        )
+
+
+def test_resolve_queue_name_refuses_a_gpu_job_without_gpu_nodes() -> None:
+    """Verify a GPU job on a system with no GPU nodes is an error, not the
+    primary queue.
+    """
+    scheduler = SlurmScheduler(
+        queues=[SlurmQOS(name="main", query_name="main")], primary_queue_name="main"
+    )
+
+    with pytest.raises(CstarError, match="no GPU nodes registered"):
+        resolve_queue_name(scheduler, "", 2)
+    assert resolve_queue_name(scheduler, "", 0) == "main"

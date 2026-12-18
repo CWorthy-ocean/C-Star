@@ -26,7 +26,11 @@ from cstar.orchestration.compute_environment import (
 )
 from cstar.orchestration.launch.common import end_attempt
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
+from cstar.orchestration.launch.slurm import (
+    SlurmHandle,
+    SlurmLauncher,
+    _longest_walltime,
+)
 from cstar.orchestration.manifest import (
     ExecutionFacts,
     StepRecord,
@@ -2737,3 +2741,92 @@ async def test_launch_without_the_chain_setting_is_a_plain_job(
     assert "--requeue" not in script
     assert "--after-job" not in script
     assert task.handle.pid == str(ARRAY_JOB)
+
+
+@pytest.mark.parametrize(
+    ("walltimes", "expected"),
+    [
+        (["01:00:00", "03:00:00", "02:00:00"], "03:00:00"),
+        (["01:00:00", "", "02:00:00"], ""),
+        (["", ""], ""),
+    ],
+)
+def test_longest_walltime_is_empty_when_any_member_asks_for_the_queue_maximum(
+    walltimes: list[str], expected: str
+) -> None:
+    """Verify an empty walltime (the queue's maximum) wins over any set one."""
+    assert _longest_walltime(walltimes) == expected
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_of_all_done_segments_submits_nothing(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a chain whose segments all finished returns their prior handles."""
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00", "01:00:00")
+    for k, step in enumerate(steps, start=1):
+        await _save_prior(step, mock_run_id, Status.Done, f"777_{k}")
+
+    with _sbatch(tmp_path) as sbatch:
+        tasks = await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.assert_not_called()
+    assert [x.handle.pid for x in tasks] == ["777_1", "777_2", "777_3"]
+    assert [x.step.name for x in tasks] == [s.name for s in steps]
+    assert all(x.status is Status.Done for x in tasks)
+
+
+@pytest.mark.parametrize(
+    ("completed", "expected"),
+    [
+        (set(), "sbatch --dependency=afterok:777_1 --kill-on-invalid-dep=yes "),
+        ({"777_1"}, "sbatch "),
+    ],
+    ids=["reused-not-yet-pruned", "reused-completed-is-pruned"],
+)
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_tail_waits_on_the_last_reused_segment_not_the_head_deps(
+    single_step: LiveStep,
+    mock_run_id: str,
+    tmp_path: Path,
+    completed: set[str],
+    expected: str,
+) -> None:
+    """Verify the tail's array waits on the last reused handle (dropped when it
+    completed), and not on what the reused head waited on.
+    """
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00")
+    forge = SlurmHandle(
+        pid="555", name="forge", run_id=mock_run_id, launcher_name=SlurmLauncher.name
+    )
+    await _save_prior(steps[0], mock_run_id, Status.Done, "777_1")
+    await _save_prior(steps[1], mock_run_id, Status.Failed, "777_2")
+
+    with (
+        _sbatch(tmp_path) as sbatch,
+        mock.patch.object(
+            SlurmLauncher, "_completed_job_ids", mock.AsyncMock(return_value=completed)
+        ),
+    ):
+        await SlurmLauncher.launch_chain(steps, [forge], run_uuid="")
+
+    assert sbatch.call_args.args[0] == f"{expected}{steps[1].working_dir / 'array.sh'}"
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_resolves_the_prior_attempts_of_later_segments(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a later segment that failed before is resolved like the first one:
+    it is rerun with the override a failed prior attempt gets.
+    """
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00", "01:00:00")
+    await _save_prior(steps[0], mock_run_id, Status.Failed, "777_1")
+    await _save_prior(steps[1], mock_run_id, Status.Failed, "777_2")
+
+    with _sbatch(tmp_path):
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert ARG_CLOBBER in steps[0].script_path.read_text()
+    assert ARG_CLOBBER in steps[1].script_path.read_text()
+    assert ARG_CLOBBER not in steps[2].script_path.read_text()

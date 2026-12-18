@@ -557,3 +557,63 @@ def test_a_task_at_the_requeue_limit_may_requeue_once_more(patient: Doubles) -> 
         check_predecessor("123_4", STEP_DIR, environ)
 
     _requeued(patient)
+
+
+LAST_BUT_ONE = {**ARRAY_TASK, "SLURM_ARRAY_TASK_MAX": "6"}
+"""A task with exactly one task after it."""
+
+
+def test_the_priority_of_a_single_later_task_is_restored_by_its_id(
+    doubles: Doubles,
+) -> None:
+    doubles.query.return_value = Status.Done
+    doubles.squeue[0] = "1000000"
+
+    check_predecessor("123_4", STEP_DIR, LAST_BUT_ONE)
+
+    assert doubles.commands() == ["scontrol update JobId=123_6 Nice=0"]
+
+
+def test_a_single_later_task_is_niced_by_its_id_when_requeuing(
+    patient: Doubles,
+) -> None:
+    patient.query.return_value = Status.Ending
+    patient.scontrol[:] = [job_line("PENDING", restarts=1, eligible=past())]
+
+    with pytest.raises(SegmentGuardStop, match="requeued behind"):
+        check_predecessor("123_4", STEP_DIR, LAST_BUT_ONE)
+
+    assert patient.commands()[-2:] == [
+        "scontrol update JobId=123_6 Nice=1000000",
+        "scontrol requeue 123_5",
+    ]
+
+
+def test_a_configuring_predecessor_is_waited_for(patient: Doubles) -> None:
+    patient.query.return_value = Status.Submitted
+    patient.scontrol[:] = [
+        job_line("CONFIGURING", restarts=1),
+        job_line("PENDING", restarts=1, eligible=past()),
+    ]
+
+    with pytest.raises(SegmentGuardStop, match="requeued behind"):
+        check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
+
+    _requeued(patient)
+    assert patient.query.await_count == 2
+
+
+def test_a_requeued_predecessor_without_an_eligible_time_is_not_eligible(
+    doubles: Doubles,
+) -> None:
+    doubles.query.return_value = Status.Submitted
+    doubles.scontrol[:] = [
+        job_line("PENDING", restarts=1).replace(" EligibleTime=Unknown", "")
+    ]
+    assert "EligibleTime" not in doubles.scontrol[0]  # type: ignore[operator]
+
+    with pytest.raises(SegmentGuardStop) as stop:
+        check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
+
+    assert "requeued behind" not in str(stop.value)
+    _stops_cancelling(doubles)

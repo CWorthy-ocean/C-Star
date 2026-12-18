@@ -1730,3 +1730,21 @@ def test_blueprint_run_flags_unchanged_outside_a_requeue_of_a_staged_step(
     assert result.exit_code == 0, result.output
     kwargs = request_cls.call_args.kwargs
     assert (kwargs["resume"], kwargs["clobber"]) == (False, True)
+
+
+def test_blueprint_run_requeued_pre_run_keeps_its_flags(
+    complete_blueprint_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a `--pre-run` stages and stops, so a rerun has no run to resume."""
+    _staged_marker(complete_blueprint_path, "555")
+
+    result, request_cls = _invoke_requeued(
+        complete_blueprint_path,
+        monkeypatch,
+        {"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"},
+        ARG_PRE_RUN,
+    )
+
+    assert result.exit_code == 0, result.output
+    kwargs = request_cls.call_args.kwargs
+    assert (kwargs["resume"], kwargs["pre_run"]) == (False, True)

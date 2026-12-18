@@ -605,3 +605,25 @@ async def test_a_launcher_without_chains_refuses_launch_chain(
 
     with pytest.raises(NotImplementedError, match="local"):
         await LocalLauncher.launch_chain(steps, [], run_uuid="")
+
+
+async def test_a_pre_run_plan_launches_flagged_steps_one_by_one(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify a pre-run runs every step locally, so a flagged chain is not one."""
+    for step in chain_workplan.steps:
+        step.workflow_overrides["pre_run"] = True
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="")
+    launch, launch_chain, _ = _chain_launcher()
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+    ):
+        task = await orchestrator.process_node("seg-1")
+
+    assert task is not None
+    assert task.handle.pid == "job-seg-1"
+    launch.assert_awaited_once()
+    launch_chain.assert_not_awaited()

@@ -392,3 +392,29 @@ def test_split_reused_names_a_settled_segment_inside_the_tail() -> None:
     )
     assert "'b' of chain 'a'" in stranded_message("a", "b")
     assert "--clobber" in stranded_message("a", "b")
+
+
+def test_the_branches_of_a_fork_each_start_their_own_chain() -> None:
+    steps = [
+        step("a"),
+        step("b", "a"),
+        step("c", "a"),
+        step("b2", "b"),
+        step("c2", "c"),
+    ]
+
+    chains, problems = find_array_chains(steps)
+
+    assert [c.members for c in chains] == [("b", "b2"), ("c", "c2")]
+    assert len(problems) == 1
+    assert "'b', 'c'" in problems[0]
+
+
+def test_effective_queue_without_a_scheduler_is_empty_when_none_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CSTAR_SCHEDULER_QUEUE", raising=False)
+    sysmgr = MagicMock(scheduler=None)
+
+    with patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr):
+        assert SlurmLauncher.effective_queue(step("a")) == ""

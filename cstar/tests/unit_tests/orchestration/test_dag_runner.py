@@ -6570,6 +6570,31 @@ async def test_build_dag_reenters_a_chain_free_run_with_an_unreadable_workplan(
 
 
 @pytest.mark.asyncio
+async def test_build_dag_reenters_with_an_unreadable_workplan_after_a_finished_array_task(
+    tmp_path: Path,
+    mock_run_id: str,
+    hello_world_bp_path: Path,
+) -> None:
+    """Verify an array task that has ended is no reason to refuse: only one still
+    queued or running can belong to a chain in flight.
+    """
+    wp_path = _author_chain(tmp_path, hello_world_bp_path, flagged=False)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    transformed_workplan_path(output_dir, wp_path).write_text("steps: [unterminated")
+
+    with (
+        _reentered(_chain_status(a=(Status.Done, "9_1"))) as write,
+        mock.patch("cstar.orchestration.dag_runner.report_orphans"),
+        mock.patch("cstar.orchestration.dag_runner.build_planner"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_build_dag_checks_the_chains_once(
     tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
 ) -> None:
