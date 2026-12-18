@@ -1,8 +1,9 @@
 """The PBS launcher: each step is a PBS Pro job, chained by `afterok` dependencies.
 
-Unverified: written from PBS Pro's documentation and the OpenPBS source, and
-tested only against best-guess `qsub`/`qstat` output. No job has been submitted
-through it on a PBS machine (NCAR's Derecho is the only bundled PBS system).
+Tested on NCAR's Derecho (PBS 2024.1.6, December 2026): submission, dependency
+chains, cancel and `--resume`, and one- and two-node ROMS steps. The unit tests
+read `qsub` and `qstat` output captured there. Not checked: whether `ulimit -s`
+reaches the ranks on other nodes.
 """
 
 import typing as t

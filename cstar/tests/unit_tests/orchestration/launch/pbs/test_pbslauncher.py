@@ -1,10 +1,8 @@
 """Tests of `PBSLauncher`.
 
-Everything about PBS here is a best guess: what `qstat` prints, how C-Star maps it,
-and what PBS does with a held or forgotten job come from PBS Pro's documentation
-and the OpenPBS source, and none of it is verified on a PBS machine. `qstat`
-output is read from `cstar/tests/unit_tests/execution/fixtures/pbs/`, and every
-job id of it through `jobs.json`.
+What `qstat` prints is read from output captured on NCAR's Derecho in
+`cstar/tests/unit_tests/execution/fixtures/pbs/` (its README says what is not
+verbatim), every job id of it through `jobs.json`.
 """
 
 import contextlib

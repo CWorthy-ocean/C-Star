@@ -1,9 +1,8 @@
 """Tests of `PBSJob` and the `qstat` reading behind it.
 
-What PBS prints and how C-Star maps it is a best guess from PBS Pro's
-documentation and the OpenPBS source; none of it is verified on a PBS machine.
-The files in `fixtures/pbs/` are meant to be replaced by captured output (see
-the README there), and every job id is read through `jobs.json`.
+What PBS prints is read from output captured on NCAR's Derecho, kept in
+`fixtures/pbs/` (the README there says what is not verbatim); every job id is
+read through `jobs.json`.
 """
 
 import json
@@ -391,6 +390,10 @@ def test_finished_jobs(
         ("U", None, None, ExecutionStatus.RUNNING),
         ("E", None, None, ExecutionStatus.ENDING),
         ("X", None, 0, ExecutionStatus.COMPLETED),
+        # substate 91 (a `qdel`): exit 0 means the script had finished (Derecho)
+        ("F", 91, 0, ExecutionStatus.COMPLETED),
+        ("F", 91, None, ExecutionStatus.CANCELLED),
+        ("F", 91, 271, ExecutionStatus.CANCELLED),
         ("C", None, None, ExecutionStatus.UNKNOWN),
     ],
 )

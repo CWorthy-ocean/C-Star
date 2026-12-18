@@ -2944,8 +2944,8 @@ def restore_signal_handlers() -> Generator[None, None, None]:
 def pbs_fixtures_dir(tests_path: Path) -> Path:
     """Return the directory of PBS command output the PBS tests read.
 
-    The files are best guesses until output captured on a PBS machine replaces
-    them; see the README there.
+    The files are output captured on NCAR's Derecho and anonymized; the README
+    there says which are not verbatim.
 
     Parameters
     ----------

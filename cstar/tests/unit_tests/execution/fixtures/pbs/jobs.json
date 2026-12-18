@@ -1,38 +1,41 @@
 {
-    "captured": false,
-    "about": "Best guesses from PBS Pro's documentation and the OpenPBS source, not output from a PBS machine. See README.md.",
+    "captured": true,
+    "about": "Output captured on NCAR's Derecho (PBS 2024.1.6), anonymized; three files are not verbatim captures. See README.md.",
     "qsub": {
         "file": "qsub.txt",
-        "job_id": "4012360.desched1"
+        "job_id": "8521676.desched1"
     },
     "live": {
         "file": "qstat_live.json",
         "jobs": {
-            "queued": "4012345.desched1",
-            "held_on_dependency": "4012346.desched1",
-            "running": "4012347.desched1"
+            "queued": "8577279.desched1",
+            "held_on_dependency": "8577211.desched1",
+            "running": "8577210.desched1"
         }
     },
     "finished": {
         "file": "qstat_finished.json",
         "text_file": "qstat_finished.txt",
         "jobs": {
-            "exit_0": "4012350.desched1",
-            "exit_3": "4012351.desched1",
-            "deleted_running": "4012352.desched1",
-            "deleted_held": "4012353.desched1",
-            "walltime": "4012354.desched1",
-            "dependency_failed": "4012355.desched1"
+            "exit_0": "8521669.desched1",
+            "exit_3": "8521670.desched1",
+            "deleted_running": "8521671.desched1",
+            "deleted_held": "8521672.desched1",
+            "walltime": "8521673.desched1",
+            "dependency_failed": "8521674.desched1"
         }
     },
     "forgotten": {
         "stderr_file": "qstat_forgotten.stderr",
-        "job_id": "3900001.desched1",
-        "exit_code": 153
+        "job_id": "1.desched1",
+        "exit_code": 153,
+        "about": "Captured: `qstat -x -f -F json 1.desched1` on Derecho exits 153. The caching wrapper printed the message on stdout, inside the JSON, with empty stderr; the file holds that line as the plain `qstat` prints it on stderr.",
+        "captured": false
     },
     "server_down": {
         "stderr_file": "qstat_server_down.stderr",
-        "exit_code": 170
+        "exit_code": 170,
+        "captured": false
     },
     "qstat_cache": {
         "about": "Standard output of NCAR's caching qstat on Derecho (stderr empty), for `qstat -x -f -F json <ids>`. See README.md.",
@@ -57,13 +60,20 @@
         "deleted_held": {
             "captured": true,
             "file": "qstat_cache_deleted_held.stdout",
-            "unknown": ["8521672.desched1"]
+            "unknown": [
+                "8521672.desched1"
+            ]
         },
         "mixed": {
             "captured": false,
             "file": "qstat_cache_mixed.stdout",
-            "known": {"8521671.desched1": "R"},
-            "unknown": ["8521669.desched1", "8521670.desched1"]
+            "known": {
+                "8521671.desched1": "R"
+            },
+            "unknown": [
+                "8521669.desched1",
+                "8521670.desched1"
+            ]
         }
     }
 }
