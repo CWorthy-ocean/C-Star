@@ -1,4 +1,5 @@
 import asyncio
+import os
 import typing as t
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
@@ -27,7 +28,16 @@ from cstar.cli.common import (
     report_schema_error,
 )
 from cstar.entrypoint.config import get_service_config
+from cstar.entrypoint.segment_guard import (
+    SegmentGuardError,
+    SegmentGuardStop,
+    check_predecessor,
+)
 from cstar.entrypoint.utils import (
+    ARG_AFTER_JOB,
+    ARG_AFTER_JOB_HELP,
+    ARG_AFTER_STEP_DIR,
+    ARG_AFTER_STEP_DIR_HELP,
     ARG_BUILD_PINS,
     ARG_BUILD_PINS_HELP,
     ARG_CLOBBER,
@@ -248,6 +258,14 @@ def run(
         str,
         typer.Option(ARG_REBUILD_REQUEST, help=ARG_REBUILD_REQUEST_HELP, hidden=True),
     ] = "",
+    after_job: t.Annotated[
+        str,
+        typer.Option(ARG_AFTER_JOB, help=ARG_AFTER_JOB_HELP, hidden=True),
+    ] = "",
+    after_step_dir: t.Annotated[
+        Path | None,
+        typer.Option(ARG_AFTER_STEP_DIR, help=ARG_AFTER_STEP_DIR_HELP, hidden=True),
+    ] = None,
 ) -> None:
     """Execute a blueprint here, in the foreground, and wait for it.
 
@@ -267,6 +285,7 @@ def run(
     bp_path = Path(uri)
     app_config = get_app_for_blueprint(bp_path)
 
+    after_half_given = bool(after_job) != (after_step_dir is not None)
     problems = [
         msg
         for condition, msg in (
@@ -291,6 +310,10 @@ def run(
                 f"application {app_config.name!r} does not support "
                 f"{ARG_REBUILD_REQUEST}",
             ),
+            (
+                after_half_given,
+                f"{ARG_AFTER_JOB} and {ARG_AFTER_STEP_DIR} must be given together",
+            ),
         )
         if condition
     ]
@@ -298,7 +321,9 @@ def run(
         raise typer.BadParameter(
             "; ".join(problems),
             param_hint=(
-                ARG_BUILD_PINS
+                ARG_AFTER_JOB
+                if after_half_given
+                else ARG_BUILD_PINS
                 if build_pins is not None
                 else ARG_REBUILD_REQUEST
                 if rebuild_request
@@ -318,6 +343,14 @@ def run(
     if not result.is_valid:
         print(result.error_msg)
         raise typer.Exit(code=1)
+
+    if after_step_dir is not None:
+        try:
+            check_predecessor(after_job, after_step_dir, os.environ)
+        except SegmentGuardStop as ex:
+            raise typer.Exit(code=1) from ex
+        except SegmentGuardError as ex:
+            raise typer.BadParameter(str(ex), param_hint=ARG_AFTER_JOB) from ex
 
     if directive_uri:
         try:

@@ -478,7 +478,16 @@ class TestSlurmJob:
     )
     @patch.dict(
         "os.environ",
-        {"SLURM_JOB_ID": "123", "SLURM_NODELIST": "mock_node", "SOME_ENV_VAR": "value"},
+        {
+            "SLURM_JOB_ID": "123",
+            "SLURM_NODELIST": "mock_node",
+            # submitted from inside an array task: a C-Star job must not inherit
+            # these, or `slurm_job_id` would record the outer task's id
+            "SLURM_ARRAY_JOB_ID": "777",
+            "SLURM_ARRAY_TASK_ID": "3",
+            "SLURM_ARRAY_TASK_MAX": "10",
+            "SOME_ENV_VAR": "value",
+        },
         clear=True,
     )
     @patch("subprocess.run")

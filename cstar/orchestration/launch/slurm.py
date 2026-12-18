@@ -1,3 +1,4 @@
+import shlex
 import typing as t
 
 from cstar.base.log import get_logger
@@ -242,8 +243,12 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
 
     @classmethod
     def cancel_command(cls, job_id: str) -> str:
-        """Return the command that cancels a SLURM job: `scancel <job_id>`."""
-        return f"scancel {job_id}"
+        """Return the command that cancels a SLURM job: `scancel <job_id>`.
+
+        The id is shell-quoted, so an array range such as `123_[5-9]` is not
+        glob-expanded; a plain id is unchanged.
+        """
+        return f"scancel {shlex.quote(job_id)}"
 
     @classmethod
     def handle_klass(cls) -> type[SlurmHandle]:

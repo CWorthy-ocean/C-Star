@@ -2876,6 +2876,18 @@ class TestRecordIsOfSubmission:
     def test_the_same_job_is_accepted(self) -> None:
         assert self._of(self.SUBMITTED, "100")
 
+    def test_an_array_task_is_matched_on_its_array_form(self) -> None:
+        """A segment of a job array records `<array>_<k>`, as its handle holds."""
+        assert self._of(self.SUBMITTED, "22832356_1", job_id="22832356_1")
+
+    @pytest.mark.parametrize(
+        "recorded",
+        ["22832356_2", "22832356", "22832360"],
+        ids=["other-task", "bare-array", "raw-id"],
+    )
+    def test_another_array_task_is_rejected(self, recorded: str) -> None:
+        assert not self._of(self.SUBMITTED, recorded, job_id="22832356_1")
+
     def test_a_pbs_server_part_is_not_compared(self) -> None:
         assert self._of(self.SUBMITTED, "7.other", launcher="pbs", job_id="7.desched1")
 

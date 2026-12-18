@@ -1844,6 +1844,36 @@ def test_run_squeue_reads_what_slurm_prints(
     assert run.call_args.kwargs["shell"] is True
 
 
+# captured on Anvil, Slurm 26.05, 2026-12-17, for the purged array task 22832356_1
+@pytest.mark.parametrize(
+    ("ids", "stderr", "returncode"),
+    [
+        pytest.param(
+            ["22832356_1"],
+            "slurm_load_jobs error: Invalid job id specified\n",
+            1,
+            id="one-purged-task",
+        ),
+        pytest.param(["22832356_1", "22832356_2"], "", 0, id="purged-tasks"),
+        pytest.param(["22832356_1", "99999999"], "", 0, id="purged-task-and-unknown"),
+    ],
+)
+def test_run_squeue_reads_nothing_for_unknown_array_tasks(
+    ids: list[str], stderr: str, returncode: int
+) -> None:
+    """Verify array task ids are queried as given, and tasks the controller no
+    longer holds list nothing.
+    """
+    with patch(
+        "subprocess.run", return_value=_squeue_ran(returncode, "", stderr)
+    ) as run:
+        assert run_squeue(ids) == ""
+
+    assert run.call_args.args[0] == (
+        f"squeue -h -r -t all -j {','.join(ids)} -o '%i %T'"
+    )
+
+
 def test_run_squeue_without_ids_runs_nothing() -> None:
     """Verify no ids, no `squeue` command, and nothing listed."""
     with patch("subprocess.run") as run:
