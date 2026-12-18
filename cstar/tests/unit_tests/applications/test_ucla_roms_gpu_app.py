@@ -39,9 +39,11 @@ from cstar.applications.ucla_roms_gpu.models import (
     UclaRomsGpuBlueprint,
 )
 from cstar.applications.ucla_roms_gpu.resume import prepare_resume_blueprint
+from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_CACHE
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.catalog.domain_catalog import DomainCatalog
 from cstar.entrypoint.config import ServiceConfiguration
+from cstar.execution.handler import ExecutionHandler, ExecutionStatus
 from cstar.orchestration.manifest import expand_artifacts
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.transforms import allowed_directives
@@ -388,6 +390,46 @@ class TestRunner:
 
         mock_prepare.assert_not_called()
         simulation_class.from_blueprint.assert_not_called()
+
+    @pytest.mark.parametrize("cache_off", [False, True])
+    async def test_start_stages_the_simulation_without_the_build_cache(
+        self,
+        gpu_blueprint_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cache_off: bool,
+    ) -> None:
+        """The GPU model compiles in its job: starting the runner stages the
+        simulation with `build_reuse=None` whether the build cache is on or off,
+        even for a request that names a pin directory and a rebuild.
+
+        The cache-on case guards the regression (`ROMSGpuSimulation.setup`
+        refuses a `BuildReuse`); the cache-off case pins that turning the cache
+        off changes nothing for a GPU step.
+        """
+        if cache_off:
+            monkeypatch.setenv(ENV_CSTAR_DISABLE_BUILD_CACHE, "1")
+        else:
+            monkeypatch.delenv(ENV_CSTAR_DISABLE_BUILD_CACHE, raising=False)
+        simulation_class = mock.Mock()
+        simulation = simulation_class.from_blueprint.return_value
+        simulation.name = "sim"
+        simulation.initial_conditions = None
+        simulation.run.return_value = mock.Mock(
+            spec=ExecutionHandler, status=ExecutionStatus.COMPLETED
+        )
+        request, service_config = _runner_arguments(gpu_blueprint_path)
+        request.build_pins = gpu_blueprint_path.parent / "build-pins"
+        request.rebuild_request = "abc123"
+
+        with _stub_gpu_simulation_module(simulation_class):
+            runner = UclaRomsGpuRunner(request, service_config)
+        with (
+            mock.patch.object(runner, "_on_shutdown", mock.Mock()),
+            mock.patch.object(runner, "run", mock.AsyncMock()),
+        ):
+            await runner.execute()
+
+        simulation.setup.assert_called_once_with(clobber=False, build_reuse=None)
 
 
 def _write_netcdf(path: Path) -> None:
