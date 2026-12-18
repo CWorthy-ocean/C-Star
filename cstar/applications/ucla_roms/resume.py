@@ -81,10 +81,10 @@ def _ends_one_step_apart(ds: netCDF4.Dataset) -> bool:
     The check `get_init` makes before an exact restart: the step number
     (`time_step`, first column) goes up by one, and `ocean_time` goes up by
     `dt` (the file's `dt` global attribute) to within 1 %, `get_init`'s own
-    tolerance. Reads those two
-    values of each and nothing else, unmasked, so a value never written reads
-    as the raw fill value (or 0) and fails. A part whose variable or attribute
-    the file lacks is skipped: roms-marbl-gpu writes no `dt` attribute.
+    tolerance. Reads those two values of each and nothing else, unmasked, so a
+    value never written reads as the raw fill value (or 0) and fails. A part
+    whose variable or attribute the file lacks is skipped: roms-marbl-gpu
+    writes no `dt` attribute.
 
     Parameters
     ----------

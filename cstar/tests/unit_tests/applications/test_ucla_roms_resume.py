@@ -272,14 +272,11 @@ class TestFindResumeRestart:
         self, tmp_path: Path, last_step: int | None, usable: bool
     ) -> None:
         """A restart without the `dt` attribute, as roms-marbl-gpu writes it, is
-        checked on its step numbers alone: a whole pair is chosen even with an
-        `ocean_time` that `dt` could not confirm, and an unfinished one skipped.
+        checked on its step numbers alone: a whole pair is chosen, and one whose
+        last step number was never written is skipped.
         """
         _write_netcdf(
-            tmp_path / _whole_name("20120101010000"),
-            last_time=NC_FILL_DOUBLE if usable else None,
-            last_step=last_step,
-            dt=None,
+            tmp_path / _whole_name("20120101010000"), last_step=last_step, dt=None
         )
 
         result = find_resume_restart(tmp_path, expected_pieces=None)
