@@ -2,6 +2,12 @@ import asyncio
 import contextlib
 import logging
 import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
 import typing as t
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +24,7 @@ from cstar.base.exceptions import (
 from cstar.base.utils import utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.handler import ExecutionStatus
-from cstar.execution.scheduler_job import SlurmBatch, SlurmStep
+from cstar.execution.scheduler_job import SchedulerJob, SlurmBatch, SlurmStep
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
     ComputeEnvironment,
@@ -39,7 +45,12 @@ from cstar.orchestration.models import (
     ComputeNeeds,
     Step,
 )
-from cstar.orchestration.orchestration import LiveStep, Status, Workplan
+from cstar.orchestration.orchestration import (
+    LiveStep,
+    RunRequest,
+    Status,
+    Workplan,
+)
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.state import StateRepository
 from cstar.orchestration.transforms import _inject_compute, inject_compute_defaults
@@ -379,6 +390,130 @@ def test_slurmlauncher_adapt_step_with_overrides(
 
     if exp_walltime != minimum_spec.max_walltime:
         assert f"{ENV_CSTAR_SCHEDULER_MAX_WALLTIME}={exp_walltime!r}" in job.commands
+
+
+def _slurm_job_with_queue_override(
+    tmp_path: Path, wp_templates_dir: Path
+) -> SchedulerJob:
+    """Adapt the single-step workplan's step with a queue override, on a fake SLURM."""
+    workplan = deserialize(wp_templates_dir / "single_step.yaml", Workplan)
+    live_step = LiveStep.from_step(
+        workplan.steps[0],
+        update={"compute_overrides": {"scheduler": {"queue_name": "alt-q"}}},
+    )
+    mock_mgr = mock.Mock()
+    mock_mgr.environment.package_root = tmp_path
+    mock_mgr.environment.settings_klass = EnvSettingsBase
+    mock_mgr.scheduler = SlurmScheduler(
+        queues=[fake_get_queue("default-q"), fake_get_queue("alt-q")],
+        primary_queue_name="default-q",
+        other_scheduler_directives={},
+        requires_task_distribution=False,
+        documentation="fake slurm scheduduler",
+        max_cpus_per_node=128,
+    )
+    with (
+        mock.patch.dict(
+            os.environ,
+            {
+                ENV_CSTAR_SCHEDULER_ACCOUNT: "default-account",
+                ENV_CSTAR_SCHEDULER_MAX_WALLTIME: "42:00:00",
+                ENV_CSTAR_SCHEDULER_QUEUE: "default-q",
+            },
+        ),
+        mock.patch(
+            "cstar.execution.scheduler_job.get_sysmgr",
+            mock.Mock(return_value=mock_mgr),
+        ),
+        mock.patch.object(mock_mgr.scheduler, "get_queue", fake_get_queue),
+    ):
+        return SlurmLauncher.adapt_step(live_step, [])
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_slurmlauncher_adapt_step_replaces_the_shell_with_the_runner(
+    tmp_path: Path, wp_templates_dir: Path
+) -> None:
+    """Verify the job script ends with the variables, then `exec`, then the runner."""
+    job = _slurm_job_with_queue_override(tmp_path, wp_templates_dir)
+
+    last_line = [ln for ln in job.script.splitlines() if ln.strip()][-1]
+    tokens = shlex.split(last_line)
+
+    assert tokens.count("exec") == 1
+    at = tokens.index("exec")
+    assert at > 0
+    assert all("=" in token for token in tokens[:at])
+    assert f"{ENV_CSTAR_SCHEDULER_QUEUE}=alt-q" in tokens[:at]
+    assert tokens[at + 1] == "cstar"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_slurmlauncher_job_script_signal_reaches_the_runner(
+    tmp_path: Path, wp_templates_dir: Path
+) -> None:
+    """Verify a SIGTERM sent only to the job script's shell reaches the runner.
+
+    SLURM signals just the job's main process on `scancel`; with `exec` that is
+    the runner, so it can write its step record before SLURM kills the rest.
+    """
+    ready = tmp_path / "ready"
+    marker = tmp_path / "marker"
+    program = (
+        "import os, signal, time\n"
+        "def handler(signum, frame):\n"
+        # written aside and renamed, so the test never reads a half-written marker
+        f"    open({str(marker)!r} + '.tmp', 'w').write("
+        "f\"got {signum} {os.environ.get('CSTAR_TEST_MARK')}\")\n"
+        f"    os.replace({str(marker)!r} + '.tmp', {str(marker)!r})\n"
+        "    os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        f"open({str(ready)!r}, 'w').write('ready')\n"
+        "for _ in range(200):\n"
+        "    time.sleep(0.1)\n"
+    )
+    run_request = RunRequest(
+        command=[sys.executable, "-c", program],
+        environment={"CSTAR_TEST_MARK": "seen"},
+    )
+    with mock.patch.object(StepToRunRequestAdapter, "adapt", return_value=run_request):
+        job = _slurm_job_with_queue_override(tmp_path, wp_templates_dir)
+
+    # Raising the stack limit to unlimited fails on macOS (the hard limit is lower)
+    # and `set -e` then aborts the script, so drop that line and keep the rest.
+    lines = [ln for ln in job.script.splitlines() if ln != "ulimit -s unlimited"]
+    script = tmp_path / "job.sh"
+    script.write_text("\n".join(lines) + "\n")
+
+    proc = subprocess.Popen(
+        ["bash", str(script)],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists(), "the runner never installed its SIGTERM handler"
+
+        # like SLURM: signal the shell's pid only, not its process group
+        os.kill(proc.pid, signal.SIGTERM)
+
+        deadline = time.monotonic() + 15
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), (
+            "SIGTERM to the job script's shell never reached the runner"
+        )
+        assert marker.read_text() == f"got {int(signal.SIGTERM)} seen"
+    finally:
+        # macOS raises PermissionError, not ProcessLookupError, for a group whose
+        # leader has exited and not yet been reaped
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=15)
 
 
 @pytest.fixture
