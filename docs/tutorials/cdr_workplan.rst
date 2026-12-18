@@ -196,12 +196,12 @@ because of the release: the air-sea flux with the release minus the flux
 without it, summed over the domain and over time. The **efficiency** divides
 it by the alkalinity released so far, in CO2 equivalents, so it is the
 fraction of the release's potential that has been realised. The uptake keeps
-rising while the release is on. The efficiency climbs for the first two days,
+rising while the release is on. The efficiency climbs for the first two and a half days,
 while the alkalinity already in the water catches up with the air, and then
 levels off, once the extra uptake grows as fast as the release. The
 DIC-difference curves count the same perturbation from the water column
 instead of the surface, and lie on top of the flux curves here. At the end of the run (2012-01-06 00:00), a
-reference run with ucla-roms 0.13.0 and roms-tools 5.3.0 gave these values
+reference run with ucla-roms 0.13.0 and roms-tools 5.5.0 gave these values
 (rounded):
 
 .. list-table::
@@ -212,11 +212,11 @@ reference run with ucla-roms 0.13.0 and roms-tools 5.3.0 gave these values
      - From the flux
      - From the DIC difference
    * - CO2 uptake (tonnes)
-     - 40.2
-     - 40.2
+     - 41.6
+     - 41.6
    * - CDR efficiency
-     - 0.0013
-     - 0.0013
+     - 0.0014
+     - 0.0014
 
 Your numbers should be close to these but need not match them exactly: they
 depend on the ucla-roms and roms-tools versions and on the compiler. On a
