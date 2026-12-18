@@ -3,6 +3,7 @@ import typing as t
 
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
+from cstar.base.utils import _run_cmd
 from cstar.entrypoint.utils import ARG_AFTER_JOB, ARG_AFTER_STEP_DIR
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
@@ -19,7 +20,7 @@ from cstar.orchestration.launch.common import (
     warn_of_clobbered_output,
 )
 from cstar.orchestration.orchestration import ProcessHandle, Status, Task
-from cstar.system.scheduler import SCHEDULER_SLURM, parse_walltime
+from cstar.system.scheduler import SCHEDULER_SLURM, array_task_ids, parse_walltime
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -279,6 +280,15 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
         return f"scancel {shlex.quote(job_id)}"
 
     @classmethod
+    def time_limit_command(cls, job_ids: str, walltime: str) -> str:
+        """Return the command that sets the time limit of pending SLURM jobs.
+
+        The ids are shell-quoted, so an array range such as `123_[1-2]` is not
+        glob-expanded; a plain id is unchanged.
+        """
+        return f"scontrol update JobId={shlex.quote(job_ids)} TimeLimit={walltime}"
+
+    @classmethod
     def handle_klass(cls) -> type[SlurmHandle]:
         return SlurmHandle
 
@@ -394,6 +404,7 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
             cls.adapt_step(step, [], command_suffix=suffix).save_script()
             computes.append(cls._get_compute_spec(step))
 
+        walltimes = [c.max_walltime for c in computes]
         first = tail[0]
         logs_dir = first.fsm.logs_dir
         first_task = skipped + 1
@@ -403,17 +414,76 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
             script_path=first.working_dir / "array.sh",
             job_name=head.safe_name,
             output_file=logs_dir / "array-%A_%a.out",
-            walltime=_longest_walltime([c.max_walltime for c in computes]),
+            walltime=_longest_walltime(walltimes),
             depends_on=[d.pid for d in after],
             array=f"{first_task}-{len(steps)}%1",
         )
         array_id, submitted_at = await cls._submit_job(job, f"chain `{head.name}`")
+        cls._lower_time_limits(array_id, first_task, walltimes, job.walltime or "")
 
         for k, step in enumerate(tail, start=first_task):
             handle = cls._new_handle(step, f"{array_id}_{k}", run_id, submitted_at)
             warn_of_clobbered_output(step, handle, cls.cancel_command(handle.pid))
             tasks.append(Task(step=step, handle=handle))
         return tasks
+
+    @classmethod
+    def _lower_time_limits(
+        cls,
+        array_id: str,
+        first_task: int,
+        walltimes: "Sequence[str]",
+        array_walltime: str,
+    ) -> None:
+        """Lower each array task whose own walltime is shorter than the array's.
+
+        The array is submitted with the longest walltime of its segments, and a
+        short segment should not hold that limit (a long limit is harder to
+        backfill). Consecutive tasks with the same walltime share one command. A
+        task that starts before its update keeps the longer limit, which is
+        harmless, and a failed update leaves the array's limit: it only warns.
+
+        Parameters
+        ----------
+        array_id : str
+            The id `sbatch` gave the array.
+        first_task : int
+            The task number of the first walltime.
+        walltimes : Sequence[str]
+            The walltime of each submitted segment, in task order; empty is the
+            queue's maximum, which is never lowered.
+        array_walltime : str
+            The walltime the array was submitted with, as `sbatch` got it (the
+            queue's maximum when none was asked for).
+        """
+        if not array_walltime:
+            return
+        limit = parse_walltime(array_walltime)
+        groups: list[tuple[str, int, int]] = []  # walltime, first task, last task
+        for k, walltime in enumerate(walltimes, start=first_task):
+            if not walltime or parse_walltime(walltime) >= limit:
+                continue
+            if groups and groups[-1][0] == walltime and groups[-1][2] == k - 1:
+                groups[-1] = (walltime, groups[-1][1], k)
+            else:
+                groups.append((walltime, k, k))
+
+        for walltime, a, b in groups:
+            ids = array_task_ids(array_id, a, b)
+            try:
+                _run_cmd(
+                    cls.time_limit_command(ids, walltime),
+                    raise_on_error=True,
+                    msg_err="Non-zero exit code when lowering a task's time limit.",
+                )
+            except RuntimeError as exc:
+                log.warning(
+                    "Unable to lower the time limit of array task(s) %s to %s; "
+                    "they keep the array's longer limit: %s",
+                    ids,
+                    walltime,
+                    " ".join(str(exc).split()),
+                )
 
     @staticmethod
     def _dispatch(tail: "Sequence[LiveStep]", first_task: int, logs_dir: str) -> str:

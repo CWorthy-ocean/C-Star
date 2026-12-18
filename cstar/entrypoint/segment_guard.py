@@ -30,7 +30,7 @@ from cstar.entrypoint.requeue import restart_count
 from cstar.execution.scheduler_job import get_squeue_nice_sync
 from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.orchestration import Status
-from cstar.system.scheduler import slurm_array_task
+from cstar.system.scheduler import array_task_ids, slurm_array_task
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping
@@ -125,10 +125,7 @@ def _later_tasks(task: "SlurmArrayTask") -> str | None:
     """Name the tasks after this one as SLURM tools take them; None for the last."""
     if task.last is None or task.index >= task.last:
         return None
-    first = task.index + 1
-    if first == task.last:
-        return f"{task.array_id}_{first}"
-    return f"{task.array_id}_[{first}-{task.last}]"
+    return array_task_ids(task.array_id, task.index + 1, task.last)
 
 
 def _set_nice(later: str, nice: int) -> None:
