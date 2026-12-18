@@ -1,0 +1,1 @@
+A running step stopped by SLURM (``scancel``, ``cstar run cancel`` or its walltime) now writes its record, ``cstar-step.yaml``, saying ``cancelled``; before, SLURM killed it before it could write one.

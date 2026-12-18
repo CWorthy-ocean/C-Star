@@ -7,6 +7,8 @@ verbatim), every job id of it through `jobs.json`.
 
 import contextlib
 import logging
+import os
+import shlex
 import typing as t
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -184,6 +186,45 @@ def test_pbslauncher_adapt_step_chains_dependencies_with_afterok(
         job.submit()
 
     assert "-W depend=afterok:11.desched1:22.desched1" in str(run.call_args.args[0])
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+def test_pbslauncher_adapt_step_keeps_the_runner_a_child_of_the_shell(
+    tmp_path: Path, wp_templates_dir: Path
+) -> None:
+    """Verify the job script's last line has no `exec`: PBS signals every process of
+    the job, so its script stays as tested on Derecho.
+    """
+    step = LiveStep.from_step(
+        deserialize(wp_templates_dir / "single_step.yaml", Workplan).steps[0],
+        update={"compute_overrides": {"scheduler": {"queue_name": "alt"}}},
+    )
+    mock_mgr = mock.Mock()
+    mock_mgr.environment.package_root = tmp_path
+    mock_mgr.environment.settings_klass = EnvSettingsBase
+    mock_mgr.scheduler = PBSScheduler(
+        queues=[
+            PBSQueue(name="main", max_walltime="48:00:00"),
+            PBSQueue(name="alt", max_walltime="48:00:00"),
+        ],
+        primary_queue_name="main",
+        max_cpus_per_node=128,
+    )
+
+    with (
+        mock.patch.dict(os.environ, {"CSTAR_SCHEDULER_QUEUE": "main"}),
+        mock.patch("cstar.execution.scheduler_job.get_sysmgr", return_value=mock_mgr),
+    ):
+        job = PBSLauncher.adapt_step(step, [])
+
+    last_line = [ln for ln in job.script.splitlines() if ln.strip()][-1]
+    tokens = shlex.split(last_line)
+
+    assert "exec" not in tokens
+    at = tokens.index("cstar")
+    assert at > 0
+    assert all("=" in token for token in tokens[:at])
+    assert "CSTAR_SCHEDULER_QUEUE=alt" in tokens[:at]
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
