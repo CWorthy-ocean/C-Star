@@ -43,6 +43,9 @@ recorded runs written against those templates still load."""
 ChainSubmission: t.TypeAlias = t.Literal["jobs", "array"]
 """The values of `SchedulerComputeSpec.chain_submission`."""
 
+KEY_CHAIN_SUBMISSION: t.Final[str] = "chain_submission"
+"""The scheduler key that holds a `ChainSubmission` (the field's name)."""
+
 
 class SchedulerComputeSpec(BaseModel):
     """The resources a step asks of the scheduler launcher that submits it.

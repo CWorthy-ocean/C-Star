@@ -69,23 +69,8 @@ def chosen_launcher(requested: str) -> "type[Launcher[t.Any]]":
     -------
     type[Launcher[Any]]
         The launcher `requested` names, else the native launcher, else the local one.
+        `requested` is a name `ComputeEnvironment` has validated.
     """
     if requested:
         return LAUNCHERS[requested]
     return native_launcher() or LocalLauncher
-
-
-def chosen_launcher_name(requested: str) -> str:
-    """The name of the launcher a workplan uses, before the system vets the choice.
-
-    Parameters
-    ----------
-    requested : str
-        The workplan's `compute_environment.launcher`; empty when unset.
-
-    Returns
-    -------
-    str
-        `requested`, else the native launcher's name, else the local launcher's.
-    """
-    return requested or chosen_launcher(requested).name

@@ -37,7 +37,11 @@ from cstar.execution.file_system import (
 )
 from cstar.execution.scheduler_job import get_squeue_nice
 from cstar.io.build_cache import PINS_DIR_NAME
-from cstar.orchestration.chains import find_array_chains
+from cstar.orchestration.chains import (
+    chain_problems,
+    find_array_chains,
+    split_reused,
+)
 from cstar.orchestration.compute_environment import (
     ATTEMPT_COMPUTE_KEYS,
     ComputeEnvironment,
@@ -45,9 +49,14 @@ from cstar.orchestration.compute_environment import (
     resolve_compute_environment,
 )
 from cstar.orchestration.formatting import format_validation_errors
-from cstar.orchestration.launch.common import end_attempt, untracked_location
+from cstar.orchestration.launch.common import (
+    end_attempt,
+    keeps_prior_result,
+    stranded_message,
+    untracked_location,
+)
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.registry import native_launcher
+from cstar.orchestration.launch.registry import chosen_launcher, native_launcher
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
     ATTEMPT_TRANSFORMED_NAME,
@@ -129,7 +138,11 @@ from cstar.orchestration.transforms import (
 )
 from cstar.system.manager import DOCS_MACHINES_URL, get_sysmgr
 from cstar.system.migration import CstarSchemaTooNewError, version_key
-from cstar.system.scheduler import SUBMITTABLE_FAMILIES, in_scheduler_job
+from cstar.system.scheduler import (
+    SUBMITTABLE_FAMILIES,
+    in_scheduler_job,
+    is_array_task_id,
+)
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -336,43 +349,41 @@ def get_launcher(
             f"{sysmgr.name!r}"
         )
 
-    launcher: Launcher[t.Any]
     requested = env.launcher
-    if force_local or requested == LocalLauncher.name:
+    chosen = chosen_launcher(requested)
+    launcher: Launcher[t.Any]
+    if force_local or chosen is LocalLauncher:
         if native is not None and not force_local:
             log.warning(
                 f"Workplan requests the local launcher on {sysmgr.name!r}, "
                 "which has a scheduler"
             )
         launcher = LocalLauncher()
-    elif requested:
-        if not family:
-            msg = (
-                f"Workplan requests the {requested} launcher but system "
-                f"{sysmgr.name!r} has no scheduler"
-            )
-            raise CstarExpectationFailed(msg)
-        if native is None:
-            msg = (
-                f"Workplan requests the {requested} launcher but system "
-                f"{sysmgr.name!r} uses {family}, which C-Star cannot submit to. "
-                "Remove `compute_environment.launcher` from the workplan and run "
-                f"it inside a {family} job."
-            )
-            raise CstarExpectationFailed(msg)
-        if requested != native.name:
-            msg = (
-                f"Workplan requests the {requested} launcher but system "
-                f"{sysmgr.name!r} uses {family}. Remove "
-                "`compute_environment.launcher` from the workplan to submit with "
-                f"the {native.name} launcher."
-            )
-            raise CstarExpectationFailed(msg)
-        launcher = native()
-    elif native is not None:
-        launcher = native()
     else:
-        launcher = LocalLauncher()
+        if requested:
+            if not family:
+                msg = (
+                    f"Workplan requests the {requested} launcher but system "
+                    f"{sysmgr.name!r} has no scheduler"
+                )
+                raise CstarExpectationFailed(msg)
+            if native is None:
+                msg = (
+                    f"Workplan requests the {requested} launcher but system "
+                    f"{sysmgr.name!r} uses {family}, which C-Star cannot submit to. "
+                    "Remove `compute_environment.launcher` from the workplan and run "
+                    f"it inside a {family} job."
+                )
+                raise CstarExpectationFailed(msg)
+            if requested != native.name:
+                msg = (
+                    f"Workplan requests the {requested} launcher but system "
+                    f"{sysmgr.name!r} uses {family}. Remove "
+                    "`compute_environment.launcher` from the workplan to submit with "
+                    f"the {native.name} launcher."
+                )
+                raise CstarExpectationFailed(msg)
+        launcher = chosen()
 
     if for_launch:
         launcher.check_preconditions(workplan)
@@ -504,35 +515,67 @@ async def load_run_state(
     return DagStatus({**open_set, **closed_set}, handles={s.name: s for s in sentinels})
 
 
-async def refuse_chain_in_flight(steps: "Sequence[Step]", status: DagStatus) -> None:
-    """Refuse to re-enter a run while a segment of an array chain is queued or running.
+async def refuse_chain_problems(
+    steps: "Sequence[Step]",
+    status: DagStatus,
+    launcher: "type[Launcher[t.Any]]",
+    *,
+    previous: "Sequence[Step]" = (),
+    static: bool = True,
+) -> None:
+    """Refuse a re-entry that would break an array chain, before anything is written.
 
-    A chain is one job array, and its segments in the queue are tasks of it:
-    submitting the chain again would replace them behind the running segment's
-    back. A segment whose task waits with a nice value above 0 is named too,
-    since a guard that stopped the chain left it so (see
-    `cstar.entrypoint.segment_guard`); a failure to read the nice values only
-    drops that note.
+    This is the one chain check of a re-entry, made by `build_dag` and by the
+    resume path of `cstar workplan submit`, ahead of the first write of the
+    attempt and the first submission. It refuses:
+
+    - a segment of a chain, in `steps` or in `previous`, that is `Submitted`,
+      `Running` or `Ending`. A chain is one job array whose tasks wait in the
+      queue: submitting it again would replace them behind the running
+      segment's back, and so would turning plain jobs in flight into a chain.
+      A segment whose task waits with a nice value above 0 is named too, since a
+      guard that stopped the chain left it so (see
+      `cstar.entrypoint.segment_guard`); a failure to read the nice values only
+      drops that note;
+    - a chain with a finished segment after one that must run again (see
+      `split_reused`);
+    - what `chain_problems` finds in `steps`, so a setting edited on one segment
+      (a resume may change a segment's queue) is refused rather than dropped.
 
     Parameters
     ----------
     steps : Sequence[Step]
-        The run's steps with their compute defaults merged (the transformed
-        workplan's), which say what the chains are.
+        The steps the attempt will run, with their compute defaults merged and
+        this re-entry's selections (clobber, attempt settings) applied.
     status : DagStatus
         The state of the run being re-entered, as loaded by `load_run_state`.
+    launcher : type[Launcher[Any]]
+        The launcher that submits the steps.
+    previous : Sequence[Step]
+        The steps of the transformed workplan the run last executed, whose
+        chains may be in flight under another definition; empty for none.
+    static : bool
+        Whether to include what `chain_problems` finds in `steps`. `False` when
+        the caller transformed `steps` just now, which ran it already.
 
     Raises
     ------
     CstarExpectationFailed
-        If a segment of a chain is `Submitted`, `Running` or `Ending`.
+        If any of the above applies; the message lists every problem.
     """
+    problems = chain_problems(steps, launcher) if static else []
     chains, _ = find_array_chains(steps)
-    problems: list[str] = []
-    for chain in chains:
+    flying_chains = {c.members: c for c in find_array_chains(previous)[0]}
+    flying_chains.update({c.members: c for c in chains})
+    by_name = {step.name: step for step in steps}
+
+    in_flight: list[str] = []
+    stuck: set[tuple[str, ...]] = set()
+    for chain in flying_chains.values():
         flying = [m for m in chain.members if Status.is_in_progress(status[m])]
         if not flying:
             continue
+        stuck.add(chain.members)
         handles = {m: status.handles.get(m) for m in flying}
         pids = [h.pid for h in handles.values() if h is not None]
         niced: dict[str, int] = {}
@@ -548,20 +591,97 @@ async def refuse_chain_in_flight(steps: "Sequence[Step]", status: DagStatus) -> 
             if handle is not None:
                 text += f", job {handle.pid}"
                 if (nice := niced.get(handle.pid, 0)) > 0:
-                    text += f", nice {nice}: a guard that stopped the chain left it low"
+                    text += f", held back at a lowered priority (nice {nice}); cancel the run"
             named.append(text + ")")
-        problems.append(
+        in_flight.append(
             f"chain {chain.head!r}..{chain.members[-1]!r} is submitted as one job "
             f"array and still has segments in the queue or running: {', '.join(named)}"
         )
 
-    if problems:
-        msg = (
+    if in_flight:
+        problems.append(
             "Run cannot be re-entered yet: "
-            + "; ".join(problems)
+            + "; ".join(in_flight)
             + ". Wait for them to end, or run `cstar run cancel`, then try again."
         )
+
+    for chain in chains:
+        if chain.members in stuck:
+            continue
+        settled = []
+        for name in chain.members:
+            handle = status.handles.get(name)
+            settled.append(
+                keeps_prior_result(
+                    status[name],
+                    clobber=by_name[name].clobber,
+                    prior_pre_run=bool(handle and handle.pre_run),
+                    pre_run=by_name[name].pre_run,
+                )
+            )
+        _, stranded = split_reused(chain.members, settled)
+        if stranded:
+            problems.append(stranded_message(chain.head, stranded[0]))
+
+    if problems:
+        msg = f"{len(problems)} chain problem(s) found:\n" + "\n".join(
+            f"- {p}" for p in problems
+        )
         raise CstarExpectationFailed(msg)
+
+
+async def read_previous_steps(
+    output_dir: Path, wp_path: Path, status: DagStatus
+) -> "list[Step]":
+    """Read the steps of the transformed workplan a run last executed.
+
+    Parameters
+    ----------
+    output_dir : Path
+        The run root.
+    wp_path : Path
+        The authored workplan, which names the transformed one.
+    status : DagStatus
+        The run's loaded state, which says whether an array task is in flight.
+
+    Returns
+    -------
+    list[Step]
+        The steps; empty when the run has no transformed workplan yet, or it
+        cannot be read and no array task is in flight.
+
+    Raises
+    ------
+    CstarExpectationFailed
+        If the file cannot be read while a handle in flight is an array task:
+        there is no telling whether a chain of the last attempt is still queued.
+    """
+    previous = transformed_workplan_path(output_dir, wp_path)
+    if not previous.is_file():
+        return []
+    try:
+        prepared = await asyncio.to_thread(LiveWorkplan.load, previous, tolerant=True)
+    except (CstarError, OSError, ValueError, yaml.YAMLError) as ex:
+        flying = [
+            name
+            for name, handle in status.handles.items()
+            if Status.is_in_progress(status[name]) and is_array_task_id(handle.pid)
+        ]
+        if flying:
+            msg = (
+                "Cannot tell whether a chain of the last attempt is still in the "
+                f"queue: {previous} cannot be read ({ex}), and "
+                f"{', '.join(map(repr, flying))} runs as a job array task. Run "
+                "`cstar run cancel` to stop the run's jobs, or fix the file, then "
+                "try again."
+            )
+            raise CstarExpectationFailed(msg) from ex
+        log.warning(
+            f"The chains of the last attempt could not be read from {previous} "
+            f"({ex}); no array task is in flight, so the run is re-entered"
+        )
+        return []
+    return list(prepared.steps)
 
 
 @dataclass(frozen=True)
@@ -1163,22 +1283,37 @@ def _carry_inputs(
     )
 
 
-async def prepare_workplan(
+@dataclass(frozen=True)
+class TransformedWorkplan:
+    """A workplan transformed in memory for an attempt, before anything is written."""
+
+    wp: Workplan
+    """The transformed workplan, with the attempt's selections applied."""
+    external: ExternalRuns
+    """The external runs the workplan depends on, as refreshed."""
+    variables: UserDefinedVariables | None
+    """The user variables the attempt was given."""
+    authored: bytes
+    """The authored workplan's bytes, as read beside the parse."""
+    started_at: "datetime"
+    """When the attempt began preparing."""
+
+
+async def transform_workplan(
     wp_path: Path,
-    output_dir: Path,
     user_variables: Mapping[str, str] | None = None,
     clobber_steps: "Sequence[str] | None" = None,
     pre_run: bool = False,
     blueprint_sources: "Mapping[str, Path] | None" = None,
-) -> tuple[Workplan, Path, ExternalRuns, CarriedInputs]:
-    """Load the workplan and apply any applicable transforms.
+) -> TransformedWorkplan:
+    """Load the workplan and apply its transforms and selections in memory.
+
+    Nothing is written to the run directory: see `write_prepared_workplan`.
 
     Parameters
     ----------
     wp_path : Path
         The path to the workplan to load.
-    output_dir : Path
-        The run-specific directory where workplan artifacts will be written.
     user_variables : Mapping | None
         User-defined variables specified at runtime
     clobber_steps : Sequence[str] | None
@@ -1194,11 +1329,9 @@ async def prepare_workplan(
 
     Returns
     -------
-    tuple[Workplan, Path, ExternalRuns, CarriedInputs]
-        Tuple containing the resulting workplan, the workplan file path, the
-        registry of external runs the workplan depends on, as refreshed while
-        preparing it, and what the attempt carried into its directory under
-        the run root
+    TransformedWorkplan
+        The workplan with its clobber and pre-run selections applied, and what
+        `write_prepared_workplan` needs to record it.
 
     Raises
     ------
@@ -1251,6 +1384,42 @@ async def prepare_workplan(
     if pre_run:
         apply_pre_run_overrides(wp)
 
+    return TransformedWorkplan(
+        wp=wp,
+        external=external,
+        variables=variables,
+        authored=authored,
+        started_at=started_at,
+    )
+
+
+async def write_prepared_workplan(
+    prepared: TransformedWorkplan, wp_path: Path, output_dir: Path
+) -> tuple[Workplan, Path, ExternalRuns, CarriedInputs]:
+    """Write the attempt's files for a workplan transformed by `transform_workplan`.
+
+    Parameters
+    ----------
+    prepared : TransformedWorkplan
+        The transformed workplan.
+    wp_path : Path
+        The path of the authored workplan.
+    output_dir : Path
+        The run-specific directory where workplan artifacts will be written.
+
+    Returns
+    -------
+    tuple[Workplan, Path, ExternalRuns, CarriedInputs]
+        The workplan with its inline blueprints materialized, the transformed
+        workplan's path, the external runs, and what the attempt carried into
+        its directory under the run root.
+    """
+    wp, external = prepared.wp, prepared.external
+    variables, authored, started_at = (
+        prepared.variables,
+        prepared.authored,
+        prepared.started_at,
+    )
     # an inline step's blueprint is carried by the workplan, not as a file
     transformed_steps = wp.steps
 
@@ -1278,6 +1447,25 @@ async def prepare_workplan(
     await asyncio.to_thread(write_text_atomic, persist_as, transformed)
 
     return wp, persist_as, external, carried
+
+
+async def prepare_workplan(
+    wp_path: Path,
+    output_dir: Path,
+    user_variables: Mapping[str, str] | None = None,
+    clobber_steps: "Sequence[str] | None" = None,
+    pre_run: bool = False,
+    blueprint_sources: "Mapping[str, Path] | None" = None,
+) -> tuple[Workplan, Path, ExternalRuns, CarriedInputs]:
+    """Load the workplan, apply any applicable transforms, and write the attempt.
+
+    `transform_workplan` followed by `write_prepared_workplan`; see them for the
+    parameters, the results and the errors.
+    """
+    prepared = await transform_workplan(
+        wp_path, user_variables, clobber_steps, pre_run, blueprint_sources
+    )
+    return await write_prepared_workplan(prepared, wp_path, output_dir)
 
 
 class ExecutiveStepSummary(BaseModel):
@@ -2587,30 +2775,38 @@ async def build_dag(
         msg = f"Run {run_id!r} cannot be re-entered: {ex}; fix or remove the file, or {escape}"
         raise CstarExpectationFailed(msg) from ex
 
+    status: DagStatus | None = None
+    launcher: Launcher[t.Any] | None = None
+    previous: list[Step] = []
     if manifest is None:
         await refuse_stale_run_state(run_id, output_dir)
         log.debug(f"Run {run_id!r} has no manifest; no step definition is checked")
     else:
-        status = await load_run_state(
-            run_id, get_launcher(wp_orig, force_local=pre_run)
-        )
+        launcher = get_launcher(wp_orig, force_local=pre_run)
+        status = await load_run_state(run_id, launcher)
         refuse_edited_steps(
             wp_orig, manifest, status, facts, clobber_steps or [], clobber_hint
         )
-        # the in-flight segments are the previous attempt's, so the chains come
-        # from the workplan it prepared (its defaults are merged), read before
-        # `prepare_workplan` replaces it; a pre-run submits no array
-        previous = transformed_workplan_path(output_dir, wp_path)
-        if not pre_run and previous.is_file():
-            try:
-                prepared = await asyncio.to_thread(LiveWorkplan.load, previous)
-            except (CstarError, OSError, ValueError, yaml.YAMLError):
-                log.debug(f"Unable to read {previous}; chains are not checked")
-            else:
-                await refuse_chain_in_flight(prepared.steps, status)
+        # read before `write_prepared_workplan` replaces it: the in-flight
+        # segments are the previous attempt's
+        if not pre_run:
+            previous = await read_previous_steps(output_dir, wp_path, status)
 
-    wp, prepared_wp_path, external, carried = await prepare_workplan(
-        wp_path, output_dir, user_variables, clobber_steps, pre_run, blueprint_sources
+    transformed = await transform_workplan(
+        wp_path, user_variables, clobber_steps, pre_run, blueprint_sources
+    )
+    # the one chain check of a re-entry, before anything is written; a pre-run
+    # submits no array
+    if status is not None and launcher is not None and not pre_run:
+        await refuse_chain_problems(
+            transformed.wp.steps,
+            status,
+            type(launcher),
+            previous=previous,
+            static=False,  # the transformer ran `chain_problems`
+        )
+    wp, prepared_wp_path, external, carried = await write_prepared_workplan(
+        transformed, wp_path, output_dir
     )
     # the steps are live once prepared; report before a pre-run prunes any of them
     report_orphans(output_dir, run_id, t.cast("LiveWorkplan", wp))

@@ -31,7 +31,11 @@ from cstar.base.utils import _run_cmd, utc_now
 from cstar.entrypoint.utils import ARG_CLOBBER, ARG_PRE_RUN, ARG_RESUME
 from cstar.execution.file_system import rotate_file
 from cstar.execution.handler import ExecutionStatus
-from cstar.execution.scheduler_job import SchedulerJob, create_scheduler_job
+from cstar.execution.scheduler_job import (
+    SchedulerJob,
+    create_scheduler_job,
+    resolve_queue_name,
+)
 from cstar.orchestration.adapter import StepToRunRequestAdapter
 from cstar.orchestration.compute_environment import (
     ATTEMPT_COMPUTE_KEYS,
@@ -61,7 +65,7 @@ if t.TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
     from datetime import datetime
 
-    from cstar.orchestration.models import KeyValueStore, Workplan
+    from cstar.orchestration.models import KeyValueStore, Step, Workplan
     from cstar.orchestration.orchestration import LiveStep, ProcessHandle
 
 log = get_logger(__name__)
@@ -268,6 +272,60 @@ def _clobbers_after_failure(application: str) -> bool:
         return True
 
 
+def keeps_prior_result(
+    prior_status: Status,
+    *,
+    clobber: bool,
+    prior_pre_run: bool,
+    pre_run: bool = False,
+) -> bool:
+    """Whether a step's finished prior attempt stands (see `resolve_prior_attempt`).
+
+    Parameters
+    ----------
+    prior_status : Status
+        The status of the step's prior handle.
+    clobber : bool
+        Whether the step is to be run again from scratch.
+    prior_pre_run : bool
+        Whether the prior attempt was a pre-run, which a real run attaches to
+        instead of keeping.
+    pre_run : bool
+        Whether this launch is itself a pre-run.
+
+    Returns
+    -------
+    bool
+        `True` when the step is finished and not run again.
+    """
+    return (
+        prior_status is Status.Done
+        and not clobber
+        and not (prior_pre_run and not pre_run)
+    )
+
+
+def stranded_message(head: str, name: str) -> str:
+    """Say why a chain cannot be submitted again around a finished segment.
+
+    Parameters
+    ----------
+    head : str
+        The chain's first step.
+    name : str
+        The finished segment that an earlier one would replace.
+
+    Returns
+    -------
+    str
+    """
+    return (
+        f"Segment {name!r} of chain {head!r} finished, but an earlier segment "
+        "must run again and would replace its outputs. Rerun it too with "
+        f"{ARG_CLOBBER}, or leave the earlier segment be."
+    )
+
+
 def resolve_prior_attempt(
     step: "LiveStep",
     prior_status: Status,
@@ -362,9 +420,13 @@ def resolve_prior_attempt(
         log.debug("Prior attempt of %r in progress; clobbering.", step.name)
     elif (
         prior_status is Status.Done
-        and prior_pre_run
-        and not step.pre_run
         and not step.clobber
+        and not keeps_prior_result(
+            prior_status,
+            clobber=step.clobber,
+            prior_pre_run=prior_pre_run,
+            pre_run=step.pre_run,
+        )
     ):
         log.debug(
             "Prior run of %r was a pre-run; attaching to its prepared working "
@@ -402,7 +464,16 @@ def resolve_prior_attempt(
         # re-use the result from a run that terminated successfully, or adopt
         # a job that is still queued/running instead of submitting a
         # duplicate, unless the step is configured to be clobbered
-        reuse = not step.clobber
+        reuse = (
+            keeps_prior_result(
+                prior_status,
+                clobber=step.clobber,
+                prior_pre_run=prior_pre_run,
+                pre_run=step.pre_run,
+            )
+            if prior_status is Status.Done
+            else not step.clobber
+        )
         log.debug(
             "Prior run of %r in %r state. Re-use: %s",
             step.name,
@@ -820,7 +891,34 @@ class SchedulerLauncher(Launcher[_THandle]):
         return get_env_item(ENV_CSTAR_SCHEDULER_ACCOUNT).value
 
     @classmethod
-    def _get_default_compute_spec(cls, step: "LiveStep") -> SchedulerComputeSpec:
+    def effective_queue(cls, step: "Step") -> str:
+        """Name the queue a step is submitted to.
+
+        Parameters
+        ----------
+        step : Step
+            The step, with its compute defaults merged.
+
+        Returns
+        -------
+        str
+            The step's `queue_name`, else `CSTAR_SCHEDULER_QUEUE` (a GPU step's
+            queue setting), else the system's default queue, as a job resolves it.
+
+        Raises
+        ------
+        CstarError
+            If the step's overrides are not a valid compute spec, or it asks for
+            GPUs on a system with no GPU nodes registered.
+        """
+        compute = cls._get_compute_spec(step)
+        scheduler = get_sysmgr().scheduler
+        if scheduler is None:
+            return compute.queue_name
+        return resolve_queue_name(scheduler, compute.queue_name, compute.num_gpus)
+
+    @classmethod
+    def _get_default_compute_spec(cls, step: "Step") -> SchedulerComputeSpec:
         """Create the default CPU compute spec for a scheduler job.
 
         A GPU step does not use this default; see `_get_compute_spec`.
@@ -850,7 +948,7 @@ class SchedulerLauncher(Launcher[_THandle]):
         )
 
     @classmethod
-    def _get_compute_spec(cls, step: "LiveStep") -> SchedulerComputeSpec:
+    def _get_compute_spec(cls, step: "Step") -> SchedulerComputeSpec:
         """Return a compute spec that has been customized with any
         overrides specified in the step.
 

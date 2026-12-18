@@ -417,6 +417,7 @@ default:
     compute_environment:
       launcher: slurm
       scheduler:
+        max_walltime: "04:00:00"
         chain_submission: array   # default: jobs, one job per step
     steps:
     - name: seg_1
@@ -428,38 +429,37 @@ default:
       depends_on: [seg_1]
       compute_overrides:
         scheduler:
-          max_walltime: "12:00:00"   # segments may differ only in walltime
+          max_walltime: "06:00:00"   # segments may differ only in walltime
 
 A model chain also links its segments with ``continue-from`` (see
 :doc:`directives`); the ``chunk_steps`` and ``spinup_ramp`` patterns build such
-chains and take ``chain_submission="array"``.
-One task runs at a time, in order, and the array asks for the longest walltime
-of its segments. Each segment keeps its own directory, script and log, and
-``cstar workplan log`` works as before. SLURM's own messages for a task (a time
-limit or a node failure) go to ``logs/array-<array id>_<task>.out`` in the first
-submitted segment's directory; each segment's log names that file.
+chains and take ``chain_submission="array"``. Consecutive steps that set the
+option form the chain; a step that does not set it runs as a plain job, before
+or after the chain.
+
+One segment runs at a time, in order, and the array asks for the longest
+walltime of its segments. Each segment keeps its own directory, script and log,
+and ``cstar workplan log`` works as before; each segment's log also names the
+file that holds SLURM's own messages for it, such as a time limit.
 ``cstar run show`` lists each segment with its array task, ``<array id>_<k>``.
 
 Before a segment runs, it checks the one before it. If that one failed or was
 cancelled, the segment cancels itself and the later ones, and the run stops;
-``cstar workplan run --resume`` continues from the failed segment. After a node
-failure SLURM requeues the failed segment behind the next one; the next
-segment waits up to 30 minutes for it, lowers the later segments' priority
-without losing their age, and requeues itself so the failed segment runs first.
-If that cannot happen, the chain stops for ``--resume``.
+``cstar workplan submit --resume`` continues from the failed segment, keeping
+the segments that finished and submitting the rest as a new array. After a node
+failure SLURM runs the failed segment again, resuming it if its inputs were
+already prepared and its application can resume, and the chain continues in
+order; otherwise the chain stops for ``--resume``.
 
-A resume keeps the segments that finished and submits the rest as a new array.
-While any segment of the chain is queued or running, ``cstar workplan run``
-refuses to resume or re-enter the run: wait for it, or ``cstar run cancel``
-first. It also names any segment left at a lowered priority, a rare case where
-a segment failed before it restored the later ones; cancel the run then.
+While any segment of the chain is queued or running, ``cstar workplan submit``
+refuses to resume or re-enter the run: wait for it, or run ``cstar run cancel``
+first. If the refusal says some segments are held back, cancel the run.
 
 ``cstar workplan check`` refuses a chain that:
 
 - is not submitted by SLURM;
 - has a segment depending on anything but the one before it, so a nested child
   chain cannot be an array;
-- sets the option on some segments and not others, or has segments that differ
-  in more than ``max_walltime``;
-- is longer than the queue's per-user submit limit, where C-Star can read it
-  (Anvil's ``debug`` queue allows 2).
+- has segments that differ in more than ``max_walltime``;
+- is longer than the number of jobs the queue lets one user submit, where
+  C-Star can read that limit.

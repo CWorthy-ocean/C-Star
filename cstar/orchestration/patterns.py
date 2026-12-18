@@ -25,7 +25,10 @@ from cstar.applications.ucla_roms.transforms import (
     NestingDirective,
 )
 from cstar.base.utils import WALLTIME_RE, deep_merge
-from cstar.orchestration.compute_environment import ChainSubmission
+from cstar.orchestration.compute_environment import (
+    KEY_CHAIN_SUBMISSION,
+    ChainSubmission,
+)
 from cstar.orchestration.models import (
     BLUEPRINT_METADATA_FIELDS,
     KEY_SCHEDULER,
@@ -323,7 +326,7 @@ def _chain(
             compute = deep_merge(compute, {KEY_SCHEDULER: {"max_walltime": wt}})
         if chain_submission is not None:
             compute = deep_merge(
-                compute, {KEY_SCHEDULER: {"chain_submission": chain_submission}}
+                compute, {KEY_SCHEDULER: {KEY_CHAIN_SUBMISSION: chain_submission}}
             )
 
         directives = copy.deepcopy(base.directives)

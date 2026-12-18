@@ -1055,6 +1055,23 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
     checks refuse `chain_submission: array` for a launcher that does not."""
 
     @classmethod
+    def effective_queue(cls, step: Step) -> str:
+        """Name the queue the launcher submits a step to.
+
+        Parameters
+        ----------
+        step : Step
+            The step, with its compute defaults merged.
+
+        Returns
+        -------
+        str
+            The queue the step's settings, the environment and the system pick,
+            as submission resolves them; empty for a launcher with no queues.
+        """
+        return ""
+
+    @classmethod
     async def launch_chain(
         cls,
         steps: "Sequence[LiveStep]",

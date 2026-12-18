@@ -1053,31 +1053,64 @@ def create_scheduler_job(
             "workplan-wide account_name)."
         )
 
-    if array is not None and job_type is not SlurmJob:
+    if job_type is PBSJob and array is not None:
         raise TypeError("A job array can only be submitted to SLURM")
 
-    job = job_type(
-        scheduler=scheduler,
-        commands=commands,
-        cpus=cpus,
-        nodes=nodes,
-        cpus_per_node=cpus_per_node,
-        single_node=single_node,
-        account_key=account_key,
-        script_path=script_path,
-        run_path=run_path,
-        job_name=job_name,
-        output_file=output_file,
-        queue_name=queue_name,
-        send_email=send_email,
-        walltime=walltime,
-        depends_on=depends_on,
-        gpus=gpus,
-        gpus_per_node=gpus_per_node,
-    )
-    if isinstance(job, SlurmJob):
-        job.array = array
-    return job
+    settings: dict[str, t.Any] = {
+        "scheduler": scheduler,
+        "commands": commands,
+        "cpus": cpus,
+        "nodes": nodes,
+        "cpus_per_node": cpus_per_node,
+        "single_node": single_node,
+        "account_key": account_key,
+        "script_path": script_path,
+        "run_path": run_path,
+        "job_name": job_name,
+        "output_file": output_file,
+        "queue_name": queue_name,
+        "send_email": send_email,
+        "walltime": walltime,
+        "depends_on": depends_on,
+        "gpus": gpus,
+        "gpus_per_node": gpus_per_node,
+    }
+    if job_type is PBSJob:
+        return PBSJob(**settings)
+    return SlurmJob(**settings, array=array)
+
+
+def resolve_queue_name(scheduler: "Scheduler", queue_name: str, gpus: int) -> str:
+    """Name the queue a job is submitted to.
+
+    Parameters
+    ----------
+    scheduler : Scheduler
+        The scheduler the job is submitted to.
+    queue_name : str
+        The queue the job asks for; empty for the system's default.
+    gpus : int
+        The GPUs the job asks for; a GPU job's default is the system's GPU queue.
+
+    Returns
+    -------
+    str
+        `queue_name`, else the GPU queue (for a GPU job) or the primary queue.
+
+    Raises
+    ------
+    CstarError
+        If `gpus` is positive and the scheduler has no GPU nodes registered.
+    """
+    if gpus > 0:
+        if scheduler.gpu is None:
+            msg = (
+                "This system has no GPU nodes registered with C-Star; "
+                f"a job asking for {gpus} GPUs cannot be submitted"
+            )
+            raise CstarError(msg)
+        return queue_name or scheduler.gpu.queue
+    return queue_name or scheduler.primary_queue_name
 
 
 class SchedulerJob(ExecutionHandler, ABC):
@@ -1246,16 +1279,7 @@ class SchedulerJob(ExecutionHandler, ABC):
         self._output_file = (
             Path(output_file) if output_file is not None else output_file
         )
-        if gpus > 0:
-            if scheduler.gpu is None:
-                msg = (
-                    "This system has no GPU nodes registered with C-Star; "
-                    f"a job asking for {gpus} GPUs cannot be submitted"
-                )
-                raise CstarError(msg)
-            self._queue_name = queue_name or scheduler.gpu.queue
-        else:
-            self._queue_name = queue_name or scheduler.primary_queue_name
+        self._queue_name = resolve_queue_name(scheduler, queue_name, gpus)
         self._walltime = walltime
 
         self.depends_on = depends_on
@@ -1788,13 +1812,28 @@ class SlurmJob(SchedulerJob):
     _final_status: ExecutionStatus | None = None
     _submitted_at: datetime | None = None
 
-    array: str | None = None
+    array: str | None
     """The job's array specification (`--array`), such as `2-3%1`; `None` for a plain job.
 
     An array job is also requeueable and appends to its output file, since a
     requeued task writes to the file its first run did, and its `output_file`
     may name `%A` (the array's job id) and `%a` (the task index).
     """
+
+    def __init__(self, *args: t.Any, array: str | None = None, **kwargs: t.Any) -> None:
+        """Initialize a SlurmJob; the parameters are `SchedulerJob`'s, plus `array`.
+
+        Parameters
+        ----------
+        *args : Any
+            Passed to `SchedulerJob`.
+        array : str, optional
+            The `--array` specification; `None` makes a plain job.
+        **kwargs : Any
+            Passed to `SchedulerJob`.
+        """
+        super().__init__(*args, **kwargs)
+        self.array = array
 
     @property
     def status(self) -> ExecutionStatus:

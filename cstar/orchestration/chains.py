@@ -10,6 +10,8 @@ import typing as t
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from cstar.base.exceptions import CstarError
+from cstar.orchestration.compute_environment import KEY_CHAIN_SUBMISSION
 from cstar.orchestration.models import KEY_SCHEDULER, StepRef
 from cstar.system.manager import get_sysmgr
 
@@ -20,9 +22,10 @@ if t.TYPE_CHECKING:
 _ARRAY: t.Final[str] = "array"
 """The `chain_submission` value that asks for a job array."""
 
-_KEY_CHAIN: t.Final[str] = "chain_submission"
 _KEY_WALLTIME: t.Final[str] = "max_walltime"
-_SEGMENT_KEYS: t.Final[frozenset[str]] = frozenset({_KEY_CHAIN, _KEY_WALLTIME})
+_SEGMENT_KEYS: t.Final[frozenset[str]] = frozenset(
+    {KEY_CHAIN_SUBMISSION, _KEY_WALLTIME}
+)
 """The scheduler keys that may differ between segments of one chain."""
 
 
@@ -46,7 +49,7 @@ def _scheduler(step: "Step") -> Mapping[str, t.Any]:
 
 
 def _flagged(step: "Step") -> bool:
-    return _scheduler(step).get(_KEY_CHAIN) == _ARRAY
+    return _scheduler(step).get(KEY_CHAIN_SUBMISSION) == _ARRAY
 
 
 def _same_shape(a: "Step", b: "Step", *, ignore: frozenset[str]) -> list[str]:
@@ -81,6 +84,7 @@ def find_array_chains(steps: Sequence["Step"]) -> tuple[list[ArrayChain], list[s
     tuple[list[ArrayChain], list[str]]
         The chains (maximal paths of two or more flagged steps, each depending
         only on the one before it), and one message per misconfiguration found.
+        A step without the flag is a plain job wherever it sits, never a member.
     """
     by_name = {s.name: s for s in steps}
     flagged = {s.name for s in steps if _flagged(s)}
@@ -137,21 +141,6 @@ def find_array_chains(steps: Sequence["Step"]) -> tuple[list[ArrayChain], list[s
             )
         )
 
-    # a segment missing the flag would silently run as a plain job
-    for step in steps:
-        if len(step.depends_on) != 1 or StepRef.parse(step.depends_on[0]).is_external:
-            continue
-        before = by_name.get(step.depends_on[0])
-        if before is None or _flagged(step) == _flagged(before):
-            continue
-        if not _same_shape(before, step, ignore=_SEGMENT_KEYS):
-            problems.append(
-                f"steps {before.name!r} and {step.name!r} look like segments of "
-                "one chain but only "
-                f"{(step if _flagged(step) else before).name!r} sets "
-                "chain_submission: set chain_submission on every segment of the "
-                "chain, or on none"
-            )
     return chains, problems
 
 
@@ -185,8 +174,13 @@ def chain_problems(
     by_name = {s.name: s for s in steps}
     scheduler = get_sysmgr().scheduler if chains else None
     for chain in chains:
-        queue_name = _scheduler(by_name[chain.head]).get("queue_name")
-        if scheduler is None or not queue_name:
+        if scheduler is None:
+            break
+        try:
+            queue_name = launcher.effective_queue(by_name[chain.head])
+        except CstarError:
+            continue  # submission reports what the step cannot be submitted with
+        if not queue_name:
             continue
         try:
             limit = scheduler.get_queue(queue_name).max_submit_per_user
@@ -199,3 +193,33 @@ def chain_problems(
                 f"queue {queue_name} lets one user submit"
             )
     return problems
+
+
+def split_reused(
+    members: Sequence[str], settled: Sequence[bool]
+) -> tuple[int, list[str]]:
+    """Split a chain being submitted again into the segments it keeps and the tail.
+
+    The leading segments that are settled (finished, and not to run again) are
+    reused. The first other one starts the tail, which is submitted as one new
+    array. A settled segment after it is stranded: it would run after a segment
+    that replaces the outputs it was made from, and is never rerun by itself.
+
+    Parameters
+    ----------
+    members : Sequence[str]
+        The step names of the chain, in order.
+    settled : Sequence[bool]
+        Whether each member keeps its prior result, in the same order (see
+        `cstar.orchestration.launch.common.keeps_prior_result`).
+
+    Returns
+    -------
+    tuple[int, list[str]]
+        How many leading segments are reused, and the names of the stranded ones.
+    """
+    reused = 0
+    while reused < len(members) and settled[reused]:
+        reused += 1
+    stranded = [m for m, keep in zip(members[reused:], settled[reused:]) if keep]
+    return reused, stranded

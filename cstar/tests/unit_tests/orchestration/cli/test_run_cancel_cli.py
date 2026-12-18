@@ -265,6 +265,38 @@ def test_pause_never_prompts(setup: tuple[_Setup, WorkplanRun]) -> None:
     assert mocks.refresh.call_count == 1
 
 
+def test_pause_does_not_promise_a_queue_behind_a_running_chain_segment(
+    setup: tuple[_Setup, WorkplanRun], tmp_path: Path
+) -> None:
+    """Verify the hint of a run with an array chain says submitting waits for the
+    running segment, not that the submitted steps queue behind it.
+    """
+    mocks, _ = setup
+    bp = tmp_path / "blueprint.yaml"
+    steps = [
+        LiveStep(
+            name=name,
+            application=Application.HELLO_WORLD,
+            blueprint=bp,
+            working_dir=tmp_path / name,
+            depends_on=deps,
+            compute_overrides={"scheduler": {"chain_submission": "array"}},
+        )
+        for name, deps in [("a", []), ("b", ["a"]), ("c", ["b"])]
+    ]
+    chained = mock.Mock(spec=LiveWorkplan, steps=steps, pre_run=False)
+    mocks.cancel_run_steps.return_value = [_outcome("c", Status.Submitted)]
+    mocks.load_run_state.return_value = DagStatus({"b": Status.Running})
+
+    with mock.patch(f"{CLI}.LiveWorkplan.load", return_value=chained):
+        result = _invoke("pause", RUN_ID)
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "queue behind" not in output
+    assert "submitting is refused until it has" in output
+
+
 def test_a_failure_to_refresh_the_records_is_not_an_error(
     setup: tuple[_Setup, WorkplanRun],
 ) -> None:

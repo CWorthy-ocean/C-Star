@@ -62,6 +62,7 @@ from cstar.orchestration.dag_runner import (
     original_workplan_backup,
     prepare_workplan,
     record_attempt_settings,
+    refuse_chain_problems,
     run_dag,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
@@ -6035,7 +6036,12 @@ def test_workplan_run_reload_refuses_a_chain_in_flight(
         ),
         mock.patch(
             "cstar.cli.workplan.run.get_launcher",
-            return_value=mock.Mock(submission_problems=mock.Mock(return_value=[])),
+            return_value=SlurmLauncher(),
+        ),
+        mock.patch.object(SlurmLauncher, "submission_problems", return_value=[]),
+        mock.patch(
+            "cstar.orchestration.chains.get_sysmgr",
+            return_value=mock.Mock(scheduler=None),
         ),
         mock.patch(
             "cstar.cli.workplan.run.load_run_state",
@@ -6045,6 +6051,10 @@ def test_workplan_run_reload_refuses_a_chain_in_flight(
             "cstar.orchestration.dag_runner.get_squeue_nice",
             mock.AsyncMock(return_value={"9_3": 10000}),
         ),
+        mock.patch(
+            "cstar.cli.workplan.run.refuse_chain_problems",
+            wraps=refuse_chain_problems,
+        ) as check,
         mock.patch("cstar.cli.workplan.run.check_attempt_settings"),
         mock.patch(
             "cstar.cli.workplan.run.load_external_runs",
@@ -6060,11 +6070,15 @@ def test_workplan_run_reload_refuses_a_chain_in_flight(
     ):
         result = CliRunner().invoke(app, ["--run-id", mock_run_id], color=False)
 
+    check.assert_awaited_once()  # the one chain check of this re-entry
     output = _flat(result.output)
     if refused:
         assert result.exit_code == 1, result.output
         assert "'seg-2' (Running, job 9_2)" in output
-        assert "'seg-3' (Submitted, job 9_3, nice 10000" in output
+        assert (
+            "'seg-3' (Submitted, job 9_3, held back at a lowered priority (nice 10000)"
+            in output
+        )
         assert "'seg-1' (" not in output
         assert "cstar run cancel" in output
         mock_run_dag.assert_not_awaited()

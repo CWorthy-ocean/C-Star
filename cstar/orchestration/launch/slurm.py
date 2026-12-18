@@ -3,7 +3,7 @@ import typing as t
 
 from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
-from cstar.entrypoint.utils import ARG_AFTER_JOB, ARG_AFTER_STEP_DIR, ARG_CLOBBER
+from cstar.entrypoint.utils import ARG_AFTER_JOB, ARG_AFTER_STEP_DIR
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
     SLURM_UNKNOWN_JOB_GRACE,
@@ -11,8 +11,11 @@ from cstar.execution.scheduler_job import (
     get_squeue_states,
     within_unknown_job_grace,
 )
+from cstar.orchestration.chains import split_reused
 from cstar.orchestration.launch.common import (
     SchedulerLauncher,
+    keeps_prior_result,
+    stranded_message,
     warn_of_clobbered_output,
 )
 from cstar.orchestration.orchestration import ProcessHandle, Status, Task
@@ -348,21 +351,24 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
             return tasks
 
         # the first segment to submit was resolved above; the rest are resolved
-        # here, after refusing any that finished, before anything is written
-        later = list(zip(steps, priors, strict=True))[skipped + 1 :]
-        for step, (prior, status) in later:
-            if (
-                status is Status.Done
-                and not step.clobber
-                and not (prior and prior.pre_run)
-            ):
-                msg = (
-                    f"Segment {step.name!r} of chain {head.name!r} finished, but "
-                    "an earlier segment must run again and would replace its "
-                    f"outputs. Rerun it too with {ARG_CLOBBER}, or leave the "
-                    "earlier segment be."
+        # here, after refusing any that finished, before anything is written.
+        # These refusals are backstops for the pre-launch check
+        # (`refuse_chain_problems`), which makes the same decision
+        _, stranded = split_reused(
+            [step.name for step in steps],
+            [
+                keeps_prior_result(
+                    status,
+                    clobber=step.clobber,
+                    prior_pre_run=bool(prior and prior.pre_run),
+                    pre_run=step.pre_run,
                 )
-                raise CstarExpectationFailed(msg)
+                for step, (prior, status) in zip(steps, priors, strict=True)
+            ],
+        )
+        if stranded:
+            raise CstarExpectationFailed(stranded_message(head.name, stranded[0]))
+        later = list(zip(steps, priors, strict=True))[skipped + 1 :]
         for step, (prior, status) in later:
             if prior is not None:
                 cls._resolve_prior(step, prior, status, [])

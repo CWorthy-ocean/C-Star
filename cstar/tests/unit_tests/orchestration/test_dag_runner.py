@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import os
 import random
@@ -30,6 +31,7 @@ from cstar.execution.file_system import (
     write_text_atomic,
 )
 from cstar.orchestration.adapter import StepToRunRequestAdapter
+from cstar.orchestration.chains import chain_problems
 from cstar.orchestration.compute_environment import resolve_compute_environment
 from cstar.orchestration.dag_runner import (
     AttemptSettingChange,
@@ -63,7 +65,7 @@ from cstar.orchestration.dag_runner import (
     record_attempt_settings,
     recorded_workplan,
     refresh_run_manifest,
-    refuse_chain_in_flight,
+    refuse_chain_problems,
     refuse_edited_steps,
     run_dag,
     unfinished_dependencies,
@@ -6282,6 +6284,16 @@ async def test_run_dag_only_warns_when_the_plan_file_cannot_be_edited(
     assert len(manifest.attempts) == 2
 
 
+@pytest.fixture(autouse=True)
+def _chains_see_no_scheduler() -> t.Iterator[None]:
+    """Keep the chain checks from asking the real system for queue limits."""
+    with mock.patch(
+        "cstar.orchestration.chains.get_sysmgr",
+        return_value=mock.Mock(scheduler=None),
+    ):
+        yield
+
+
 def _chain_steps(*names: str, flagged: bool = True) -> list[Step]:
     """Steps that each depend on the one before, flagged for one job array."""
     spec = {"scheduler": {"chain_submission": "array"}} if flagged else {}
@@ -6309,7 +6321,7 @@ def _chain_status(**states: tuple[Status, str]) -> DagStatus:
 
 
 @pytest.mark.parametrize("flying", [Status.Submitted, Status.Running, Status.Ending])
-async def test_refuse_chain_in_flight_names_the_segments(flying: Status) -> None:
+async def test_refuse_chain_problems_names_the_segments(flying: Status) -> None:
     """Verify a chain with a segment queued or running is refused, naming it and
     saying to wait or run `cstar run cancel`.
     """
@@ -6324,7 +6336,7 @@ async def test_refuse_chain_in_flight_names_the_segments(flying: Status) -> None
         ),
         pytest.raises(CstarExpectationFailed) as caught,
     ):
-        await refuse_chain_in_flight(_chain_steps("a", "b", "c"), status)
+        await refuse_chain_problems(_chain_steps("a", "b", "c"), status, SlurmLauncher)
 
     msg = str(caught.value)
     assert "'a'..'c'" in msg
@@ -6334,7 +6346,7 @@ async def test_refuse_chain_in_flight_names_the_segments(flying: Status) -> None
     assert "cstar run cancel" in msg
 
 
-async def test_refuse_chain_in_flight_names_a_niced_segment() -> None:
+async def test_refuse_chain_problems_names_a_niced_segment() -> None:
     """Verify a queued segment with a nice value above 0 is named as left by a guard."""
     status = _chain_status(a=(Status.Done, "9_1"), b=(Status.Submitted, "9_2"))
     nice = mock.AsyncMock(return_value={"9_2": 10000})
@@ -6342,15 +6354,16 @@ async def test_refuse_chain_in_flight_names_a_niced_segment() -> None:
     with (
         mock.patch("cstar.orchestration.dag_runner.get_squeue_nice", nice),
         pytest.raises(
-            CstarExpectationFailed, match=r"'b' \(Submitted, job 9_2, nice 10000"
+            CstarExpectationFailed,
+            match=r"'b' \(Submitted, job 9_2, held back at a lowered priority \(nice 10000\)",
         ),
     ):
-        await refuse_chain_in_flight(_chain_steps("a", "b"), status)
+        await refuse_chain_problems(_chain_steps("a", "b"), status, SlurmLauncher)
 
     nice.assert_awaited_once_with(["9_2"])
 
 
-async def test_refuse_chain_in_flight_survives_a_failed_nice_query() -> None:
+async def test_refuse_chain_problems_survives_a_failed_nice_query() -> None:
     """Verify a failed `squeue` only drops the nice note; the refusal stands."""
     status = _chain_status(a=(Status.Running, "9_1"), b=(Status.Submitted, "9_2"))
 
@@ -6363,12 +6376,12 @@ async def test_refuse_chain_in_flight_survives_a_failed_nice_query() -> None:
             CstarExpectationFailed, match="'a' .Running, job 9_1.*'b'"
         ) as caught,
     ):
-        await refuse_chain_in_flight(_chain_steps("a", "b"), status)
+        await refuse_chain_problems(_chain_steps("a", "b"), status, SlurmLauncher)
 
     assert "nice" not in str(caught.value)
 
 
-async def test_refuse_chain_in_flight_allows_a_chain_at_rest() -> None:
+async def test_refuse_chain_problems_allows_a_chain_at_rest() -> None:
     """Verify a chain whose segments are all finished or failed is not refused, and
     a plain workplan with segments in flight is not a chain at all.
     """
@@ -6379,10 +6392,292 @@ async def test_refuse_chain_in_flight_allows_a_chain_at_rest() -> None:
     nice = mock.AsyncMock(return_value={})
 
     with mock.patch("cstar.orchestration.dag_runner.get_squeue_nice", nice):
-        await refuse_chain_in_flight(_chain_steps("a", "b", "c"), at_rest)
-        await refuse_chain_in_flight(_chain_steps("a", "b", flagged=False), plain)
+        await refuse_chain_problems(_chain_steps("a", "b", "c"), at_rest, SlurmLauncher)
+        await refuse_chain_problems(
+            _chain_steps("a", "b", flagged=False), plain, SlurmLauncher
+        )
 
     nice.assert_not_awaited()
+
+
+def _author_chain(
+    tmp_path: Path, blueprint: Path, *, flagged: bool = True, names: str = "abc"
+) -> Path:
+    """Write a workplan of steps that each follow the one before, for SLURM."""
+    spec = {"scheduler": {"chain_submission": "array"}} if flagged else {}
+    steps = [
+        _hello_step(
+            blueprint.as_posix(),
+            name,
+            depends_on=[names[i - 1]] if i else [],
+            compute_overrides=spec,
+        )
+        for i, name in enumerate(names)
+    ]
+    wp = Workplan(
+        name="guarded",
+        description="a chain",
+        steps=steps,
+        compute_environment={"launcher": "slurm"},
+    )
+    wp_path = tmp_path / "chain.yaml"
+    assert serialize(wp_path, wp)
+    return wp_path
+
+
+def _previous_attempt(output_dir: Path, wp_path: Path, steps: list[Step]) -> Path:
+    """Write the transformed workplan an earlier attempt left in the run root."""
+    previous = transformed_workplan_path(output_dir, wp_path)
+    prepared = LiveWorkplan(
+        name="guarded",
+        description="The previous attempt.",
+        steps=[LiveStep.from_step(s) for s in steps],
+    )
+    assert serialize(previous, prepared)
+    return previous
+
+
+@contextlib.contextmanager
+def _reentered(status: DagStatus | None) -> t.Iterator[mock.AsyncMock]:
+    """Re-enter a run on SLURM in the state given; yield the write that must not happen."""
+    with (
+        mock.patch("cstar.orchestration.dag_runner.check_environment"),
+        mock.patch("cstar.orchestration.dag_runner.refuse_edited_steps"),
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_launcher",
+            return_value=SlurmLauncher(),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.load_run_state",
+            mock.AsyncMock(return_value=status),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_squeue_nice",
+            mock.AsyncMock(return_value={}),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.write_prepared_workplan",
+            mock.AsyncMock(
+                return_value=(mock.Mock(), Path("prepared.yaml"), mock.Mock(), None)
+            ),
+        ) as write,
+    ):
+        yield write
+
+
+@pytest.mark.asyncio
+async def test_build_dag_refuses_a_clobbered_head_of_a_finished_chain_before_writing(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify `--clobber` on the first segment of a finished chain is refused from
+    the loaded statuses, ahead of the attempt's write and of any submission.
+    """
+    wp_path = _author_chain(tmp_path, hello_world_bp_path)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    status = _chain_status(
+        a=(Status.Done, "9_1"), b=(Status.Done, "9_2"), c=(Status.Done, "9_3")
+    )
+
+    with (
+        _reentered(status) as write,
+        mock.patch.object(SlurmLauncher, "launch", mock.AsyncMock()) as launch,
+        mock.patch.object(SlurmLauncher, "launch_chain", mock.AsyncMock()) as chain,
+        pytest.raises(CstarExpectationFailed, match="Segment 'b' of chain 'a'"),
+    ):
+        await build_dag(wp_path, mock_run_id, clobber_steps=["a"])
+
+    write.assert_not_awaited()
+    launch.assert_not_awaited()
+    chain.assert_not_awaited()
+    assert [p.name for p in output_dir.iterdir()] == [RUN_MANIFEST_NAME]
+
+
+@pytest.mark.asyncio
+async def test_build_dag_refuses_a_new_chain_over_plain_segments_in_flight(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify adding `chain_submission` while the plain jobs of its segments are
+    queued or running is refused: the earlier attempt's workplan has no chain.
+    """
+    wp_path = _author_chain(tmp_path, hello_world_bp_path)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    _previous_attempt(output_dir, wp_path, _chain_steps("a", "b", flagged=False))
+    status = _chain_status(a=(Status.Done, "1"), b=(Status.Running, "2"))
+
+    with (
+        _reentered(status) as write,
+        pytest.raises(CstarExpectationFailed, match="'b' .Running, job 2"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_build_dag_refuses_an_unreadable_previous_workplan_with_an_array_task(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify an unreadable earlier transformed workplan stops the re-entry when a
+    handle in flight is an array task: a chain in flight cannot be ruled out.
+    """
+    wp_path = _author_chain(tmp_path, hello_world_bp_path, flagged=False)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    previous = transformed_workplan_path(output_dir, wp_path)
+    previous.write_text("steps: [unterminated")
+
+    with (
+        _reentered(_chain_status(a=(Status.Running, "9_1"))) as write,
+        pytest.raises(CstarExpectationFailed, match="Cannot tell whether a chain"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    write.assert_not_awaited()
+    assert previous.read_text() == "steps: [unterminated"
+
+
+@pytest.mark.asyncio
+async def test_build_dag_reenters_a_chain_free_run_with_an_unreadable_workplan(
+    tmp_path: Path,
+    mock_run_id: str,
+    hello_world_bp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a run with no array task in flight is re-entered, with a warning,
+    though its earlier transformed workplan is corrupted.
+    """
+    wp_path = _author_chain(tmp_path, hello_world_bp_path, flagged=False)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    transformed_workplan_path(output_dir, wp_path).write_text("steps: [unterminated")
+
+    with (
+        _reentered(_chain_status(a=(Status.Running, "77"))) as write,
+        mock.patch("cstar.orchestration.dag_runner.report_orphans"),
+        mock.patch("cstar.orchestration.dag_runner.build_planner"),
+        caplog.at_level("WARNING"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    write.assert_awaited_once()
+    assert "could not be read" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_build_dag_checks_the_chains_once(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify a re-entry through `build_dag` makes the chain check once."""
+    wp_path = _author_chain(tmp_path, hello_world_bp_path)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+    _previous_attempt(output_dir, wp_path, _chain_steps("a", "b", "c"))
+
+    with (
+        _reentered(_chain_status(a=(Status.Failed, "1"))),
+        mock.patch(
+            "cstar.orchestration.dag_runner.refuse_chain_problems", mock.AsyncMock()
+        ) as check,
+        mock.patch("cstar.orchestration.dag_runner.report_orphans"),
+        mock.patch("cstar.orchestration.dag_runner.build_planner"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    check.assert_awaited_once()
+    assert check.await_args is not None
+    assert check.await_args.kwargs["static"] is False
+
+
+@pytest.mark.asyncio
+async def test_build_dag_runs_chain_problems_once(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify the transformer's `chain_problems` is the only run on this path."""
+    wp_path = _author_chain(tmp_path, hello_world_bp_path)
+    output_dir = StateDirectoryManager.data_dir(mock_run_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(output_dir, _recorded(mock_run_id, {"a": "h"}))
+
+    with (
+        _reentered(_chain_status(a=(Status.Failed, "1"))),
+        mock.patch(
+            "cstar.orchestration.chains.chain_problems",
+            wraps=chain_problems,
+        ) as counted,
+        mock.patch("cstar.orchestration.transforms.chain_problems", counted),
+        mock.patch("cstar.orchestration.dag_runner.chain_problems", counted),
+        mock.patch("cstar.orchestration.dag_runner.report_orphans"),
+        mock.patch("cstar.orchestration.dag_runner.build_planner"),
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    counted.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_build_dag_of_a_new_run_makes_no_chain_check(
+    tmp_path: Path, mock_run_id: str, hello_world_bp_path: Path
+) -> None:
+    """Verify a run with no manifest has nothing in flight to check."""
+    wp_path = _author_chain(tmp_path, hello_world_bp_path)
+
+    with (
+        mock.patch("cstar.orchestration.dag_runner.check_environment"),
+        mock.patch(
+            "cstar.orchestration.dag_runner.refuse_chain_problems", mock.AsyncMock()
+        ) as check,
+    ):
+        await build_dag(wp_path, mock_run_id)
+
+    check.assert_not_awaited()
+
+
+async def test_a_queue_edited_on_one_segment_is_refused() -> None:
+    """Verify a resume that edits the queue of one segment of a chain is refused,
+    rather than submitting the array to the first segment's queue.
+    """
+
+    def authored(queue_of_c: str) -> Workplan:
+        return Workplan(
+            name="chain",
+            description="A chain.",
+            steps=[
+                Step(
+                    name=step.name,
+                    application="hello_world",
+                    blueprint="/path/bp.yaml",
+                    depends_on=step.depends_on,
+                    compute_overrides={
+                        "scheduler": {
+                            "chain_submission": "array",
+                            "queue_name": queue_of_c if step.name == "c" else "q1",
+                        }
+                    },
+                )
+                for step in _chain_steps("a", "b", "c")
+            ],
+        )
+
+    recorded = authored("q1")
+    wp = LiveWorkplan(
+        **recorded.model_dump(exclude={"steps"}),
+        steps=[LiveStep.from_step(s) for s in recorded.steps],
+    )
+
+    changes = apply_attempt_settings(wp, authored("q2"), {}, recorded=recorded)
+    assert [(c.step, c.new) for c in changes] == [("c", "q2")]
+
+    with pytest.raises(CstarExpectationFailed, match="scheduler queue_name"):
+        await refuse_chain_problems(
+            wp.steps, _chain_status(a=(Status.Done, "1")), SlurmLauncher
+        )
 
 
 class _UnqueriablePartition(SlurmPartition):
@@ -6521,13 +6816,14 @@ async def test_build_dag_refuses_a_chain_in_flight_before_writing_anything(
             mock.AsyncMock(return_value={}),
         ),
         mock.patch(
-            "cstar.orchestration.dag_runner.prepare_workplan", mock.AsyncMock()
-        ) as prepare,
+            "cstar.orchestration.dag_runner.write_prepared_workplan",
+            mock.AsyncMock(),
+        ) as write,
         pytest.raises(CstarExpectationFailed, match="'b' .Submitted, job 9_2"),
     ):
         await build_dag(wp_path, mock_run_id)
 
-    prepare.assert_not_awaited()
+    write.assert_not_awaited()
     assert (previous.read_bytes(), previous.stat().st_mtime_ns) == before
     assert sorted(p.name for p in output_dir.iterdir()) == sorted(
         [previous.name, RUN_MANIFEST_NAME]

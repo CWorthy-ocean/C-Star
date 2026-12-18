@@ -1,0 +1,1 @@
+A step that SLURM requeues after a node failure now resumes from where it was staged, instead of failing on its own non-empty directory or, when it had been submitted with ``--clobber``, deleting that attempt's output.

@@ -15,6 +15,7 @@ from cstar.system.scheduler import (
     SlurmScheduler,
     format_walltime,
     in_scheduler_job,
+    is_array_task_id,
     query_max_cpus_per_node_via_sinfo,
     query_max_submit_via_sacctmgr,
     query_max_walltime_via_sacctmgr,
@@ -1040,3 +1041,11 @@ def test_max_submit_per_user_of_a_pbs_queue_is_none() -> None:
         )
 
     mock_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("job_id", "expected"),
+    [("123_4", True), ("123", False), ("", False), ("_4", False), ("123_x", False)],
+)
+def test_is_array_task_id(job_id: str, expected: bool) -> None:
+    assert is_array_task_id(job_id) is expected

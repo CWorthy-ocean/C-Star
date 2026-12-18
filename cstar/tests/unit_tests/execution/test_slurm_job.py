@@ -175,12 +175,9 @@ class TestSlurmJob:
         """Verifies an array job adds `--array`, `--requeue` and `--open-mode=append`
         and passes `%A_%a` in its output file through; a plain job has none of them.
         """
-        job = SlurmJob(
-            **self.common_job_params | {"output_file": "/run/logs/array-%A_%a.out"}
-        )
-        plain = job.script
-        job.array = "2-3%1"
-        lines = job.script.split("\n")
+        params = self.common_job_params | {"output_file": "/run/logs/array-%A_%a.out"}
+        plain = SlurmJob(**params).script
+        lines = SlurmJob(**params, array="2-3%1").script.split("\n")
 
         assert "#SBATCH --array=2-3%1" in lines
         assert "#SBATCH --requeue" in lines

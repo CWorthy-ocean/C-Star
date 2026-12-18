@@ -97,7 +97,7 @@ from cstar.orchestration.dag_runner import (
     recorded_variables,
     recorded_workplan,
     refresh_run_manifest,
-    refuse_chain_in_flight,
+    refuse_chain_problems,
     run_dag,
     without_attempt_settings,
 )
@@ -1261,7 +1261,10 @@ def submit_workplan(
                 # the state is loaded once; only a resume records what it finds
                 status = asyncio.run(load_run_state(run_id, launcher, persist=resume))
                 if not pre_run:  # a pre-run submits no array
-                    asyncio.run(refuse_chain_in_flight(wp.steps, status))
+                    # this path never reaches `build_dag`, so it makes the
+                    # chain check itself, on the workplan with the attempt's
+                    # settings and clobbers applied, ahead of any write
+                    asyncio.run(refuse_chain_problems(wp.steps, status, type(launcher)))
                 if resume:
                     refresh_run_manifest(wp_run.output_path, run_id, status)
                     asyncio.run(apply_resume_overrides(wp, status, launcher))

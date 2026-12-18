@@ -26,6 +26,8 @@ from pathlib import Path
 from cstar.base.exceptions import CstarError
 from cstar.base.log import get_logger
 from cstar.base.utils import _run_cmd
+from cstar.entrypoint.requeue import restart_count
+from cstar.execution.scheduler_job import get_squeue_nice_sync
 from cstar.orchestration.launch.slurm import SlurmHandle, SlurmLauncher
 from cstar.orchestration.orchestration import Status
 from cstar.system.scheduler import slurm_array_task
@@ -43,6 +45,10 @@ WAIT_LIMIT: t.Final[float] = 1800.0
 """Seconds to wait for the predecessor before reading it as not done."""
 NICE: t.Final[int] = 1_000_000
 """The `Nice` given to the later tasks while this one requeues behind its predecessor."""
+
+MAX_REQUEUES: t.Final[int] = 3
+"""The most times this task requeues itself (its restart count) before it stops,
+so that no cycle of requeues can run forever."""
 
 _WAIT_STATES: t.Final = frozenset(
     {"COMPLETING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "CONFIGURING"}
@@ -106,6 +112,15 @@ def _eligible(eligible_time: str | None) -> bool:
         return False
 
 
+def _held(fields: "Mapping[str, str]") -> bool:
+    """Tell whether a pending job is held: it will not run until someone releases it.
+
+    A held job reads `EligibleTime=Unknown` like a job a `%1` throttle keeps
+    waiting, so the priority (0 for a hold) and the reason tell them apart.
+    """
+    return fields.get("Priority") == "0" or "held" in fields.get("Reason", "").lower()
+
+
 def _later_tasks(task: "SlurmArrayTask") -> str | None:
     """Name the tasks after this one as SLURM tools take them; None for the last."""
     if task.last is None or task.index >= task.last:
@@ -134,14 +149,11 @@ def _release_later_tasks(task: "SlurmArrayTask") -> None:
         return
     successor = f"{task.array_id}_{task.index + 1}"
     try:
-        out = _run_cmd(
-            f"squeue -h -j {shlex.quote(successor)} -o %y", raise_on_error=True
-        )
-        niced = int(out.split()[0]) > 0
+        niced = any(v > 0 for v in get_squeue_nice_sync([successor]).values())
         if niced:
             _set_nice(later, 0)
             log.info("Restored the priority of %s.", later)
-    except (RuntimeError, ValueError, IndexError) as ex:
+    except RuntimeError as ex:
         log.warning("Could not check or restore the priority of %s: %s", later, ex)
 
 
@@ -187,7 +199,7 @@ async def _wait_for_predecessor(
             restarted = fields.get("Restarts", "0") not in ("", "0")
             if not (restarted or requeue_seen):
                 return status, False
-            if _eligible(fields.get("EligibleTime")):
+            if not _held(fields) and _eligible(fields.get("EligibleTime")):
                 return status, True
         elif not (requeuing or state in _WAIT_STATES):
             return status, False
@@ -261,7 +273,12 @@ def check_predecessor(
         _release_later_tasks(task)
         return
 
-    if requeued and _requeue_behind(task):
+    restarts = restart_count(environ)
+    if requeued and restarts > MAX_REQUEUES:
+        log.error(
+            "This task was already requeued %d times; not requeuing again.", restarts
+        )
+    elif requeued and _requeue_behind(task):
         # The requeue normally kills this process; nothing is cancelled.
         raise SegmentGuardStop(
             f"requeued behind the predecessor {job_id}, which SLURM is running again"

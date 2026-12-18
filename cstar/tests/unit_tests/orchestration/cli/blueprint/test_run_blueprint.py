@@ -32,6 +32,7 @@ from cstar.base.env import (
     FLAG_ON,
 )
 from cstar.base.exceptions import CstarError
+from cstar.base.utils import utc_now
 from cstar.cli.blueprint.run import app
 from cstar.entrypoint.runner import BlueprintRunner
 from cstar.entrypoint.segment_guard import SegmentGuardError, SegmentGuardStop
@@ -53,9 +54,12 @@ from cstar.orchestration.manifest import (
     RUN_MANIFEST_NAME,
     STEP_RECORD_NAME,
     AttemptStatus,
+    ExecutionFacts,
+    StepProgress,
     StepRecord,
     read_run_manifest,
     read_step_record,
+    write_step_progress,
 )
 from cstar.orchestration.models import Application, Blueprint
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan, Status
@@ -1575,3 +1579,154 @@ def test_blueprint_run_guard_waits_for_a_valid_blueprint(
 
     assert result.exit_code != 0
     manager.guard.assert_not_called()
+
+
+def _staged_marker(blueprint_path: Path, job_id: str, phase: str = "staged") -> Path:
+    """Write a progress marker into the blueprint's working directory."""
+    bp = deserialize(blueprint_path, UclaRomsBlueprint)
+    root = bp.effective_working_dir
+    root.mkdir(parents=True, exist_ok=True)
+    now = utc_now()
+    write_step_progress(
+        root,
+        StepProgress(
+            run_id="",
+            step="s",
+            execution=ExecutionFacts(scheduler="slurm", job_id=job_id),
+            started_at=now,
+            phase=phase,  # type: ignore[arg-type]
+            staged_at=now if phase == "staged" else None,
+        ),
+    )
+    return root
+
+
+def _invoke_requeued(
+    blueprint_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    *args: str,
+    resumable: bool = True,
+) -> tuple[t.Any, mock.Mock]:
+    """Run the command with SLURM's variables set; return the result and request."""
+    for key in (
+        "SLURM_JOB_ID",
+        "SLURM_JOBID",
+        "SLURM_ARRAY_JOB_ID",
+        "SLURM_ARRAY_TASK_ID",
+        "SLURM_RESTART_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    sim = mock.Mock()
+    sim.name = "test simulation"
+
+    async def complete(
+        self: BlueprintRunner[UclaRomsBlueprint],
+    ) -> RunnerResult[UclaRomsBlueprint]:
+        self.add_state(ExecutionStatus.COMPLETED)
+        return self.result
+
+    with (
+        mock.patch.object(UclaRomsApplication, "resumable", resumable),
+        mock.patch.object(ROMSSimulation, "from_blueprint", return_value=sim),
+        mock.patch.object(
+            UclaRomsRunner, "execute", side_effect=complete, autospec=True
+        ),
+        mock.patch(
+            "cstar.cli.blueprint.run.RunnerRequest", wraps=RunnerRequest
+        ) as request_cls,
+    ):
+        result = CliRunner().invoke(
+            app, [blueprint_path.as_posix(), *args], color=False
+        )
+    return result, request_cls
+
+
+@pytest.mark.parametrize(
+    ("env", "job_id"),
+    [
+        ({"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"}, "555"),
+        (
+            {
+                "SLURM_JOB_ID": "130",
+                "SLURM_ARRAY_JOB_ID": "123",
+                "SLURM_ARRAY_TASK_ID": "5",
+                "SLURM_RESTART_COUNT": "1",
+            },
+            "123_5",
+        ),
+    ],
+    ids=["plain", "array"],
+)
+def test_blueprint_run_requeued_staged_step_resumes_and_drops_clobber(
+    complete_blueprint_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    job_id: str,
+) -> None:
+    """Verify a step SLURM requeued after this job staged it resumes without
+    `--clobber`, and the `--resume` + `--clobber` refusal is not tripped.
+    """
+    _staged_marker(complete_blueprint_path, job_id)
+
+    result, request_cls = _invoke_requeued(
+        complete_blueprint_path, monkeypatch, env, ARG_CLOBBER, ARG_STEP, "s"
+    )
+
+    assert result.exit_code == 0, result.output
+    kwargs = request_cls.call_args.kwargs
+    assert (kwargs["resume"], kwargs["clobber"]) == (True, False)
+
+
+def test_blueprint_run_requeued_staged_step_that_cannot_resume_is_refused(
+    complete_blueprint_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _staged_marker(complete_blueprint_path, "555")
+    before = sorted(p.name for p in root.iterdir())
+
+    result, request_cls = _invoke_requeued(
+        complete_blueprint_path,
+        monkeypatch,
+        {"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"},
+        ARG_CLOBBER,
+        resumable=False,
+    )
+
+    assert result.exit_code == 1
+    assert "cannot resume" in result.output
+    assert "workplan submit" in result.output
+    assert "--resume" not in result.output
+    request_cls.assert_not_called()
+    assert sorted(p.name for p in root.iterdir()) == before
+
+
+@pytest.mark.parametrize(
+    ("env", "marker_job", "phase"),
+    [
+        ({"SLURM_JOB_ID": "555"}, "555", "staged"),
+        ({"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"}, "554", "staged"),
+        ({"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"}, "555", "started"),
+        ({"SLURM_JOB_ID": "555", "SLURM_RESTART_COUNT": "1"}, None, "staged"),
+    ],
+    ids=["no restart count", "earlier attempt", "not staged", "no marker"],
+)
+def test_blueprint_run_flags_unchanged_outside_a_requeue_of_a_staged_step(
+    complete_blueprint_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    marker_job: str | None,
+    phase: str,
+) -> None:
+    if marker_job is not None:
+        _staged_marker(complete_blueprint_path, marker_job, phase)
+
+    result, request_cls = _invoke_requeued(
+        complete_blueprint_path, monkeypatch, env, ARG_CLOBBER
+    )
+
+    assert result.exit_code == 0, result.output
+    kwargs = request_cls.call_args.kwargs
+    assert (kwargs["resume"], kwargs["clobber"]) == (False, True)

@@ -34,6 +34,7 @@ class Doubles(t.NamedTuple):
     run_cmd: mock.Mock
     scontrol: list[str | None]
     squeue: list[str]
+    nice: mock.Mock
 
     def commands(self) -> list[str]:
         return [c.args[0] for c in self.run_cmd.call_args_list]
@@ -83,17 +84,21 @@ def doubles(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[Doubles]:
             if out is None:
                 raise RuntimeError("slurm_load_jobs error: Invalid job id specified")
             return out
-        if cmd.startswith("squeue"):
-            return squeue[0] + "\n"
         return ""
+
+    def nice(job_ids: t.Iterable[str]) -> dict[str, int]:
+        return {str(j): int(squeue[0]) for j in job_ids}
 
     with (
         mock.patch.object(SlurmLauncher, "query_status", mock.AsyncMock()) as query,
         mock.patch(
             "cstar.entrypoint.segment_guard._run_cmd", side_effect=run
         ) as run_cmd,
+        mock.patch(
+            "cstar.entrypoint.segment_guard.get_squeue_nice_sync", side_effect=nice
+        ) as nice_read,
     ):
-        yield Doubles(query, run_cmd, scontrol, squeue)
+        yield Doubles(query, run_cmd, scontrol, squeue, nice_read)
 
 
 def test_done_predecessor_lets_the_task_run(doubles: Doubles) -> None:
@@ -117,10 +122,8 @@ def test_done_with_a_niced_successor_restores_the_priority(doubles: Doubles) -> 
 
     check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
 
-    assert doubles.commands() == [
-        "squeue -h -j 123_6 -o %y",
-        "scontrol update JobId='123_[6-9]' Nice=0",
-    ]
+    doubles.nice.assert_called_once_with(["123_6"])
+    assert doubles.commands() == ["scontrol update JobId='123_[6-9]' Nice=0"]
 
 
 def test_done_with_an_unniced_successor_changes_nothing(doubles: Doubles) -> None:
@@ -128,12 +131,13 @@ def test_done_with_an_unniced_successor_changes_nothing(doubles: Doubles) -> Non
 
     check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
 
-    assert doubles.commands() == ["squeue -h -j 123_6 -o %y"]
+    doubles.nice.assert_called_once_with(["123_6"])
+    assert doubles.commands() == []
 
 
 def test_a_failing_priority_restore_is_ignored(doubles: Doubles) -> None:
     doubles.query.return_value = Status.Done
-    doubles.run_cmd.side_effect = RuntimeError("squeue: down")
+    doubles.nice.side_effect = RuntimeError("squeue: down")
 
     check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
 
@@ -449,7 +453,11 @@ def real_status() -> t.Iterator[mock.Mock]:
             mock.AsyncMock(return_value={}),
         ),
         mock.patch(
-            "cstar.entrypoint.segment_guard._run_cmd", return_value="0\n"
+            "cstar.entrypoint.segment_guard.get_squeue_nice_sync",
+            return_value={"123_6": 0},
+        ),
+        mock.patch(
+            "cstar.entrypoint.segment_guard._run_cmd", return_value=""
         ) as run_cmd,
     ):
         yield run_cmd
@@ -466,9 +474,7 @@ def test_a_step_record_of_the_predecessor_lets_the_task_run(
     check_predecessor("123_4", tmp_path, ARRAY_TASK)
 
     # Only the successor's nice is read; nothing is changed or cancelled.
-    assert [c.args[0] for c in real_status.call_args_list] == [
-        "squeue -h -j 123_6 -o %y"
-    ]
+    real_status.assert_not_called()
 
 
 def test_a_step_record_of_another_submission_stops_the_task(
@@ -481,3 +487,73 @@ def test_a_step_record_of_another_submission_stops_the_task(
         check_predecessor("123_4", tmp_path, ARRAY_TASK)
 
     assert real_status.call_args.args[0] == "scancel '123_[5-9]'"
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"Reason": "JobHeldUser", "Priority": "0"},
+        {"Reason": "launch_failed_requeued_held", "Priority": "150"},
+        {"Reason": "None", "Priority": "0"},
+    ],
+    ids=["user hold", "reason only", "priority only"],
+)
+def test_a_held_predecessor_is_waited_for_then_stops_never_requeued(
+    patient: Doubles, held: dict[str, str]
+) -> None:
+    patient.query.return_value = Status.Submitted
+    line = job_line("PENDING", restarts=1)
+    for key, value in held.items():
+        line = line.replace(
+            f"{key}={'None' if key == 'Reason' else '150'}", f"{key}={value}"
+        )
+    patient.scontrol[:] = [line]
+
+    with pytest.raises(SegmentGuardStop) as stop:
+        check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
+
+    assert "requeued behind" not in str(stop.value)
+    assert patient.query.await_count > 1
+    assert not any("requeue" in c for c in patient.commands())
+    _stops_cancelling(patient)
+
+
+def test_a_throttled_predecessor_with_unknown_eligible_time_is_requeued_behind(
+    patient: Doubles,
+) -> None:
+    patient.query.return_value = Status.Submitted
+    patient.scontrol[:] = [job_line("PENDING", restarts=1, eligible="Unknown")]
+
+    with pytest.raises(SegmentGuardStop, match="requeued behind"):
+        check_predecessor("123_4", STEP_DIR, ARRAY_TASK)
+
+    _requeued(patient)
+
+
+def test_a_task_requeued_too_often_stops_instead_of_requeuing(
+    patient: Doubles,
+) -> None:
+    patient.query.return_value = Status.Submitted
+    patient.scontrol[:] = [job_line("PENDING", restarts=1)]
+    environ = {
+        **ARRAY_TASK,
+        "SLURM_RESTART_COUNT": str(segment_guard.MAX_REQUEUES + 1),
+    }
+
+    with pytest.raises(SegmentGuardStop) as stop:
+        check_predecessor("123_4", STEP_DIR, environ)
+
+    assert "requeued behind" not in str(stop.value)
+    assert not any("requeue" in c for c in patient.commands())
+    _stops_cancelling(patient)
+
+
+def test_a_task_at_the_requeue_limit_may_requeue_once_more(patient: Doubles) -> None:
+    patient.query.return_value = Status.Submitted
+    patient.scontrol[:] = [job_line("PENDING", restarts=1)]
+    environ = {**ARRAY_TASK, "SLURM_RESTART_COUNT": str(segment_guard.MAX_REQUEUES)}
+
+    with pytest.raises(SegmentGuardStop, match="requeued behind"):
+        check_predecessor("123_4", STEP_DIR, environ)
+
+    _requeued(patient)

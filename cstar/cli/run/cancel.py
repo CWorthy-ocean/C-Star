@@ -15,6 +15,7 @@ from cstar.entrypoint.utils import (
     ARG_RUN_ID,
     ARG_YES,
 )
+from cstar.orchestration.chains import find_array_chains
 from cstar.orchestration.dag_runner import (
     CancelOutcome,
     DagStatus,
@@ -110,16 +111,24 @@ def _print_hint(
     outcomes: list[CancelOutcome],
     *,
     include_running: bool,
+    chained: bool,
 ) -> None:
     cancelled = [o for o in outcomes if o.after is Status.Cancelled]
     if not cancelled:
         return
     command = _resubmit_command(run)
     if not include_running:
+        # an array chain is never submitted again while one of its segments runs
+        running = (
+            "a segment of an array chain still running must end first, because "
+            "submitting is refused until it has; then submit again"
+            if chained
+            else "a step still running is left to finish and the submitted steps "
+            "queue behind it"
+        )
         typer.echo(
             f"To continue the run, submit it again: `{command}`. Finished steps are "
-            "kept and the cancelled steps are submitted again; a step still "
-            "running is left to finish and the submitted steps queue behind it. "
+            f"kept and the cancelled steps are submitted again; {running}. "
             "You can submit from a new C-Star environment after editing the "
             "remaining steps."
         )
@@ -234,7 +243,8 @@ def _cancel_run(
             typer.echo(f"Still running, and left to finish: {', '.join(left)}.")
 
     if not dry_run:
-        _print_hint(run, outcomes, include_running=include_running)
+        chained = not workplan.pre_run and bool(find_array_chains(workplan.steps)[0])
+        _print_hint(run, outcomes, include_running=include_running, chained=chained)
 
     if any(o.failed for o in outcomes):
         raise typer.Exit(1)

@@ -9,15 +9,15 @@ from cstar.orchestration.chains import (
     ArrayChain,
     chain_problems,
     find_array_chains,
+    split_reused,
 )
+from cstar.orchestration.launch.common import stranded_message
 from cstar.orchestration.launch.local import LocalLauncher
 from cstar.orchestration.launch.pbs import PBSLauncher
-from cstar.orchestration.launch.registry import chosen_launcher_name
 from cstar.orchestration.launch.slurm import SlurmLauncher
 from cstar.orchestration.models import Step, Workplan
 from cstar.orchestration.patterns import chunk_steps
 from cstar.orchestration.transforms import WorkplanTransformer
-from cstar.system.scheduler import SCHEDULER_SLURM
 
 ARRAY = {"chain_submission": "array"}
 
@@ -134,37 +134,36 @@ def test_a_fork_is_a_problem() -> None:
     assert "'b', 'c'" in problems[0] and "'a'" in problems[0]
 
 
-@pytest.mark.parametrize("flag_first", [True, False])
-def test_a_flag_on_only_some_segments_is_a_problem(flag_first: bool) -> None:
+def test_a_plain_step_feeding_a_flagged_chain_is_no_member() -> None:
+    """A spin-up submitted as a plain job may lead into a chain of array segments."""
     steps = [
-        step("a", flag=flag_first),
-        step("b", "a", flag=not flag_first),
+        step("spin", flag=False, num_cpus=4),
+        step("a", "spin", num_cpus=8),
+        step("b", "a", num_cpus=8),
     ]
 
-    _, problems = find_array_chains(steps)
+    chains, problems = find_array_chains(steps)
 
-    assert len(problems) == 1
-    assert (
-        "set chain_submission on every segment of the chain, or on none"
-        in (problems[0])
-    )
+    assert [c.members for c in chains] == [("a", "b")]
+    assert problems == []
 
 
-def test_a_flagged_step_after_a_different_unflagged_one_is_fine() -> None:
-    steps = [step("forge", app="forge", flag=False), step("a", "forge")]
+def test_a_plain_step_after_a_flagged_chain_is_no_member() -> None:
+    steps = [step("a"), step("b", "a"), step("after", "b", flag=False)]
 
-    assert find_array_chains(steps) == ([], [])
+    chains, problems = find_array_chains(steps)
+
+    assert [c.members for c in chains] == [("a", "b")]
+    assert problems == []
 
 
-def test_unflagged_segments_may_differ_in_walltime_only_to_count_as_one_chain() -> None:
-    steps = [
-        step("a", flag=False, max_walltime="01:00:00"),
-        step("b", "a", max_walltime="02:00:00"),
-    ]
+def test_a_flag_on_only_some_consecutive_steps_makes_a_shorter_chain() -> None:
+    steps = [step("a", flag=False), step("b", "a"), step("c", "b")]
 
-    _, problems = find_array_chains(steps)
+    chains, problems = find_array_chains(steps)
 
-    assert len(problems) == 1
+    assert [c.members for c in chains] == [("b", "c")]
+    assert problems == []
 
 
 def test_members_with_different_scheduler_settings_are_a_problem() -> None:
@@ -273,15 +272,6 @@ def test_the_submit_limit_is_skipped_when_it_does_not_apply(sysmgr: MagicMock) -
         assert chain_problems(steps, SlurmLauncher) == []
 
 
-def test_no_queue_name_skips_the_submit_limit() -> None:
-    sysmgr = _sysmgr_with_limit(1)
-
-    with patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr):
-        assert chain_problems([step("a"), step("b", "a")], SlurmLauncher) == []
-
-    sysmgr.scheduler.get_queue.assert_not_called()
-
-
 def _flagged_workplan(bp: Path, *, directives: bool = False) -> Workplan:
     steps = [
         Step(
@@ -326,18 +316,79 @@ def test_directive_problems_are_reported_before_chain_problems(
         WorkplanTransformer(wp).apply()
 
 
-def test_chosen_launcher_name_prefers_the_requested_one() -> None:
-    assert chosen_launcher_name("pbs") == "pbs"
+def _queue_sysmgr(limit: int, primary: str = "main") -> MagicMock:
+    sysmgr = MagicMock()
+    sysmgr.scheduler.primary_queue_name = primary
+    sysmgr.scheduler.get_queue.return_value.max_submit_per_user = limit
+    return sysmgr
 
 
-def test_chosen_launcher_name_follows_the_system() -> None:
-    with patch(
-        "cstar.orchestration.launch.registry.get_sysmgr",
-        return_value=MagicMock(scheduler=MagicMock(family=SCHEDULER_SLURM)),
+def _three_segments() -> list[Step]:
+    return [step("a"), step("b", "a"), step("c", "b")]
+
+
+def test_the_submit_limit_uses_the_queue_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The queue is the one submission resolves, not only one the workplan names."""
+    monkeypatch.setenv("CSTAR_SCHEDULER_QUEUE", "debug")
+    sysmgr = _queue_sysmgr(2)
+
+    with (
+        patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr),
+        patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
     ):
-        assert chosen_launcher_name("") == "slurm"
-    with patch(
-        "cstar.orchestration.launch.registry.get_sysmgr",
-        return_value=MagicMock(scheduler=None),
+        problems = chain_problems(_three_segments(), SlurmLauncher)
+
+    sysmgr.scheduler.get_queue.assert_called_once_with("debug")
+    assert len(problems) == 1
+    assert "more than the 2 jobs queue debug" in problems[0]
+
+
+def test_the_submit_limit_uses_the_systems_primary_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CSTAR_SCHEDULER_QUEUE", raising=False)
+    sysmgr = _queue_sysmgr(2, primary="main")
+
+    with (
+        patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr),
+        patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
     ):
-        assert chosen_launcher_name("") == "local"
+        problems = chain_problems(_three_segments(), SlurmLauncher)
+
+    sysmgr.scheduler.get_queue.assert_called_once_with("main")
+    assert "more than the 2 jobs queue main" in problems[0]
+
+
+def test_a_queue_in_the_workplan_beats_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CSTAR_SCHEDULER_QUEUE", "debug")
+    sysmgr = _queue_sysmgr(2)
+    steps = [
+        step(n, *d, queue_name="long") for n, d in (("a", ()), ("b", "a"), ("c", "b"))
+    ]
+
+    with (
+        patch("cstar.orchestration.chains.get_sysmgr", return_value=sysmgr),
+        patch("cstar.orchestration.launch.common.get_sysmgr", return_value=sysmgr),
+    ):
+        chain_problems(steps, SlurmLauncher)
+
+    sysmgr.scheduler.get_queue.assert_called_once_with("long")
+
+
+def test_split_reused_keeps_the_leading_settled_segments() -> None:
+    assert split_reused(["a", "b", "c"], [True, False, False]) == (1, [])
+    assert split_reused(["a", "b", "c"], [True, True, True]) == (3, [])
+    assert split_reused(["a", "b", "c"], [False, False, False]) == (0, [])
+
+
+def test_split_reused_names_a_settled_segment_inside_the_tail() -> None:
+    assert split_reused(["a", "b", "c", "d"], [False, True, False, True]) == (
+        0,
+        ["b", "d"],
+    )
+    assert "'b' of chain 'a'" in stranded_message("a", "b")
+    assert "--clobber" in stranded_message("a", "b")

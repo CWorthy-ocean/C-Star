@@ -49,6 +49,22 @@ class SlurmArrayTask:
         return f"{self.array_id}_[{self.index}-{self.last}]"
 
 
+def is_array_task_id(job_id: str) -> bool:
+    """Whether a job id names a job array task, in the form `<array>_<index>`.
+
+    Parameters
+    ----------
+    job_id : str
+        A job id as C-Star's handles record it (see `SlurmArrayTask.job_id`).
+
+    Returns
+    -------
+    bool
+    """
+    array_id, _, index = job_id.partition("_")
+    return bool(array_id) and index.isdigit()
+
+
 def slurm_array_task(environ: "Mapping[str, str]") -> SlurmArrayTask | None:
     """Read the job array task a process runs in from its environment.
 
