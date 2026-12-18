@@ -441,7 +441,7 @@ def test_resolve_prior_attempt_foreign_failed_clobbers(tmp_path: Path) -> None:
             Path("my-step.out.1"),
             True,
             False,
-            "resuming step 'my-step' for run 'my-run' after a failed prior "
+            "resuming step 'my-step' for run 'my-run' after an unfinished prior "
             "attempt; prior log: my-step.out.1\n",
             id="resume",
         ),

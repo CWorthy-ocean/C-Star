@@ -598,7 +598,7 @@ def build_attempt_log_header(
         The path a prior log was rotated to, or `None` when no prior log
         existed to rotate.
     resume : bool
-        Whether this attempt resumes a failed prior attempt in place.
+        Whether this attempt resumes an unfinished prior attempt in place.
     after_pre_run : bool
         Whether this attempt launches a real run from a completed pre-run.
 
@@ -619,7 +619,7 @@ def build_attempt_log_header(
 
     if resume:
         return (
-            f"resuming step {step_name!r} for run {run_id!r} after a failed "
+            f"resuming step {step_name!r} for run {run_id!r} after an unfinished "
             f"prior attempt; prior log: {rotated_log.name}\n"
         )
 

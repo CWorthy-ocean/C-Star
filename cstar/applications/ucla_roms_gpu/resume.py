@@ -2,9 +2,9 @@
 
 The GPU model's writer ranks write whole restart files straight into `output`,
 with no partitioned pieces to join afterwards, so a resume looks there for the
-newest restart that opens as netCDF, and never in `temp_output`. The search, the
-derived `<stem>.resume.yaml` blueprint and the checks that guard them are the
-ones every ROMS application shares
+newest whole restart (one holding both records of its pair), and never in
+`temp_output`. The search, the derived `<stem>.resume.yaml` blueprint and the
+checks that guard them are the ones every ROMS application shares
 (`cstar.applications.ucla_roms.resume.resume_blueprint_from_restart`).
 """
 
