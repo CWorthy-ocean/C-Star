@@ -1,0 +1,1 @@
+The ``ucla_roms`` blueprint (schema 4.1.0) gains an optional ``forcing.offline_physics`` list of the saved physics an offline run reads, which C-Star stages and lists in ``frcfiles``, keeps only the files covering each run, and checks to reach the run's start and pass its end.

@@ -19,6 +19,7 @@ from cstar.roms.input_dataset import (
     ROMSInitialConditions,
     ROMSModelGrid,
     ROMSNestingInfo,
+    ROMSOfflinePhysics,
     ROMSRiverForcing,
     ROMSSurfaceForcing,
     ROMSTidalForcing,
@@ -368,4 +369,25 @@ class CarbonateSensitivityAdapter(
                 **_source_np(self.model, f.partitioned),
             )
             for f in self.model.forcing.carbonate_sensitivity.data
+        ]
+
+
+class OfflinePhysicsAdapter(
+    ModelAdapter[RomsInputsBlueprint, list[ROMSOfflinePhysics]]
+):
+    """Create a ROMSOfflinePhysics from a blueprint model."""
+
+    @t.override
+    def adapt(self) -> list[ROMSOfflinePhysics] | None:
+        if self.model.forcing.offline_physics is None:
+            return None
+        return [
+            ROMSOfflinePhysics(
+                location=str(f.location),
+                file_hash=(f.hash if isinstance(f, models.VersionedResource) else None),
+                start_date=None,
+                end_date=None,
+                **_source_np(self.model, f.partitioned),
+            )
+            for f in self.model.forcing.offline_physics.data
         ]

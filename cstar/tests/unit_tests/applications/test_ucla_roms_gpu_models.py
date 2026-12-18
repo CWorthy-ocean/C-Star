@@ -208,6 +208,15 @@ class TestDatasets:
         with pytest.raises(ValidationError, match=f"partitioned: {name}"):
             UclaRomsGpuBlueprint.model_validate(template_dict)
 
+    def test_offline_physics_is_rejected(self, template_dict: dict[str, t.Any]) -> None:
+        """The GPU model has no offline mode, so the slot is refused up front."""
+        template_dict["forcing"]["offline_physics"] = {
+            "data": [{"location": "https://example.com/his.nc"}]
+        }
+
+        with pytest.raises(ValidationError, match="no offline mode"):
+            UclaRomsGpuBlueprint.model_validate(template_dict)
+
     def test_whole_file_datasets_are_accepted(
         self, template_dict: dict[str, t.Any]
     ) -> None:

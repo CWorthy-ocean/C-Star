@@ -16,6 +16,7 @@ from cstar.applications.ucla_roms.adapter import (
     CarbonateSensitivityAdapter,
     GridAdapter,
     InitialConditionAdapter,
+    OfflinePhysicsAdapter,
     PIOAdapter,
 )
 from cstar.applications.ucla_roms.models import (
@@ -774,6 +775,77 @@ class TestCarbonateSensitivity:
             ),
             mock.call(
                 location="https://example.com/ctl_cdrgas.2.000.nc",
+                file_hash=None,
+                start_date=None,
+                end_date=None,
+                source_np_xi=n_x,
+                source_np_eta=n_y,
+            ),
+        ]
+
+
+class TestOfflinePhysics:
+    """Tests for the `forcing.offline_physics` field and its adapter."""
+
+    @pytest.fixture
+    def with_physics(self, complete_blueprint_dict) -> dict[str, Any]:
+        """The complete blueprint with a two-file offline physics forcing."""
+        complete_blueprint_dict["forcing"]["offline_physics"] = {
+            "documentation": "history of the online run",
+            "data": [
+                {"location": "https://example.com/his.1.nc", "hash": "abc"},
+                {"location": "https://example.com/his.2.000.nc", "partitioned": True},
+            ],
+        }
+        return complete_blueprint_dict
+
+    def test_schema_version_and_published_schema(self):
+        """The optional field was a minor bump to 4.1.0, with its schema published."""
+        current = UclaRomsBlueprint.model_fields["schema_version"].default
+        assert tuple(int(part) for part in current.split(".")) >= (4, 1, 0)
+        repo_root = Path(cstar.__file__).resolve().parents[1]
+        published = repo_root / "docs/schemas/bp/ucla_roms/ucla_roms_schema.4.1.0.json"
+        assert "offline_physics" in published.read_text()
+
+    def test_defaults_to_none(self, complete_blueprint_dict):
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+        assert bp.forcing.offline_physics is None
+        assert "offline_physics" not in model_to_yaml(bp)
+        assert OfflinePhysicsAdapter(bp).adapt() is None
+
+    def test_round_trips(self, with_physics):
+        bp = UclaRomsBlueprint.model_validate(with_physics)
+        assert bp.forcing.offline_physics is not None
+        assert len(bp.forcing.offline_physics) == 2
+
+        reloaded = UclaRomsBlueprint.model_validate(yaml.safe_load(model_to_yaml(bp)))
+
+        assert reloaded.forcing.offline_physics == bp.forcing.offline_physics
+
+    def test_adapter_builds_one_dataset_per_entry(self, with_physics):
+        """A partitioned entry takes the blueprint's processor grid as its source
+        partitioning; a hash is passed through only when the entry has one.
+        """
+        bp = UclaRomsBlueprint.model_validate(with_physics)
+        n_x, n_y = bp.partitioning.n_procs_x, bp.partitioning.n_procs_y
+
+        with mock.patch(
+            "cstar.applications.ucla_roms.adapter.ROMSOfflinePhysics"
+        ) as mock_dataset:
+            datasets = OfflinePhysicsAdapter(bp).adapt()
+
+        assert datasets == [mock_dataset.return_value, mock_dataset.return_value]
+        assert mock_dataset.call_args_list == [
+            mock.call(
+                location="https://example.com/his.1.nc",
+                file_hash="abc",
+                start_date=None,
+                end_date=None,
+                source_np_xi=None,
+                source_np_eta=None,
+            ),
+            mock.call(
+                location="https://example.com/his.2.000.nc",
                 file_hash=None,
                 start_date=None,
                 end_date=None,

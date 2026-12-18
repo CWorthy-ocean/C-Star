@@ -118,7 +118,7 @@ class TilingParameterSet(ParameterSet):
 class UclaRomsGpuBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation on GPUs with roms-marbl-gpu."""
 
-    schema_version: str = Field(default="2.0.1")
+    schema_version: str = Field(default="2.0.2")
     """The blueprint schema version."""
 
     application: str = Field(default=APP_NAME)
@@ -191,6 +191,13 @@ class UclaRomsGpuBlueprint(Blueprint):
         ref = self.code.roms.checkout_target
         if (release := _parse_gpu_release(ref)) is not None:
             check_supported_gpu_release(release, ref)
+
+        if self.forcing.offline_physics is not None:
+            msg = (
+                "forcing.offline_physics is read by the ucla-roms offline branch; "
+                "the GPU model has no offline mode"
+            )
+            raise ValueError(msg)
 
         if partitioned := self._partitioned_datasets():
             msg = (

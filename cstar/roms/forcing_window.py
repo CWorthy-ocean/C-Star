@@ -100,6 +100,9 @@ class UncoveredSpan:
     """Whether even the earliest record comes after the start of the run."""
     early_end: bool
     """Whether even the latest record comes before the end of the run."""
+    needs_record_after_end: bool = False
+    """Whether the files must hold a record strictly after the end of the run, so
+    a last record at the end is not enough (see `uncovered_variables`)."""
 
 
 def _unknown(t: FileTimes | None) -> bool:
@@ -111,14 +114,34 @@ def _is_time_name(name: str) -> bool:
     return name == "time" or name.endswith("_time")
 
 
+def _is_time_axis(var: "xr.Variable") -> bool:
+    return var.ndim == 1 and var.size > 0 and var.dtype.kind in "iuf"
+
+
 def _is_forcing_time(name: str, var: "xr.Variable") -> bool:
     return (
         _is_time_name(name)
         and name not in NON_FORCING_TIME_NAMES
-        and var.ndim == 1
-        and var.size > 0
-        and var.dtype.kind in "iuf"
+        and _is_time_axis(var)
     )
+
+
+SECONDS_PER_DAY: Final = 86400.0
+"""Seconds in a day, the factor between ROMS output times and forcing times."""
+
+
+def _days_per_unit(units: object) -> float | None:
+    """Days in one unit of a time variable's ``units`` attribute (``"second"``,
+    ``"seconds since ..."``, ``"days"``); None if it names neither.
+    """
+    word = str(units).strip().casefold().split(maxsplit=1)[0:1]
+    if not word:
+        return None
+    if word[0].startswith("sec"):
+        return 1.0 / SECONDS_PER_DAY
+    if word[0].startswith("day"):
+        return 1.0
+    return None
 
 
 def _span_days(var: "xr.Variable") -> tuple[float, float] | None:
@@ -136,7 +159,7 @@ def _span_days(var: "xr.Variable") -> tuple[float, float] | None:
     return min(ends[0], ends[-1]), max(ends[0], ends[-1])
 
 
-def read_file_times(path: Path) -> FileTimes | None:
+def read_file_times(path: Path, time_name: str | None = None) -> FileTimes | None:
     """Read the forcing variables and time span of a netCDF forcing file.
 
     Only the header and the first and last element of each forcing time
@@ -147,6 +170,14 @@ def read_file_times(path: Path) -> FileTimes | None:
     ----------
     path : Path
         The netCDF file to read.
+    time_name : str, optional
+        Read the one time variable of this name instead of the file's forcing
+        time variables, and convert its values to days from its ``units``
+        attribute (seconds or days). This is for the saved physics of an offline
+        run, which ROMS reads against ``offline_time_name`` -- by default
+        ``ocean_time``, a name that is otherwise never a forcing time. A file
+        that lacks the variable, or whose ``units`` name neither seconds nor
+        days, is returned as None, so it is kept and not checked.
 
     Returns
     -------
@@ -170,12 +201,21 @@ def read_file_times(path: Path) -> FileTimes | None:
             time_dims: set[object] = set()
             raw_spans: dict[str, tuple[float, float]] = {}
             for name, var in ds.variables.items():
-                if not _is_forcing_time(str(name), var):
-                    continue
+                scale = 1.0
+                if time_name is None:
+                    if not _is_forcing_time(str(name), var):
+                        continue
+                else:
+                    if name != time_name or not _is_time_axis(var):
+                        continue
+                    factor = _days_per_unit(var.attrs.get("units"))
+                    if factor is None:
+                        return None
+                    scale = factor
                 if (span := _span_days(var)) is None:
                     continue
                 time_dims.add(var.dims[0])
-                raw_spans[str(name)] = span
+                raw_spans[str(name)] = (span[0] * scale, span[1] * scale)
             if not raw_spans:
                 return None
 
@@ -184,6 +224,7 @@ def read_file_times(path: Path) -> FileTimes | None:
                 for name, var in ds.variables.items()
                 if not _is_time_name(str(name))
                 and name not in NON_FORCING_TIME_NAMES
+                and name != time_name
                 and var.ndim >= 1
                 and var.dims[0] in time_dims
             )
@@ -284,12 +325,20 @@ def files_in_window(
     return [_unknown(t) or i in needed or i not in held for i, t in enumerate(times)]
 
 
+def _reaches_end(last: datetime, end: datetime, strict: bool) -> bool:
+    """Whether a last record reaches the run's end, or passes it when `strict`."""
+    if strict:
+        return last > end + RECORD_TIME_TOLERANCE
+    return last >= end - RECORD_TIME_TOLERANCE
+
+
 def uncovered_variables(
     times: Sequence[FileTimes | None],
     kinds: Sequence[str],
     start: datetime,
     end: datetime,
     ignore: Collection[str] = (),
+    record_after_end: Collection[str] = (),
 ) -> list[UncoveredSpan]:
     """Find forcing variables whose files do not cover ``[start, end]``.
 
@@ -313,6 +362,10 @@ def uncovered_variables(
         The end of the run.
     ignore : Collection[str]
         Variables not to check.
+    record_after_end : Collection[str]
+        Kinds whose files must hold a record strictly after ``end``, not only at
+        or after it: the saved physics of an offline run, whose last step reads
+        the record after the last time step.
 
     Returns
     -------
@@ -328,7 +381,9 @@ def uncovered_variables(
     )
     holders = _holders(times, _cyclic_variables(times) | unplaced | set(ignore))
 
-    groups: dict[tuple[tuple[int, ...], datetime, datetime, bool, bool], list[str]] = {}
+    groups: dict[
+        tuple[tuple[int, ...], datetime, datetime, bool, bool, bool], list[str]
+    ] = {}
     for v, indices in holders.items():
         if any(kinds[i] in unreadable_kinds for i in indices):
             continue
@@ -337,19 +392,23 @@ def uncovered_variables(
         last = max(t.last for t in held_by)
         # ROMS reads a variable against one of its files' time variables and we
         # cannot tell which: refuse only if every candidate falls short
+        strict = any(kinds[i] in record_after_end for i in indices)
         covered = False
         for name in {n for t in held_by for n in t.spans}:
             named = [t.spans[name] for t in held_by if name in t.spans]
-            if (
-                min(f for f, _ in named) <= start + RECORD_TIME_TOLERANCE
-                and max(la for _, la in named) >= end - RECORD_TIME_TOLERANCE
+            if min(
+                f for f, _ in named
+            ) <= start + RECORD_TIME_TOLERANCE and _reaches_end(
+                max(la for _, la in named), end, strict
             ):
                 covered = True
                 break
         if not covered:
             late = first > start + RECORD_TIME_TOLERANCE
-            early = last < end - RECORD_TIME_TOLERANCE
-            groups.setdefault((tuple(indices), first, last, late, early), []).append(v)
+            early = not _reaches_end(last, end, strict)
+            groups.setdefault(
+                (tuple(indices), first, last, late, early, strict), []
+            ).append(v)
 
     return [
         UncoveredSpan(
@@ -359,8 +418,9 @@ def uncovered_variables(
             last=last,
             late_start=late,
             early_end=early,
+            needs_record_after_end=strict,
         )
-        for (files, first, last, late, early), vs in sorted(
+        for (files, first, last, late, early, strict), vs in sorted(
             groups.items(), key=lambda kv: (kv[0][0], sorted(kv[1]))
         )
     ]

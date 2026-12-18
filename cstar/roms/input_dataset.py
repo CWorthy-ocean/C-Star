@@ -347,6 +347,12 @@ class ROMSInputDataset(InputDataset, ABC):
     """Set to False if the input dataset should not be partitioned."""
     label: ClassVar[str] = "input"
     """What this kind of dataset is called in log and error messages."""
+    time_name_from_namelist: ClassVar[bool] = False
+    """Whether ROMS reads this dataset against the time variable the namelist names
+    (`offline_settings.offline_time_name`), in seconds or days, rather than against a
+    forcing time variable in days. Only the saved physics of an offline run is: its
+    time variable, ``ocean_time`` by default, is one the forcing-window logic
+    otherwise ignores, so it needs this to be windowed and checked."""
 
     def __init__(
         self,
@@ -1062,6 +1068,21 @@ class ROMSCarbonateSensitivity(ROMSInputDataset):
 
     label: ClassVar[str] = "carbonate sensitivity"
     """What this dataset is called in log and error messages."""
+
+
+class ROMSOfflinePhysics(ROMSInputDataset):
+    """The saved physics of an offline run (ucla-roms offline branch).
+
+    The history or average output of an earlier run on the same grid, read by name
+    through the generic `frcfiles` list. Partitioning a joined file here costs time
+    in proportion to its size; list pre-partitioned sources (`source_np_xi`,
+    `source_np_eta`) to avoid it.
+    """
+
+    label: ClassVar[str] = "offline physics"
+    """What this dataset is called in log and error messages."""
+    time_name_from_namelist: ClassVar[bool] = True
+    """ROMS finds the records on `offline_settings.offline_time_name`."""
 
 
 class ROMSRiverForcing(ROMSInputDataset):

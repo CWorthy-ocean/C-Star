@@ -75,6 +75,8 @@ executes a UCLA-ROMS simulation.
   ``code.compile_time`` is optional for ucla-roms 0.17.0 and later.
 - :download:`UCLA-ROMS Blueprint Schema v4.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.4.0.0.json>`:
   ``nesting_info`` maps each child grid's name to its nesting dataset.
+- :download:`UCLA-ROMS Blueprint Schema v4.1.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms/ucla_roms_schema.4.1.0.json>`:
+  ``forcing.offline_physics`` lists the saved physics an offline run reads.
 
 UCLA-ROMS GPU Blueprint
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -95,6 +97,8 @@ executes a UCLA-ROMS simulation on GPUs (roms-marbl-gpu).
   the ``code.run_time`` description names the namelist each roms-marbl-gpu release
   reads (the ucla-roms 0.17.0 namelist for 0.2.0 and 0.3.0, the 0.18.0 one from
   0.3.1).
+- :download:`UCLA-ROMS GPU Blueprint Schema v2.0.2 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.2.0.2.json>`:
+  lists ``forcing.offline_physics``, which the GPU model does not read and refuses.
 
 ROMS-MARBL Blueprint (earlier name)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

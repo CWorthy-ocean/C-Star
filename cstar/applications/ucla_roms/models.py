@@ -161,6 +161,22 @@ class ForcingConfiguration(ConfiguredBaseModel):
     supplied at run time by the ``carbonate-sensitivity-from`` directive.
     """
 
+    offline_physics: Dataset | None = Field(default=None, validate_default=False)
+    """The saved physics an offline run reads (ucla-roms offline branch).
+
+    The history or average output of an earlier run on the same grid: ``zeta``,
+    ``u``, ``v`` and ``AKs``; ``ubar`` and ``vbar`` unless
+    ``offline_settings.offline_ubar_from_u``; ``temp`` with CDR-LiTE tracers or
+    ``offline_settings.offline_bulk_frc``; ``salt`` with
+    ``offline_settings.offline_read_ts``. ROMS finds them by name in these files,
+    which it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``
+    in the namelist. The files must hold a record at or before the start of the
+    run and one strictly after its end, on the time variable
+    ``offline_settings.offline_time_name`` (``ocean_time``, in seconds or days per
+    its ``units``). The ucla_roms_gpu application does not read them and refuses
+    them.
+    """
+
 
 class ROMSCompositeCodeRepository(ConfiguredBaseModel):
     """Collection of repositories used to build, configure, and execute ROMS."""
@@ -340,7 +356,7 @@ class PartitioningParameterSet(ParameterSet):
 class UclaRomsBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation."""
 
-    schema_version: str = "4.0.0"
+    schema_version: str = "4.1.0"
     """The blueprint schema version."""
 
     @property

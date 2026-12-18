@@ -12,6 +12,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from itertools import chain, pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Optional, TypeVar, cast
@@ -31,6 +32,7 @@ from cstar.applications.ucla_roms.adapter import (
     InitialConditionAdapter,
     MARBLAdapter,
     NestingInfoAdapter,
+    OfflinePhysicsAdapter,
     PIOAdapter,
     RiverForcingAdapter,
     SurfaceForcingAdapter,
@@ -146,6 +148,7 @@ from cstar.roms.input_dataset import (
     ROMSInputDataset,
     ROMSModelGrid,
     ROMSNestingInfo,
+    ROMSOfflinePhysics,
     ROMSRiverForcing,
     ROMSSurfaceForcing,
     ROMSTidalForcing,
@@ -155,6 +158,7 @@ from cstar.roms.input_dataset import (
     netcdf_variable_names,
 )
 from cstar.roms.namelist import (
+    OFFLINE_TIME_NAME_DEFAULT,
     ExtractDataSettingsV0_12_0,
     RomsNamelistBase,
     extract_root_name_problems,
@@ -465,6 +469,8 @@ class ROMSSimulation(Simulation):
         List of forcing correction datasets.
     carbonate_sensitivity : list[ROMSCarbonateSensitivity]
         List of carbonate sensitivity datasets read by a CDR-LiTE build.
+    offline_physics : list[ROMSOfflinePhysics]
+        List of saved-physics datasets an offline run reads.
     exe_path : Path
         Path to the compiled ROMS executable.
     partitioned_files : List[Path]
@@ -524,6 +530,7 @@ class ROMSSimulation(Simulation):
         surface_forcing: list["ROMSSurfaceForcing"] | None = None,
         forcing_corrections: list["ROMSForcingCorrections"] | None = None,
         carbonate_sensitivity: list["ROMSCarbonateSensitivity"] | None = None,
+        offline_physics: list["ROMSOfflinePhysics"] | None = None,
         use_pio: bool = False,
         pio_codebase: Optional["PIOExternalCodeBase"] = None,
         auto_tiling: bool = False,
@@ -581,6 +588,9 @@ class ROMSSimulation(Simulation):
         carbonate_sensitivity : list[ROMSCarbonateSensitivity], optional
             List of carbonate sensitivity datasets (ddic_dco2/ddic_dalk) for a
             CDR-LiTE build that does not compute them online.
+        offline_physics : list[ROMSOfflinePhysics], optional
+            List of saved-physics datasets (the history or average output of an
+            earlier run) for an offline run.
         use_pio : bool, optional
             If True, ROMS uses the ParallelIO library for input/output, reading and
             writing joined files directly: input datasets are not partitioned and
@@ -609,6 +619,7 @@ class ROMSSimulation(Simulation):
             If `forcing_corrections` is not a list of `ROMSForcingCorrections` instances.
             If `carbonate_sensitivity` is not a list of `ROMSCarbonateSensitivity`
             instances.
+            If `offline_physics` is not a list of `ROMSOfflinePhysics` instances.
         ValueError
             If `pio_codebase` is provided but `use_pio` is False.
             If `auto_tiling` is True but `use_pio` is False.
@@ -676,6 +687,9 @@ class ROMSSimulation(Simulation):
             [] if carbonate_sensitivity is None else carbonate_sensitivity
         )
 
+        self._validate_input(offline_physics, typecheck=ROMSOfflinePhysics)
+        self.offline_physics = [] if offline_physics is None else offline_physics
+
         self.marbl_codebase = marbl_codebase
 
         if pio_codebase is not None and not use_pio:
@@ -709,7 +723,7 @@ class ROMSSimulation(Simulation):
         self._execution_handler: ExecutionHandler | None = None
 
         # forcing-window trim: each source file is read once per launch
-        self._file_times_memo: dict[str, FileTimes | None] = {}
+        self._file_times_memo: dict[str, tuple[str | None, FileTimes | None]] = {}
         self._window_memo: tuple[tuple[object, ...], frozenset[int]] | None = None
         # the partition of a partitioned source that held records, by dataset label
         self._preferred_piece: dict[str, int] = {}
@@ -1035,11 +1049,37 @@ class ROMSSimulation(Simulation):
                     self.boundary_forcing,
                     self.forcing_corrections,
                     self.carbonate_sensitivity,
+                    self.offline_physics,
                 ),
             )
         ]
 
-    def _dataset_file_times(self, inp: ROMSInputDataset) -> FileTimes | None:
+    def _time_name(
+        self, inp: ROMSInputDataset, nml: "RomsNamelistBase | None" = None
+    ) -> str | None:
+        """The time variable ROMS reads `inp` against, if the namelist names it.
+
+        Only a dataset with `time_name_from_namelist` has one
+        (`offline_settings.offline_time_name`). Files are windowed before the
+        runtime namelist is fetched, so without `nml` the name comes from
+        `namelist_overrides`, else the default; a name set only in the namelist
+        file is not seen there, and `_validate_forcing_coverage` reads the files
+        again against it.
+        """
+        if not inp.time_name_from_namelist:
+            return None
+        if nml is not None:
+            group = getattr(nml, "offline_settings", None)
+            return (
+                OFFLINE_TIME_NAME_DEFAULT if group is None else group.offline_time_name
+            )
+        return self.namelist_overrides.get("offline_settings", {}).get(
+            "offline_time_name", OFFLINE_TIME_NAME_DEFAULT
+        )
+
+    def _dataset_file_times(
+        self, inp: ROMSInputDataset, nml: "RomsNamelistBase | None" = None
+    ) -> FileTimes | None:
         """Read the time span of a dataset's local source file, once per location.
 
         The source is read, never the staged copy. Every piece of a partitioned
@@ -1050,8 +1090,11 @@ class ROMSSimulation(Simulation):
         """
         sources = self._source_pieces(inp)
         location = sources[0].location
+        time_name = self._time_name(inp, nml)
         if location in self._file_times_memo:
-            return self._file_times_memo[location]
+            memo_name, memo_times = self._file_times_memo[location]
+            if memo_name == time_name:
+                return memo_times
         if any(
             s.classification is not SourceClassification.LOCAL_BINARY_FILE
             for s in sources
@@ -1062,17 +1105,17 @@ class ROMSSimulation(Simulation):
             return None
         paths = [Path(s.location) for s in sources]
         if len(paths) == 1:
-            times = read_file_times(paths[0])
+            times = read_file_times(paths[0], time_name)
         else:
             times, index, _ = first_piece_with_records(
                 paths,
-                read_file_times,
+                partial(read_file_times, time_name=time_name),
                 lambda ft: True,
                 self._preferred_piece.get(inp.label),
             )
             if index is not None:
                 self._preferred_piece[inp.label] = index
-        self._file_times_memo[location] = times
+        self._file_times_memo[location] = (time_name, times)
         return times
 
     @staticmethod
@@ -1781,6 +1824,7 @@ class ROMSSimulation(Simulation):
                 *self.surface_forcing,
                 *self.forcing_corrections,
                 *self.carbonate_sensitivity,
+                *self.offline_physics,
             ]
             if x is not None
         ]
@@ -1971,6 +2015,15 @@ class ROMSSimulation(Simulation):
                 ROMSCarbonateSensitivity(**cs_kwargs)
             )
 
+        # Construct any ROMSOfflinePhysics instances:
+        offline_physics_entries = simulation_dict.get("offline_physics", [])
+        if isinstance(offline_physics_entries, dict):
+            offline_physics_entries = [offline_physics_entries]
+        if len(offline_physics_entries) > 0:
+            simulation_kwargs["offline_physics"] = [
+                ROMSOfflinePhysics(**op_kwargs) for op_kwargs in offline_physics_entries
+            ]
+
         return cls(**simulation_kwargs)
 
     def to_dict(self) -> dict:
@@ -2048,6 +2101,10 @@ class ROMSSimulation(Simulation):
         if len(self.carbonate_sensitivity) > 0:
             simulation_dict["carbonate_sensitivity"] = [
                 cs.to_dict() for cs in self.carbonate_sensitivity
+            ]
+        if len(self.offline_physics) > 0:
+            simulation_dict["offline_physics"] = [
+                op.to_dict() for op in self.offline_physics
             ]
 
         return simulation_dict
@@ -2141,6 +2198,7 @@ class ROMSSimulation(Simulation):
             river_forcing=RiverForcingAdapter(bp).adapt(),
             forcing_corrections=ForcingCorrectionAdapter(bp).adapt(),
             carbonate_sensitivity=CarbonateSensitivityAdapter(bp).adapt(),
+            offline_physics=OfflinePhysicsAdapter(bp).adapt(),
             boundary_forcing=BoundaryForcingAdapter(bp).adapt(),
             surface_forcing=SurfaceForcingAdapter(bp).adapt(),
             cdr_forcing=CdrForcingAdapter(bp).adapt(),
@@ -4919,11 +4977,12 @@ class ROMSSimulation(Simulation):
             else CARBONATE_SENSITIVITY_VARIABLES
         )
         spans = uncovered_variables(
-            [self._dataset_file_times(i) for i in entries],
+            [self._dataset_file_times(i, nml) for i in entries],
             [i.label for i in entries],
             start,
             end,
             ignore=ignore,
+            record_after_end={ROMSOfflinePhysics.label},
         )
         if not spans:
             return
@@ -4945,7 +5004,10 @@ class ROMSSimulation(Simulation):
                 "'First available forcing record is past current time')"
             )
             early = (
-                "ends before the run ends (ROMS stops at its last step, "
+                "has no record after the run ends (the last step reads the "
+                "record after it)"
+                if span.needs_record_after_end
+                else "ends before the run ends (ROMS stops at its last step, "
                 "after the whole run: 'Ran out of time records')"
             )
             why = [

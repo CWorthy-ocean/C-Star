@@ -3124,6 +3124,9 @@ class RomsNamelistV0_18_0(RomsNamelistV0_17_0):
 OfflineZetaMode = Literal["diagnose", "carry", "read"]
 """The free surfaces the offline tracers can be carried on (`offline_zeta_mode`)."""
 
+OFFLINE_TIME_NAME_DEFAULT: Final = "ocean_time"
+"""The time variable of the saved physics when ``offline_time_name`` is not set."""
+
 OFFLINE_STOP_PREFIX: Final = "OFFLINE_SETTINGS: offline = .true. "
 """Starts every message of :func:`offline_settings_problems`, as it starts ROMS's own."""
 
@@ -3162,7 +3165,7 @@ class OfflineSettings(_NmlGroup):
     """Take the physics at n from the previous step's n+1, not read again (same result)"""
     offline_read_ts: bool = Field(default=False)
     """Also read the saved salt each step"""
-    offline_time_name: str = Field(default="ocean_time")
+    offline_time_name: str = Field(default=OFFLINE_TIME_NAME_DEFAULT)
     """Time variable of the saved physics"""
     offline_ubar_from_u: bool = Field(default=False)
     """The physics files hold no ubar, vbar: integrate u, v instead"""
