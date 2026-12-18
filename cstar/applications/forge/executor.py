@@ -43,7 +43,6 @@ from cstar.applications.forge.blueprint import (
     Forcing,
     NestedChild,
     OpenBoundaries,
-    TopographySource,
     UserProvidedFile,
     emitted_blueprint_description,
     emitted_blueprint_filename,
@@ -212,6 +211,13 @@ _TOPO_COVERAGE_MARKERS = (
     "NaN values found in regridded topography",
     "The custom topography ",
     "does not intersect with dataset",
+    "do not span an area",
+)
+# The ones among them that already state what is wrong with custom scattered
+# points (their coverage rule, or points on a line); the others get Forge's
+# "lie fully inside the file's coverage" advice.
+_TOPO_SELF_EXPLAINED_MARKERS = (
+    "The custom topography data does not cover",
     "do not span an area",
 )
 _GRID_LABELS = {
@@ -649,11 +655,11 @@ class ForgeExecutor(BaseModel):
                 grid_label = _GRID_LABELS.get(label, label)
                 if label == "self" and (self.grid_kwargs_parent or self.children):
                     grid_label = f"main {grid_label}"
-                topo = grid_kwargs.get("topography_source") or {}
-                # roms-tools' message gives the coverage rule for custom data
+                # roms-tools explains custom scattered data itself; a gridded
+                # custom file fails like a named dataset and gets the advice
                 coverage = (
                     ""
-                    if topo.get("name") == TopographySource.CUSTOM
+                    if any(m in str(exc) for m in _TOPO_SELF_EXPLAINED_MARKERS)
                     else "This grid must lie fully inside its topography file's "
                     "longitude/latitude coverage (plus a few cells' margin) -- "
                     "check the footprint above against that file's lon/lat range. "

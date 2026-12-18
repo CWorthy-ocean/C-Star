@@ -1307,12 +1307,25 @@ class TestGridBuildErrorLabels:
         with pytest.raises(ValueError, match=rf"^Building {named} (\(|failed)"):
             ForgeExecutor._build_grid(executor, label, {})
 
-    @pytest.mark.parametrize(("name", "advised"), [("custom", False), ("EMOD", True)])
-    def test_coverage_advice_is_left_out_for_custom_data(
-        self, mock_grid, name, advised
+    @pytest.mark.parametrize(
+        ("name", "message", "advised"),
+        [
+            # custom scattered points: roms-tools states the rule itself
+            ("custom", "The custom topography data does not cover the grid", False),
+            ("custom", "The points ... do not span an area (they lie on a line)", False),
+            # a gridded custom file fails like a named dataset
+            ("custom", "Selected longitude range does not intersect with dataset.", True),
+            ("custom", "NaN values found in regridded topography", True),
+            ("EMOD", "NaN values found in regridded topography", True),
+        ],
+    )
+    def test_coverage_advice_unless_roms_tools_explains_it(
+        self, mock_grid, name, message, advised
     ):
-        """roms-tools' message gives the coverage rule for custom data."""
-        mock_grid.side_effect = ValueError("NaN values found in regridded topography")
+        """Forge's coverage advice is left out only where roms-tools' own message
+        already says what is wrong with custom scattered points.
+        """
+        mock_grid.side_effect = ValueError(message)
         executor = SimpleNamespace(verbose=False, grid_kwargs_parent=None, children={})
         topo = {"topography_source": {"name": name, "path": "/data/topo.nc"}}
         with pytest.raises(ValueError) as ei:
