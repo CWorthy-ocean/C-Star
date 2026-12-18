@@ -1312,9 +1312,17 @@ class TestGridBuildErrorLabels:
         [
             # custom scattered points: roms-tools states the rule itself
             ("custom", "The custom topography data does not cover the grid", False),
-            ("custom", "The points ... do not span an area (they lie on a line)", False),
+            (
+                "custom",
+                "The points ... do not span an area (they lie on a line)",
+                False,
+            ),
             # a gridded custom file fails like a named dataset
-            ("custom", "Selected longitude range does not intersect with dataset.", True),
+            (
+                "custom",
+                "Selected longitude range does not intersect with dataset.",
+                True,
+            ),
             ("custom", "NaN values found in regridded topography", True),
             ("EMOD", "NaN values found in regridded topography", True),
         ],
