@@ -45,7 +45,7 @@ from cstar.orchestration.compute_environment import (
 from cstar.orchestration.formatting import format_validation_errors
 from cstar.orchestration.launch.common import end_attempt, untracked_location
 from cstar.orchestration.launch.local import LocalLauncher
-from cstar.orchestration.launch.registry import LAUNCHER_FOR_FAMILY
+from cstar.orchestration.launch.registry import native_launcher
 from cstar.orchestration.manifest import (
     ATTEMPT_BLUEPRINTS_DIR_NAME,
     ATTEMPT_TRANSFORMED_NAME,
@@ -288,7 +288,7 @@ def get_launcher(
 
     A workplan's `compute_environment.launcher` selects the launcher; when
     unset, the launcher for the current system's scheduler family is used
-    (`LAUNCHER_FOR_FAMILY`: SLURM or PBS), otherwise local. On a system whose
+    (`native_launcher`: SLURM or PBS), otherwise local. On a system whose
     scheduler C-Star has no launcher for, every step runs as a local process,
     which belongs inside a job of that scheduler (see `get_orchestrator`).
     See: `cstar.system.manager.CStarSystemManager` for more information.
@@ -326,7 +326,7 @@ def get_launcher(
     )
     sysmgr = get_sysmgr()
     family = sysmgr.scheduler.family if sysmgr.scheduler else ""
-    native = LAUNCHER_FOR_FAMILY.get(family)
+    native = native_launcher()
 
     if env.system and env.system.casefold() != sysmgr.name.casefold():
         log.warning(

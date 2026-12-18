@@ -451,6 +451,39 @@ def query_max_walltime_via_sacctmgr(name: str) -> str | None:
     return format_walltime(mw) if mw else None
 
 
+def query_max_submit_via_sacctmgr(qos_name: str) -> int | None:
+    """Retrieve the most jobs one user may have queued in a QOS, using sacctmgr.
+
+    Each task of a job array counts as one job toward this limit
+    (`MaxSubmitPU`). The QOS's name is asked for too, as for the walltime:
+    `sacctmgr` prints nothing for a QOS that does not exist and an empty field
+    for one with no limit.
+
+    Returns
+    -------
+    int or None
+        The per-user submit limit, or `None` if the QOS has none.
+
+    Raises
+    ------
+    QueueNotFoundError
+        If `sacctmgr` lists no QOS of that name (it prints nothing, and exits 0).
+    RuntimeError
+        If `sacctmgr` fails.
+    ValueError
+        If `sacctmgr` reports something that is not a number.
+    """
+    sp_cmd = (
+        f"sacctmgr show qos {qos_name} format=Name,MaxSubmitPU --noheader --parsable2"
+    )
+    stdout = _run_cmd(sp_cmd, raise_on_error=True)
+    rows = [line for line in stdout.splitlines() if line.strip()]
+    if not rows:
+        raise QueueNotFoundError(f"sacctmgr lists no QOS named {qos_name!r}")
+    limit = rows[0].partition("|")[2].strip()
+    return int(limit) if limit else None
+
+
 class Queue(ABC):
     """Abstract base class for representing a generic scheduler queue."""
 
@@ -541,6 +574,16 @@ class Queue(ABC):
             return None
 
     @property
+    def max_submit_per_user(self) -> int | None:
+        """Return the most jobs one user may have queued here, or `None` when
+        there is no limit or it cannot be found out.
+
+        Never raises, as `max_walltime`. Not cached: the limit is a site policy
+        an administrator may change, and the query runs once per check.
+        """
+        return None
+
+    @property
     def max_cpus_per_node(self) -> int | None:
         """Return the number of CPUs available per node on the queue, when known."""
         return None
@@ -566,6 +609,17 @@ class SlurmQueue(Queue, ABC):
     max_walltime: str
         The maximum walltime allowed for the queue.
     """
+
+    @property
+    def max_submit_per_user(self) -> int | None:
+        """Return the QOS's `MaxSubmitPU` for the queue's `query_name`, or `None`
+        when it has no limit or it cannot be found out.
+        """
+        try:
+            return query_max_submit_via_sacctmgr(self.query_name)
+        except (QueueNotFoundError, RuntimeError, ValueError) as ex:
+            log.warning(f"The submit limit of queue {self.name!r} is unknown: {ex}")
+            return None
 
     def __str__(self) -> str:
         """String representation of this SlurmQueue instance."""

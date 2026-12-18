@@ -25,6 +25,7 @@ from cstar.applications.ucla_roms.transforms import (
     NestingDirective,
 )
 from cstar.base.utils import WALLTIME_RE, deep_merge
+from cstar.orchestration.compute_environment import ChainSubmission
 from cstar.orchestration.models import (
     BLUEPRINT_METADATA_FIELDS,
     KEY_SCHEDULER,
@@ -239,6 +240,7 @@ def _chain(
     walltime: str | Callable[[datetime, datetime], str] | None,
     restart_cadence: Mapping[str, t.Any] | None,
     chain_directive: bool,
+    chain_submission: ChainSubmission | None = None,
 ) -> Generated:
     """Build one chained step per window; shared by `chunk_steps` and `spinup_ramp`.
 
@@ -261,6 +263,9 @@ def _chain(
     chain_directive : bool
         Whether to chain chunks with `continue-from` directives as well as
         `depends_on`.
+    chain_submission : ChainSubmission | None
+        When set, written as `chain_submission` into every segment's scheduler
+        overrides (the first included); unset writes nothing.
 
     Returns
     -------
@@ -316,6 +321,10 @@ def _chain(
                 )
                 raise ValueError(msg)
             compute = deep_merge(compute, {KEY_SCHEDULER: {"max_walltime": wt}})
+        if chain_submission is not None:
+            compute = deep_merge(
+                compute, {KEY_SCHEDULER: {"chain_submission": chain_submission}}
+            )
 
         directives = copy.deepcopy(base.directives)
         if chain_directive:
@@ -349,6 +358,7 @@ def chunk_steps(
     walltime: str | Callable[[datetime, datetime], str] | None = None,
     restart_cadence: Mapping[str, t.Any] | None = None,
     chain_directive: bool = True,
+    chain_submission: ChainSubmission | None = None,
 ) -> Generated:
     """Split one run into chained steps, one per time window.
 
@@ -374,6 +384,8 @@ def chunk_steps(
     chain_directive : bool
         Chain chunks with `continue-from` directives as well as `depends_on`;
         `False` for applications without directives.
+    chain_submission : ChainSubmission | None
+        Written into every chunk's scheduler overrides when set.
 
     Returns
     -------
@@ -388,6 +400,7 @@ def chunk_steps(
         walltime=walltime,
         restart_cadence=restart_cadence,
         chain_directive=chain_directive,
+        chain_submission=chain_submission,
     )
 
 
@@ -399,6 +412,7 @@ def spinup_ramp(
     prefix: str,
     first_source: StepSource | None = None,
     restart_cadence: Mapping[str, t.Any] | None = None,
+    chain_submission: ChainSubmission | None = None,
 ) -> Generated:
     """Chain a spin-up whose time step grows from one segment to the next.
 
@@ -416,6 +430,8 @@ def spinup_ramp(
         Where the first segment continues from.
     restart_cadence : Mapping[str, Any] | None
         `basic_output_settings` namelist overrides applied to every segment.
+    chain_submission : ChainSubmission | None
+        Written into every segment's scheduler overrides when set.
 
     Returns
     -------
@@ -440,6 +456,7 @@ def spinup_ramp(
         walltime=None,
         restart_cadence=restart_cadence,
         chain_directive=True,
+        chain_submission=chain_submission,
     )
 
 

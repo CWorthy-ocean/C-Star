@@ -16,6 +16,7 @@ from cstar.system.scheduler import (
     format_walltime,
     in_scheduler_job,
     query_max_cpus_per_node_via_sinfo,
+    query_max_submit_via_sacctmgr,
     query_max_walltime_via_sacctmgr,
     query_max_walltime_via_sinfo,
     ranks_per_node,
@@ -980,3 +981,62 @@ def test_ranks_per_node_pbs_without_readable_nodefile(tmp_path: Path) -> None:
     assert ranks_per_node({"PBS_JOBID": "1.server"}, 8) is None
     missing = {"PBS_JOBID": "1.server", "PBS_NODEFILE": str(tmp_path / "absent")}
     assert ranks_per_node(missing, 8) is None
+
+
+@pytest.mark.parametrize(
+    ("stdout", "limit"),
+    [("part-debug|2", 2), ("part-standard|2500", 2500), ("part-shared|", None)],
+)
+def test_query_max_submit_via_sacctmgr(stdout: str, limit: int | None) -> None:
+    """Verify the per-user submit limit is read, and an empty field is no limit."""
+    with patch(
+        "cstar.system.scheduler._run_cmd", MagicMock(return_value=stdout)
+    ) as mock_run:
+        assert query_max_submit_via_sacctmgr("part-x") == limit
+
+    mock_run.assert_called_once_with(
+        "sacctmgr show qos part-x format=Name,MaxSubmitPU --noheader --parsable2",
+        raise_on_error=True,
+    )
+
+
+def test_query_max_submit_via_sacctmgr_unknown_qos() -> None:
+    """Verify a QOS sacctmgr does not list is an error, not a queue with no limit."""
+    with patch("cstar.system.scheduler._run_cmd", MagicMock(return_value="")):
+        with pytest.raises(QueueNotFoundError, match="no QOS named"):
+            query_max_submit_via_sacctmgr("garbage")
+
+
+@pytest.mark.parametrize("klass", [SlurmQOS, SlurmPartition])
+def test_max_submit_per_user_of_a_slurm_queue(klass: type) -> None:
+    """Verify a SLURM queue asks about its `query_name`."""
+    with patch(
+        "cstar.system.scheduler._run_cmd", MagicMock(return_value="qos-x|2")
+    ) as mock_run:
+        assert klass(name="debug", query_name="qos-x").max_submit_per_user == 2
+
+    assert "show qos qos-x " in mock_run.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "run_cmd",
+    [
+        MagicMock(return_value=""),
+        MagicMock(side_effect=RuntimeError("sacctmgr failed")),
+        MagicMock(return_value="x|many"),
+    ],
+)
+def test_max_submit_per_user_that_cannot_be_asked_is_none(run_cmd: MagicMock) -> None:
+    """Verify a missing queue, a failed query or a bad answer is an unknown limit."""
+    with patch("cstar.system.scheduler._run_cmd", run_cmd):
+        assert SlurmQOS(name="debug").max_submit_per_user is None
+
+
+def test_max_submit_per_user_of_a_pbs_queue_is_none() -> None:
+    """Verify a PBS queue reports no limit and runs no command."""
+    with patch("cstar.system.scheduler._run_cmd") as mock_run:
+        assert (
+            PBSQueue(name="main", max_walltime="12:00:00").max_submit_per_user is None
+        )
+
+    mock_run.assert_not_called()

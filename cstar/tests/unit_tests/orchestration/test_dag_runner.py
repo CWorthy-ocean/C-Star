@@ -5460,6 +5460,7 @@ async def test_build_and_run_dag_env(
     with (
         mock.patch("cstar.orchestration.dag_runner.process_plan", mock_process),
         mock.patch("cstar.orchestration.dag_runner.get_sysmgr", mock_get_mgr),
+        mock.patch("cstar.orchestration.launch.registry.get_sysmgr", mock_get_mgr),
         mock.patch.dict(os.environ, mock_env, clear=True),
         mock.patch(
             "cstar.system.environment.CStarEnvironment.settings_klass",

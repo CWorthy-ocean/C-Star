@@ -193,3 +193,27 @@ def test_attempt_settings_name_fields_of_the_scheduler_spec() -> None:
     """
     assert set(ATTEMPT_SETTING_ENV) <= set(SchedulerComputeSpec.model_fields)
     assert set(ATTEMPT_GPU_SETTING_ENV) <= set(ATTEMPT_SETTING_ENV)
+
+
+def test_chain_submission_defaults_to_jobs() -> None:
+    """Verify a spec submits plain jobs unless it opts in."""
+    assert SchedulerComputeSpec().chain_submission == "jobs"
+
+
+@pytest.mark.parametrize("value", ["jobs", "array"])
+def test_chain_submission_accepts_both_values(value: str) -> None:
+    """Verify both values load."""
+    spec = SchedulerComputeSpec.model_validate({"chain_submission": value})
+
+    assert spec.chain_submission == value
+
+
+def test_chain_submission_refuses_another_value() -> None:
+    """Verify a typo'd value is refused rather than read as `jobs`."""
+    with pytest.raises(ValidationError, match="chain_submission"):
+        SchedulerComputeSpec.model_validate({"chain_submission": "arrays"})
+
+
+def test_chain_submission_is_not_an_attempt_setting() -> None:
+    """Verify a resume cannot flip how a chain is submitted."""
+    assert "chain_submission" not in ATTEMPT_SETTING_ENV

@@ -246,6 +246,36 @@ class TestChunkSteps:
                 chain_directive=False,
             )
 
+    def test_chain_submission_is_written_on_every_segment(self) -> None:
+        windows = equal_windows(dt(2023, 1, 1), dt(2023, 1, 4), 3)
+        generated = chunk_steps(
+            BASE,
+            windows,
+            prefix="x",
+            walltime="01:00:00",
+            chain_submission="array",
+        )
+        for step in generated.steps:
+            assert step.compute_overrides == {
+                "scheduler": {"max_walltime": "01:00:00", "chain_submission": "array"}
+            }
+
+    def test_chain_submission_unset_writes_nothing(self) -> None:
+        windows = equal_windows(dt(2023, 1, 1), dt(2023, 1, 3), 2)
+        plain = chunk_steps(BASE, windows, prefix="x")
+        for step in plain.steps:
+            assert step.compute_overrides == BASE.compute_overrides
+
+    def test_spinup_ramp_chain_submission(self) -> None:
+        ramp = [(timedelta(days=1), 60.0), (timedelta(days=2), 120.0)]
+        generated = spinup_ramp(
+            BASE, ramp, start=dt(2023, 1, 1), prefix="s", chain_submission="array"
+        )
+        for step in generated.steps:
+            assert step.compute_overrides == {
+                "scheduler": {"chain_submission": "array"}
+            }
+
     def test_bad_walltime_is_loud(self) -> None:
         window = [(dt(2023, 1, 1), dt(2023, 1, 2))]
         with pytest.raises(ValueError, match=r"'3h'.*2023-01-01"):
