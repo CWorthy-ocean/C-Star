@@ -527,9 +527,9 @@ def test_real_sigterm_records_cancelled(blueprint_path: Path, tmp_path: Path) ->
 def test_a_stop_before_the_marker_leaves_a_staged_marker_staged(
     make_runner: _Factory, tmp_path: Path
 ) -> None:
-    """A stop requested before `_on_start` writes its marker leaves the `staged`
-    marker as it was: a `started` over it would send the next `--resume` to start
-    over.
+    """A stop requested before `_on_start` writes its marker keeps the `staged`
+    marker and its `staged_at`: a `started` over it would send the next `--resume`
+    to start over, though the stopped attempt set nothing up.
     """
     write_step_progress(
         tmp_path,
@@ -550,4 +550,21 @@ def test_a_stop_before_the_marker_leaves_a_staged_marker_staged(
     progress = read_step_progress(tmp_path)
     assert progress is not None
     assert progress.phase == "staged"
-    assert progress.execution.job_id == "100"
+    assert progress.staged_at == datetime(2026, 10, 15, 12, 5, tzinfo=UTC)
+
+
+def test_a_stop_before_any_marker_marks_the_step_started(
+    make_runner: _Factory, tmp_path: Path
+) -> None:
+    """A first attempt stopped before it marks its start still writes `started`,
+    so the next `--resume` starts the step over instead of attaching to a working
+    directory that was never set up.
+    """
+    runner = make_runner()
+    runner._stop_event.set()
+
+    runner._on_start()
+
+    progress = read_step_progress(tmp_path)
+    assert progress is not None
+    assert progress.phase == "started"

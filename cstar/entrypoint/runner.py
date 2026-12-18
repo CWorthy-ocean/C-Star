@@ -383,7 +383,10 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         it `staged` (and its `staged_at`) under its own execution facts: its
         working directory is still ready to resume from, and a marker that went
         back to `started` would send the next `--resume` to a start over that
-        deletes the output if this attempt died before `attach`.
+        deletes the output if this attempt died before `attach`. So does an
+        attempt stopped before it marks its start, which then sets nothing up
+        (`_stopping`); with no `staged` marker it writes `started`, so the next
+        `--resume` starts over rather than attach to a directory never set up.
 
         Parameters
         ----------
@@ -393,7 +396,9 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         try:
             bp = t.cast("Blueprint", self.blueprint)
             staged_at = utc_now() if phase == "staged" else None
-            if phase == "started" and self.request.resume:
+            if phase == "started" and (
+                self.request.resume or self._stop_event.is_set()
+            ):
                 try:
                     prior = read_step_progress(bp.effective_working_dir, tolerant=True)
                 except DOCUMENT_READ_ERRORS:
@@ -516,10 +521,7 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         except Exception as ex:
             self.log.warning(f"Unable to read the facts of the step record: {ex}")
 
-        # a `started` marker over a `staged` one would send the next `--resume`
-        # to start over
-        if not self._stopping("the progress marker"):
-            self._write_step_progress("started")
+        self._write_step_progress("started")
 
     @t.override
     async def _on_iteration(self) -> None:
