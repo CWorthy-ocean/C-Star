@@ -215,7 +215,7 @@ custom
         topography_path: /project/me/survey.csv
 
    In the wizard, **Refresh preview** then shows your data beside the grid's
-   bathymetry. It needs a ROMS-Tools release later than 5.5.0.
+   bathymetry.
 A pre-made river forcing file
    A river source named ``CUSTOM_FILE`` uses a river forcing netCDF you
    already have in place of building one from Dai or GloFAS. The file goes

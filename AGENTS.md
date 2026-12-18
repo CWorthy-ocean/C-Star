@@ -128,7 +128,7 @@ variable. Deprecations: "Deprecations and compatibility" in
   the namelist. Releases before 0.17.0 read `cppdefs.opt`, which Forge renders
   from `cppdefs.opt.j2`, for features and the libraries the build links.
 - [roms-tools](https://github.com/CWorthy-ocean/roms-tools) writes the input
-  NetCDF files and YAML; C-Star pins `roms_tools>=5.5.0,<6`. With an editable
+  NetCDF files and YAML; C-Star pins `roms_tools>=5.6.0,<6`. With an editable
   sibling install, check what is installed (`pip show`) before trusting it.
 - Forge emits `ucla_roms` blueprints (and experimental `ucla_roms_gpu` ones for
   roms-marbl-gpu), so a schema change to either updates Forge in the same pull
