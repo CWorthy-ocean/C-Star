@@ -67,13 +67,12 @@ subclasses:
   ``bulk_tair_height`` and ``bulk_qair_height`` to ``&SURF_FRC_SETTINGS`` and
   ``lmd_vsmooth`` to ``&VERTICAL_MIXING_SETTINGS`` (ucla-roms PRs #568-#571), on
   top of 0.17.0.
-- :class:`RomsNamelistOfflineV0_18_0` — the schema of the unreleased ucla-roms offline
-  branch (``claude/offline-0.18``), based on 0.18.0. Adds the optional
-  ``&OFFLINE_SETTINGS`` group and checks the settings ROMS stops on with
-  ``offline = .true.``. It is not in the registry:
-  :func:`namelist_schema_for_ref` returns it (:data:`UNRELEASED_NAMELIST_SCHEMA`) for a
-  ref that is not a release (a branch name, or a tag that is not ``X.Y.Z``), and a
-  release tag or commit hash keeps its release's schema, which refuses the group.
+- :class:`RomsNamelistOfflineV0_18_0` — the 0.18.0 schema plus the optional
+  ``&OFFLINE_SETTINGS`` group of the ucla-roms offline branch, with the settings ROMS
+  stops on with ``offline = .true.`` checked. It is not in the registry:
+  :func:`namelist_schema_for_ref` returns it (:data:`UNRELEASED_NAMELIST_SCHEMA`) for
+  every ref that is not a release tag or a commit hash, and a release tag or commit
+  hash keeps its release's schema, which refuses the group.
 
 Later breaking releases add a further ``RomsNamelistV<major>_<minor>_<patch>``
 subclass following the same ``V<major>_<minor>_<patch>`` suffix convention.
@@ -113,17 +112,7 @@ import functools
 import re
 import warnings
 from collections.abc import Mapping
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    ClassVar,
-    Final,
-    Literal,
-    NamedTuple,
-    Self,
-    cast,
-    get_args,
-)
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, Self, cast
 
 import f90nml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -2395,10 +2384,6 @@ class RomsNamelistBase(BaseModel):
         for group, entries in overrides.items():
             field = cls.model_fields.get(group)
             annotation = field.annotation if field is not None else None
-            # an optional group is typed `Group | None`
-            members = [a for a in get_args(annotation) if a is not type(None)]
-            if len(members) == 1:
-                annotation = members[0]
             if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
                 violations.append(
                     cls._with_retired_hint(f"unknown namelist group {group!r}", group)
@@ -2499,9 +2484,8 @@ class RomsNamelistBase(BaseModel):
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
         is written. A key whose value is ``None`` is left out (it is not set), except
-        where the group names it in ``empty_value_keys``, and so is an optional group
-        that is ``None`` and a group marked ``omitted_at_defaults`` that equals its
-        defaults.
+        where the group names it in ``empty_value_keys``, and so is a group marked
+        ``omitted_at_defaults`` that equals its defaults.
 
         Returns
         -------
@@ -2511,9 +2495,6 @@ class RomsNamelistBase(BaseModel):
         d = self.model_dump()
         for name in list(d):
             model = getattr(self, name)
-            if model is None:
-                del d[name]
-                continue
             if type(model).omitted_at_defaults and model == type(model)():
                 del d[name]
                 continue
@@ -2843,23 +2824,27 @@ class RomsNamelistV0_17_0(RomsNamelistBase):
         """The Boussinesq reference density (kg/m3)."""
         return self.eos_settings.rho0
 
+    def _steps_split_free_surface(self) -> bool:
+        """Whether the run takes ``ndtfast`` fast time-steps: not with the implicit
+        free surface (a schema whose run steps no free surface says so here).
+        """
+        return self.implicit_fs.fs_mode != "implicit"
+
     @model_validator(mode="after")
     def _check_conditional_keys(self) -> Self:
-        """Require the keys a setting of another group needs: ``ndtfast`` unless
-        ``&IMPLICIT_FS`` sets ``fs_mode = 'implicit'``, and with ``eos = 'linear'``
+        """Require the keys a setting of another group needs: ``ndtfast`` when the
+        run steps the split free surface (:meth:`_steps_split_free_surface`), and with ``eos = 'linear'``
         the coefficients ``tcoef`` and ``t0`` (``scoef`` and ``s0`` as well with
         ``salinity``). Also the other settings ROMS stops on across groups:
         ``apply_sponge_tune`` needs ``calc_pflx``, and ``use_marbl`` needs
         ``salinity``.
         """
         problems = []
-        if (
-            self.time_stepping.ndtfast is None
-            and self.implicit_fs.fs_mode != "implicit"
-        ):
+        if self.time_stepping.ndtfast is None and self._steps_split_free_surface():
             problems.append(
-                "time_stepping.ndtfast is required unless implicit_fs.fs_mode is "
-                "'implicit': the split free surface takes its fast time-steps from it"
+                "time_stepping.ndtfast is required when the run steps the split free "
+                "surface (implicit_fs.fs_mode = 'split'), which takes its fast "
+                "time-steps from it"
             )
         if (
             self.sponge_tune_settings.apply_sponge_tune
@@ -3152,7 +3137,14 @@ class OfflineSettings(_NmlGroup):
     ROMS stops on the settings of other groups that offline mode cannot serve;
     :func:`offline_settings_problems` checks them and
     :class:`RomsNamelistOfflineV0_18_0` applies it.
+
+    ROMS checks ``offline_zeta_mode`` and ``offline_relax_zeta`` only with
+    ``offline = .true.``; here a value outside the Literal or a negative relaxation
+    is refused even with offline off.
+    An absent group holds the defaults and is not written.
     """
+
+    omitted_at_defaults: ClassVar[bool] = True
 
     offline: bool = Field(default=False)
     """T: offline tracer run on saved physics"""
@@ -3177,7 +3169,7 @@ class OfflineSettings(_NmlGroup):
 
 
 def offline_settings_problems(
-    offline: OfflineSettings | None, nml: RomsNamelistV0_18_0
+    offline: OfflineSettings, nml: RomsNamelistV0_18_0
 ) -> list[str]:
     """The settings that stop ucla-roms' offline branch when ``offline = .true.``
     (``check_offline_settings`` in ``src/namelist_read_mod.F90`` and
@@ -3189,9 +3181,9 @@ def offline_settings_problems(
 
     Parameters
     ----------
-    offline : OfflineSettings or None
-        The group to check; ``None`` (an absent group) or ``offline = False`` stops
-        nothing.
+    offline : OfflineSettings
+        The group to check; ``offline = False`` (the default of an absent group)
+        stops nothing.
     nml : RomsNamelistV0_18_0
         The namelist whose other groups the offline settings conflict with.
 
@@ -3201,7 +3193,7 @@ def offline_settings_problems(
         One message per problem, each starting :data:`OFFLINE_STOP_PREFIX`; empty
         when ROMS accepts the settings.
     """
-    if offline is None or not offline.offline:
+    if not offline.offline:
         return []
     tracer_adv = nml.tracer_advection_settings
     param = nml.param_settings
@@ -3309,13 +3301,17 @@ class RomsNamelistOfflineV0_18_0(RomsNamelistV0_18_0):
     """The ROMS namelist schema of the ucla-roms offline branch, based on 0.18.0.
 
     Adds the optional ``&OFFLINE_SETTINGS`` group (:class:`OfflineSettings`) to the
-    0.18.0 schema. ``None`` is an absent group, which ROMS reads as offline off, and
-    it is not written. The settings ROMS stops on with ``offline = .true.`` are
+    0.18.0 schema. An absent group holds the defaults (offline off, as ROMS reads
+    it) and is not written. The settings ROMS stops on with ``offline = .true.`` are
     checked by :func:`offline_settings_problems`. See :data:`UNRELEASED_NAMELIST_SCHEMA`
     for when it is selected.
     """
 
-    offline_settings: OfflineSettings | None = Field(default=None)
+    offline_settings: OfflineSettings = Field(default_factory=OfflineSettings)
+
+    def _steps_split_free_surface(self) -> bool:
+        """An offline run steps no free surface, so ``ndtfast`` may be left out."""
+        return super()._steps_split_free_surface() and not self.offline_settings.offline
 
     @model_validator(mode="after")
     def _check_offline(self) -> Self:
@@ -3373,17 +3369,21 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
 NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_18_0
 
 UNRELEASED_NAMELIST_SCHEMA: Final[type[RomsNamelistBase]] = RomsNamelistOfflineV0_18_0
-"""The schema :func:`namelist_schema_for_ref` selects for a ref that is not a release
-(a branch name, or a tag that is not ``X.Y.Z``), in place of the last registry entry.
+"""The schema :func:`namelist_schema_for_ref` selects, in place of the last registry
+entry, for a ref that is not a release tag or a commit hash: the 0.18.0 schema plus
+the ``&OFFLINE_SETTINGS`` group of the ucla-roms offline branch
+(``claude/offline-0.18``). Pin that branch by its name or a tag that is not
+``X.Y.Z``, never by commit hash: a hash resolves to its release tag and takes that
+release's schema, which refuses the group.
 
-It exists for the ucla-roms offline branch (``claude/offline-0.18``), which is
-unreleased and adds ``&OFFLINE_SETTINGS`` to the 0.18.0 namelist; a release
-schema refuses that group. Pin the branch by its name or a non-``X.Y.Z`` tag, never
-by commit hash: a hash resolves to its release tag and takes that release's schema.
-A work-in-progress mechanism: when the branch is released it moves into the
-registry, and this constant goes back to the last registry entry.
+- Every such ref selects it: a branch name such as ``main``, a tag that is not
+  ``X.Y.Z``, ``None`` and ``""``.
+- Such a pin accepts an ``offline_settings`` override.
+- A build records the schema's class name, so a branch build made before this schema
+  existed (recorded as ``RomsNamelistV0_18_0``) refuses the group until it is rebuilt.
 
-It is not in :data:`NAMELIST_SCHEMA_REGISTRY`, which orders releases:
+It must subclass the last registry entry (:func:`registered_namelist_schema` relies
+on it). It is not in :data:`NAMELIST_SCHEMA_REGISTRY`, which orders releases:
 :func:`namelist_schema_release` gives it the release of its registered base class.
 """
 
@@ -3622,15 +3622,17 @@ def namelist_schema_for_ref(
     if version is None:
         # A hash that did not resolve to a release is no branch: it stays on the
         # release schema, as a hash that did.
-        unreleased = (
-            last_cls if is_commit_hash(checkout_target) else UNRELEASED_NAMELIST_SCHEMA
-        )
+        if is_commit_hash(checkout_target):
+            unreleased, role = last_cls, "the latest known namelist schema"
+        else:
+            unreleased = UNRELEASED_NAMELIST_SCHEMA
+            role = "the namelist schema for unreleased ucla-roms"
         warnings.warn(
-            f"ucla-roms ref {checkout_target!r} is not a release tag; using the "
-            f"namelist schema for unreleased ucla-roms ({unreleased.__name__}). If "
-            f"this ref contains unreleased breaking namelist changes, C-Star may "
-            f"not match them — use at your own risk. Pin a ucla-roms release tag "
-            f"(e.g. 'v0.5.0') to get version-matched validation.",
+            f"ucla-roms ref {checkout_target!r} is not a release tag; using "
+            f"{role} ({unreleased.__name__}). If this ref contains unreleased "
+            f"breaking namelist changes, C-Star may not match them — use at your "
+            f"own risk. Pin a ucla-roms release tag (e.g. 'v0.5.0') to get "
+            f"version-matched validation.",
             UserWarning,
             stacklevel=2,
         )
@@ -3655,14 +3657,24 @@ def namelist_schema_named(name: str) -> type[RomsNamelistBase] | None:
     Reads back a schema recorded by its class name (e.g. ``"RomsNamelistV0_12_0"``),
     such as the one a compiled ROMS executable was built for.
     """
-    registered = (
-        *(
-            cls
-            for _, _, cls in (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
-        ),
-        UNRELEASED_NAMELIST_SCHEMA,
-    )
-    return next((cls for cls in registered if cls.__name__ == name), None)
+    registered = (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
+    classes = [cls for _, _, cls in registered] + [UNRELEASED_NAMELIST_SCHEMA]
+    return next((cls for cls in classes if cls.__name__ == name), None)
+
+
+def registered_namelist_schema(
+    schema: type[RomsNamelistBase],
+) -> type[RomsNamelistBase]:
+    """The schema of :data:`NAMELIST_SCHEMA_REGISTRY` that `schema`, as
+    :func:`namelist_schema_for_ref` returns it, stands for: the last entry for
+    :data:`UNRELEASED_NAMELIST_SCHEMA`, `schema` itself otherwise.
+
+    For a consumer keyed by registered schemas, which has nothing of its own for the
+    unreleased-ref schema.
+    """
+    if schema is UNRELEASED_NAMELIST_SCHEMA:
+        return NAMELIST_SCHEMA_REGISTRY[-1][2]
+    return schema
 
 
 @functools.cache

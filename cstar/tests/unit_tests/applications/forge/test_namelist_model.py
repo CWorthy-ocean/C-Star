@@ -1379,6 +1379,22 @@ def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
     assert cls is RunTimeSettingsV0_18_0
 
 
+def test_run_time_settings_for_ref_unregistered_subclass_raises(monkeypatch):
+    """A tier a later C-Star adds on top of 0.18.0 and Forge forgot is refused, not
+    mapped to 0.18.0 as its base.
+    """
+
+    class _ForgottenTier(RomsNamelistV0_18_0):
+        pass
+
+    monkeypatch.setattr(
+        "cstar.applications.forge.namelist_model.namelist_schema_for_ref",
+        lambda ref: _ForgottenTier,
+    )
+    with pytest.raises(ValueError, match="no matching\\s+run-time settings model"):
+        run_time_settings_for_ref("9.9.9")
+
+
 def test_run_time_settings_for_ref_empty_string_selects_legacy():
     """`""` means "no ref" (callers pass ``commit or branch``, and a hand-edited
     blueprint can carry ``commit: null`` + ``branch: ""``) -- it must select the

@@ -10,6 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from cstar.base.utils import deep_merge
 from cstar.roms.namelist import (
     FS_MODE_SPLIT,
     MAX_NML_TRACERS,
@@ -60,6 +61,7 @@ from cstar.roms.namelist import (
     namelist_schema_named,
     namelist_schema_release,
     offline_settings_problems,
+    registered_namelist_schema,
     release_ref_for_remote,
     tracer_advection_problems,
 )
@@ -2758,7 +2760,6 @@ def test_offline_template_validates_and_its_defaults_equal_the_group():
     nml = RomsNamelistOfflineV0_18_0.read(OFFLINE_0_18_NAMELIST)
     template = _fixture_dict(OFFLINE_0_18_NAMELIST)["offline_settings"]
     assert nml.offline_settings == OfflineSettings()
-    assert nml.offline_settings is not None
     assert nml.offline_settings.model_dump() == template
     assert set(OfflineSettings.model_fields) == set(
         _template_notes(OFFLINE_0_18_NAMELIST)[1]["offline_settings"]
@@ -2766,18 +2767,25 @@ def test_offline_template_validates_and_its_defaults_equal_the_group():
 
 
 def test_offline_template_round_trips(tmp_path):
-    """The group is written lowercase and reads back equal."""
+    """The template round trips; the group, written once it differs from its
+    defaults, is lowercase and reads back equal.
+    """
     nml = RomsNamelistOfflineV0_18_0.read(OFFLINE_0_18_NAMELIST)
     out = tmp_path / "namelist.nml"
     nml.write(out)
-    assert "offline_settings" in f90nml.read(str(out))
+    assert RomsNamelistOfflineV0_18_0.read(out) == nml
+    nml.offline_settings.offline_time_name = "time"
+    nml.write(out)
+    assert f90nml.read(str(out))["offline_settings"]["offline_time_name"] == "time"
     assert RomsNamelistOfflineV0_18_0.read(out) == nml
 
 
-def test_offline_group_absent_is_none_and_not_written(tmp_path):
-    """An absent group means offline off: it is `None` and nothing is written."""
+def test_offline_group_absent_holds_the_defaults_and_is_not_written(tmp_path):
+    """An absent group means offline off: it holds the defaults and, equal to them,
+    is not written.
+    """
     nml = RomsNamelistOfflineV0_18_0.model_validate(_minimal_v0_18_0())
-    assert nml.offline_settings is None
+    assert nml.offline_settings == OfflineSettings()
     assert "offline_settings" not in nml.to_f90nml_dict()
     out = tmp_path / "namelist.nml"
     nml.write(out)
@@ -2795,15 +2803,19 @@ def test_offline_names_are_the_0_18_0_template_plus_the_group():
     ) | {"offline_settings"}
 
 
-def test_release_schemas_refuse_the_offline_group():
-    """A pin on a release keeps the release schema, which stops on the group as
-    ucla-roms of that release does.
+@pytest.mark.filterwarnings("ignore:ucla-roms release")
+@pytest.mark.parametrize("checkout_target", ["0.18.0", "v0.18.0", "0.18.2"])
+def test_a_release_pin_keeps_the_release_schema_which_refuses_the_group(
+    checkout_target,
+):
+    """A release tag keeps its release's schema, which stops on the group as
+    ucla-roms of that release does, in a namelist and as an override.
     """
+    schema = namelist_schema_for_ref(checkout_target)
+    assert schema is RomsNamelistV0_18_0
     with pytest.raises(ValidationError, match="offline_settings"):
-        RomsNamelistV0_18_0.read(OFFLINE_0_18_NAMELIST)
-    assert RomsNamelistV0_18_0.unknown_override_keys(
-        {"offline_settings": {"offline": True}}
-    )
+        schema.read(OFFLINE_0_18_NAMELIST)
+    assert schema.unknown_override_keys({"offline_settings": {"offline": True}})
 
 
 def test_offline_group_is_a_known_override_on_the_offline_schema():
@@ -2819,23 +2831,33 @@ def test_offline_group_is_a_known_override_on_the_offline_schema():
     assert "offline_box_file" in unknown[0]
 
 
-def test_offline_override_turns_the_group_on():
-    """The overrides merge into an absent group the way a simulation applies them."""
-    from cstar.base.utils import deep_merge
-
-    nml = RomsNamelistOfflineV0_18_0.model_validate(_offline_namelist())
+def test_offline_override_merges_into_an_absent_group():
+    """An override of `offline_settings` merges onto the defaults of an absent
+    group, as a simulation layers `namelist_overrides`.
+    """
     base = RomsNamelistOfflineV0_18_0.model_validate(_minimal_v0_18_0())
     merged = RomsNamelistOfflineV0_18_0.model_validate(
         deep_merge(
             base.model_dump(),
-            {"offline_settings": {"offline": False, "offline_zeta_mode": "carry"}},
+            {"offline_settings": {"offline_zeta_mode": "carry"}},
             replace_lists=True,
         )
     )
-    assert merged.offline_settings is not None
     assert merged.offline_settings.offline_zeta_mode == "carry"
-    assert nml.offline_settings is not None
-    assert nml.offline_settings.offline is True
+    assert merged.offline_settings.offline is False
+
+
+def test_offline_ndtfast_may_be_left_out_only_with_offline_on():
+    """ROMS does not use `ndtfast` offline, so it is not required there; online it
+    still is.
+    """
+    data = _offline_namelist()
+    data["time_stepping"] = {"ntimes": 20, "dt": 40}
+    nml = RomsNamelistOfflineV0_18_0.model_validate(data)
+    assert nml.time_stepping.ndtfast is None
+    data["offline_settings"] = {"offline": False}
+    with pytest.raises(ValidationError, match="time_stepping.ndtfast is required"):
+        RomsNamelistOfflineV0_18_0.model_validate(data)
 
 
 def test_offline_zeta_mode_and_relaxation_are_checked_where_set():
@@ -2845,12 +2867,6 @@ def test_offline_zeta_mode_and_relaxation_are_checked_where_set():
     with pytest.raises(ValidationError, match="offline_relax_zeta"):
         OfflineSettings(offline_relax_zeta=-1.0)
     assert OfflineSettings(offline_relax_zeta=0.0).offline_relax_zeta == 0.0
-
-
-def test_offline_minimal_namelist_is_accepted():
-    """The helper's namelist, which every stop test changes by one setting, loads."""
-    nml = RomsNamelistOfflineV0_18_0.model_validate(_offline_namelist())
-    assert offline_settings_problems(nml.offline_settings, nml) == []
 
 
 OFFLINE_STOPS = [
@@ -3002,13 +3018,11 @@ def test_offline_stops_are_silent_with_offline_off(changes, message):
     off = RomsNamelistOfflineV0_18_0.model_validate(
         _offline_case(changes, offline=False)
     )
-    assert off.offline_settings is not None
     assert offline_settings_problems(off.offline_settings, off) == []
     absent = _offline_case(changes, offline=True)
     del absent["offline_settings"]
     nml = RomsNamelistOfflineV0_18_0.model_validate(absent)
-    assert nml.offline_settings is None
-    assert offline_settings_problems(None, nml) == []
+    assert offline_settings_problems(nml.offline_settings, nml) == []
 
 
 def test_offline_reports_every_stop_at_once():
@@ -3034,7 +3048,6 @@ def test_offline_flux_cor_with_carry_and_no_bulk_forcing_is_accepted():
             }
         )
     )
-    assert nml.offline_settings is not None
     assert nml.offline_settings.offline_flux_cor is True
 
 
@@ -3046,18 +3059,6 @@ def test_offline_cdr_lite_tracers_count_as_tracers_to_step():
                 param_settings={**V0_17_0_REQUIRED["param_settings"], key: 1}
             )
         )
-
-
-@pytest.mark.filterwarnings("ignore:ucla-roms release")
-@pytest.mark.parametrize("checkout_target", ["0.18.0", "v0.18.0", "0.18.2"])
-def test_a_release_pin_keeps_the_release_schema_and_refuses_the_group(
-    checkout_target,
-):
-    """A release tag does not take the offline schema."""
-    schema = namelist_schema_for_ref(checkout_target)
-    assert schema is RomsNamelistV0_18_0
-    with pytest.raises(ValidationError, match="offline_settings"):
-        schema.model_validate(_offline_namelist())
 
 
 def test_a_commit_hash_resolved_to_0_18_0_keeps_the_release_schema():
@@ -3072,15 +3073,28 @@ def test_a_commit_hash_resolved_to_0_18_0_keeps_the_release_schema():
     assert schema is RomsNamelistV0_18_0
 
 
-def test_unreleased_schema_is_found_by_name_and_has_its_bases_release():
-    """A build records the schema's class name and reads it back; the schema orders
-    as its registered ancestor, 0.18.0.
-    """
+def test_unreleased_schema_is_found_by_name():
+    """A build records the schema's class name and reads it back."""
     assert namelist_schema_named("RomsNamelistOfflineV0_18_0") is (
         RomsNamelistOfflineV0_18_0
     )
     assert namelist_schema_named("RomsNamelistV0_18_0") is RomsNamelistV0_18_0
+
+
+def test_unreleased_schema_orders_as_its_registered_base():
+    """It is not in the registry; it takes the release of its base, 0.18.0."""
     assert namelist_schema_release(RomsNamelistOfflineV0_18_0) == (0, 18, 0)
     assert all(
         cls is not RomsNamelistOfflineV0_18_0 for _, _, cls in NAMELIST_SCHEMA_REGISTRY
     )
+
+
+def test_unreleased_schema_subclasses_the_last_registry_entry():
+    """`registered_namelist_schema` maps the unreleased schema to the last entry."""
+    last = NAMELIST_SCHEMA_REGISTRY[-1][2]
+    assert issubclass(UNRELEASED_NAMELIST_SCHEMA, last), (
+        f"the registry's last entry is now {last.__name__}: rebase the offline "
+        "schema (RomsNamelistOfflineV0_18_0) on the new tier"
+    )
+    assert registered_namelist_schema(UNRELEASED_NAMELIST_SCHEMA) is last
+    assert registered_namelist_schema(last) is last

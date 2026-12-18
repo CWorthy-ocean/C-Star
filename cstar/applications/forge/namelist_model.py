@@ -85,6 +85,7 @@ from cstar.roms.namelist import (
     is_commit_hash,
     namelist_schema_for_ref,
     namelist_schema_release,
+    registered_namelist_schema,
     roms_version_from_ref,
     tracer_advection_problems,
 )
@@ -3738,20 +3739,17 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         unparseable), or is a release newer than
         :data:`cstar.roms.namelist.NEWEST_KNOWN_UCLA_ROMS` — the latest known
         schema is used in both cases (for a branch name or other non-release
-        tag, :data:`cstar.roms.namelist.UNRELEASED_NAMELIST_SCHEMA`, which takes
-        the settings of the 0.18.0 tier).
+        tag, :data:`cstar.roms.namelist.UNRELEASED_NAMELIST_SCHEMA`, whose settings are
+        those of the last registered tier).
     """
     # Falsy covers "" as well as None: a hand-edited blueprint can carry
     # commit=null + branch="", and callers pass `commit or branch` — an empty
     # string must mean "no ref" (legacy), not "unparseable ref" (latest).
     if not roms_ref:
         return RunTimeSettings
-    schema = namelist_schema_for_ref(roms_ref)
-    # A schema that extends a registered one (the unreleased-ref schema) takes
-    # that one's settings: it adds no Forge setting.
-    for klass in schema.__mro__:
-        if klass in _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA:
-            return _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[klass]
+    schema = registered_namelist_schema(namelist_schema_for_ref(roms_ref))
+    if schema in _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA:
+        return _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[schema]
     # C-Star is installed from its main branch, so its schema registry can
     # grow a new version before forge maps it — fail with the fix, not a
     # bare KeyError.

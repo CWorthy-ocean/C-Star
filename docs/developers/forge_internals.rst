@@ -558,8 +558,12 @@ older ROMS stops on a key it doesn't know.
   GPU target (experimental)`_).
   ``namelist_schema_for_ref`` picks the tier for a ucla-roms pin: a release tag
   selects that release; a commit hash the release it descends from (``git
-  describe``); a branch, an unresolvable hash, or a release newer than
-  ``NEWEST_KNOWN_UCLA_ROMS`` gets the newest tier with a warning.
+  describe``); an unresolvable hash, or a release newer than
+  ``NEWEST_KNOWN_UCLA_ROMS``, gets the newest tier with a warning; a branch or
+  another ref that is not a release tag gets ``UNRELEASED_NAMELIST_SCHEMA``
+  (``RomsNamelistOfflineV0_18_0``, the 0.18.0 tier plus ``&OFFLINE_SETTINGS``),
+  with a warning, and Forge uses the settings of the newest registered tier for it
+  (``registered_namelist_schema``).
 - **Forge** mirrors the tiers in ``namelist_model.py`` (``RunTimeSettings`` through
   ``RunTimeSettingsV0_18_0``), selected by ``run_time_settings_for_ref``. C-Star's
   registry is the single source of the version boundaries. Forge has no ucla-roms
