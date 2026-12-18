@@ -79,7 +79,6 @@ directory name is the blueprint name, slugified):
 .. code-block:: text
 
    input_data/            grid, initial conditions and forcing netCDF files
-   builds/compile-time/   cppdefs.opt
    builds/run-time/       namelist.nml, marbl_in
    blueprints/            B_<name>.yaml and its settings sidecar
    output/                a copy of B_<name>.yaml

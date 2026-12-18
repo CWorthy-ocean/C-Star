@@ -193,7 +193,7 @@ consistency check.
 :ref:`blueprints-cdr-metrics-nested` explains the diagnostic.
 
 At the child's end (2012-01-03 06:00), a reference run with ucla-roms 0.13.0
-and roms-tools 5.3.0 gave these combined values (rounded):
+and roms-tools 5.5.0 gave these combined values (rounded):
 
 .. list-table::
    :header-rows: 1
@@ -203,18 +203,18 @@ and roms-tools 5.3.0 gave these combined values (rounded):
      - From the flux
      - From the DIC difference
    * - CO2 uptake (tonnes)
-     - 5.03
-     - 5.03
+     - 4.93
+     - 4.93
    * - CDR efficiency
-     - 0.0040
-     - 0.0040
+     - 0.0039
+     - 0.0039
 
-``closure_residual`` was below 0.001 tonnes, and
-``parent_up_DIC_difference_inside_child`` was 0.08 tonnes. Your numbers should
+``closure_residual`` was -0.0006 tonnes, and
+``parent_up_DIC_difference_inside_child`` was 0.05 tonnes. Your numbers should
 be close to these but need not match them exactly.
 
 .. figure:: ../images/nest-tiny-metrics.png
-   :alt: Combined CDR efficiency and CO2 uptake against time. The flux and DIC-difference curves overlap and reach about 5 tonnes; the child's flux-based uptake levels off near 3.8 tonnes while parent_up's rises to about 1.3 tonnes
+   :alt: Combined CDR efficiency and CO2 uptake against time. The flux and DIC-difference curves overlap and reach about 4.9 tonnes; the child's flux-based uptake levels off near 3.7 tonnes while parent_up's rises to about 1.2 tonnes
    :width: 90%
 
    ``cdr_metrics.png`` from the reference run. Top: the combined efficiency,
@@ -227,14 +227,14 @@ Each domain's own series show the hand-off. Until about midday on the 2nd the
 alkalinity stays in the child, and its two uptake curves rise together. Then
 the current carries the alkalinity east across the child's boundary, and the
 two views part. The DIC difference counts the perturbation where it is now, so
-the child's falls back to zero as its DIC leaves, and ``parent_up``'s rises to
-nearly the whole 5 tonnes. The flux counts where the CO2 entered the ocean, so
-the child keeps the 3.8 tonnes it took up while it held the alkalinity, and
-``parent_up`` adds 1.3 tonnes after it arrives. Summed over both domains the
-two views agree, which is what ``closure_residual`` checks.
+the child's falls back almost to zero as its DIC leaves, and ``parent_up``'s
+rises to nearly the whole 4.9 tonnes. The flux counts where the CO2 entered the
+ocean, so the child keeps the 3.7 tonnes it took up while it held the
+alkalinity, and ``parent_up`` adds 1.2 tonnes after it arrives. Summed over both
+domains the two views agree, which is what ``closure_residual`` checks.
 
 .. figure:: ../images/nest-tiny-domain-uptake.png
-   :alt: Two panels of CO2 uptake against time. Child: the flux-based curve rises to 3.8 tonnes and levels off; the DIC-based curve peaks near 2.6 tonnes and falls back to zero. parent_up: the flux-based curve rises to 1.3 tonnes and the DIC-based curve to 5.1 tonnes, both starting around midday
+   :alt: Two panels of CO2 uptake against time. Child: the flux-based curve rises to 3.7 tonnes and levels off; the DIC-based curve peaks near 2.5 tonnes and falls back almost to zero. parent_up: the flux-based curve rises to 1.2 tonnes and the DIC-based curve to 4.8 tonnes, both starting around midday
    :width: 100%
 
    Each domain's CO2 uptake in the reference run, from the CO2 flux (solid) and
