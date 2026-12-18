@@ -415,3 +415,215 @@ def test_live_step_blueprint_anchors_relative_locations(
     assert str(blueprint.forcing.boundary.data[0].location) == str(
         tmp_path / "data" / "boundary.nc"
     )
+
+
+@pytest.fixture
+def chain_workplan(tmp_path: Path) -> Workplan:
+    """A forge step, then a three-segment chain flagged for one array, then a plain step."""
+    bp_path = tmp_path / "blueprint.yaml"
+    bp_path.touch()
+    array = {"scheduler": {"chain_submission": "array"}}
+
+    def step(name: str, after: str | None, **kwargs: t.Any) -> Step:
+        return Step(
+            name=name,
+            application=APP_NAME,
+            blueprint=bp_path.as_posix(),
+            depends_on=[after] if after else [],
+            **kwargs,
+        )
+
+    return Workplan(
+        name="chain",
+        description="A chain of segments submitted as one job array.",
+        steps=[
+            step("seg-1", None, compute_overrides=array),
+            step("seg-2", "seg-1", compute_overrides=array),
+            step("seg-3", "seg-2", compute_overrides=array),
+            step("after", "seg-3"),
+        ],
+    )
+
+
+def _chain_launcher(
+    outcomes: Mapping[str, Status] | None = None,
+) -> tuple[mock.AsyncMock, mock.AsyncMock, mock.AsyncMock]:
+    """Create `launch`, `launch_chain` and `cancel` doubles; the chain's tasks
+    report the scripted outcome of each step (Submitted by default).
+    """
+    outcomes = outcomes or {}
+    launch, cancel = _scripted_launcher(outcomes)
+
+    async def launch_chain(
+        steps: list[LiveStep], dependencies: list[ProcessHandle], *, run_uuid: str
+    ) -> list[Task[ProcessHandle]]:
+        return [
+            Task(
+                step=s,
+                handle=ProcessHandle(
+                    pid=f"77_{k}",
+                    name=s.name,
+                    run_id="r",
+                    status=outcomes.get(s.name, Status.Submitted),
+                ),
+            )
+            for k, s in enumerate(steps, start=1)
+        ]
+
+    return launch, mock.AsyncMock(side_effect=launch_chain), cancel
+
+
+async def test_chain_head_launches_every_member_and_closes_them(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify the head's `process_node` launches the chain once, records a task and
+    the sentinel callback for every member, and closes them, so the passes that
+    follow open only the step behind the chain.
+    """
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="uuid-1")
+    on_launched = mock.AsyncMock()
+    orchestrator.set_callback("launched", on_launched)
+    launch, launch_chain, cancel = _chain_launcher()
+
+    assert orchestrator.get_open_nodes() == {"seg-1": Status.Unsubmitted}
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+        mock.patch.object(LocalLauncher, "cancel", cancel),
+    ):
+        task = await orchestrator.process_node("seg-1")
+        assert task is not None
+        assert task.handle.pid == "77_1"
+
+        launch_chain.assert_awaited_once()
+        assert launch_chain.await_args is not None
+        steps, dependencies = launch_chain.await_args.args
+        assert [s.name for s in steps] == ["seg-1", "seg-2", "seg-3"]
+        assert dependencies == []
+        assert launch_chain.await_args.kwargs == {"run_uuid": "uuid-1"}
+
+        for k, name in enumerate(("seg-1", "seg-2", "seg-3"), start=1):
+            stored = planner.retrieve(name, KEY_TASK)
+            assert stored is not None
+            assert stored.handle.pid == f"77_{k}"
+            assert stored.handle.run_uuid == "uuid-1"
+        assert [c.args[0].pid for c in on_launched.await_args_list] == [
+            "77_1",
+            "77_2",
+            "77_3",
+        ]
+
+        # members are never open, before or after the pass that closes them
+        assert set(orchestrator.get_closed_nodes()) == {"seg-1", "seg-2", "seg-3"}
+        await orchestrator.update_planner_state("seg-1", task)
+        assert orchestrator.get_open_nodes() == {"after": Status.Unsubmitted}
+
+    launch.assert_not_awaited()
+
+
+async def test_a_chain_member_is_launched_by_the_head_only(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify a member other than the head is refused, not launched on its own."""
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="")
+    launch, launch_chain, _ = _chain_launcher()
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+        pytest.raises(RuntimeError, match="seg-1"),
+    ):
+        await orchestrator.process_node("seg-2")
+
+    launch.assert_not_awaited()
+    launch_chain.assert_not_awaited()
+
+
+async def test_run_never_reopens_chain_members(chain_workplan: Workplan) -> None:
+    """Verify one pass launches the chain, reports every member, and the next
+    pass launches the step behind it, never a member again.
+    """
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="")
+    launch, launch_chain, cancel = _chain_launcher()
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+        mock.patch.object(LocalLauncher, "cancel", cancel),
+    ):
+        first = await orchestrator.run()
+        second = await orchestrator.run()
+        third = await orchestrator.run()
+
+    assert first == dict.fromkeys(("seg-1", "seg-2", "seg-3"), Status.Submitted)
+    assert second == {"after": Status.Running}
+    # nothing is left to open: the pass only reports every node as closed
+    assert third == dict.fromkeys(("seg-1", "seg-2", "seg-3", "after"), Status.Done)
+    launch_chain.assert_awaited_once()
+    assert _launched(launch) == ["after"]
+
+
+async def test_run_cancels_every_member_of_a_chain_when_a_step_fails(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify a failure found at launch cancels the tasks of every chain member
+    launched in the pass, not only the head's.
+    """
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="")
+    launch, launch_chain, cancel = _chain_launcher({"seg-3": Status.Failed})
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+        mock.patch.object(LocalLauncher, "cancel", cancel),
+    ):
+        result = await orchestrator.run()
+
+    assert sorted(c.args[0].step.name for c in cancel.await_args_list) == [
+        "seg-1",
+        "seg-2",
+    ]
+    assert result == {
+        "seg-1": Status.Cancelled,
+        "seg-2": Status.Cancelled,
+        "seg-3": Status.Failed,
+    }
+    assert planner.retrieve("seg-2", KEY_STATUS) == Status.Cancelled
+
+
+async def test_a_launcher_without_chains_refuses_launch_chain(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify the default `launch_chain` raises, so no launcher submits a chain by accident."""
+    planner = Planner(chain_workplan)
+    steps = [t.cast("LiveStep", planner.retrieve(n, KEY_STEP)) for n in ("seg-1",)]
+
+    with pytest.raises(NotImplementedError, match="local"):
+        await LocalLauncher.launch_chain(steps, [], run_uuid="")
+
+
+async def test_a_pre_run_plan_launches_flagged_steps_one_by_one(
+    chain_workplan: Workplan,
+) -> None:
+    """Verify a pre-run runs every step locally, so a flagged chain is not one."""
+    for step in chain_workplan.steps:
+        step.workflow_overrides["pre_run"] = True
+    planner = Planner(chain_workplan)
+    orchestrator = Orchestrator(planner, LocalLauncher(), run_uuid="")
+    launch, launch_chain, _ = _chain_launcher()
+
+    with (
+        mock.patch.object(LocalLauncher, "launch", launch),
+        mock.patch.object(LocalLauncher, "launch_chain", launch_chain),
+    ):
+        task = await orchestrator.process_node("seg-1")
+
+    assert task is not None
+    assert task.handle.pid == "job-seg-1"
+    launch.assert_awaited_once()
+    launch_chain.assert_not_awaited()

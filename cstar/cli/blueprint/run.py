@@ -28,6 +28,11 @@ from cstar.cli.common import (
     report_schema_error,
 )
 from cstar.entrypoint.config import get_service_config
+from cstar.entrypoint.requeue import (
+    RequeueAction,
+    requeue_action,
+    restart_count,
+)
 from cstar.entrypoint.segment_guard import (
     SegmentGuardError,
     SegmentGuardStop,
@@ -55,15 +60,23 @@ from cstar.entrypoint.utils import (
     ARG_VERBOSE,
     ARG_VERBOSE_HELP,
 )
-from cstar.execution.file_system import local_copy
+from cstar.execution.file_system import is_remote_resource, local_copy
 from cstar.execution.handler import ExecutionStatus
-from cstar.orchestration.manifest import finalize_standalone_run
+from cstar.orchestration.manifest import (
+    DOCUMENT_READ_ERRORS,
+    finalize_standalone_run,
+    read_step_progress,
+)
 from cstar.orchestration.models import DeferredBlueprintRef
-from cstar.orchestration.serialization import deserialize, validate_serialized_entity
+from cstar.orchestration.serialization import (
+    deserialize,
+    load_blueprint,
+    validate_serialized_entity,
+)
 from cstar.orchestration.transforms import DirectiveConfig, resolve_deferred_blueprint
 
 if t.TYPE_CHECKING:
-    ...
+    from cstar.applications.core import ApplicationDefinition
 
 
 CMD_NAME: t.Final[str] = "run"
@@ -205,6 +218,61 @@ def directives_callback(path: str | None) -> str | None:
         raise typer.BadParameter(msg) from ex
 
     return path
+
+
+def _requeue_flags(
+    uri: str,
+    app_config: "ApplicationDefinition[t.Any, t.Any]",
+    *,
+    step: str,
+    resume: bool,
+    clobber: bool,
+    pre_run: bool,
+) -> tuple[bool, bool]:
+    """Turn a SLURM requeue of a staged step into a resume.
+
+    SLURM reruns the job script as written, so a requeued step arrives with the
+    flags of its first run, and its own staged directory would stop it or, with
+    `--clobber`, be deleted. See `cstar.entrypoint.requeue`.
+
+    Returns
+    -------
+    tuple[bool, bool]
+        The `resume` and `clobber` flags to run with.
+    """
+    # a `--pre-run` stages and stops, so its rerun has no run to resume
+    if pre_run or restart_count(os.environ) <= 0:
+        return resume, clobber
+    try:
+        with local_copy(uri) as local_path:
+            bp = load_blueprint(
+                local_path, app_config.blueprint, anchor=not is_remote_resource(uri)
+            )
+        progress = read_step_progress(bp.effective_working_dir, tolerant=True)
+    except (*DOCUMENT_READ_ERRORS, ValidationError) as ex:
+        # the run itself reports an unreadable blueprint; no marker means no override
+        log.debug("No requeue decision: cannot read the step's progress marker: %s", ex)
+        return resume, clobber
+
+    action = requeue_action(os.environ, progress, resumable=app_config.resumable)
+    if action is RequeueAction.REFUSE:
+        print(
+            f"Step {step or bp.name!r} was staged by this job "
+            f"({progress.execution.job_id if progress else ''}) before SLURM "
+            f"requeued it, and application {app_config.name!r} cannot resume. "
+            "Not restarting over its output: rerun it with `--clobber` "
+            "(`cstar workplan submit ... --clobber`)."
+        )
+        raise typer.Exit(code=1)
+    if action is RequeueAction.RESUME:
+        log.info(
+            "SLURM requeued this job after it staged step %r: resuming from the "
+            "staged working directory%s.",
+            step or bp.name,
+            " and ignoring --clobber" if clobber else "",
+        )
+        return True, False
+    return resume, clobber
 
 
 @app.command(name=CMD_NAME, help=CMD_HELP)
@@ -358,6 +426,11 @@ def run(
         except CstarError as ex:
             print(f"Unable to apply directives: {ex}")
             raise typer.Exit(code=1) from ex
+
+    # after the directives, which can move the working directory the marker is in
+    resume, clobber = _requeue_flags(
+        uri, app_config, step=step, resume=resume, clobber=clobber, pre_run=pre_run
+    )
 
     request = RunnerRequest(
         uri,

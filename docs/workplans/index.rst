@@ -396,3 +396,70 @@ Bouchet, for example), values the workplan supplies stand in for
 ``CSTAR_SCHEDULER_ACCOUNT`` and ``CSTAR_SCHEDULER_QUEUE``; only the ones it leaves
 out must be set in your environment. See :doc:`../deployments/hpc`.
 
+
+.. _workplan_chain_array:
+
+Submitting a chain as one job array
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A long run split into chained segments (each step depends on the one before)
+normally queues each segment only after the one before ends. On a SLURM
+cluster whose priority is mostly queue age, such as Anvil, a held job gains no
+age, so every segment waits its full queue time. Submitting the chain as one
+throttled job array lets the waiting segments gain age, so they start sooner.
+Where priority comes from fair-share or job size, the gain is smaller.
+
+Set ``chain_submission: array`` on every segment, here through the workplan
+default:
+
+.. code-block:: yaml
+
+    compute_environment:
+      launcher: slurm
+      scheduler:
+        max_walltime: "04:00:00"
+        chain_submission: array   # default: jobs, one job per step
+    steps:
+    - name: seg_1
+      application: hello_world
+      blueprint: hello.yaml
+    - name: seg_2
+      application: hello_world
+      blueprint: hello.yaml
+      depends_on: [seg_1]
+      compute_overrides:
+        scheduler:
+          max_walltime: "06:00:00"   # segments may differ only in walltime
+
+A model chain also links its segments with ``continue-from`` (see
+:doc:`directives`); the ``chunk_steps`` and ``spinup_ramp`` patterns build such
+chains and take ``chain_submission="array"``. Consecutive steps that set the
+option form the chain; a step that does not set it runs as a plain job, before
+or after the chain.
+
+One segment runs at a time, in order, and the array asks for the longest
+walltime of its segments. Each segment keeps its own directory, script and log,
+and ``cstar workplan log`` works as before; each segment's log also names the
+file that holds SLURM's own messages for it, such as a time limit.
+``cstar run show`` lists each segment with its array task, ``<array id>_<k>``.
+
+Before a segment runs, it checks the one before it. If that one failed or was
+cancelled, the segment cancels itself and the later ones, and the run stops;
+``cstar workplan submit --resume`` continues from the failed segment, keeping
+the segments that finished and submitting the rest as a new array. After a node
+failure SLURM runs the failed segment again, resuming it if its inputs were
+already prepared and its application can resume, and the chain continues in
+order; otherwise the chain stops for ``--resume``.
+
+While any segment of the chain is queued or running, ``cstar workplan submit``
+refuses to resume or re-enter the run: wait for it, or run ``cstar run cancel``
+first. If the refusal says some segments are held back, cancel the run.
+
+``cstar workplan check`` refuses a chain that:
+
+- is not submitted by SLURM;
+- has a segment depending on anything but the one before it, so a nested child
+  chain cannot be an array;
+- has segments that differ in more than ``max_walltime``;
+- is longer than the number of jobs the queue lets one user submit, where
+  C-Star can read that limit.

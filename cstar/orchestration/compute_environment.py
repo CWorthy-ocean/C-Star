@@ -40,6 +40,13 @@ Nothing ever read them. They are dropped with a warning so workplans and
 recorded runs written against those templates still load."""
 
 
+ChainSubmission: t.TypeAlias = t.Literal["jobs", "array"]
+"""The values of `SchedulerComputeSpec.chain_submission`."""
+
+KEY_CHAIN_SUBMISSION: t.Final[str] = "chain_submission"
+"""The scheduler key that holds a `ChainSubmission` (the field's name)."""
+
+
 class SchedulerComputeSpec(BaseModel):
     """The resources a step asks of the scheduler launcher that submits it.
 
@@ -49,7 +56,7 @@ class SchedulerComputeSpec(BaseModel):
 
     A launcher that cannot honour a field (an account on a service that has
     none, say) refuses the workplan at `cstar workplan check`; it never drops
-    the field. SLURM and PBS honour every field.
+    the field. SLURM honours every field; PBS refuses `chain_submission`.
     """
 
     num_cpus: int = Field(default=1)
@@ -86,6 +93,15 @@ class SchedulerComputeSpec(BaseModel):
     """The queue (partition or QOS) the job is submitted to."""
     account_name: str = ""
     """The account the job is charged to."""
+    chain_submission: ChainSubmission = "jobs"
+    """How a chain of steps is submitted: `"array"` submits a chain of steps (each
+    step after the first depends only on the one before it) to SLURM as one
+    throttled job array, so the waiting steps gain queue age.
+
+    A single step, or a step not in such a chain, is submitted as a plain job.
+    Only the SLURM launcher accepts `"array"`. Not an attempt setting: a resume
+    never changes it.
+    """
 
     model_config: t.ClassVar[ConfigDict] = ConfigDict(
         extra="forbid", str_strip_whitespace=True

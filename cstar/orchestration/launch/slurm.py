@@ -1,7 +1,9 @@
 import shlex
 import typing as t
 
+from cstar.base.exceptions import CstarExpectationFailed
 from cstar.base.log import get_logger
+from cstar.entrypoint.utils import ARG_AFTER_JOB, ARG_AFTER_STEP_DIR
 from cstar.execution.handler import ExecutionStatus
 from cstar.execution.scheduler_job import (
     SLURM_UNKNOWN_JOB_GRACE,
@@ -9,16 +11,39 @@ from cstar.execution.scheduler_job import (
     get_squeue_states,
     within_unknown_job_grace,
 )
-from cstar.orchestration.launch.common import SchedulerLauncher
-from cstar.orchestration.orchestration import ProcessHandle, Status
-from cstar.system.scheduler import SCHEDULER_SLURM
+from cstar.orchestration.chains import split_reused
+from cstar.orchestration.launch.common import (
+    SchedulerLauncher,
+    keeps_prior_result,
+    stranded_message,
+    warn_of_clobbered_output,
+)
+from cstar.orchestration.orchestration import ProcessHandle, Status, Task
+from cstar.system.scheduler import SCHEDULER_SLURM, parse_walltime
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from cstar.execution.scheduler_job import SlurmBatch
+    from cstar.orchestration.orchestration import LiveStep
 
 log = get_logger(__name__)
+
+PREDECESSOR_TASK: t.Final[str] = '"${SLURM_ARRAY_JOB_ID}_$((SLURM_ARRAY_TASK_ID-1))"'
+"""Shell text that names the array task before the one running it.
+
+Written into a segment's command unquoted, so the job script's shell expands it.
+"""
+
+
+def _longest_walltime(walltimes: "Sequence[str]") -> str:
+    """Return the largest of several walltimes; empty (the queue's maximum) if any is.
+
+    An empty walltime asks for the queue's maximum, which no other walltime exceeds.
+    """
+    if not all(walltimes):
+        return ""
+    return max(walltimes, key=parse_walltime)
 
 
 class SlurmHandle(ProcessHandle):
@@ -39,6 +64,9 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
 
     family: t.ClassVar[str] = SCHEDULER_SLURM
     """The scheduler family this launcher submits to."""
+
+    submits_chains: t.ClassVar[bool] = True
+    """A chain is submitted as one throttled job array (see `launch_chain`)."""
 
     POST_SUBMIT_DELAY: t.ClassVar[float] = 1.0
     """Delay after a submission to ensure status for a SLURM job can be queried."""
@@ -253,3 +281,166 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
     @classmethod
     def handle_klass(cls) -> type[SlurmHandle]:
         return SlurmHandle
+
+    @classmethod
+    async def launch_chain(
+        cls,
+        steps: "Sequence[LiveStep]",
+        dependencies: list[SlurmHandle],
+        *,
+        run_uuid: str,
+    ) -> list[Task[SlurmHandle]]:
+        """Launch the segments of a chain as one throttled SLURM job array.
+
+        Each segment keeps its own script and log. The array's task `k` runs
+        segment `k`, one at a time (`%1`), so a task that waits in the queue
+        gains age, which a job held back by `afterok` does not. Every segment
+        after the first one submitted checks its predecessor when it starts (see
+        `cstar.entrypoint.segment_guard`).
+
+        On a resume the leading segments that finished are reused (their prior
+        handles), and only the rest is submitted, keeping its task numbers. A
+        segment that finished after one that must run again is never rerun by
+        itself: the earlier segment's outputs would no longer match it.
+
+        Parameters
+        ----------
+        steps : Sequence[LiveStep]
+            The segments of the chain, in order.
+        dependencies : list[SlurmHandle]
+            The handles the chain's head waits on.
+        run_uuid : str
+            The uuid of the run's manifest; see `Launcher.launch`.
+
+        Returns
+        -------
+        list[Task[SlurmHandle]]
+            One task per segment, in chain order: those reused, then those
+            submitted, whose handles name their array task (`<array>_<k>`).
+
+        Raises
+        ------
+        CstarExpectationFailed
+            If a segment's prior attempt is still queued or running, or a
+            segment that finished must run again because an earlier one does.
+        """
+        head = steps[0]
+        priors = [await cls._load_prior(step, run_uuid) for step in steps]
+        for step, (_, status) in zip(steps, priors, strict=True):
+            if Status.is_in_progress(status):
+                msg = (
+                    f"Segment {step.name!r} of chain {head.name!r} is still "
+                    f"{status.name} in the queue or running; wait for it to end "
+                    "or run `cstar run cancel`, then resume."
+                )
+                raise CstarExpectationFailed(msg)
+
+        tasks: list[Task[SlurmHandle]] = []
+        for step, (prior, status) in zip(steps, priors, strict=True):
+            if prior is None:
+                break
+            waits_on = dependencies if not tasks else [tasks[-1].handle]
+            reuse, _ = cls._resolve_prior(step, prior, status, waits_on)
+            if not reuse:
+                break
+            prior.status = status
+            tasks.append(Task(step=step, handle=prior))
+
+        skipped = len(tasks)
+        if skipped == len(steps):
+            return tasks
+
+        # the first segment to submit was resolved above; the rest are resolved
+        # here, after refusing any that finished, before anything is written.
+        # These refusals are backstops for the pre-launch check
+        # (`refuse_chain_problems`), which makes the same decision
+        _, stranded = split_reused(
+            [step.name for step in steps],
+            [
+                keeps_prior_result(
+                    status,
+                    clobber=step.clobber,
+                    prior_pre_run=bool(prior and prior.pre_run),
+                    pre_run=step.pre_run,
+                )
+                for step, (prior, status) in zip(steps, priors, strict=True)
+            ],
+        )
+        if stranded:
+            raise CstarExpectationFailed(stranded_message(head.name, stranded[0]))
+        later = list(zip(steps, priors, strict=True))[skipped + 1 :]
+        for step, (prior, status) in later:
+            if prior is not None:
+                cls._resolve_prior(step, prior, status, [])
+
+        tail = list(steps[skipped:])
+        after = dependencies if not tasks else [tasks[-1].handle]
+        after = await cls._prune_completed_dependencies(after)
+
+        run_id = ""
+        computes = []
+        for i, step in enumerate(tail):
+            prior = priors[skipped + i][0]
+            run_id = cls._begin_attempt_log(
+                step,
+                after_pre_run=bool(prior and prior.pre_run and not step.pre_run),
+            )
+            suffix = ""
+            if i > 0:
+                suffix = (
+                    f" {ARG_AFTER_JOB} {PREDECESSOR_TASK} {ARG_AFTER_STEP_DIR} "
+                    f"{shlex.quote(tail[i - 1].working_dir.as_posix())}"
+                )
+            cls.adapt_step(step, [], command_suffix=suffix).save_script()
+            computes.append(cls._get_compute_spec(step))
+
+        first = tail[0]
+        logs_dir = first.fsm.logs_dir
+        first_task = skipped + 1
+        job = cls._create_job(
+            computes[0],
+            commands=cls._dispatch(tail, first_task, logs_dir.as_posix()),
+            script_path=first.working_dir / "array.sh",
+            job_name=head.safe_name,
+            output_file=logs_dir / "array-%A_%a.out",
+            walltime=_longest_walltime([c.max_walltime for c in computes]),
+            depends_on=[d.pid for d in after],
+            array=f"{first_task}-{len(steps)}%1",
+        )
+        array_id, submitted_at = await cls._submit_job(job, f"chain `{head.name}`")
+
+        for k, step in enumerate(tail, start=first_task):
+            handle = cls._new_handle(step, f"{array_id}_{k}", run_id, submitted_at)
+            warn_of_clobbered_output(step, handle, cls.cancel_command(handle.pid))
+            tasks.append(Task(step=step, handle=handle))
+        return tasks
+
+    @staticmethod
+    def _dispatch(tail: "Sequence[LiveStep]", first_task: int, logs_dir: str) -> str:
+        """Compose the job script body that runs the segment an array task stands for.
+
+        Each segment's own script appends to its log, which already holds the
+        attempt's header. The task ends with the segment script's exit code.
+        """
+        slurm_log = (
+            f'"SLURM\'s own messages for this task: "{shlex.quote(logs_dir)}'
+            '"/array-${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out"'
+        )
+        lines = ['case "$SLURM_ARRAY_TASK_ID" in']
+        for k, step in enumerate(tail, start=first_task):
+            log_file = shlex.quote(step.log_path.as_posix())
+            script = shlex.quote(step.script_path.as_posix())
+            lines += [
+                f"{k})",
+                f"  echo {slurm_log} >> {log_file}",
+                f"  bash {script} >> {log_file} 2>&1",
+                "  ;;",
+            ]
+        lines += [
+            "*)",
+            '  echo "array task $SLURM_ARRAY_TASK_ID is not a segment of this chain" >&2',
+            "  exit 1",
+            "  ;;",
+            "esac",
+        ]
+        return "\n".join(lines)

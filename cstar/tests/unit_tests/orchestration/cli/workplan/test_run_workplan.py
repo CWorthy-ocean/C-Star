@@ -62,6 +62,7 @@ from cstar.orchestration.dag_runner import (
     original_workplan_backup,
     prepare_workplan,
     record_attempt_settings,
+    refuse_chain_problems,
     run_dag,
 )
 from cstar.orchestration.launch.local import LocalHandle, LocalLauncher
@@ -5973,3 +5974,113 @@ def test_the_shell_warning_says_what_an_unset_setting_means(
     assert f"{ENV_CSTAR_SCHEDULER_QUEUE} (now unset, recorded 'q1')" in warning
     assert "None" not in warning
     assert "where the workplan sets none" in warning
+
+
+@pytest.mark.parametrize(
+    ("states", "refused"),
+    [
+        pytest.param(
+            {"seg-1": Status.Done, "seg-2": Status.Running, "seg-3": Status.Submitted},
+            True,
+            id="segments-in-flight",
+        ),
+        pytest.param(
+            {"seg-1": Status.Done, "seg-2": Status.Failed},
+            False,
+            id="chain-at-rest",
+        ),
+    ],
+)
+def test_workplan_run_reload_refuses_a_chain_in_flight(
+    tmp_path: Path,
+    mock_run_id: str,
+    states: "Mapping[str, Status]",
+    refused: bool,
+) -> None:
+    """Verify re-entering a run by run-id stops before planning when a segment of
+    a chain submitted as one job array is queued or running, and names them.
+    """
+    bp = tmp_path / "bp.yaml"
+    bp.touch()
+    array = {"scheduler": {"chain_submission": "array"}}
+    steps = [
+        LiveStep.from_step(
+            Step(
+                name=f"seg-{i}",
+                application="hello_world",
+                blueprint=bp.as_posix(),
+                depends_on=[f"seg-{i - 1}"] if i > 1 else [],
+                compute_overrides=array,
+            )
+        )
+        for i in (1, 2, 3)
+    ]
+    lwp = LiveWorkplan(name="chain", description="A chain.", steps=steps)
+    trx_path = tmp_path / "chain_transformed.yaml"
+    assert serialize(trx_path, lwp)
+    run = WorkplanRun(output_path=tmp_path, run_id=mock_run_id)
+    status = DagStatus(
+        dict(states),
+        handles={
+            name: ProcessHandle(
+                pid=f"9_{name[-1]}", name=name, run_id=mock_run_id, status=state
+            )
+            for name, state in states.items()
+        },
+    )
+
+    with (
+        mock.patch(
+            "cstar.cli.workplan.run.handle_run_reloading",
+            mock.AsyncMock(return_value=run),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.get_launcher",
+            return_value=SlurmLauncher(),
+        ),
+        mock.patch.object(SlurmLauncher, "submission_problems", return_value=[]),
+        mock.patch(
+            "cstar.orchestration.chains.get_sysmgr",
+            return_value=mock.Mock(scheduler=None),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.load_run_state",
+            mock.AsyncMock(return_value=status),
+        ),
+        mock.patch(
+            "cstar.orchestration.dag_runner.get_squeue_nice",
+            mock.AsyncMock(return_value={"9_3": 10000}),
+        ),
+        mock.patch(
+            "cstar.cli.workplan.run.refuse_chain_problems",
+            wraps=refuse_chain_problems,
+        ) as check,
+        mock.patch("cstar.cli.workplan.run.check_attempt_settings"),
+        mock.patch(
+            "cstar.cli.workplan.run.load_external_runs",
+            mock.AsyncMock(return_value=mock.Mock(tasks=mock.Mock(return_value={}))),
+        ),
+        mock.patch("cstar.cli.workplan.run.exit_on_external_problems"),
+        mock.patch("cstar.cli.workplan.run.report_orphans"),
+        mock.patch("cstar.cli.workplan.run.run_dag", mock.AsyncMock()) as mock_run_dag,
+        mock.patch(
+            "cstar.cli.workplan.run.ExecutiveRunSummary.from_run",
+            mock.AsyncMock(side_effect=RuntimeError("summary")),
+        ),
+    ):
+        result = CliRunner().invoke(app, ["--run-id", mock_run_id], color=False)
+
+    check.assert_awaited_once()  # the one chain check of this re-entry
+    output = _flat(result.output)
+    if refused:
+        assert result.exit_code == 1, result.output
+        assert "'seg-2' (Running, job 9_2)" in output
+        assert (
+            "'seg-3' (Submitted, job 9_3, held back at a lowered priority (nice 10000)"
+            in output
+        )
+        assert "'seg-1' (" not in output
+        assert "cstar run cancel" in output
+        mock_run_dag.assert_not_awaited()
+    else:
+        mock_run_dag.assert_awaited_once()

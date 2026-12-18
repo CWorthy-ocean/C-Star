@@ -12,6 +12,7 @@ from cstar.orchestration.launch.common import SchedulerLauncher
 from cstar.orchestration.launch.local import LocalLauncher
 from cstar.orchestration.launch.pbs import PBSLauncher
 from cstar.orchestration.launch.slurm import SlurmLauncher
+from cstar.system.manager import get_sysmgr
 
 if t.TYPE_CHECKING:
     from cstar.orchestration.orchestration import Launcher
@@ -42,3 +43,34 @@ LAUNCHER_FOR_FAMILY: t.Final[Mapping[str, type[SchedulerLauncher[t.Any]]]] = {
 }
 """The launcher a workplan uses on a system of each scheduler family, unless it
 names another."""
+
+
+def native_launcher() -> type[SchedulerLauncher[t.Any]] | None:
+    """The launcher for the current system's scheduler family.
+
+    Returns
+    -------
+    type[SchedulerLauncher[Any]] or None
+        `None` when the system has no scheduler, or one C-Star has no launcher for.
+    """
+    scheduler = get_sysmgr().scheduler
+    return LAUNCHER_FOR_FAMILY.get(scheduler.family) if scheduler else None
+
+
+def chosen_launcher(requested: str) -> "type[Launcher[t.Any]]":
+    """The launcher a workplan uses, before the system vets the choice.
+
+    Parameters
+    ----------
+    requested : str
+        The workplan's `compute_environment.launcher`; empty when unset.
+
+    Returns
+    -------
+    type[Launcher[Any]]
+        The launcher `requested` names, else the native launcher, else the local one.
+        `requested` is a name `ComputeEnvironment` has validated.
+    """
+    if requested:
+        return LAUNCHERS[requested]
+    return native_launcher() or LocalLauncher

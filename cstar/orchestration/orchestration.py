@@ -34,6 +34,7 @@ from cstar.execution.file_system import (
     JobFileSystemManager,
     StateDirectoryManager,
 )
+from cstar.orchestration.chains import ArrayChain, find_array_chains
 from cstar.orchestration.formatting import ModelFormatter
 from cstar.orchestration.models import (
     LEGACY_TRANSFORMED_NAME_SUFFIX,
@@ -1049,6 +1050,62 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         """
         ...
 
+    submits_chains: t.ClassVar[bool] = False
+    """Whether `launch_chain` submits a chain of steps as one job; the workplan
+    checks refuse `chain_submission: array` for a launcher that does not."""
+
+    @classmethod
+    def effective_queue(cls, step: Step) -> str:
+        """Name the queue the launcher submits a step to.
+
+        Parameters
+        ----------
+        step : Step
+            The step, with its compute defaults merged.
+
+        Returns
+        -------
+        str
+            The queue the step's settings, the environment and the system pick,
+            as submission resolves them; empty for a launcher with no queues.
+        """
+        return ""
+
+    @classmethod
+    async def launch_chain(
+        cls,
+        steps: "Sequence[LiveStep]",
+        dependencies: list[_THandle],
+        *,
+        run_uuid: str,
+    ) -> list[Task[_THandle]]:
+        """Launch the steps of a chain as one job.
+
+        A launcher that can submit a chain as one job array overrides this; the
+        workplan checks keep a chain from reaching any other.
+
+        Parameters
+        ----------
+        steps : Sequence[LiveStep]
+            The steps of the chain, in order; each depends only on the one before.
+        dependencies : list[_THandle]
+            The handles the first step waits on.
+        run_uuid : str
+            The uuid of the run's manifest; see `launch`.
+
+        Returns
+        -------
+        list[Task[_THandle]]
+            One task per step, in chain order.
+
+        Raises
+        ------
+        NotImplementedError
+            If the launcher cannot submit a chain as one job.
+        """
+        msg = f"The {cls.name} launcher cannot submit a chain of steps as one job"
+        raise NotImplementedError(msg)
+
     @classmethod
     async def query_status(
         cls,
@@ -1230,6 +1287,9 @@ class Orchestrator(LoggingMixin):
     _on_launched: Callable[[ProcessHandle], Awaitable[None]] | None = None
     """A callback to be executed when the orchestrator launches a task."""
 
+    _chains: dict[str, ArrayChain]
+    """The chains launched as one job, by the name of each member step."""
+
     def __init__(
         self, planner: Planner, launcher: Launcher[t.Any], *, run_uuid: str
     ) -> None:
@@ -1247,6 +1307,20 @@ class Orchestrator(LoggingMixin):
         self.planner = planner
         self.launcher = launcher
         self.run_uuid = run_uuid
+        self._chains = self._find_chains(planner)
+
+    @staticmethod
+    def _find_chains(planner: Planner) -> dict[str, ArrayChain]:
+        """Find the chains the plan submits as one job array, by each member's name.
+
+        The planner's steps are the transformed workplan's, which carry the
+        merged compute defaults `find_array_chains` reads. A pre-run runs every
+        step locally, so none is a chain.
+        """
+        if planner.workplan.pre_run:
+            return {}
+        chains, _ = find_array_chains(planner.workplan.steps)
+        return {name: chain for chain in chains for name in chain.members}
 
     def get_open_nodes(self) -> Mapping[str, Status] | None:
         """Retrieve the set of unscheduled task nodes that are ready to launch.
@@ -1363,12 +1437,18 @@ class Orchestrator(LoggingMixin):
         ValueError
             If the node does not identify a step.
         RuntimeError
-            If the node's task was already launched.
+            If the node's task was already launched, or the node is a chain
+            member other than the head, which launches with the head.
         """
         step = self.planner.retrieve(node, KEY_STEP, None)
         if step is None:
             msg = f"Unable to process. Invalid node identifier supplied: {node}"
             raise ValueError(msg)
+
+        if (chain := self._chains.get(node)) and node != chain.head:
+            # launched with the head, never opened
+            msg = f"Step {step.name!r} is launched with its chain's head {chain.head!r}"
+            raise RuntimeError(msg)
 
         if self.planner.retrieve(node, KEY_TASK) is not None:
             # a launched node must be closed before the next pass
@@ -1380,17 +1460,49 @@ class Orchestrator(LoggingMixin):
             # prerequisite tasks weren't all started, yet.
             return None
 
+        if chain := self._chains.get(node):
+            return await self._launch_chain(chain, step, dependencies)
+
         task = await self.launcher.launch(step, dependencies, run_uuid=self.run_uuid)
+        await self._record_launch(node, task)
+        return task
+
+    async def _record_launch(self, node: str, task: Task[ProcessHandle]) -> None:
+        """Keep a launched task on its node and report its handle."""
         # an adopted handle written before uuids were recorded joins this run
         task.handle.run_uuid = self.run_uuid or task.handle.run_uuid
         self.planner.store(node, KEY_TASK, task)
-        self.log.info(f"Launched step: {step.name}")
+        self.log.info(f"Launched step: {task.step.name}")
 
         if self._on_launched:
             await self._on_launched(task.handle)
 
         self.planner.store(node, KEY_STATUS, task.status)
-        return task
+
+    async def _launch_chain(
+        self, chain: ArrayChain, head: LiveStep, dependencies: list[ProcessHandle]
+    ) -> Task[ProcessHandle]:
+        """Launch a chain's steps as one job, from its head.
+
+        The other members are never open nodes, since each waits on the one
+        before it: they are launched and recorded here, and `run` closes them
+        with the head.
+
+        Returns
+        -------
+        Task
+            The head's task.
+        """
+        steps = [head] + [
+            t.cast("LiveStep", self.planner.retrieve(name, KEY_STEP))
+            for name in chain.members[1:]
+        ]
+        tasks = await self.launcher.launch_chain(
+            steps, dependencies, run_uuid=self.run_uuid
+        )
+        for name, task in zip(chain.members, tasks, strict=True):
+            await self._record_launch(name, task)
+        return tasks[0]
 
     async def update_planner_state(
         self, n: str, task: Task[ProcessHandle] | None
@@ -1437,6 +1549,11 @@ class Orchestrator(LoggingMixin):
         exec_results = await asyncio.gather(*exec_tasks)
 
         kvp = dict(zip(open_set.keys(), exec_results))
+        # a chain's members launched with its head and close, or fail, with it
+        for node, task in list(kvp.items()):
+            if task is not None and (chain := self._chains.get(node)):
+                for member in chain.members[1:]:
+                    kvp[member] = self.planner.retrieve(member, KEY_TASK)
         postproc_tasks = [
             asyncio.Task(self.update_planner_state(n, t)) for n, t in kvp.items()
         ]
