@@ -2,6 +2,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 import xarray as xr
 import yaml
@@ -21,17 +22,49 @@ RESUME_LOGGER_NAME = "cstar.applications.ucla_roms.resume"
 """The logger name used by `cstar.applications.ucla_roms.resume`."""
 
 
-def _write_netcdf(path: Path, records: int = 2) -> None:
+NC_FILL_DOUBLE = 9.969209968386869e36
+"""netCDF's default fill value for a double: what an unwritten `ocean_time` reads."""
+
+
+def _write_netcdf(
+    path: Path,
+    records: int = 2,
+    *,
+    time_written: bool = True,
+    step_written: bool = True,
+    time_units: str = "second",
+) -> None:
     """Write a tiny, real restart file at `path`, creating parents as needed.
 
-    Its `ocean_time` runs along an unlimited `time` dimension, as in the
-    restarts ucla-roms writes, with `records` records: by default the whole
-    pair ROMS starts from; fewer for an attempt that stopped while writing it.
+    Like the restarts ucla-roms writes: `ocean_time` and `time_step` (step
+    number first) along an unlimited `time` dimension, one step of the `dt`
+    global attribute (60 s) apart, with `records` records: by default the whole
+    pair ROMS starts from; fewer for an attempt that stopped between the two.
+    `time_written` or `step_written` false leaves the last record's
+    `ocean_time` at netCDF's fill value or its step number at 0, as an attempt
+    killed while ParallelIO wrote that record's fields leaves them.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    ocean_time = [60.0 * i for i in range(records)]
-    xr.Dataset({"ocean_time": ("time", ocean_time)}).to_netcdf(
-        path, unlimited_dims=["time"]
+    per_unit = 86400.0 if time_units.startswith("day") else 1.0
+    ocean_time = [(378694740.0 + 60.0 * i) / per_unit for i in range(records)]
+    time_step = [[59 + i, i + 1, i + 1, 0, 0, 0] for i in range(records)]
+    if records and not time_written:
+        ocean_time[-1] = NC_FILL_DOUBLE
+    if records and not step_written:
+        time_step[-1][0] = 0
+    xr.Dataset(
+        {
+            "ocean_time": ("time", ocean_time, {"units": time_units}),
+            "time_step": (
+                ("time", "auxil"),
+                np.array(time_step, dtype=np.int32).reshape(records, 6),
+            ),
+        },
+        attrs={"dt": 60.0},
+    ).to_netcdf(
+        path,
+        unlimited_dims=["time"],
+        encoding={"ocean_time": {"_FillValue": None}},
     )
 
 
@@ -188,6 +221,55 @@ class TestFindResumeRestart:
             f"restart {newer} in {tmp_path} skipped: piece "
             f"{_piece_name(newer, '003')} holds 1 of the 2 records ROMS starts from"
         ]
+
+    @pytest.mark.parametrize(
+        ("time_written", "step_written"),
+        [
+            pytest.param(False, False, id="time-and-step-unwritten"),
+            pytest.param(False, True, id="time-unwritten"),
+            pytest.param(True, False, id="step-unwritten"),
+        ],
+    )
+    def test_unfinished_last_record_falls_back_to_the_previous_restart(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        time_written: bool,
+        step_written: bool,
+    ) -> None:
+        """A whole file with two records whose last one is unfinished (its time
+        or step number never written, as a kill during a ParallelIO write
+        leaves it) is skipped with one warning, for the previous restart.
+        """
+        older, newer = "20120101010000", "20120101020000"
+        _write_netcdf(tmp_path / _whole_name(older))
+        _write_netcdf(
+            tmp_path / _whole_name(newer),
+            time_written=time_written,
+            step_written=step_written,
+        )
+
+        with caplog.at_level("WARNING", logger=RESUME_LOGGER_NAME):
+            result = find_resume_restart(tmp_path, expected_pieces=None)
+
+        assert result is not None
+        assert result.formatted_timestamp == older
+        assert [r.message for r in caplog.records] == [
+            f"restart {newer} in {tmp_path} skipped: {_whole_name(newer)} ends "
+            "with an unfinished record (not one time step after the record "
+            "before it)"
+        ]
+
+    def test_times_in_days_are_one_step_apart(self, tmp_path: Path) -> None:
+        """`ocean_time` in days (copied from initial conditions that use days)
+        is compared with `dt` in seconds, so a whole pair is still chosen.
+        """
+        _write_netcdf(tmp_path / _whole_name("20120101010000"), time_units="days")
+
+        result = find_resume_restart(tmp_path, expected_pieces=None)
+
+        assert result is not None
+        assert result.formatted_timestamp == "20120101010000"
 
     @pytest.mark.parametrize("records", [0, 1])
     @pytest.mark.parametrize("expected_pieces", [None, 6])

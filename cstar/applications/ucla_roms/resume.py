@@ -12,11 +12,16 @@ ucla_roms) writes partitioned restart pieces to `temp_output` before
 run with a joined layout (ParallelIO, or a model that always writes whole
 files) writes whole restart files directly to `output`. A restart is only
 usable once every expected piece (or the whole file, for a joined layout) is
-present, opens as netCDF, and holds the record ROMS starts from
-(`RESTART_RECORD`). ucla-roms writes each restart as a pair of records, t - dt
-and then t, into the file named for t, so an attempt that stopped between the
-two (cancelled, killed at its walltime, or crashed) leaves a file that is
-complete by name and readable, but holds only the first record.
+present, opens as netCDF, holds the record ROMS starts from
+(`RESTART_RECORD`), and ends with two records one time step apart. ucla-roms
+writes each restart as a pair of records, t - dt and then t, into the file
+named for t, so an attempt that stopped between the two (cancelled, killed at
+its walltime, or crashed) leaves a file that is complete by name and
+readable, but holds only the first record. With ParallelIO the file counts the
+second record as soon as its first value is written, so an attempt killed
+while writing that record's fields leaves two records; a ucla-roms that writes
+the record's time last (ucla-roms#574) leaves the unfinished record's time
+unset, which the time-step check catches.
 
 The original blueprint is never modified: `resume_blueprint_from_restart`
 reads it, applies the located restart as an `OverrideTransform`, and writes the
@@ -68,12 +73,52 @@ read from the file name) only when the pair is whole.
 """
 
 
+def _ends_one_step_apart(ds: netCDF4.Dataset) -> bool:
+    """Say whether a restart's last two records are one time step apart.
+
+    The check `get_init` makes before an exact restart: the step number
+    (`time_step`, first column) goes up by one, and `ocean_time` goes up by
+    `dt` (the file's `dt` global attribute) to within 1 %. Reads those two
+    values of each and nothing else, unmasked, so a value never written reads
+    as the raw fill value (or 0) and fails. A part whose variable or attribute
+    the file lacks is skipped: roms-marbl-gpu writes no `dt` attribute.
+
+    Parameters
+    ----------
+    ds : netCDF4.Dataset
+        The open restart file, holding at least two records.
+
+    Returns
+    -------
+    bool
+    """
+    ds.set_auto_mask(False)
+
+    if "time_step" in ds.variables:
+        steps = ds["time_step"][-2:, 0]
+        if int(steps[1]) != int(steps[0]) + 1:
+            return False
+
+    if "ocean_time" in ds.variables and "dt" in ds.ncattrs():
+        ocean_time = ds["ocean_time"]
+        units = str(getattr(ocean_time, "units", "")).lower()
+        seconds = 86400.0 if units.startswith("day") else 1.0
+        times = ocean_time[-2:] * seconds
+        dt = float(ds.getncattr("dt"))
+        if not abs(times[1] - times[0] - dt) < 0.01 * dt:
+            return False
+
+    return True
+
+
 def _why_unusable(path: Path) -> str | None:
     """Say why ROMS cannot start from the restart file `path`.
 
-    Reads the file's header only, never its data: the record count is the
-    length of the unlimited dimension, as ucla-roms counts it (0 for a file
-    without one, which no ROMS restart is).
+    Reads the file's header, and the last two values of its `time_step` and
+    `ocean_time`, never its fields: the record count is the length of the
+    unlimited dimension, as ucla-roms counts it (0 for a file without one,
+    which no ROMS restart is), and the last two records must be one time step
+    apart (`_ends_one_step_apart`).
 
     Parameters
     ----------
@@ -94,6 +139,7 @@ def _why_unusable(path: Path) -> str | None:
             records = next(
                 (len(dim) for dim in ds.dimensions.values() if dim.isunlimited()), 0
             )
+            one_step_apart = records >= RESTART_RECORD and _ends_one_step_apart(ds)
     except Exception:
         return f"{path.name} is unreadable"
 
@@ -101,6 +147,12 @@ def _why_unusable(path: Path) -> str | None:
         return (
             f"{path.name} holds {records} of the {RESTART_RECORD} records ROMS "
             "starts from"
+        )
+
+    if not one_step_apart:
+        return (
+            f"{path.name} ends with an unfinished record (not one time step after "
+            "the record before it)"
         )
 
     return None
@@ -115,7 +167,8 @@ def find_resume_restart(
     timestamp is usable when `expected_pieces` is an int and exactly that
     many distinct partition pieces exist for it, or when `expected_pieces` is
     `None` and a whole (unpartitioned) file exists for it, and each of those
-    files opens as netCDF and holds at least `RESTART_RECORD` records. An
+    files opens as netCDF, holds at least `RESTART_RECORD` records, and ends
+    with two records one time step apart. An
     unusable timestamp is skipped with one warning and the search continues
     at the next-newest timestamp.
 
