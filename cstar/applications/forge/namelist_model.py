@@ -3737,7 +3737,9 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
         when `roms_ref` isn't a release tag (branch name, commit hash, or
         unparseable), or is a release newer than
         :data:`cstar.roms.namelist.NEWEST_KNOWN_UCLA_ROMS` — the latest known
-        schema is used in both cases.
+        schema is used in both cases (for a branch name or other non-release
+        tag, :data:`cstar.roms.namelist.UNRELEASED_NAMELIST_SCHEMA`, which takes
+        the settings of the 0.18.0 tier).
     """
     # Falsy covers "" as well as None: a hand-edited blueprint can carry
     # commit=null + branch="", and callers pass `commit or branch` — an empty
@@ -3745,19 +3747,21 @@ def run_time_settings_for_ref(roms_ref: str | None) -> type[_RunTimeSettingsComm
     if not roms_ref:
         return RunTimeSettings
     schema = namelist_schema_for_ref(roms_ref)
-    try:
-        return _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[schema]
-    except KeyError:
-        # C-Star is installed from its main branch, so its schema registry can
-        # grow a new version before forge maps it — fail with the fix, not a
-        # bare KeyError.
-        raise ValueError(
-            f"C-Star selected namelist schema {schema.__name__} for ucla-roms "
-            f"ref {roms_ref!r}, but this cstar-forge version has no matching "
-            f"run-time settings model. Update cstar-forge (add the new variant "
-            f"to _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA) or pin an older "
-            f"ucla-roms release."
-        ) from None
+    # A schema that extends a registered one (the unreleased-ref schema) takes
+    # that one's settings: it adds no Forge setting.
+    for klass in schema.__mro__:
+        if klass in _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA:
+            return _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA[klass]
+    # C-Star is installed from its main branch, so its schema registry can
+    # grow a new version before forge maps it — fail with the fix, not a
+    # bare KeyError.
+    raise ValueError(
+        f"C-Star selected namelist schema {schema.__name__} for ucla-roms "
+        f"ref {roms_ref!r}, but this cstar-forge version has no matching "
+        f"run-time settings model. Update cstar-forge (add the new variant "
+        f"to _RUN_TIME_SETTINGS_BY_NAMELIST_SCHEMA) or pin an older "
+        f"ucla-roms release."
+    )
 
 
 def namelist_ref_for_application(application: str, roms_ref: str | None) -> str | None:

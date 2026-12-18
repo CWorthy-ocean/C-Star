@@ -67,6 +67,13 @@ subclasses:
   ``bulk_tair_height`` and ``bulk_qair_height`` to ``&SURF_FRC_SETTINGS`` and
   ``lmd_vsmooth`` to ``&VERTICAL_MIXING_SETTINGS`` (ucla-roms PRs #568-#571), on
   top of 0.17.0.
+- :class:`RomsNamelistOfflineV0_18_0` — the schema of the unreleased ucla-roms offline
+  branch (``claude/offline-0.18``), based on 0.18.0. Adds the optional
+  ``&OFFLINE_SETTINGS`` group and checks the settings ROMS stops on with
+  ``offline = .true.``. It is not in the registry:
+  :func:`namelist_schema_for_ref` returns it (:data:`UNRELEASED_NAMELIST_SCHEMA`) for a
+  ref that is not a release (a branch name, or a tag that is not ``X.Y.Z``), and a
+  release tag or commit hash keeps its release's schema, which refuses the group.
 
 Later breaking releases add a further ``RomsNamelistV<major>_<minor>_<patch>``
 subclass following the same ``V<major>_<minor>_<patch>`` suffix convention.
@@ -106,7 +113,17 @@ import functools
 import re
 import warnings
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, Self, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Final,
+    Literal,
+    NamedTuple,
+    Self,
+    cast,
+    get_args,
+)
 
 import f90nml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -2378,6 +2395,10 @@ class RomsNamelistBase(BaseModel):
         for group, entries in overrides.items():
             field = cls.model_fields.get(group)
             annotation = field.annotation if field is not None else None
+            # an optional group is typed `Group | None`
+            members = [a for a in get_args(annotation) if a is not type(None)]
+            if len(members) == 1:
+                annotation = members[0]
             if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
                 violations.append(
                     cls._with_retired_hint(f"unknown namelist group {group!r}", group)
@@ -2478,8 +2499,9 @@ class RomsNamelistBase(BaseModel):
         Mirrors ``write_roms_namelist`` by omitting the ``forcing_files`` group
         entirely when ``frcfiles`` is empty, so no empty ``&forcing_files`` group
         is written. A key whose value is ``None`` is left out (it is not set), except
-        where the group names it in ``empty_value_keys``, and so is a group marked
-        ``omitted_at_defaults`` that equals its defaults.
+        where the group names it in ``empty_value_keys``, and so is an optional group
+        that is ``None`` and a group marked ``omitted_at_defaults`` that equals its
+        defaults.
 
         Returns
         -------
@@ -2489,6 +2511,9 @@ class RomsNamelistBase(BaseModel):
         d = self.model_dump()
         for name in list(d):
             model = getattr(self, name)
+            if model is None:
+                del d[name]
+                continue
             if type(model).omitted_at_defaults and model == type(model)():
                 del d[name]
                 continue
@@ -3109,6 +3134,198 @@ class RomsNamelistV0_18_0(RomsNamelistV0_17_0):
         return self
 
 
+# ---- Group of the ucla-roms offline branch (RomsNamelistOfflineV0_18_0) ----
+
+OfflineZetaMode = Literal["diagnose", "carry", "read"]
+"""The free surfaces the offline tracers can be carried on (`offline_zeta_mode`)."""
+
+OFFLINE_STOP_PREFIX: Final = "OFFLINE_SETTINGS: offline = .true. "
+"""Starts every message of :func:`offline_settings_problems`, as it starts ROMS's own."""
+
+
+class OfflineSettings(_NmlGroup):
+    """Offline tracer mode (``&OFFLINE_SETTINGS``, the ucla-roms offline branch): advance
+    only the passive and CDR_LITE tracers on the saved physics (zeta, ubar, vbar, u, v,
+    AKs, temp) of a completed run, read from ``frcfiles``. Optional in ucla-roms: an
+    absent group means ``offline = .false.``.
+
+    ROMS stops on the settings of other groups that offline mode cannot serve;
+    :func:`offline_settings_problems` checks them and
+    :class:`RomsNamelistOfflineV0_18_0` applies it.
+    """
+
+    offline: bool = Field(default=False)
+    """T: offline tracer run on saved physics"""
+    offline_zeta_mode: OfflineZetaMode = Field(default="diagnose")
+    """'diagnose' (saved zeta), 'carry' (zeta of the previous step) or 'read' (no budget)"""
+    offline_relax_zeta: float = Field(default=0.0, ge=0.0)
+    """Relaxation of the diagnosed zeta toward the saved one (1/s, >= 0)"""
+    offline_bulk_frc: bool = Field(default=True)
+    """Recompute rain and evaporation with the bulk formulas (needs surf_frc_type = 'bulk')"""
+    offline_diagnostics: bool = Field(default=True)
+    """Print the OFF-VOL and OFF-INV budgets every ninfo steps"""
+    offline_flux_cor: bool = Field(default=False)
+    """Add the barotropic flux correction du_cor0 from frcfiles (needs 'carry')"""
+    offline_reuse_physics: bool = Field(default=True)
+    """Take the physics at n from the previous step's n+1, not read again (same result)"""
+    offline_read_ts: bool = Field(default=False)
+    """Also read the saved salt each step"""
+    offline_time_name: str = Field(default="ocean_time")
+    """Time variable of the saved physics"""
+    offline_ubar_from_u: bool = Field(default=False)
+    """The physics files hold no ubar, vbar: integrate u, v instead"""
+
+
+def offline_settings_problems(
+    offline: OfflineSettings | None, nml: RomsNamelistV0_18_0
+) -> list[str]:
+    """The settings that stop ucla-roms' offline branch when ``offline = .true.``
+    (``check_offline_settings`` in ``src/namelist_read_mod.F90`` and
+    ``init_tracer_adv`` in ``src/tracer_adv_mod.F90``), given the other groups of `nml`.
+
+    A group that `nml` leaves out holds ROMS's defaults, so it is checked as such.
+    The values of ``offline_zeta_mode`` and ``offline_relax_zeta`` ROMS refuses are
+    refused by their field types.
+
+    Parameters
+    ----------
+    offline : OfflineSettings or None
+        The group to check; ``None`` (an absent group) or ``offline = False`` stops
+        nothing.
+    nml : RomsNamelistV0_18_0
+        The namelist whose other groups the offline settings conflict with.
+
+    Returns
+    -------
+    list[str]
+        One message per problem, each starting :data:`OFFLINE_STOP_PREFIX`; empty
+        when ROMS accepts the settings.
+    """
+    if offline is None or not offline.offline:
+        return []
+    tracer_adv = nml.tracer_advection_settings
+    param = nml.param_settings
+    stops = (
+        (
+            nml.marbl_biogeochemistry_settings.use_marbl,
+            "advances only passive and CDR_LITE tracers: set "
+            "marbl_biogeochemistry_settings.use_marbl = false, or offline = false",
+        ),
+        (
+            nml.implicit_fs.fs_mode == "implicit",
+            "does not work with implicit_fs.fs_mode = 'implicit': offline runs do "
+            "not step the free surface; set fs_mode = 'split' or offline = false",
+        ),
+        (
+            nml.nhmg_settings.nhmg,
+            "does not work with nhmg_settings.nhmg = true: the saved physics is "
+            "not solved again; set nhmg = false or offline = false",
+        ),
+        (
+            nml.extract_data_settings.do_extract,
+            "does not write nesting data: set extract_data_settings.do_extract = "
+            "false or offline = false",
+        ),
+        (
+            nml.pipe_frc_settings.pipe_source,
+            "does not work with pipe_frc_settings.pipe_source = true: set it to "
+            "false or offline = false",
+        ),
+        (
+            nml.cdr_frc_settings.cdr_volume,
+            "does not work with cdr_frc_settings.cdr_volume = true: offline zeta is "
+            "diagnosed from the saved barotropic flux, which has no source volume; "
+            "set cdr_volume = false or offline = false",
+        ),
+        (
+            nml.basic_output_settings.wrt_akt or nml.basic_output_settings.wrt_avg_akt,
+            "keeps one Akt slot, so Akt is not written: set "
+            "basic_output_settings.wrt_akt and wrt_avg_akt to false (both default "
+            "to true)",
+        ),
+        (
+            nml.vertical_mixing_settings.vmix_scheme == "analytical",
+            "does not work with vertical_mixing_settings.vmix_scheme = 'analytical': "
+            "it would overwrite the saved Akt; use 'lmd' or 'background'",
+        ),
+        (
+            offline.offline_bulk_frc and nml.surf_frc_settings.surf_frc_type != "bulk",
+            "with offline_bulk_frc = true needs surf_frc_settings.surf_frc_type = "
+            "'bulk': set offline_bulk_frc = false or surf_frc_type = 'bulk'",
+        ),
+        (
+            nml.sponge_tune_settings.apply_sponge_tune,
+            "does not work with sponge_tune_settings.apply_sponge_tune = true: set "
+            "it to false or offline = false",
+        ),
+        (
+            nml.diagnostics_settings.diag_uv,
+            "does not work with diagnostics_settings.diag_uv = true: set it to "
+            "false or offline = false",
+        ),
+        (
+            nml.diagnostics_settings.diag_trc,
+            "does not work with diagnostics_settings.diag_trc = true: set it to "
+            "false or offline = false",
+        ),
+        (
+            offline.offline_read_ts and not param.salinity,
+            "with offline_read_ts = true reads salt, which needs "
+            "param_settings.salinity = true: set offline_read_ts = false or "
+            "salinity = true",
+        ),
+        (
+            offline.offline_flux_cor and offline.offline_zeta_mode != "carry",
+            "with offline_flux_cor = true needs offline_zeta_mode = 'carry'",
+        ),
+        (
+            offline.offline_flux_cor and offline.offline_bulk_frc,
+            "with offline_flux_cor = true needs offline_bulk_frc = false: the flux "
+            "correction does not yet take rain and evaporation out of the saved "
+            "surface change",
+        ),
+        (
+            nml.numerics_settings.adv_isoneutral,
+            "does not work with numerics_settings.adv_isoneutral = true: the density "
+            "gradients it needs are not computed offline; set it to false",
+        ),
+        (
+            param.nt_passive + 2 * param.nt_cdr_oae + param.nt_cdr_dor <= 0,
+            "has no tracer to step: set param_settings.nt_passive, nt_cdr_oae or "
+            "nt_cdr_dor",
+        ),
+        (
+            tracer_adv.passive_posdef_limit
+            or tracer_adv.passive_horizontal == "mpdata",
+            "does not work with tracer_advection_settings.passive_posdef_limit = "
+            "true or passive_horizontal = 'mpdata': their fluxes bypass the budget "
+            "the offline run reads; use 'u3' or 'hsimt' without the limiter",
+        ),
+    )
+    return [OFFLINE_STOP_PREFIX + message for stopped, message in stops if stopped]
+
+
+class RomsNamelistOfflineV0_18_0(RomsNamelistV0_18_0):
+    """The ROMS namelist schema of the ucla-roms offline branch, based on 0.18.0.
+
+    Adds the optional ``&OFFLINE_SETTINGS`` group (:class:`OfflineSettings`) to the
+    0.18.0 schema. ``None`` is an absent group, which ROMS reads as offline off, and
+    it is not written. The settings ROMS stops on with ``offline = .true.`` are
+    checked by :func:`offline_settings_problems`. See :data:`UNRELEASED_NAMELIST_SCHEMA`
+    for when it is selected.
+    """
+
+    offline_settings: OfflineSettings | None = Field(default=None)
+
+    @model_validator(mode="after")
+    def _check_offline(self) -> Self:
+        """Refuse the settings ROMS stops on when offline mode is on."""
+        problems = offline_settings_problems(self.offline_settings, self)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
 # ---- Schema version selection ----
 
 
@@ -3154,6 +3371,21 @@ NAMELIST_SCHEMA_REGISTRY: tuple[
 # no namelist key (a patch release such as 0.12.1), once checked. Never below the last entry's
 # lower bound.
 NEWEST_KNOWN_UCLA_ROMS: Final[tuple[int, int, int]] = UCLA_ROMS_0_18_0
+
+UNRELEASED_NAMELIST_SCHEMA: Final[type[RomsNamelistBase]] = RomsNamelistOfflineV0_18_0
+"""The schema :func:`namelist_schema_for_ref` selects for a ref that is not a release
+(a branch name, or a tag that is not ``X.Y.Z``), in place of the last registry entry.
+
+It exists for the ucla-roms offline branch (``claude/offline-0.18``), which is
+unreleased and adds ``&OFFLINE_SETTINGS`` to the 0.18.0 namelist; a release
+schema refuses that group. Pin the branch by its name or a non-``X.Y.Z`` tag, never
+by commit hash: a hash resolves to its release tag and takes that release's schema.
+A work-in-progress mechanism: when the branch is released it moves into the
+registry, and this constant goes back to the last registry entry.
+
+It is not in :data:`NAMELIST_SCHEMA_REGISTRY`, which orders releases:
+:func:`namelist_schema_release` gives it the release of its registered base class.
+"""
 
 
 def namelist_schema_release(schema: type[RomsNamelistBase]) -> tuple[int, int, int]:
@@ -3354,8 +3586,9 @@ def namelist_schema_for_ref(
         semantic version (an optional leading ``v`` is stripped first) or is
         a commit hash resolvable to a release tag via `repo_path`. Otherwise
         (`None`, a branch name, an unresolvable hash, or an unparsable
-        string), a `UserWarning` is emitted and the last (most recent)
-        registry entry's class is returned.
+        string), a `UserWarning` is emitted and
+        :data:`UNRELEASED_NAMELIST_SCHEMA` is returned, except for a commit hash,
+        which gets the last (most recent) registry entry's class.
 
     Warns
     -----
@@ -3387,16 +3620,21 @@ def namelist_schema_for_ref(
 
     last_cls = NAMELIST_SCHEMA_REGISTRY[-1][2]
     if version is None:
+        # A hash that did not resolve to a release is no branch: it stays on the
+        # release schema, as a hash that did.
+        unreleased = (
+            last_cls if is_commit_hash(checkout_target) else UNRELEASED_NAMELIST_SCHEMA
+        )
         warnings.warn(
             f"ucla-roms ref {checkout_target!r} is not a release tag; using the "
-            f"latest known namelist schema ({last_cls.__name__}). If this ref "
-            f"contains unreleased breaking namelist changes, C-Star may not "
-            f"match them — use at your own risk. Pin a ucla-roms release tag "
+            f"namelist schema for unreleased ucla-roms ({unreleased.__name__}). If "
+            f"this ref contains unreleased breaking namelist changes, C-Star may "
+            f"not match them — use at your own risk. Pin a ucla-roms release tag "
             f"(e.g. 'v0.5.0') to get version-matched validation.",
             UserWarning,
             stacklevel=2,
         )
-        return last_cls
+        return unreleased
     # A parsed version implies a `checkout_target`; the second test narrows its
     # type. NEWEST_KNOWN_UCLA_ROMS is never below the last entry's lower bound,
     # so a newer release always selects the last entry.
@@ -3417,8 +3655,14 @@ def namelist_schema_named(name: str) -> type[RomsNamelistBase] | None:
     Reads back a schema recorded by its class name (e.g. ``"RomsNamelistV0_12_0"``),
     such as the one a compiled ROMS executable was built for.
     """
-    registered = (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
-    return next((cls for _, _, cls in registered if cls.__name__ == name), None)
+    registered = (
+        *(
+            cls
+            for _, _, cls in (*NAMELIST_SCHEMA_REGISTRY, *GPU_NAMELIST_SCHEMA_REGISTRY)
+        ),
+        UNRELEASED_NAMELIST_SCHEMA,
+    )
+    return next((cls for cls in registered if cls.__name__ == name), None)
 
 
 @functools.cache

@@ -35,6 +35,7 @@ from cstar.roms.input_dataset import ROMSInputDataset, ROMSPartitioning
 from cstar.roms.namelist import (
     NAMELIST_SCHEMA_REGISTRY,
     UCLA_ROMS_0_17_0,
+    UNRELEASED_NAMELIST_SCHEMA,
     CdrLiteSettingsV0_12_0,
     RomsNamelistV0_11_0,
     RomsNamelistV0_17_0,
@@ -71,9 +72,14 @@ REGISTRY_WITH_NEXT_TIER = (
 
 @pytest.fixture
 def registry_with_next_tier() -> Iterator[None]:
-    """This C-Star after an upgrade that added a namelist schema."""
-    with mock.patch(
-        "cstar.roms.namelist.NAMELIST_SCHEMA_REGISTRY", REGISTRY_WITH_NEXT_TIER
+    """This C-Star after an upgrade that added a namelist schema, which a branch
+    pin (the unreleased-ref schema) takes too.
+    """
+    with (
+        mock.patch(
+            "cstar.roms.namelist.NAMELIST_SCHEMA_REGISTRY", REGISTRY_WITH_NEXT_TIER
+        ),
+        mock.patch("cstar.roms.namelist.UNRELEASED_NAMELIST_SCHEMA", _RomsNamelistNext),
     ):
         yield
 
@@ -211,7 +217,7 @@ def test_branch_pinned_build_records_newest_schema(
     record_path = sim.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME
     record = json.loads(record_path.read_text())
     assert record == {
-        "namelist_schema": NAMELIST_SCHEMA_REGISTRY[-1][2].__name__,
+        "namelist_schema": UNRELEASED_NAMELIST_SCHEMA.__name__,
         "ucla_roms_ref": checkout_target,
         "ucla_roms_commit": "abc123",
         "system_spec": system_file.record(),
@@ -226,7 +232,7 @@ def test_branch_pinned_build_records_newest_schema(
     assert record[BUILD_KEY_ENTRY]["marbl_commit"] == "marbl1"
     assert isinstance(record[BUILT_ON_ENTRY], str)
     assert isinstance(record[BUILT_AT_ENTRY], str)
-    assert sim._namelist_schema is NAMELIST_SCHEMA_REGISTRY[-1][2]
+    assert sim._namelist_schema is UNRELEASED_NAMELIST_SCHEMA
 
 
 def test_a_failed_record_write_warns_and_leaves_no_stale_record(
@@ -251,7 +257,7 @@ def test_a_failed_record_write_warns_and_leaves_no_stale_record(
         build()
 
     assert not (sim.fs_manager.compile_time_code_dir / BUILD_RECORD_NAME).exists()
-    assert sim._namelist_schema is NAMELIST_SCHEMA_REGISTRY[-1][2]
+    assert sim._namelist_schema is UNRELEASED_NAMELIST_SCHEMA
     assert any("disk full" in r.message for r in caplog.records)
 
 

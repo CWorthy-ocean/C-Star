@@ -1358,6 +1358,18 @@ def test_run_time_settings_for_ref_branch_warns_and_uses_latest():
     assert cls is RunTimeSettingsV0_18_0
 
 
+def test_run_time_settings_for_ref_unreleased_ref_takes_its_base_tier_settings():
+    """A branch or a non-release tag selects the unreleased-ref namelist schema
+    (the offline branch's, 0.18.0 plus ``&OFFLINE_SETTINGS``), which adds no Forge
+    setting: Forge keeps writing the 0.18.0 tier for it.
+    """
+    for ref in ("some-branch", "0.18.0-offline"):
+        with pytest.warns(UserWarning, match="RomsNamelistOfflineV0_18_0"):
+            cls = run_time_settings_for_ref(ref)
+        assert cls is RunTimeSettingsV0_18_0
+        assert namelist_schema_for(cls) is RomsNamelistV0_18_0
+
+
 def test_run_time_settings_for_ref_unresolvable_hash_warns_and_uses_latest():
     """A commit hash needs ``repo_path`` (not passed here) to resolve to a
     release tag, so it falls back the same way an unparseable/branch ref does.

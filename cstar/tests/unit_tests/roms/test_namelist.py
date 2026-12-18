@@ -15,7 +15,9 @@ from cstar.roms.namelist import (
     MAX_NML_TRACERS,
     NAMELIST_SCHEMA_REGISTRY,
     NEWEST_KNOWN_UCLA_ROMS,
+    OFFLINE_STOP_PREFIX,
     RETIRED_IN_0_17_0,
+    UNRELEASED_NAMELIST_SCHEMA,
     CdrLiteOutputSettings,
     CdrLiteSettings,
     CdrLiteSettingsV0_12_0,
@@ -23,6 +25,7 @@ from cstar.roms.namelist import (
     ExtractDataSettingsV0_12_0,
     ImplicitFsSettings,
     MarblBiogeochemistrySettingsV0_11_0,
+    OfflineSettings,
     ParamSettings,
     ParamSettingsV0_4_0,
     PioSettings,
@@ -30,6 +33,7 @@ from cstar.roms.namelist import (
     RetiredName,
     RomsNamelist,
     RomsNamelistBase,
+    RomsNamelistOfflineV0_18_0,
     RomsNamelistV0_4_0,
     RomsNamelistV0_5_0,
     RomsNamelistV0_6_0,
@@ -53,7 +57,9 @@ from cstar.roms.namelist import (
     format_roms_version,
     is_commit_hash,
     namelist_schema_for_ref,
+    namelist_schema_named,
     namelist_schema_release,
+    offline_settings_problems,
     release_ref_for_remote,
     tracer_advection_problems,
 )
@@ -71,6 +77,9 @@ V0_15_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_15_
 V0_16_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_16_0.nml"
 V0_17_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_17_0.nml"
 V0_18_0_NAMELIST = Path(__file__).parent / "fixtures" / "example_namelist_v0_18_0.nml"
+OFFLINE_0_18_NAMELIST = (
+    Path(__file__).parent / "fixtures" / "example_namelist_offline_0_18.nml"
+)
 
 PIO_SETTINGS_BLOCK = "&pio_settings\n    pio_stride = 1\n/\n\n"
 
@@ -206,18 +215,27 @@ def test_namelist_schema_for_ref_post_0_18_0(checkout_target):
 
 @pytest.mark.parametrize(
     "checkout_target",
-    [
-        "main",
-        "roms_branch",
-        "abc123def456",
-        "a" * 40,
-        "1.2",
-        "v1.2.3.4",
-        None,
-    ],
+    ["main", "roms_branch", "1.2", "v1.2.3.4", "0.18.0-offline", None],
 )
 def test_namelist_schema_for_ref_fallback_warns(checkout_target):
-    """Non-release-tag refs fall back to the latest schema and warn about it."""
+    """Refs that are neither a release tag nor a commit hash (a branch, a tag that
+    is not X.Y.Z, nothing) select the unreleased-ref schema and warn about it.
+    """
+    with pytest.warns(
+        UserWarning,
+        match=rf"{RomsNamelistOfflineV0_18_0.__name__}.*use at your own risk",
+    ):
+        schema = namelist_schema_for_ref(checkout_target)
+    assert schema is UNRELEASED_NAMELIST_SCHEMA is RomsNamelistOfflineV0_18_0
+
+
+@pytest.mark.parametrize("checkout_target", ["abc123def456", "a" * 40])
+def test_namelist_schema_for_ref_unresolved_hash_keeps_the_release_schema(
+    checkout_target,
+):
+    """A commit hash is never the unreleased-ref schema: one that cannot be
+    resolved to a release falls back to the last registry entry, with the warning.
+    """
     with pytest.warns(UserWarning, match="use at your own risk"):
         schema = namelist_schema_for_ref(checkout_target)
     assert schema is RomsNamelistV0_18_0
@@ -261,13 +279,13 @@ def test_namelist_schema_for_ref_resolves_hash_ahead_of_release_tag(
 
 def test_namelist_schema_for_ref_branch_ignores_repo_path(tagged_ucla_roms_clone):
     """A branch name is never resolved via the local clone: it falls back to
-    the latest schema with the use-at-your-own-risk warning even when a repo
-    path is available.
+    the unreleased-ref schema with the use-at-your-own-risk warning even when a
+    repo path is available.
     """
     info = tagged_ucla_roms_clone
     with pytest.warns(UserWarning, match="use at your own risk"):
         schema = namelist_schema_for_ref("main", repo_path=info["repo"])
-    assert schema is RomsNamelistV0_18_0
+    assert schema is RomsNamelistOfflineV0_18_0
 
 
 def test_namelist_schema_for_ref_unresolvable_hash_falls_back():
@@ -2712,3 +2730,357 @@ def test_v0_18_0_namelist_reads_its_context_from_the_other_groups():
                     tracer_advection_settings={"active_horizontal": "hsimt"},
                 )
             )
+
+
+# ---------------------------------------------------------------------------
+# The ucla-roms offline branch: &OFFLINE_SETTINGS
+# ---------------------------------------------------------------------------
+def _offline_namelist(**groups: dict) -> dict:
+    """A namelist of the required groups with offline mode on and the settings it
+    needs: no Akt output, no bulk forcing, and one passive tracer.
+    """
+    required = {
+        **_minimal_v0_18_0(),
+        "param_settings": {**V0_17_0_REQUIRED["param_settings"], "nt_passive": 1},
+        "basic_output_settings": {"wrt_akt": False, "wrt_avg_akt": False},
+    }
+    return {
+        **required,
+        "offline_settings": {"offline": True, "offline_bulk_frc": False},
+        **groups,
+    }
+
+
+def test_offline_template_validates_and_its_defaults_equal_the_group():
+    """The offline branch's template namelist reads, with its `&OFFLINE_SETTINGS`
+    at the group's defaults, and a write -> read round trip is lossless.
+    """
+    nml = RomsNamelistOfflineV0_18_0.read(OFFLINE_0_18_NAMELIST)
+    template = _fixture_dict(OFFLINE_0_18_NAMELIST)["offline_settings"]
+    assert nml.offline_settings == OfflineSettings()
+    assert nml.offline_settings is not None
+    assert nml.offline_settings.model_dump() == template
+    assert set(OfflineSettings.model_fields) == set(
+        _template_notes(OFFLINE_0_18_NAMELIST)[1]["offline_settings"]
+    )
+
+
+def test_offline_template_round_trips(tmp_path):
+    """The group is written lowercase and reads back equal."""
+    nml = RomsNamelistOfflineV0_18_0.read(OFFLINE_0_18_NAMELIST)
+    out = tmp_path / "namelist.nml"
+    nml.write(out)
+    assert "offline_settings" in f90nml.read(str(out))
+    assert RomsNamelistOfflineV0_18_0.read(out) == nml
+
+
+def test_offline_group_absent_is_none_and_not_written(tmp_path):
+    """An absent group means offline off: it is `None` and nothing is written."""
+    nml = RomsNamelistOfflineV0_18_0.model_validate(_minimal_v0_18_0())
+    assert nml.offline_settings is None
+    assert "offline_settings" not in nml.to_f90nml_dict()
+    out = tmp_path / "namelist.nml"
+    nml.write(out)
+    assert "offline_settings" not in out.read_text().lower()
+    assert RomsNamelistOfflineV0_18_0.read(out) == nml
+
+
+def test_offline_names_are_the_0_18_0_template_plus_the_group():
+    """The schema has the 0.18.0 groups and the offline one, and no other."""
+    assert set(RomsNamelistOfflineV0_18_0.model_fields) == set(
+        RomsNamelistV0_18_0.model_fields
+    ) | {"offline_settings"}
+    assert set(_template_notes(OFFLINE_0_18_NAMELIST)[0]) == set(
+        TEMPLATE_ORDER_V0_18_0
+    ) | {"offline_settings"}
+
+
+def test_release_schemas_refuse_the_offline_group():
+    """A pin on a release keeps the release schema, which stops on the group as
+    ucla-roms of that release does.
+    """
+    with pytest.raises(ValidationError, match="offline_settings"):
+        RomsNamelistV0_18_0.read(OFFLINE_0_18_NAMELIST)
+    assert RomsNamelistV0_18_0.unknown_override_keys(
+        {"offline_settings": {"offline": True}}
+    )
+
+
+def test_offline_group_is_a_known_override_on_the_offline_schema():
+    """`namelist_overrides` may name the optional group and its keys."""
+    known = RomsNamelistOfflineV0_18_0.unknown_override_keys(
+        {"offline_settings": {"offline": True, "offline_time_name": "t"}}
+    )
+    assert known == []
+    unknown = RomsNamelistOfflineV0_18_0.unknown_override_keys(
+        {"offline_settings": {"offline_box_file": "x"}}
+    )
+    assert len(unknown) == 1
+    assert "offline_box_file" in unknown[0]
+
+
+def test_offline_override_turns_the_group_on():
+    """The overrides merge into an absent group the way a simulation applies them."""
+    from cstar.base.utils import deep_merge
+
+    nml = RomsNamelistOfflineV0_18_0.model_validate(_offline_namelist())
+    base = RomsNamelistOfflineV0_18_0.model_validate(_minimal_v0_18_0())
+    merged = RomsNamelistOfflineV0_18_0.model_validate(
+        deep_merge(
+            base.model_dump(),
+            {"offline_settings": {"offline": False, "offline_zeta_mode": "carry"}},
+            replace_lists=True,
+        )
+    )
+    assert merged.offline_settings is not None
+    assert merged.offline_settings.offline_zeta_mode == "carry"
+    assert nml.offline_settings is not None
+    assert nml.offline_settings.offline is True
+
+
+def test_offline_zeta_mode_and_relaxation_are_checked_where_set():
+    """ROMS stops on another zeta mode and a negative relaxation."""
+    with pytest.raises(ValidationError, match="offline_zeta_mode"):
+        OfflineSettings(offline_zeta_mode="other")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="offline_relax_zeta"):
+        OfflineSettings(offline_relax_zeta=-1.0)
+    assert OfflineSettings(offline_relax_zeta=0.0).offline_relax_zeta == 0.0
+
+
+def test_offline_minimal_namelist_is_accepted():
+    """The helper's namelist, which every stop test changes by one setting, loads."""
+    nml = RomsNamelistOfflineV0_18_0.model_validate(_offline_namelist())
+    assert offline_settings_problems(nml.offline_settings, nml) == []
+
+
+OFFLINE_STOPS = [
+    pytest.param(
+        {"marbl_biogeochemistry_settings": {"use_marbl": True}},
+        "use_marbl",
+        id="use_marbl",
+    ),
+    pytest.param(
+        {"implicit_fs": {"fs_mode": "implicit"}},
+        "fs_mode = 'implicit'",
+        id="implicit_fs",
+    ),
+    pytest.param({"nhmg_settings": {"nhmg": True}}, "nhmg", id="nhmg"),
+    pytest.param(
+        {"extract_data_settings": {"do_extract": True, "n_chd": 50}},
+        "do_extract",
+        id="do_extract",
+    ),
+    pytest.param(
+        {"pipe_frc_settings": {"pipe_source": True}}, "pipe_source", id="pipe_source"
+    ),
+    pytest.param(
+        {"cdr_frc_settings": {"cdr_volume": True}}, "cdr_volume", id="cdr_volume"
+    ),
+    pytest.param(
+        {"basic_output_settings": {"wrt_akt": True, "wrt_avg_akt": False}},
+        "wrt_akt",
+        id="wrt_akt",
+    ),
+    pytest.param(
+        {"basic_output_settings": {"wrt_akt": False, "wrt_avg_akt": True}},
+        "wrt_akt",
+        id="wrt_avg_akt",
+    ),
+    pytest.param(
+        {"vertical_mixing_settings": {"vmix_scheme": "analytical"}},
+        "analytical",
+        id="vmix_analytical",
+    ),
+    pytest.param(
+        {
+            "offline_settings": {"offline": True, "offline_bulk_frc": True},
+            "surf_frc_settings": {"surf_frc_type": "none"},
+        },
+        "offline_bulk_frc = true needs",
+        id="bulk_frc_without_bulk",
+    ),
+    pytest.param(
+        {
+            "sponge_tune_settings": {"apply_sponge_tune": True},
+            "calc_pflx_settings": {"calc_pflx": True, "pflx_timescale": 3600.0},
+        },
+        "apply_sponge_tune",
+        id="apply_sponge_tune",
+    ),
+    pytest.param({"diagnostics_settings": {"diag_uv": True}}, "diag_uv", id="diag_uv"),
+    pytest.param(
+        {"diagnostics_settings": {"diag_trc": True}}, "diag_trc", id="diag_trc"
+    ),
+    pytest.param(
+        {
+            "offline_settings": {
+                "offline": True,
+                "offline_bulk_frc": False,
+                "offline_read_ts": True,
+            },
+            "param_settings": {
+                **V0_17_0_REQUIRED["param_settings"],
+                "nt_passive": 1,
+                "salinity": False,
+            },
+        },
+        "offline_read_ts",
+        id="read_ts_without_salinity",
+    ),
+    pytest.param(
+        {
+            "offline_settings": {
+                "offline": True,
+                "offline_bulk_frc": False,
+                "offline_flux_cor": True,
+            }
+        },
+        "offline_zeta_mode = 'carry'",
+        id="flux_cor_without_carry",
+    ),
+    pytest.param(
+        {
+            "offline_settings": {
+                "offline": True,
+                "offline_zeta_mode": "carry",
+                "offline_flux_cor": True,
+            }
+        },
+        "offline_flux_cor = true needs offline_bulk_frc = false",
+        id="flux_cor_with_bulk_frc",
+    ),
+    pytest.param(
+        {"numerics_settings": {"adv_isoneutral": True}},
+        "adv_isoneutral",
+        id="adv_isoneutral",
+    ),
+    pytest.param(
+        {"param_settings": V0_17_0_REQUIRED["param_settings"]},
+        "no tracer to step",
+        id="no_tracer",
+    ),
+    pytest.param(
+        {"tracer_advection_settings": {"passive_posdef_limit": True}},
+        "passive_posdef_limit",
+        id="passive_posdef_limit",
+    ),
+    pytest.param(
+        {"tracer_advection_settings": {"passive_horizontal": "mpdata"}},
+        "passive_horizontal",
+        id="passive_mpdata",
+    ),
+]
+
+
+def _offline_case(changes: dict, *, offline: bool) -> dict:
+    """The offline namelist with `changes` applied; with `offline` false the group
+    is left at its defaults, so none of the stops applies.
+    """
+    data = _offline_namelist(**changes)
+    if not offline:
+        data["offline_settings"] = {
+            **data["offline_settings"],
+            "offline": False,
+        }
+    return data
+
+
+@pytest.mark.parametrize(("changes", "message"), OFFLINE_STOPS)
+def test_offline_refuses_what_ucla_roms_stops_on(changes, message):
+    """With `offline = .true.` each setting offline mode cannot serve is refused
+    with ROMS's own opening and what to change.
+    """
+    with pytest.raises(ValidationError) as err:
+        RomsNamelistOfflineV0_18_0.model_validate(_offline_case(changes, offline=True))
+    assert OFFLINE_STOP_PREFIX in str(err.value)
+    assert message in str(err.value)
+
+
+@pytest.mark.parametrize(("changes", "message"), OFFLINE_STOPS)
+def test_offline_stops_are_silent_with_offline_off(changes, message):
+    """With `offline = .false.`, or with no group, ROMS checks none of them."""
+    off = RomsNamelistOfflineV0_18_0.model_validate(
+        _offline_case(changes, offline=False)
+    )
+    assert off.offline_settings is not None
+    assert offline_settings_problems(off.offline_settings, off) == []
+    absent = _offline_case(changes, offline=True)
+    del absent["offline_settings"]
+    nml = RomsNamelistOfflineV0_18_0.model_validate(absent)
+    assert nml.offline_settings is None
+    assert offline_settings_problems(None, nml) == []
+
+
+def test_offline_reports_every_stop_at_once():
+    """Like ROMS, which raises one message per cause, every problem is listed."""
+    data = _offline_namelist(
+        nhmg_settings={"nhmg": True},
+        diagnostics_settings={"diag_uv": True, "diag_trc": True},
+    )
+    with pytest.raises(ValidationError) as err:
+        RomsNamelistOfflineV0_18_0.model_validate(data)
+    assert str(err.value).count(OFFLINE_STOP_PREFIX) == 3
+
+
+def test_offline_flux_cor_with_carry_and_no_bulk_forcing_is_accepted():
+    """`offline_flux_cor` needs 'carry' and `offline_bulk_frc = .false.`."""
+    nml = RomsNamelistOfflineV0_18_0.model_validate(
+        _offline_namelist(
+            offline_settings={
+                "offline": True,
+                "offline_bulk_frc": False,
+                "offline_zeta_mode": "carry",
+                "offline_flux_cor": True,
+            }
+        )
+    )
+    assert nml.offline_settings is not None
+    assert nml.offline_settings.offline_flux_cor is True
+
+
+def test_offline_cdr_lite_tracers_count_as_tracers_to_step():
+    """`nt_cdr_oae` counts twice and `nt_cdr_dor` once, with no passive tracer."""
+    for key in ("nt_cdr_oae", "nt_cdr_dor"):
+        RomsNamelistOfflineV0_18_0.model_validate(
+            _offline_namelist(
+                param_settings={**V0_17_0_REQUIRED["param_settings"], key: 1}
+            )
+        )
+
+
+@pytest.mark.filterwarnings("ignore:ucla-roms release")
+@pytest.mark.parametrize("checkout_target", ["0.18.0", "v0.18.0", "0.18.2"])
+def test_a_release_pin_keeps_the_release_schema_and_refuses_the_group(
+    checkout_target,
+):
+    """A release tag does not take the offline schema."""
+    schema = namelist_schema_for_ref(checkout_target)
+    assert schema is RomsNamelistV0_18_0
+    with pytest.raises(ValidationError, match="offline_settings"):
+        schema.model_validate(_offline_namelist())
+
+
+def test_a_commit_hash_resolved_to_0_18_0_keeps_the_release_schema():
+    """A hash on 0.18.0, or after it, selects 0.18.0's schema and not the offline one."""
+    with (
+        mock.patch(
+            "cstar.roms.namelist._describe_nearest_tag", return_value=("0.18.0", 3)
+        ),
+        pytest.warns(UserWarning, match="commit\\(s\\) after release 0.18.0"),
+    ):
+        schema = namelist_schema_for_ref("a" * 40, repo_path="/some/repo")
+    assert schema is RomsNamelistV0_18_0
+
+
+def test_unreleased_schema_is_found_by_name_and_has_its_bases_release():
+    """A build records the schema's class name and reads it back; the schema orders
+    as its registered ancestor, 0.18.0.
+    """
+    assert namelist_schema_named("RomsNamelistOfflineV0_18_0") is (
+        RomsNamelistOfflineV0_18_0
+    )
+    assert namelist_schema_named("RomsNamelistV0_18_0") is RomsNamelistV0_18_0
+    assert namelist_schema_release(RomsNamelistOfflineV0_18_0) == (0, 18, 0)
+    assert all(
+        cls is not RomsNamelistOfflineV0_18_0 for _, _, cls in NAMELIST_SCHEMA_REGISTRY
+    )

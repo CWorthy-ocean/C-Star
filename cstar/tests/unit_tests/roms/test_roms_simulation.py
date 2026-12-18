@@ -80,6 +80,7 @@ from cstar.roms.input_dataset import (
     missing_carbonate_sensitivity_variables,
 )
 from cstar.roms.namelist import (
+    UNRELEASED_NAMELIST_SCHEMA,
     ExtractDataSettingsV0_12_0,
     RomsNamelist,
     RomsNamelistBase,
@@ -91,7 +92,6 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
-    RomsNamelistV0_18_0,
     namelist_schema_for_ref,
 )
 from cstar.roms.precheck import (
@@ -841,7 +841,8 @@ class TestROMSSimulationInitialization:
         ``checkout_target`` to select a namelist schema, and that a non-release
         ``checkout_target`` (as set up by the ``stub_romssimulation`` fixture)
         surfaces the ``namelist_schema_for_ref`` fallback warning through the
-        property, actually selects the latest schema (``RomsNamelistV0_18_0``),
+        property, actually selects the unreleased-ref schema
+        (``RomsNamelistOfflineV0_18_0``),
         while still returning a valid namelist.
 
         The read is stubbed (the stub's working copy has no real files on
@@ -849,7 +850,7 @@ class TestROMSSimulationInitialization:
         the 0.5.0-style fixture — so the property's overrides are exercised
         against a real versioned schema, not the legacy one — but which class
         was actually *selected* is captured separately via the
-        ``namelist_schema_for_ref`` wrap below, since ``RomsNamelistV0_18_0``
+        ``namelist_schema_for_ref`` wrap below, since ``RomsNamelistOfflineV0_18_0``
         is a subclass of ``RomsNamelistV0_5_0`` and the stubbed read makes
         ``isinstance(result, RomsNamelistV0_5_0)`` true regardless of which
         class was selected.
@@ -886,7 +887,7 @@ class TestROMSSimulationInitialization:
         # the stub's codebase has no working copy, so no repo path is available
         # for commit-hash-to-release-tag resolution
         mock_schema_for_ref.assert_called_once_with(checkout_target, repo_path=None)
-        assert selected_schemas == [RomsNamelistV0_18_0]
+        assert selected_schemas == [UNRELEASED_NAMELIST_SCHEMA]
         assert isinstance(result, RomsNamelistV0_5_0)
         run_length_seconds = int((sim.end_date - sim.start_date).total_seconds())
         assert result.time_stepping.ntimes == run_length_seconds // 2160.0
