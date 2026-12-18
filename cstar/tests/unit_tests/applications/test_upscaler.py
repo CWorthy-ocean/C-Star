@@ -253,7 +253,8 @@ def _write_uscl(
     marbl: bool = True,
     boundaries: tuple[str, ...] = ("north", "east"),
 ) -> xr.Dataset:
-    """Write a small joined `_uscl` file with a northern and an eastern boundary.
+    """Write a small joined `_uscl` file with open `boundaries` (by default a
+    northern and an eastern one).
 
     Each flux variable gets distinct values so a column mix-up shows.
     `cdr_tracers` maps a CDR-lite tracer name to the boundaries its
@@ -395,24 +396,51 @@ class TestCDRUpscalerTracers:
         assert "Leaving CDR_OAE_DIC1 out of the CDR forcing" in caplog.text
         assert "['east']" in caplog.text
 
+    def test_dic_missing_from_an_active_boundary_is_left_out_and_columns_named(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """ALK and DIC follow the CDR-lite rule: a gap on an active boundary
+        drops the tracer, with a warning. The remaining columns are named, since
+        without names ucla-roms would read the first two as ALK and DIC.
+        """
+        uscl = tmp_path / "roms_uscl.20120101000000.nc"
+        src = _write_uscl(tmp_path / "complete.nc", {})
+        src.drop_vars("DIC_add_east").to_netcdf(uscl)
+
+        with caplog.at_level(logging.WARNING, logger="cstar.applications.upscaler"):
+            upscaler = _upscale(uscl, tmp_path / "cdr.nc")
+
+        assert upscaler.tracer_names == ["ALK"]
+        assert "Leaving DIC out of the CDR forcing" in caplog.text
+        with xr.open_dataset(tmp_path / "cdr.nc") as out:
+            assert out["cdr_trcflx_profile"].dims[2] == "ntrc"
+            assert list(out["cdr_trc_name"].values.astype(str)) == ["ALK"]
+            np.testing.assert_array_equal(
+                out["cdr_trcflx_profile"][:, :, 0, :],
+                _shifted(_profiles(src, "ALK_add")),
+            )
+
+    @pytest.mark.parametrize(
+        "expected",
+        [
+            pytest.param(["CDR_OAE_ALK1", "CDR_OAE_DIC1"], id="one-oae-pair"),
+            pytest.param(["CDR_DOR_DIC1"], id="one-dor"),
+        ],
+    )
     def test_a_run_without_marbl_gives_its_cdr_lite_tracers_with_names(
-        self, tmp_path: Path
+        self, tmp_path: Path, expected: list[str]
     ) -> None:
         """ucla-roms >= 0.17.0 without MARBL writes no ALK/DIC additionality: the
         boundaries come from `h_<side>`, and the file holds only the CDR-lite
-        columns, named. One OAE pair is two columns, which without names
-        ucla-roms would read as ALK and DIC.
+        columns, named. Without names ucla-roms would read one OAE pair (two
+        columns) as ALK and DIC, and fail on a single DOR tracer's one column.
         """
         uscl = tmp_path / "roms_uscl.20120101000000.nc"
         src = _write_uscl(
             uscl,
-            {
-                "CDR_OAE_DIC1": ("north", "east"),
-                "CDR_OAE_ALK1": ("north", "east"),
-            },
+            {name: ("north", "east") for name in reversed(expected)},
             marbl=False,
         )
-        expected = ["CDR_OAE_ALK1", "CDR_OAE_DIC1"]
 
         upscaler = _upscale(uscl, tmp_path / "cdr.nc")
 
@@ -447,7 +475,7 @@ class TestCDRUpscalerTracers:
         uscl = tmp_path / "roms_uscl.20120101000000.nc"
         _write_uscl(uscl, {}, marbl=False)
 
-        with pytest.raises(ValueError, match="no ALK, DIC or CDR-lite tracer flux"):
+        with pytest.raises(ValueError, match="no ALK, DIC or CDR-lite tracer whose"):
             CDRUpscaler([uscl])
 
     def test_files_without_an_open_boundary_are_refused(self, tmp_path: Path) -> None:

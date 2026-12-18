@@ -429,9 +429,12 @@ class CDRUpscaler:
     only tracers of a run without MARBL from 0.17.0) follow along the tracer axis,
     and ``cdr_trc_name`` records which tracer each column is. ROMS (>= 0.11.0)
     uses the names to apply each column to the tracer of that name, skipping
-    tracers the parent run does not have (e.g. ALK and DIC without MARBL); older
-    releases read the first two columns as ALK and DIC. A file of ALK and DIC
-    alone is the one without names: two columns, as before.
+    tracers the parent run does not have (e.g. ALK and DIC without MARBL). Older
+    releases ignore the names and read the first two columns as ALK and DIC, so
+    a parent before 0.11.0 needs a child with MARBL: given a file without ALK
+    and DIC it would apply CDR-lite columns to them, or fail on a one-column
+    file. A file of ALK and DIC alone is the one without names: two columns, as
+    before.
 
     Time convention: each `_uscl` record is the child's average export over a
     window, and ROMS holds each ``cdr_trcflx_profile`` record from its ``cdr_time``
@@ -539,8 +542,9 @@ class CDRUpscaler:
             missing = (
                 f"no open boundary (no {_THICKNESS_PREFIX}_<side>)"
                 if not self.child_boundaries
-                else "no ALK, DIC or CDR-lite tracer flux (<tracer>_add_<side>) "
-                f"on every open boundary ({', '.join(self.child_boundaries)})"
+                else "no ALK, DIC or CDR-lite tracer whose flux "
+                "(<tracer>_add_<side>) is present on all of its open boundaries "
+                f"({', '.join(self.child_boundaries)})"
             )
             msg = (
                 f"The `_uscl` files hold {missing}, so there is no CDR forcing to "
