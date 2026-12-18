@@ -147,7 +147,9 @@ run.
   adding a mechanism.
 - A selection that affects a run is written into the transformed workplan in
   ``prepare_workplan`` before it is serialized, so the run's artifacts show
-  what was chosen.
+  what was chosen. The one later write is a resume that changes a step's
+  walltime, queue or account (``record_attempt_settings``); a re-entry's
+  clobber, resume and build-pin selections stay in memory.
 
 Do not change the value shape of an existing flag
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

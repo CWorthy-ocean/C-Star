@@ -28,7 +28,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.12", "3.13", "3.14"]
-        roms_ref: ["0.17.1", "main"]
+        roms_ref: ["0.18.0", "main"]
         # macOS runs only the newest Python, against both ucla-roms refs
         exclude:
           - os: macos-latest
@@ -96,7 +96,7 @@ jobs:
           PYTEST_IGNORE: ${{ runner.os == 'macOS' && '--ignore=cstar/tests/integration_tests/extended/test_nesting_upscaling_workplan.py' || '' }}
         run: |
            python -V
-           coverage run --rcfile=coverage.toml -m pytest -s -rs --verbose cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge cstar/tests/integration_tests/e2e cstar/tests/integration_tests/ucla_roms cstar/tests/integration_tests/extended $PYTEST_IGNORE
+           coverage run --rcfile=coverage.toml -m pytest -s -rs --verbose cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge cstar/tests/integration_tests/carbonate_process_model cstar/tests/integration_tests/e2e cstar/tests/integration_tests/ucla_roms cstar/tests/integration_tests/extended $PYTEST_IGNORE
 
       - name: Get coverage report
         shell: micromamba-shell {0}

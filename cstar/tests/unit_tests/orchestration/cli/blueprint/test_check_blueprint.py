@@ -497,3 +497,107 @@ def test_blueprint_check_reports_missing_pnetcdf(
     assert "Cannot build ParallelIO: PNETCDFHOME not set" in result.stderr
     assert "partitioning.use_pio: false" in result.stderr
     assert "is valid" not in result.stdout
+
+
+def _carbonate_blueprint(folder: Path, forcing: str) -> Path:
+    """Write a carbonate_process_model blueprint whose forcing is at `forcing`."""
+    path = folder / "carbonate.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "application": "carbonate_process_model",
+                "name": "relative-forcing",
+                "description": "A blueprint with a relative input location.",
+                "code": {
+                    "location": "https://github.com/CWorthy-ocean/carbonate-process-model.git",
+                    "commit": "0" * 40,
+                },
+                "forcing": {"location": forcing},
+            }
+        )
+    )
+    return path
+
+
+def test_blueprint_check_anchors_relative_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify the application checks a relative location as a run reads it:
+    against the blueprint file's folder, not the working directory.
+    """
+    folder = tmp_path / "blueprints"
+    folder.mkdir()
+    (folder / "forcing.csv").write_text("hour\n0\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    seen: list[str] = []
+
+    def problems(blueprint: t.Any) -> list[str]:
+        seen.append(blueprint.forcing["location"])
+        return []
+
+    monkeypatch.setattr(
+        "cstar.applications.carbonate_process_model.app.model_problems", problems
+    )
+    path = _carbonate_blueprint(folder, "forcing.csv")
+
+    result = CliRunner().invoke(app, [str(path)], color=False)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [str(folder / "forcing.csv")]
+
+
+def test_blueprint_check_reports_a_location_left_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a relative location found only beside the working directory is
+    reported as an invalid blueprint, without a traceback.
+    """
+    folder = tmp_path / "blueprints"
+    folder.mkdir()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "forcing.csv").write_text("hour\n0\n")
+    monkeypatch.setattr(
+        "cstar.applications.carbonate_process_model.app.model_problems",
+        lambda blueprint: [],
+    )
+    path = _carbonate_blueprint(folder, "forcing.csv")
+
+    result = CliRunner().invoke(app, [str(path)], color=False)
+
+    assert result.exit_code != 0
+    assert "resolve against the directory of the blueprint file" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_blueprint_check_anchors_a_remote_blueprint_to_the_working_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serve_remote_files: dict[str, Path],
+) -> None:
+    """Verify the relative locations of a downloaded blueprint are checked
+    against the working directory, as `cstar blueprint run` reads them.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    (workdir / "forcing.csv").write_text("hour\n0\n")
+    monkeypatch.chdir(workdir)
+    uri = "https://example.org/blueprints/carbonate.yaml"
+    serve_remote_files[uri] = _carbonate_blueprint(source, "forcing.csv")
+    seen: list[str] = []
+
+    def problems(blueprint: t.Any) -> list[str]:
+        seen.append(blueprint.forcing["location"])
+        return []
+
+    monkeypatch.setattr(
+        "cstar.applications.carbonate_process_model.app.model_problems", problems
+    )
+
+    result = CliRunner().invoke(app, [uri], color=False)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [str(workdir.resolve() / "forcing.csv")]

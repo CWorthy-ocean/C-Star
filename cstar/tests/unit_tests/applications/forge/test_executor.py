@@ -95,6 +95,8 @@ from cstar.roms.namelist import (
     RomsNamelistV0_15_0,
     RomsNamelistV0_16_0,
     RomsNamelistV0_17_0,
+    RomsNamelistV0_18_0,
+    TracerAdvectionSettings,
 )
 from cstar.system.scheduler import SCHEDULER_PBS, SCHEDULER_SLURM
 
@@ -161,6 +163,20 @@ _MODEL_PATH_ROMS0150 = (
 # the versioned-namelist golden test below.
 _MODEL_PATH_ROMS0160 = (
     _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.16-default.yaml"
+)
+# ucla-roms >= 0.17.0 ModelSpec (no cppdefs.opt; the 0.17 namelist) -- used by
+# the versioned-namelist golden test below.
+_MODEL_PATH_ROMS0170 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.17-default.yaml"
+)
+# ucla-roms >= 0.18.0 ModelSpec (adds &TRACER_ADVECTION_SETTINGS and four keys) --
+# used by the versioned-namelist golden test below.
+_MODEL_PATH_ROMS0180 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-0.18-default.yaml"
+)
+# The default roms-marbl-gpu ModelSpec (0.3.1, the 0.18.0 namelist).
+_MODEL_PATH_GPU0310 = (
+    _BUNDLED_CATALOG / "specs" / "ModelSpec" / "roms-marbl-gpu-0.3.1-default.yaml"
 )
 # ModelSpec no longer embeds a default forcing/output selection -- these tests just
 # need a valid, representative pair from the bundled catalog.
@@ -4732,6 +4748,7 @@ class TestGoldenNamelist:
         model_path=_MODEL_PATH_ROMS070,
         stored_model_settings=None,
         param_overrides=None,
+        roms_ref=None,
     ):
         """Builds against ``model_path`` (default: the 0.7.0-pinned
         ``_MODEL_PATH_ROMS070``, so ``cdr_lite_output``/``cdr_gas_exch_output``
@@ -4755,10 +4772,11 @@ class TestGoldenNamelist:
         stored (hand-edited or older) blueprint carries them rather than as a
         post-resolve edit. ``param_overrides`` (e.g. CDR tracer counts) are merged
         into ``model_settings["param"]`` the same way, so the executor's tracer
-        count sees them.
+        count sees them. ``roms_ref`` overrides the spec's ucla-roms pin.
         """
         cfg = build_forge_blueprint(
             model_path=model_path,
+            roms_ref=roms_ref,
             grid_name="test-tiny",
             grid_kwargs=self._GRID_KWARGS,
             open_boundaries=self._BOUNDARIES,
@@ -4989,25 +5007,100 @@ class TestGoldenNamelist:
         with pytest.raises(ValueError, match="param.ntrc_bio"):
             self._configure_build_for(cfg, builder)
 
-    def test_configure_build_rejects_constant_fe_without_marbl_end_to_end(
-        self, mock_grid, tmp_path
+    @pytest.mark.parametrize(
+        ("model_path", "roms_ref", "request_key", "value"),
+        [
+            (_MODEL_PATH_ROMS0110, None, "use_constant_fe", True),
+            (_MODEL_PATH_ROMS0170, "0.18.0", "marbl_tendency_limit", "cell"),
+        ],
+    )
+    def test_configure_build_rejects_marbl_bgc_requests_without_marbl_end_to_end(
+        self, mock_grid, tmp_path, model_path, roms_ref, request_key, value
     ):
-        """A stored blueprint with MARBL off but constant iron requested must
-        fail at configure_build: ucla-roms never reads
+        """A stored blueprint with MARBL off but constant iron or the tendency
+        filter requested must fail at configure_build: ucla-roms never reads
         ``&MARBL_BIOGEOCHEMISTRY_SETTINGS`` without MARBL, so the request would
         be silently ignored. ``ntrc_bio`` is zeroed so the tracer-count net, which
         runs first, does not fire instead.
         """
         cfg, builder = self._generate_inputs_no_cdr_forcing(
-            mock_grid, tmp_path, model_path=_MODEL_PATH_ROMS0110
+            mock_grid, tmp_path, model_path=model_path, roms_ref=roms_ref
         )
         cfg.model_settings["cppdefs"]["marbl"] = False
         cfg.model_settings["param"]["ntrc_bio"] = 0
-        cfg.model_settings["marbl_bgc"]["use_constant_fe"] = True
+        cfg.model_settings["marbl_bgc"][request_key] = value
 
         with pytest.raises(
-            ValueError, match=r"marbl_bgc\.use_constant_fe.*MARBL is off"
+            ValueError, match=rf"marbl_bgc\.{request_key}.*MARBL is off"
         ):
+            self._configure_build_for(cfg, builder)
+
+    def test_configure_build_names_roms_marbl_gpu_for_a_0_18_setting_end_to_end(
+        self, mock_grid, tmp_path
+    ):
+        """A stored GPU blueprint on roms-marbl-gpu 0.3.0 (the 0.17.0 namelist) that
+        turns the smoother off, as the default GPU spec does, or asks for a tracer
+        advection scheme, fails at configure_build naming the roms-marbl-gpu
+        release that reads them.
+        """
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path,
+            model_path=_MODEL_PATH_GPU0310,
+            roms_ref="0.3.0",
+        )
+        assert cfg.model_settings["vertical_mixing"]["lmd_vsmooth"] is False
+        with pytest.raises(
+            ValueError,
+            match=r"lmd_vsmooth=False requires roms-marbl-gpu >= 0\.3\.1; the pinned",
+        ):
+            self._configure_build_for(cfg, builder)
+
+        # A section the 0.17.0 namelist lacks, in the overrides and in the stored
+        # settings the executor is built from: each is pruned on its own.
+        tracer_advection = {"passive_horizontal": "hsimt"}
+        cfg.model_settings["vertical_mixing"]["lmd_vsmooth"] = True
+        cfg.model_settings["tracer_advection"] = tracer_advection
+        refused = r"tracer_advection needs roms-marbl-gpu >= 0\.3\.1\."
+        with pytest.raises(ValueError, match=refused):
+            self._configure_build_for(cfg, builder)
+        (tmp_path / "stored").mkdir()
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path / "stored",
+            model_path=_MODEL_PATH_GPU0310,
+            roms_ref="0.3.0",
+            stored_model_settings={
+                "vertical_mixing": {**cfg.model_settings["vertical_mixing"]},
+                "tracer_advection": tracer_advection,
+            },
+        )
+        with pytest.raises(ValueError, match=refused):
+            self._configure_build_for(cfg, builder)
+
+    def test_configure_build_rejects_tracer_advection_conflicts_end_to_end(
+        self, mock_grid, tmp_path
+    ):
+        """A stored blueprint whose tracer-advection settings ROMS stops on (a
+        vertical scheme with mpdata), or with the spline switch Forge refuses from
+        0.18.0, must fail at configure_build, before the build is spent.
+        """
+        cfg, builder = self._generate_inputs_no_cdr_forcing(
+            mock_grid,
+            tmp_path,
+            model_path=_MODEL_PATH_ROMS0170,
+            roms_ref="0.18.0",
+            stored_model_settings={"tracer_advection": {"passive_vertical": "c4"}},
+        )
+        self._configure_build_for(cfg, builder)  # parabolic_splines is off in the spec
+
+        cfg.model_settings["cppdefs"]["parabolic_splines"] = True
+        with pytest.raises(ValueError, match=r"parabolic_splines.*choose 'spline'"):
+            self._configure_build_for(cfg, builder)
+
+        cfg.model_settings["cppdefs"]["parabolic_splines"] = False
+        cfg.model_settings["tracer_advection"]["passive_horizontal"] = "mpdata"
+        with pytest.raises(ValueError, match=r"tracer_advection: .*advects vertically"):
             self._configure_build_for(cfg, builder)
 
     @pytest.mark.parametrize(
@@ -5375,7 +5468,8 @@ class TestGoldenNamelist:
         legacy golden is selected with ``-k "golden_namelist_test_tiny and not
         roms050 and not roms060 and not roms070 and not roms090 and not
         roms0110 and not roms0120 and not roms0130 and not roms0140 and not
-        roms0150 and not roms0160"``, which would
+        roms0150 and not roms0160 and not roms0170 and not roms0180"``, which
+        would
         otherwise also catch this test.
         """
         normalized = self._run_golden_namelist_case(
@@ -5768,7 +5862,7 @@ class TestGoldenNamelist:
         assert nml.pio_settings.pio_direct_read == "on"
 
     def test_golden_namelist_test_tiny_roms0160_main(self, mock_grid, tmp_path):
-        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.17.0, no
+        """The 0.16 ModelSpec's case on ucla-roms ``main`` (>= 0.18.0, no
         ``cppdefs.opt``): the cppdefs are written to the namelist and nothing is
         compiled-in, so no ``cppdefs.opt`` and no ``compile_time`` code.
 
@@ -5797,7 +5891,7 @@ class TestGoldenNamelist:
 
         namelist_path = tmp_path / "golden_roms0160_main.nml"
         namelist_path.write_text(normalized)
-        nml = RomsNamelistV0_17_0.read(namelist_path)
+        nml = RomsNamelistV0_18_0.read(namelist_path)
         assert not hasattr(nml.pio_settings, "parallel_io")
         assert nml.sponge_tune_settings.apply_sponge_tune is False
         assert nml.cdr_frc_settings.cdr_forcing_type == "parameterized"
@@ -5823,6 +5917,61 @@ class TestGoldenNamelist:
         assert nml.horizontal_mixing_settings.gamma2 == 1.0
         assert nml.horizontal_mixing_settings.visc2 == 0.0
         assert len(nml.horizontal_mixing_settings.tnu2) == 34
+
+    def test_golden_namelist_test_tiny_roms0170(self, mock_grid, tmp_path):
+        """Same test-tiny domain/forcing/output, but resolved against the
+        ``roms-marbl-0.17-default`` ModelSpec (ucla-roms 0.17.1) -- proves the
+        versioned namelist path selects ``RunTimeSettingsV0_17_0``/
+        ``RomsNamelistV0_17_0`` end to end, with no ``cppdefs.opt``.
+
+        The pinned 0.17 golden: a later tier's golden diffs against it.
+
+        Test name note: contains ``roms0170`` so the legacy golden's ``-k``
+        selector (``... and not roms0170``) excludes it, like the other tiers.
+        """
+        capture: dict[str, Any] = {}
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0170,
+            "golden_namelist_test-tiny-roms0170.nml",
+            capture=capture,
+        )
+        assert capture["builder"].ucla_roms_blueprint.code.compile_time is None
+
+        # Read back through the 0.17 schema: every group validates (extra="forbid").
+        namelist_path = tmp_path / "golden_roms0170.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_17_0.read(namelist_path)
+        assert nml.eos_settings.rho0 == 1000.0
+
+    def test_golden_namelist_test_tiny_roms0180(self, mock_grid, tmp_path):
+        """Same test-tiny domain/forcing/output, but resolved against the
+        ``roms-marbl-0.18-default`` ModelSpec (ucla-roms 0.18.0) -- proves the
+        versioned namelist path selects ``RunTimeSettingsV0_18_0``/
+        ``RomsNamelistV0_18_0`` end to end.
+
+        Differs from the roms0170 golden by the keys the 0.18.0 schema adds
+        (``&TRACER_ADVECTION_SETTINGS``, ``bulk_tair_height``,
+        ``bulk_qair_height``, ``lmd_vsmooth`` and ``marbl_tendency_limit``), all at
+        their defaults except ``lmd_vsmooth``, which the spec turns off.
+
+        Test name note: contains ``roms0180`` so the legacy golden's ``-k``
+        selector (``... and not roms0180``) excludes it, like the other tiers.
+        """
+        normalized = self._run_golden_namelist_case(
+            mock_grid,
+            tmp_path,
+            _MODEL_PATH_ROMS0180,
+            "golden_namelist_test-tiny-roms0180.nml",
+        )
+
+        # Read back through the 0.18 schema: every group validates (extra="forbid").
+        namelist_path = tmp_path / "golden_roms0180.nml"
+        namelist_path.write_text(normalized)
+        nml = RomsNamelistV0_18_0.read(namelist_path)
+        assert nml.eos_settings.rho0 == 1000.0
+        assert nml.tracer_advection_settings == TracerAdvectionSettings()
 
     @staticmethod
     def _cdrgas_sources(directory: Path) -> list[Path]:

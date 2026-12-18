@@ -43,8 +43,9 @@ def _batch(state: str) -> mock.Mock:
 
 @pytest.mark.usefixtures("state_home")
 async def test_a_refresh_makes_one_scheduler_call_for_the_steps_in_progress() -> None:
-    """Verify k steps in progress are asked about in one `sacct`, and the steps with
-    a terminal status are neither asked about nor have their files read.
+    """Verify k steps in progress are asked about in one `squeue` and, those it
+    does not list, in one `sacct`, and the steps with a terminal status are neither
+    asked about nor have their files read.
     """
     from cstar.execution.handler import ExecutionStatus
 
@@ -57,22 +58,27 @@ async def test_a_refresh_makes_one_scheduler_call_for_the_steps_in_progress() ->
         "cancelled": Status.Cancelled,
     }
     await _write(statuses)
+    # the controller still holds job 100, so its record is not read
+    live = mock.AsyncMock(return_value={"100": ExecutionStatus.RUNNING})
     batches = {
-        "100": mock.Mock(status=ExecutionStatus.RUNNING),
         "101": mock.Mock(status=ExecutionStatus.COMPLETED),
         "102": mock.Mock(status=ExecutionStatus.TIMEOUT),
     }
     get_batches = mock.AsyncMock(return_value=batches)
 
     with (
+        mock.patch(f"{SLURM}.get_squeue_states", live),
         mock.patch(f"{SLURM}.get_slurm_batches", get_batches),
         mock.patch.object(Launcher, "step_report") as report,
     ):
         handles = await _refresh_sentinels(RUN_ID, SlurmLauncher, persist=True)  # type: ignore[arg-type]
 
+    live.assert_awaited_once()
+    assert live.await_args is not None
+    assert sorted(live.await_args.args[0]) == ["100", "101", "102"]
     get_batches.assert_awaited_once()
     assert get_batches.await_args is not None
-    assert sorted(get_batches.await_args.args[0]) == ["100", "101", "102"]
+    assert sorted(get_batches.await_args.args[0]) == ["101", "102"]
     report.assert_not_called()
     by_name = {h.name: h for h in handles}
     assert {n: h.status for n, h in by_name.items()} == {

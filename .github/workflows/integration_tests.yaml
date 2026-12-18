@@ -79,7 +79,7 @@ jobs:
           UCX_TLS: ${{ runner.os == 'Linux' && 'tcp,sm,self' || '' }}
         run: |
            python -V
-           coverage run --rcfile=coverage.toml -m pytest -s -rs --verbose cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge
+           coverage run --rcfile=coverage.toml -m pytest -s -rs --verbose cstar/tests/integration_tests/test_fixtures.py cstar/tests/integration_tests/forge cstar/tests/integration_tests/carbonate_process_model
 
       - name: Get coverage report
         shell: micromamba-shell {0}

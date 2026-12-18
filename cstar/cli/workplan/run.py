@@ -16,6 +16,7 @@ from cstar.base.env import (
     ENV_CSTAR_RUNID,
     ENV_CSTAR_STATE_HOME,
     REMOVED_SETTINGS,
+    get_env_item,
     with_renamed_settings,
 )
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
@@ -68,14 +69,21 @@ from cstar.execution.file_system import (
     local_copy,
     write_bytes_atomic,
 )
+from cstar.orchestration.compute_environment import (
+    ATTEMPT_COMPUTE_KEYS,
+    ATTEMPT_GPU_SETTING_ENV,
+    ATTEMPT_SETTING_ENV,
+)
 from cstar.orchestration.dag_runner import (
     BUILD_FIRST_WITH_BUILD_CACHE_OFF,
     BUILD_FIRST_WITH_PRE_RUN,
     REBUILD_WITH_BUILD_CACHE_OFF,
+    DagStatus,
     ExecutiveRunSummary,
     ExecutiveStepSummary,
     NoPreparableStepsError,
     PreRunFailedError,
+    apply_attempt_settings,
     apply_clobber_overrides,
     apply_resume_overrides,
     build_and_run_dag,
@@ -86,15 +94,20 @@ from cstar.orchestration.dag_runner import (
     get_launcher,
     load_external_runs,
     load_run_state,
+    recorded_variables,
     recorded_workplan,
     refresh_run_manifest,
     run_dag,
+    without_attempt_settings,
 )
+from cstar.orchestration.launch.common import waits_on_replaced_dependency
 from cstar.orchestration.launch.registry import SCHEDULER_LAUNCHERS
 from cstar.orchestration.models import BlueprintCore, Step, Workplan
 from cstar.orchestration.orchestration import (
+    Launcher,
     LiveWorkplan,
     ProcessHandle,
+    Status,
     is_transformed_workplan,
 )
 from cstar.orchestration.run_check import report_orphans
@@ -748,6 +761,36 @@ RELOCATABLE_HOMES: t.Final[frozenset[str]] = frozenset(
 )
 """The captured variables a reload leaves to the current shell."""
 
+ATTEMPT_SETTINGS: t.Final[frozenset[str]] = frozenset(
+    {*ATTEMPT_SETTING_ENV.values(), *ATTEMPT_GPU_SETTING_ENV.values()}
+)
+"""The captured scheduler settings a reload leaves to the current shell: they
+schedule one attempt and do not change what it computes."""
+
+
+def differing_attempt_settings(
+    wp_run: WorkplanRun,
+) -> dict[str, tuple[str | None, str | None]]:
+    """Find the scheduler settings of this shell that differ from the run's record.
+
+    Parameters
+    ----------
+    wp_run : WorkplanRun
+        The recorded run being re-entered.
+
+    Returns
+    -------
+    dict[str, tuple[str | None, str | None]]
+        For each `ATTEMPT_SETTINGS` name whose value in this shell is not the
+        recorded one, the pair (now, recorded); `None` for a value that is unset.
+    """
+    recorded = with_renamed_settings(wp_run.environment)
+    return {
+        name: (os.environ.get(name), recorded.get(name))
+        for name in sorted(ATTEMPT_SETTINGS)
+        if os.environ.get(name) != recorded.get(name)
+    }
+
 
 async def handle_run_reloading(run_id: str) -> WorkplanRun:
     """Locate the prior run for the run-id and restore its environment.
@@ -756,7 +799,10 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
     are re-exported so the reload executes under matching configuration, with
     one warning naming those that differ from the current shell. The data and
     state homes are not re-exported: they say where the run is now, and a
-    relocated run must keep resolving against the current ones.
+    relocated run must keep resolving against the current ones. Nor are the
+    scheduler settings (walltime, queue, account): they schedule this attempt
+    only, so the current shell's apply, and a second warning names those that
+    differ from the record.
 
     Parameters
     ----------
@@ -799,12 +845,15 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
         raise typer.BadParameter(msg) from ex
 
     # ensure the environment matches the prior run; a setting this build no
-    # longer reads is left out rather than re-exported to every step, and a
-    # renamed one is re-exported under its new name
+    # longer reads is left out rather than re-exported to every step. The
+    # scheduler settings (a renamed one among them) stay the shell's, so a resume
+    # can schedule with others
     recorded = {
         name: value
         for name, value in with_renamed_settings(wp_run.environment).items()
-        if name not in RELOCATABLE_HOMES and name not in REMOVED_SETTINGS
+        if name not in RELOCATABLE_HOMES
+        and name not in REMOVED_SETTINGS
+        and name not in ATTEMPT_SETTINGS
     }
     differing = {
         name: value for name, value in recorded.items() if os.environ.get(name) != value
@@ -818,6 +867,23 @@ async def handle_run_reloading(run_id: str) -> WorkplanRun:
             f"Re-exporting recorded settings that differ from this shell: {listing}"
         )
     os.environ.update(recorded)
+
+    if kept := differing_attempt_settings(wp_run):
+
+        def said(name: str, value: str | None) -> str:
+            if value is not None:
+                return repr(value)
+            default = get_env_item(name).default
+            return f"unset, so C-Star's default {default!r}" if default else "unset"
+
+        listing = ", ".join(
+            f"{name} (now {said(name, now)}, recorded {said(name, was)})"
+            for name, (now, was) in kept.items()
+        )
+        log.warning(
+            "Using this shell's scheduler settings where the workplan sets none, "
+            f"which differ from those run {run_id!r} recorded: {listing}"
+        )
 
     msg = f"Re-starting run-id {run_id!r} with workplan originating in {source!r}"
     log.info(msg)
@@ -856,12 +922,24 @@ def verify_live_source(trx_path: Path, wp_run: WorkplanRun) -> None:
     raise typer.BadParameter(msg)
 
 
-def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> None:
+class ResumeSource(t.NamedTuple):
+    """A workplan supplied with `--resume`, and the one its run was started from."""
+
+    supplied: Workplan
+    """The workplan supplied; it differs from `recorded` in the attempt settings at
+    most."""
+    recorded: Workplan
+    """The authored workplan the run was started from."""
+
+
+def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> ResumeSource | None:
     """Ensure the workplan supplied with `--resume` is the one `wp_run` started from.
 
     The path only identifies the run; its content is never re-transformed, so a
     file that changed since the run started is rejected rather than silently
-    resumed under the recorded plan. When no recorded copy of the workplan is on
+    resumed under the recorded plan. The one edit a resume takes is of the
+    per-attempt scheduler settings (`ATTEMPT_COMPUTE_KEYS`), which the caller
+    applies from the returned file. When no recorded copy of the workplan is on
     disk (older attempts may have been deleted), the run is resumed as recorded.
 
     Parameters
@@ -871,11 +949,18 @@ def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> None:
     wp_run : WorkplanRun
         The recorded run being re-entered.
 
+    Returns
+    -------
+    ResumeSource | None
+        The supplied workplan, whose attempt settings the caller applies (it
+        differs from the recorded one in no other way), with the recorded one;
+        `None` when no recorded workplan is on disk.
+
     Raises
     ------
     typer.BadParameter
         If the run's manifest or recorded workplan is unreadable, or the
-        supplied workplan no longer matches it.
+        supplied workplan differs from it in more than the attempt settings.
     """
     escape = (
         f"Pass --run-id {wp_run.run_id} without a workplan path to resume the run "
@@ -897,7 +982,7 @@ def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> None:
             "resuming the run's recorded plan, so an edit of that file is not "
             "applied."
         )
-        return
+        return None
 
     # a carried copy is verbatim and a legacy backup a re-serialization of the
     # parsed workplan, so compare models either way; the suffix names the format
@@ -911,17 +996,31 @@ def verify_resume_source(wp_path: Path, wp_run: WorkplanRun) -> None:
         )
         raise typer.BadParameter(msg) from ex
 
-    if supplied != recorded:
-        msg = (
-            f"The workplan at {str(wp_path)!r} differs from the one run {wp_run.run_id!r} "
-            f"was started from ({str(recorded_path)!r}): it was edited since; "
-            f"{ARG_RESUME} re-enters the recorded run. "
-            f"{escape}, or supply a new --run-id to start a fresh run."
-        )
-        raise typer.BadParameter(msg)
+    # returned when equal too: the run may hold settings an earlier resume took
+    # from an edit, and resuming with the file it started from puts them back
+    if supplied == recorded:
+        msg = f"Workplan {str(wp_path)!r} matches the recorded workplan for run {wp_run.run_id!r}"
+        log.debug(msg)
+        return ResumeSource(supplied, recorded)
 
-    msg = f"Workplan {str(wp_path)!r} matches the recorded workplan for run {wp_run.run_id!r}"
-    log.debug(msg)
+    if without_attempt_settings(supplied) == without_attempt_settings(recorded):
+        msg = (
+            f"Workplan {str(wp_path)!r} differs from the recorded workplan for run "
+            f"{wp_run.run_id!r} only in its scheduler settings"
+        )
+        log.debug(msg)
+        return ResumeSource(supplied, recorded)
+
+    msg = (
+        f"The workplan at {str(wp_path)!r} differs from the one run {wp_run.run_id!r} "
+        f"was started from ({str(recorded_path)!r}): it was edited since. A resume "
+        "takes only a changed "
+        f"{', '.join(ATTEMPT_COMPUTE_KEYS)} in a step's compute_overrides.scheduler "
+        "or the workplan's compute_environment.scheduler; "
+        f"{ARG_RESUME} re-enters the recorded run. "
+        f"{escape}, or supply a new --run-id to start a fresh run."
+    )
+    raise typer.BadParameter(msg)
 
 
 def is_live_workplan_file(path: str) -> bool:
@@ -952,6 +1051,106 @@ def workplan_resubmit(source: str) -> str:
     str
     """
     return f"cstar workplan {COMMAND_SUBMIT} {source}"
+
+
+def check_attempt_settings(
+    wp: LiveWorkplan,
+    status: DagStatus,
+    launcher: "Launcher[t.Any]",
+    run_id: str,
+    *,
+    changed: bool,
+) -> None:
+    """Refuse a re-entry whose steps the launcher would refuse, before anything is queued.
+
+    The steps checked are those the launch will submit (`resolve_prior_attempt`):
+    every step not Done, running or queued; a clobbered step; a Done pre-run step
+    it attaches to; and a queued step whose job is replaced because a step it
+    waits on is submitted now or was submitted after it
+    (`waits_on_replaced_dependency`). A running job, and any other queued one,
+    is adopted. When an attempt setting changed, the warning names the steps
+    that keep their jobs.
+
+    Parameters
+    ----------
+    wp : LiveWorkplan
+        The workplan to re-enter, with this re-entry's selections applied.
+    status : DagStatus
+        The state of the run as loaded.
+    launcher : Launcher[t.Any]
+        The launcher that submits the steps.
+    run_id : str
+        The run-id, for the messages.
+    changed : bool
+        Whether a scheduler setting of this attempt differs from the last one's.
+
+    Raises
+    ------
+    typer.BadParameter
+        If the launcher refuses any step; the message lists every problem.
+    """
+
+    def attaches(step: Step) -> bool:
+        handle = status.handles.get(step.name)
+        return bool(handle and handle.pre_run) and not wp.pre_run
+
+    running = {Status.Running, Status.Ending}
+    submitting: set[str] = set()
+    queued: set[str] = set()
+    for step in wp.steps:
+        state = status[step.name]
+        if step.clobber:
+            submitting.add(step.name)
+        elif state is Status.Done:
+            if attaches(step):
+                submitting.add(step.name)
+        elif state is Status.Submitted:
+            queued.add(step.name)
+        elif state not in running:
+            submitting.add(step.name)
+
+    # a queued job is replaced when a step it waits on is submitted again; that
+    # can follow from another replacement, so settle to a fixed point
+    by_name = {step.name: step for step in wp.steps}
+    settling = True
+    while settling:
+        settling = False
+        for name in sorted(queued - submitting):
+            waits_on = by_name[name].depends_on
+            earlier = [
+                handle
+                for dep in waits_on
+                if dep not in submitting and (handle := status.handles.get(dep))
+            ]
+            prior = status.handles.get(name)
+            if any(dep in submitting for dep in waits_on) or (
+                prior is not None and waits_on_replaced_dependency(prior, earlier)
+            ):
+                submitting.add(name)
+                settling = True
+
+    steps = [step for step in wp.steps if step.name in submitting]
+    if problems := launcher.submission_problems(steps):
+        msg = (
+            f"Run {run_id!r} cannot be continued: "
+            f"{len(problems)} step(s) would be refused when submitted, so nothing "
+            "was recorded or queued.\n" + "\n".join(f"- {p}" for p in problems)
+        )
+        raise typer.BadParameter(msg)
+
+    kept = sorted(
+        step.name
+        for step in wp.steps
+        if step.name not in submitting
+        and (step.name in queued or status[step.name] in running)
+    )
+    if changed and kept:
+        log.warning(
+            f"Step(s) {', '.join(map(repr, kept))} are still queued or running and "
+            "keep their jobs, with their old scheduler settings. To resubmit them "
+            f"with the new settings, cancel the run (`cstar run cancel {run_id}`) "
+            "and resume it."
+        )
 
 
 def submit_workplan(
@@ -1024,10 +1223,11 @@ def submit_workplan(
 
     if reload:
         wp_run = asyncio.run(handle_run_reloading(run_id))
+        edited: ResumeSource | None = None
         if path and live:
             verify_live_source(Path(path), wp_run)
         elif path:
-            verify_resume_source(Path(path), wp_run)
+            edited = verify_resume_source(Path(path), wp_run)
         original_path, trx_path = wp_run.workplan_path, wp_run.trx_workplan_path
         path = str(trx_path)
 
@@ -1044,17 +1244,32 @@ def submit_workplan(
                     )
                     raise typer.BadParameter(msg, param_hint=ARG_RESUME)
                 pre_run = wp.pre_run
+                changes = (
+                    apply_attempt_settings(
+                        wp,
+                        edited.supplied,
+                        recorded_variables(wp_run),
+                        recorded=edited.recorded,
+                    )
+                    if edited is not None
+                    else []
+                )
                 asyncio.run(drop_spent_clobbers(wp, wp_run))
                 apply_clobber_overrides(wp, clobber)
+                launcher = get_launcher(wp, force_local=pre_run)
+                # the state is loaded once; only a resume records what it finds
+                status = asyncio.run(load_run_state(run_id, launcher, persist=resume))
                 if resume:
-                    # load the state once: refresh the manifest, then apply it
-                    launcher = get_launcher(wp)
-                    status = asyncio.run(load_run_state(run_id, launcher))
                     refresh_run_manifest(wp_run.output_path, run_id, status)
                     asyncio.run(apply_resume_overrides(wp, status, launcher))
-                external = asyncio.run(
-                    load_external_runs(wp, get_launcher(wp, force_local=pre_run))
+                check_attempt_settings(
+                    wp,
+                    status,
+                    launcher,
+                    run_id,
+                    changed=bool(changes) or bool(differing_attempt_settings(wp_run)),
                 )
+                external = asyncio.run(load_external_runs(wp, launcher))
                 exit_on_external_problems(external, external_dependencies(wp))
                 planner = build_planner(wp, external.tasks())
                 report_orphans(wp_run.output_path, run_id, wp)
@@ -1066,6 +1281,7 @@ def submit_workplan(
                         run_id,
                         planner,
                         user_variables=user_vars,
+                        attempt_settings=changes,
                         build_first=build_first,
                         rebuild=rebuild,
                     ),

@@ -1,13 +1,18 @@
 import logging
+from datetime import timedelta
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
 from cstar.base.env import ENV_CSTAR_SLURM_DISABLE_MT, FLAG_OFF, FLAG_ON
 from cstar.base.feature import ENV_FF_DEVELOPER_MODE
-from cstar.execution.scheduler_job import ExecutionStatus, SlurmJob
+from cstar.base.utils import utc_now
+from cstar.execution.scheduler_job import ExecutionStatus, SlurmBatch, SlurmJob
 from cstar.system.scheduler import Queue, SlurmPartition, SlurmQOS, SlurmScheduler
 from cstar.system.toolchain import GpuNodes
+
+SCHEDULER_JOB = "cstar.execution.scheduler_job"
+"""The module `SlurmJob.status` looks `squeue` and `sacct` up in."""
 
 
 class TestSlurmJob:
@@ -547,6 +552,20 @@ class TestSlurmJob:
         # Check that the job ID was set
         assert job.id == 12345
 
+        # the submission time is recorded: while `squeue` cannot be asked and
+        # `sacct` does not list the job yet, it reads as pending
+        with (
+            patch(
+                "cstar.execution.scheduler_job.get_squeue_states_sync",
+                side_effect=RuntimeError("Socket timed out"),
+            ),
+            patch(
+                "cstar.execution.scheduler_job.get_slurm_batch_sync",
+                return_value=SlurmBatch([]),
+            ),
+        ):
+            assert job.status == ExecutionStatus.PENDING
+
     @pytest.mark.parametrize(
         "subprocess_stdout, subprocess_returncode, expected_exception_message",
         [
@@ -827,3 +846,111 @@ class TestSlurmJob:
             assert job.status == expected_status, (
                 f"Expected status '{expected_status}' but got '{job.status}'"
             )
+
+    def _job(self, *, submitted_at=None) -> SlurmJob:
+        """Build a job with id 123, submitted at `submitted_at`."""
+        job = SlurmJob(**self.common_job_params)
+        job._id = 123
+        job._submitted_at = submitted_at
+        return job
+
+    def test_squeue_lists_a_queued_job_sacct_does_not_know(self):
+        """Verify a job `squeue` lists as pending reads `PENDING` though `sacct`
+        lists nothing yet.
+        """
+        job = self._job()
+
+        with (
+            patch(
+                f"{SCHEDULER_JOB}.get_squeue_states_sync",
+                return_value={"123": ExecutionStatus.PENDING},
+            ),
+            patch(f"{SCHEDULER_JOB}.get_slurm_batch_sync") as sacct,
+        ):
+            assert job.status == ExecutionStatus.PENDING
+
+        sacct.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("squeue_fails", "age", "expected"),
+        [
+            (False, timedelta(0), ExecutionStatus.UNSUBMITTED),
+            (True, timedelta(0), ExecutionStatus.PENDING),
+            (True, timedelta(hours=2), ExecutionStatus.UNSUBMITTED),
+        ],
+        ids=["squeue-answered", "squeue-down-in-grace", "squeue-down-past-grace"],
+    )
+    def test_neither_command_lists_the_job(self, squeue_fails, age, expected):
+        """Verify a job neither `squeue` nor `sacct` lists reads `UNSUBMITTED`,
+        except that when `squeue` failed it reads `PENDING` inside
+        `SLURM_UNKNOWN_JOB_GRACE`.
+        """
+        job = self._job(submitted_at=utc_now() - age)
+        squeue = (
+            {"side_effect": RuntimeError("Socket timed out")}
+            if squeue_fails
+            else {"return_value": {}}
+        )
+
+        with (
+            patch(f"{SCHEDULER_JOB}.get_squeue_states_sync", **squeue),
+            patch(
+                f"{SCHEDULER_JOB}.get_slurm_batch_sync",
+                return_value=SlurmBatch([]),
+            ),
+        ):
+            assert job.status == expected
+
+    def test_a_failing_squeue_falls_back_to_sacct(self, caplog):
+        """Verify a `squeue` that fails is logged and `sacct` answers."""
+        job = self._job()
+        sacct = MagicMock(status=ExecutionStatus.RUNNING, steps=[object()])
+
+        with (
+            caplog.at_level(logging.WARNING),
+            patch(
+                f"{SCHEDULER_JOB}.get_squeue_states_sync",
+                side_effect=RuntimeError("Socket timed out"),
+            ),
+            patch(f"{SCHEDULER_JOB}.get_slurm_batch_sync", return_value=sacct),
+        ):
+            assert job.status == ExecutionStatus.RUNNING
+
+        assert "squeue failed" in caplog.text
+
+    def test_a_finished_job_is_not_asked_about_again(self):
+        """Verify a job last read as ended returns that status without a query."""
+        job = self._job()
+        job._final_status = ExecutionStatus.COMPLETED
+
+        with patch(f"{SCHEDULER_JOB}.get_squeue_states_sync") as squeue:
+            assert job.status == ExecutionStatus.COMPLETED
+
+        squeue.assert_not_called()
+
+    def test_a_job_read_as_ended_from_squeue_does_not_go_back(self):
+        """Verify a job `squeue` reported COMPLETED stays COMPLETED once `squeue`
+        forgets it and `sacct` lists nothing yet, inside the grace, and no command
+        is run for the later read.
+        """
+        job = self._job(submitted_at=utc_now())
+
+        with patch(
+            f"{SCHEDULER_JOB}.get_squeue_states_sync",
+            return_value={"123": ExecutionStatus.COMPLETED},
+        ):
+            assert job.status == ExecutionStatus.COMPLETED
+
+        with (
+            patch(
+                f"{SCHEDULER_JOB}.get_squeue_states_sync",
+                side_effect=RuntimeError("Socket timed out"),
+            ) as squeue,
+            patch(
+                f"{SCHEDULER_JOB}.get_slurm_batch_sync", return_value=SlurmBatch([])
+            ) as sacct,
+        ):
+            assert job.status == ExecutionStatus.COMPLETED
+
+        squeue.assert_not_called()
+        sacct.assert_not_called()

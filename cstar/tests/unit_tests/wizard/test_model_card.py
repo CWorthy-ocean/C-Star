@@ -24,6 +24,8 @@ from cstar.tests.unit_tests.wizard.helpers import (
 from cstar.wizard.fields import _dd_values
 from cstar.wizard.wizard import ForgeBlueprintWizard
 
+GPU_MODEL_0_2_0 = "roms-marbl-gpu-0.2.0-default"
+
 
 def test_roms_ref_prefilled_and_placed_next_to_model_dropdown():
     """ucla-roms ref is prefilled from the selected model's pinned default
@@ -106,11 +108,11 @@ def test_bgc_dd_default_and_placement():
 
 def test_use_pio_chk_default_seeded_from_model_spec():
     """use_pio_chk mirrors bgc_dd: it is seeded from the selected ModelSpec's
-    top-level use_pio (True for roms-marbl-0.17-default, the wizard's default
+    top-level use_pio (True for roms-marbl-0.18-default, the wizard's default
     model; False for cson_roms-marbl_v0.1), and reseeded on a model switch.
     """
     wiz = ForgeBlueprintWizard()
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
     assert wiz.run_card.use_pio_chk.value is True
     assert wiz.model_card.default_use_pio() is True
 
@@ -136,15 +138,15 @@ def test_model_dd_hides_archived_specs_by_default():
     ]
     assert wiz.model_card.show_archived_models.value is False
     assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
 
     wiz.model_card.show_archived_models.value = True
     assert _dd_values(wiz.model_card.model_dd) == cpu_models
-    assert wiz.model_card.model_dd.value == "roms-marbl-0.17-default"
+    assert wiz.model_card.model_dd.value == "roms-marbl-0.18-default"
     labels = {value: label for label, value in wiz.model_card.model_dd.options}
     for name in archived:
         assert labels[name] == f"{name} (bundled, archived)"
-    assert labels["roms-marbl-0.17-default"] == "roms-marbl-0.17-default (bundled)"
+    assert labels["roms-marbl-0.18-default"] == "roms-marbl-0.18-default (bundled)"
 
     wiz.model_card.show_archived_models.value = False
     assert set(_dd_values(wiz.model_card.model_dd)) == set(cpu_models) - set(archived)
@@ -184,12 +186,12 @@ class TestOceanModelChoice:
         assert GPU_MODEL not in _dd_values(card.model_dd)
 
         card.application_dd.value = GPU_APP
-        assert _dd_values(card.model_dd) == [GPU_MODEL]
+        assert _dd_values(card.model_dd) == [GPU_MODEL_0_2_0, GPU_MODEL]
 
         card.application_dd.value = card.application_dd.options[0][1]
         listed = _dd_values(card.model_dd)
         assert listed and all(applications[n] != GPU_APP for n in listed)
-        assert card.model_dd.value == "roms-marbl-0.17-default"
+        assert card.model_dd.value == "roms-marbl-0.18-default"
 
     def test_archived_filter_still_applies_to_the_cpu_models(self):
         wiz = ForgeBlueprintWizard()
@@ -200,7 +202,7 @@ class TestOceanModelChoice:
         assert set(archived) <= set(_dd_values(card.model_dd))
         assert GPU_MODEL not in _dd_values(card.model_dd)
         card.application_dd.value = GPU_APP
-        assert _dd_values(card.model_dd) == [GPU_MODEL]
+        assert _dd_values(card.model_dd) == [GPU_MODEL_0_2_0, GPU_MODEL]
 
     def test_gpu_hides_the_marbl_ref(self):
         wiz = ForgeBlueprintWizard()
@@ -226,7 +228,7 @@ class TestOceanModelChoice:
         card = wiz.model_card
         # the GPU ref is a roms-marbl-gpu release, read in ucla-roms' vocabulary
         assert card.default_roms_ref() != card.effective_roms_ref()
-        assert card.effective_roms_ref() == "0.17.0"
+        assert card.effective_roms_ref() == "0.18.0"
 
     def test_a_spec_that_cannot_be_read_stays_listed(self, monkeypatch):
         wiz = ForgeBlueprintWizard()

@@ -133,7 +133,7 @@ class ModelSpec(BaseModel):
     Parameters
     ----------
     name : str
-        Logical name of the model (e.g., "roms-marbl-0.17-default").
+        Logical name of the model (e.g., "roms-marbl-0.18-default").
     description : str, optional
         Human-readable one-liner for catalogs/wizard display.
     application : EmittedApplication

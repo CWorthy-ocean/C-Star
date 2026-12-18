@@ -3,9 +3,7 @@ import warnings
 from datetime import datetime
 
 from pydantic import (
-    AfterValidator,
     Field,
-    HttpUrl,
     PositiveInt,
     ValidationInfo,
     field_validator,
@@ -14,7 +12,6 @@ from pydantic import (
 from pytimeparse import parse
 
 from cstar.base.application_names import legacy_names
-from cstar.base.gitutils import require_codebase_url
 from cstar.base.utils import generate_schema_ref
 from cstar.orchestration.models import (
     Blueprint,
@@ -22,8 +19,9 @@ from cstar.orchestration.models import (
     ConfiguredBaseModel,
     Dataset,
     DocLocMixin,
-    PathFilter,
 )
+from cstar.orchestration.models import CodeRepository as CodeRepository
+from cstar.orchestration.models import RemoteCodeRepository as RemoteCodeRepository
 from cstar.roms.namelist import (
     _parse_semver,
     namelist_schema_for_ref,
@@ -162,56 +160,6 @@ class ForcingConfiguration(ConfiguredBaseModel):
     ``_cdrgas`` output of an earlier ROMS-MARBL run, either listed here or
     supplied at run time by the ``carbonate-sensitivity-from`` directive.
     """
-
-
-class CodeRepository(DocLocMixin):
-    """Reference to a remote code repository with optional path filtering
-    and point-in-time specification.
-    """
-
-    location: HttpUrl | str
-    """Location of the remote code repository."""
-
-    commit: str = Field(default="", validate_default=False)
-    """A specific commit to be used."""
-
-    branch: str = Field(default="", validate_default=False)
-    """A specific branch to be used."""
-
-    filter: PathFilter | None = Field(default=None, validate_default=False)
-    """A filter specifying the files to be retrieved and persisted from the repository."""
-
-    @property
-    def checkout_target(self) -> str:
-        """Return the commit if specified, else the branch"""
-        return self.commit or self.branch
-
-    @model_validator(mode="after")
-    def _model_validator(self) -> "CodeRepository":
-        """Perform validation on the model after field-level validation is complete.
-
-        - Ensure that one of commit or branch checkout target is supplied
-        """
-        if self.commit and self.branch:
-            msg = "Supply only one of commit hash or branch."
-            raise ValueError(msg)
-
-        if not self.commit and not self.branch:
-            msg = "Either the commit hash or branch must be supplied."
-            raise ValueError(msg)
-
-        return self
-
-
-def _cloneable(repo: CodeRepository) -> CodeRepository:
-    require_codebase_url(str(repo.location))
-    return repo
-
-
-RemoteCodeRepository = t.Annotated[CodeRepository, AfterValidator(_cloneable)]
-"""A `CodeRepository` that C-Star clones and builds, so its `location` must be a
-remote repository URL (`cstar.base.gitutils.require_codebase_url`). Run-time and
-compile-time code may also be a local directory and uses `CodeRepository`."""
 
 
 class ROMSCompositeCodeRepository(ConfiguredBaseModel):

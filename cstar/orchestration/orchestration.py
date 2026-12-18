@@ -966,6 +966,25 @@ class Launcher(t.Protocol, t.Generic[_THandle]):
         return frozenset()
 
     @classmethod
+    def submission_problems(cls, steps: "Sequence[LiveStep]") -> list[str]:
+        """Name what would stop each step from being submitted by this launcher.
+
+        Nothing is written or submitted. The default finds none: a launcher
+        whose submission can fail on a step's settings overrides this.
+
+        Parameters
+        ----------
+        steps : Sequence[LiveStep]
+            The steps about to be submitted.
+
+        Returns
+        -------
+        list[str]
+            One message per step that would be refused, saying what to change.
+        """
+        return []
+
+    @classmethod
     def check_preconditions(cls, workplan: Workplan | None = None) -> None:
         """Perform launcher-specific startup validation.
 

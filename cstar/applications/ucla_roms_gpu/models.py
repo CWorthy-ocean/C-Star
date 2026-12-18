@@ -5,19 +5,19 @@ from datetime import datetime
 from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
 
 from cstar.applications.ucla_roms.models import (
-    CodeRepository,
     ForcingConfiguration,
     ParameterSet,
-    RemoteCodeRepository,
     RuntimeParameterSet,
     processor_grid_conflicts,
     unknown_override_names,
 )
 from cstar.orchestration.models import (
     Blueprint,
+    CodeRepository,
     ComputeNeeds,
     ConfiguredBaseModel,
     Dataset,
+    RemoteCodeRepository,
 )
 from cstar.roms.gpu_layout import GpuRankLayout
 from cstar.roms.namelist import (
@@ -54,8 +54,9 @@ class GpuCodeRepositories(ConfiguredBaseModel):
 
     The GPU model reads the namelist vocabulary of one ucla-roms release, so the
     namelist file may only use that release's groups and keys: 0.11.0 up to
-    roms-marbl-gpu v0.1.3-beta, and from 0.2.0 the 0.17.0 namelist the CPU model
-    reads, with the GPU-only groups of the GPU's template."""
+    roms-marbl-gpu v0.1.3-beta, the 0.17.0 namelist the CPU model reads for 0.2.0
+    and 0.3.0, and the 0.18.0 one from 0.3.1, each with the GPU-only groups of the
+    GPU's template."""
 
 
 class TilingParameterSet(ParameterSet):
@@ -117,7 +118,7 @@ class TilingParameterSet(ParameterSet):
 class UclaRomsGpuBlueprint(Blueprint):
     """Blueprint schema for running a UCLA-ROMS simulation on GPUs with roms-marbl-gpu."""
 
-    schema_version: str = Field(default="2.0.0")
+    schema_version: str = Field(default="2.0.1")
     """The blueprint schema version."""
 
     application: str = Field(default=APP_NAME)

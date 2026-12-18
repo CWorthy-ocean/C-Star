@@ -87,7 +87,6 @@ from cstar.orchestration.transforms import (
     TemplateFillTransform,
     WorkplanTransformer,
     _inject_compute,
-    _inject_compute_defaults,
     anchor_blueprint_path,
     collect_directive_problems,
     effective_blueprint,
@@ -95,6 +94,7 @@ from cstar.orchestration.transforms import (
     fill_runs,
     get_fsm_resolver,
     get_system_overrides,
+    inject_compute_defaults,
     lookup_step,
     materialize_inline_blueprints,
     mustache,
@@ -8894,7 +8894,7 @@ def test_inject_compute_defaults_step_value_wins() -> None:
         )
     )
 
-    result = _inject_compute_defaults(step, env)
+    result = inject_compute_defaults(step, env)
 
     assert result.compute_overrides["scheduler"] == {
         "account_name": "x-acct",
@@ -8924,7 +8924,7 @@ def test_inject_compute_defaults_skips_num_nodes_for_single_node_steps() -> None
     env = ComputeEnvironment(
         scheduler=SchedulerComputeSpec(num_nodes=2, queue_name="q")
     )
-    result = _inject_compute_defaults(step, env)
+    result = inject_compute_defaults(step, env)
     assert result.compute_overrides["scheduler"] == {
         "single_node": True,
         "num_cpus": 4,
@@ -8948,8 +8948,8 @@ def test_inject_compute_defaults_withholds_cpu_defaults_from_gpu_steps() -> None
     gpu_step = _live_step_for_defaults({"scheduler": {"num_cpus": 4, "num_gpus": 4}})
     cpu_step = _live_step_for_defaults({"scheduler": {"num_cpus": 4}})
 
-    gpu = _inject_compute_defaults(gpu_step, env).compute_overrides["scheduler"]
-    cpu = _inject_compute_defaults(cpu_step, env).compute_overrides["scheduler"]
+    gpu = inject_compute_defaults(gpu_step, env).compute_overrides["scheduler"]
+    cpu = inject_compute_defaults(cpu_step, env).compute_overrides["scheduler"]
 
     assert gpu == {"num_cpus": 4, "num_gpus": 4, "max_walltime": "01:00:00"}
     assert cpu == {
@@ -8994,7 +8994,7 @@ def test_blueprint_node_count_survives_workplan_defaults(
         scheduler=SchedulerComputeSpec(num_nodes=5, max_walltime="01:00:00")
     )
 
-    scheduler_block = _inject_compute_defaults(step, env).compute_overrides["scheduler"]
+    scheduler_block = inject_compute_defaults(step, env).compute_overrides["scheduler"]
 
     assert scheduler_block == {**expected, "max_walltime": "01:00:00"}
 
@@ -9040,7 +9040,7 @@ def test_inject_compute_defaults_names_the_unknown_key() -> None:
     env = ComputeEnvironment(scheduler=SchedulerComputeSpec(queue_name="q"))
 
     with pytest.raises(ValueError, match="num_gpu"):
-        _inject_compute_defaults(step, env)
+        inject_compute_defaults(step, env)
 
 
 def test_workplan_transformer_records_blueprint_node_count(
@@ -9093,7 +9093,7 @@ def test_inject_compute_defaults_conflict_is_loud() -> None:
     step = _live_step_for_defaults({"scheduler": {"max_walltime": "not-a-walltime"}})
     env = ComputeEnvironment(scheduler=SchedulerComputeSpec(queue_name="q"))
     with pytest.raises(ValueError, match=step.name):
-        _inject_compute_defaults(step, env)
+        inject_compute_defaults(step, env)
 
 
 @pytest.mark.parametrize(
@@ -9107,7 +9107,7 @@ def test_inject_compute_defaults_noop_without_slurm(env: ComputeEnvironment) -> 
     """Verify a step is untouched when the workplan declares no SLURM defaults."""
     step = LiveStep(name="only", application="hello_world", blueprint="bp.yaml")
 
-    assert _inject_compute_defaults(step, env) is step
+    assert inject_compute_defaults(step, env) is step
 
 
 async def test_prepare_workplan_injects_compute_defaults(

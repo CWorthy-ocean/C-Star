@@ -24,7 +24,7 @@ from cstar.applications.forge.blueprint import ForgeBlueprint, ForgeProvenance
 from cstar.applications.forge.namelist_model import (
     RunTimeSettingsV0_13_0,
     RunTimeSettingsV0_14_0,
-    RunTimeSettingsV0_17_0,
+    RunTimeSettingsV0_18_0,
 )
 from cstar.applications.forge.resolve import build_forge_blueprint, cfl_dt
 from cstar.catalog.spec_schema import known_spec_keys
@@ -1027,11 +1027,11 @@ def test_output_spec_defaults_to_daily_restarts():
 
 
 def test_default_model_uses_latest_settings_schema():
-    """The default catalog model (``roms-marbl-0.17-default``) is pinned to
-    ucla-roms ``0.17.0`` -- the newest registered schema boundary, which both
+    """The default catalog model (``roms-marbl-0.18-default``) is pinned to
+    ucla-roms ``0.18.0`` -- the newest registered schema boundary, which both
     the wizard and the executor (``write_roms_namelist`` ->
     ``run_time_settings_for_ref``) resolve to the *latest* known schema
-    (currently ``RunTimeSettingsV0_17_0``), not the legacy one. This is an
+    (currently ``RunTimeSettingsV0_18_0``), not the legacy one. This is an
     intentional behavior change from before this ref-awareness was added (the
     editor used to hardcode legacy ``RunTimeSettings``) -- it pins that the
     wizard now agrees with what the executor will actually write. (The tests in tests/test_forge_blueprint.py
@@ -1042,7 +1042,7 @@ def test_default_model_uses_latest_settings_schema():
     wiz.run_card.start.value = date(2012, 1, 1)
     wiz.run_card.end.value = date(2012, 1, 2)
     wiz._rebuild()
-    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_17_0
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_18_0
     assert ("ocean_vars", "nrpf_rst") not in wiz.editor._widgets
 
 
@@ -1356,6 +1356,10 @@ def test_wizard_editor_cdr_output_streams_gated_by_model_spec_pin():
         ),
         (
             "roms-marbl-0.17-default",
+            {"cdr_carbonate_sensitivity_time_interpolation": True},
+        ),
+        (
+            "roms-marbl-0.18-default",
             {"cdr_carbonate_sensitivity_time_interpolation": True},
         ),
     ):
@@ -1731,6 +1735,26 @@ def test_implicit_choice_with_an_older_ucla_roms_version_is_reported():
     wiz._rebuild()
     assert "implicit_fs needs ucla-roms >= 0.15.0" in wiz.review_card.validation.value
     assert "Blueprint is valid" not in wiz.review_card.validation.value
+
+
+def test_gpu_0_3_0_pin_on_the_default_gpu_spec_names_roms_marbl_gpu_0_3_1():
+    """roms-marbl-gpu 0.3.0 reads the 0.17.0 namelist, which cannot turn the
+    smoother off as the default GPU spec does. The review card, and the problems
+    found when the blueprint is loaded again, name the GPU release that can.
+    """
+    wiz = _gpu_wizard()
+    wiz.model_card.roms_ref.value = "0.3.0"
+    wiz._rebuild()
+    assert wiz.model_card.model_dd.value == GPU_MODEL
+    shown = wiz.review_card.validation.value
+    assert "lmd_vsmooth=False requires roms-marbl-gpu >= 0.3.1" in shown
+    assert "ucla-roms >= 0.18.0" not in shown
+    cfg = wiz.config
+    assert cfg is not None
+
+    loaded = _gpu_wizard()._populate_from(cfg)
+    (refusal,) = [p for p in loaded if "lmd_vsmooth" in p]
+    assert "requires roms-marbl-gpu >= 0.3.1" in refusal
 
 
 def test_off_list_fs_mode_neither_crashes_the_build_nor_the_sync():
@@ -3662,7 +3686,7 @@ class TestSwitchingTheOceanModel:
         wiz.model_card.application_dd.value = wiz.model_card.application_dd.options[0][
             1
         ]
-        assert wiz.model_card.name == "roms-marbl-0.17-default"
+        assert wiz.model_card.name == "roms-marbl-0.18-default"
         assert _display(wiz.run_card.nodes) == "none"
         assert _display(wiz.run_card.writers_per_node) == "none"
 
@@ -3697,3 +3721,245 @@ class TestSwitchingTheOceanModel:
             "n_procs_x": 2,
             "n_procs_y": 2,
         }
+
+
+# ---------------------------------------------------------------------------
+# ucla-roms >= 0.18.0: tracer_advection, lmd_vsmooth, marbl_tendency_limit
+# ---------------------------------------------------------------------------
+_TRACER_ADVECTION_FIELDS = (
+    "active_horizontal",
+    "active_vertical",
+    "passive_horizontal",
+    "passive_vertical",
+    "passive_posdef_limit",
+)
+
+
+def _wizard_for_a_0_18_model() -> ForgeBlueprintWizard:
+    """A wizard over the bundled ``roms-marbl-0.18-default`` ModelSpec (ucla-roms
+    0.18.0), which declares the keys the 0.18 tier adds.
+    """
+    return _implicit_fs_wizard("roms-marbl-0.18-default")
+
+
+def test_0_18_widgets_built_for_the_0_18_model(tmp_path):
+    """The five tracer-advection settings, ``lmd_vsmooth`` and
+    ``marbl_tendency_limit`` get Advanced-settings widgets: dropdowns of the
+    schema's choices (Forge offers ``none`` and ``cell`` for the tendency limit),
+    a label from the labels file with the symbol appended, and the C-Star
+    docstring as tooltip.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    assert wiz.config is not None
+    assert wiz._editor_key.settings_cls is RunTimeSettingsV0_18_0
+    widgets = wiz.editor._widgets
+
+    choices = {
+        "active_horizontal": ("u3", "hsimt"),
+        "active_vertical": ("default", "u3", "c4", "spline"),
+        "passive_horizontal": ("u3", "hsimt", "mpdata"),
+        "passive_vertical": ("default", "u3", "c4", "spline"),
+    }
+    for field, options in choices.items():
+        widget, _ = widgets[("tracer_advection", field)]
+        assert tuple(_dd_values(widget)) == options
+        assert widget.tooltip
+    posdef, _ = widgets[("tracer_advection", "passive_posdef_limit")]
+    assert posdef.value is False
+    assert posdef.description == "Keep other tracers non-negative"
+
+    vsmooth, _ = widgets[("vertical_mixing", "lmd_vsmooth")]
+    assert vsmooth.value is False  # the spec turns the smoother off
+    assert vsmooth.tooltip.startswith("lmd_vsmooth")
+
+    limit, _ = widgets[("marbl_bgc", "marbl_tendency_limit")]
+    assert limit.value == "none"
+    assert tuple(_dd_values(limit)) == ("none", "cell")
+    assert limit.tooltip.startswith("marbl_tendency_limit")
+
+
+def test_0_18_widgets_absent_for_the_0_17_model():
+    """The bundled 0.17 ModelSpec does not declare the keys, so the editor builds
+    none of their widgets.
+    """
+    wiz = _implicit_fs_wizard("roms-marbl-0.17-default")
+    assert wiz.config is not None
+    for field in _TRACER_ADVECTION_FIELDS:
+        assert ("tracer_advection", field) not in wiz.editor._widgets
+    assert ("vertical_mixing", "lmd_vsmooth") not in wiz.editor._widgets
+    assert ("marbl_bgc", "marbl_tendency_limit") not in wiz.editor._widgets
+
+
+def _html_texts(widget) -> str:
+    """The string values of ``widget`` and everything under it, joined."""
+    value = getattr(widget, "value", None)
+    parts = [value] if isinstance(value, str) else []
+    parts += [_html_texts(c) for c in getattr(widget, "children", ())]
+    return " ".join(parts)
+
+
+def test_tracer_advection_note_says_what_the_vertical_schemes_are():
+    """The Tracer advection section carries a note saying what each vertical
+    scheme is, in the Physics & subgrid tuning pane.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    titles = list(wiz.editor._pane_sections)  # index-aligned with the panes
+    pane = wiz.editor.accordion.children[titles.index("Physics & subgrid tuning")]
+    text = _html_texts(pane)
+    assert "Vertical schemes: u3 is a C4 predictor with a U3 corrector" in text
+
+
+def _default_label(widget) -> str:
+    return next(label for label, value in widget.options if value == "default")
+
+
+def test_vertical_default_option_names_the_scheme_in_effect():
+    """A vertical dropdown's ``default`` option reads as the scheme it stands for:
+    u3, or the horizontal scheme when that is not u3 (hsimt and mpdata advect
+    vertically too). Relabelling keeps the selection and records no override.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    widgets = wiz.editor._widgets
+    active_v = widgets[("tracer_advection", "active_vertical")][0]
+    passive_v = widgets[("tracer_advection", "passive_vertical")][0]
+    assert active_v.label == passive_v.label == "default (u3)"
+    assert (active_v.value, passive_v.value) == ("default", "default")
+
+    passive_v.value = "c4"
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"
+    assert passive_v.value == "c4"  # kept through the relabel
+    assert _default_label(passive_v) == "default (mpdata)"
+    assert _default_label(active_v) == "default (u3)"
+    assert set(wiz._active_overrides) == {
+        ("tracer_advection", "passive_vertical"),
+        ("tracer_advection", "passive_horizontal"),
+    }
+
+
+def test_relabelling_a_vertical_dropdown_is_not_an_edit():
+    """Relabelling a dropdown that holds a non-default scheme swaps its options,
+    which resets and restores its value: neither change reaches ``on_edit``.
+    """
+    import ipywidgets as W
+
+    from cstar.wizard.settings_editor import _SettingsEditor
+
+    wiz = _wizard_for_a_0_18_model()
+    assert wiz.config is not None
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["tracer_advection"]["passive_vertical"] = "c4"
+    edits: list[tuple[str, str | None]] = []
+    editor = _SettingsEditor(
+        W,
+        settings,
+        on_edit=lambda section, field: edits.append((section, field)),
+        settings_cls=RunTimeSettingsV0_18_0,
+    )
+    passive_v = editor._widgets[("tracer_advection", "passive_vertical")][0]
+    editor._widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
+    assert _default_label(passive_v) == "default (hsimt)"
+    assert passive_v.value == "c4"
+    assert edits == [("tracer_advection", "passive_horizontal")]
+
+
+def test_sync_sets_a_relabelled_vertical_dropdown():
+    """A labelled dropdown still takes a synced value (a loaded blueprint's)."""
+    wiz = _wizard_for_a_0_18_model()
+    passive_v = wiz.editor._widgets[("tracer_advection", "passive_vertical")][0]
+    assert passive_v.label == "default (u3)"
+    assert wiz.config is not None
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["tracer_advection"]["passive_vertical"] = "c4"
+    wiz.editor.sync(settings)
+    assert passive_v.value == "c4"
+
+
+def test_parabolic_splines_switch_hidden_from_0_18_while_off():
+    """From ucla-roms 0.18.0 splines are a vertical scheme (``spline``) and Forge
+    refuses the switch, so the wizard hides it while off. A blueprint loaded with
+    it on shows it, refused, until it is turned off.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    assert wiz.editor is not None and wiz.config is not None
+    splines = wiz.editor._widgets[("cppdefs", "parabolic_splines")][0]
+    assert splines.value is False
+    assert splines.layout.display == "none"
+
+    settings = copy.deepcopy(wiz.config.model_settings)
+    settings["cppdefs"]["parabolic_splines"] = True
+    wiz.editor.sync(settings)
+    assert splines.layout.display == ""
+    assert "choose 'spline'" in wiz.review_card.validation.value
+    splines.value = False
+    assert splines.layout.display == "none"
+    assert "Blueprint is valid" in wiz.review_card.validation.value
+
+
+@pytest.mark.parametrize(
+    ("model", "pin"),
+    [("roms-marbl-0.17-default", None), ("roms-marbl-0.18-default", "0.17.1")],
+)
+def test_parabolic_splines_switch_shown_before_0_18(model, pin):
+    """A release before 0.18.0 reads the switch, so the 0.17 model, and the 0.18
+    model set to 0.17.1, show it.
+    """
+    wiz = _implicit_fs_wizard(model)
+    if pin is not None:
+        wiz.model_card.roms_ref.value = pin
+    assert wiz.editor is not None
+    splines = wiz.editor._widgets[("cppdefs", "parabolic_splines")][0]
+    assert splines.layout.display != "none"
+
+
+def test_tracer_advection_vertical_schemes_show_only_with_the_u3_horizontal(tmp_path):
+    """A block's vertical scheme is read only while its horizontal scheme is
+    ``u3`` (the others advect vertically too), so ``_apply_field_rules`` hides a
+    ``default`` one otherwise. A non-default one stays visible, so a conflict the
+    validation names can be fixed. Display only: no value changes.
+    """
+    wiz = _wizard_for_a_0_18_model()
+    widgets = wiz.editor._widgets
+    for horizontal, vertical, other in (
+        ("active_horizontal", "active_vertical", "hsimt"),
+        ("passive_horizontal", "passive_vertical", "mpdata"),
+    ):
+        master, _ = widgets[("tracer_advection", horizontal)]
+        dependent, _ = widgets[("tracer_advection", vertical)]
+        assert master.value == "u3"
+        assert dependent.value == "default"
+        assert dependent.layout.display != "none"
+
+        master.value = other
+        assert dependent.layout.display == "none"
+        assert dependent.value == "default"
+
+        dependent.value = "c4"  # a non-default vertical scheme stays visible
+        assert dependent.layout.display == ""
+        master.value = "u3"
+        master.value = other
+        assert dependent.layout.display == ""
+        assert dependent.value == "c4"
+
+        dependent.value = "default"
+        assert dependent.layout.display == "none"
+        master.value = "u3"
+        assert dependent.layout.display == ""
+
+    # Each block follows its own master.
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "mpdata"
+    assert widgets[("tracer_advection", "active_vertical")][0].layout.display != "none"
+    assert widgets[("tracer_advection", "passive_vertical")][0].layout.display == "none"
+
+
+def test_0_18_edits_reach_the_blueprint(tmp_path):
+    wiz = _wizard_for_a_0_18_model()
+    widgets = wiz.editor._widgets
+    widgets[("tracer_advection", "passive_horizontal")][0].value = "hsimt"
+    widgets[("vertical_mixing", "lmd_vsmooth")][0].value = True
+    widgets[("marbl_bgc", "marbl_tendency_limit")][0].value = "cell"
+    assert wiz.config is not None
+    settings = wiz.config.model_settings
+    assert settings["tracer_advection"]["passive_horizontal"] == "hsimt"
+    assert settings["vertical_mixing"]["lmd_vsmooth"] is True
+    assert settings["marbl_bgc"]["marbl_tendency_limit"] == "cell"
+    assert "Blueprint is valid" in wiz.review_card.validation.value

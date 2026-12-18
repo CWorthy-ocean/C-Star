@@ -91,6 +91,10 @@ executes a UCLA-ROMS simulation on GPUs (roms-marbl-gpu).
 - :download:`UCLA-ROMS GPU Blueprint Schema v2.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.2.0.0.json>`:
   ``nesting_info`` maps the child grid's name to its nesting dataset; the GPU
   model reads one child.
+- :download:`UCLA-ROMS GPU Blueprint Schema v2.0.1 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ucla_roms_gpu/ucla_roms_gpu_schema.2.0.1.json>`:
+  the ``code.run_time`` description names the namelist each roms-marbl-gpu release
+  reads (the ucla-roms 0.17.0 namelist for 0.2.0 and 0.3.0, the 0.18.0 one from
+  0.3.1).
 
 ROMS-MARBL Blueprint (earlier name)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -140,6 +144,16 @@ UCLA-ROMS runs with MARBL.
 - :download:`CDR Metrics Blueprint Schema v1.1.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/cdr_metrics/cdr_metrics_schema.1.1.0.json>`
 - :download:`CDR Metrics Blueprint Schema v1.1.1 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/cdr_metrics/cdr_metrics_schema.1.1.1.json>`:
   declares the optional ``$schema`` key that names the schema a blueprint follows.
+
+
+carbonate-process-model Blueprint (experimental)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `carbonate_process_model` blueprint runs carbonate-process-model's box or
+water column. It is experimental: its fields may change in any release, and an
+older version is not migrated.
+
+- :download:`carbonate-process-model Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/carbonate_process_model/carbonate_process_model_schema.1.0.0.json>`
 
 
 Nesting Initial Conditions Blueprint

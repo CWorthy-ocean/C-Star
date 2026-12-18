@@ -16,7 +16,10 @@ from cstar.execution.scheduler_job import (
     get_slurm_batch_sync,
     get_slurm_batches,
     get_slurm_steps,
+    get_squeue_states,
+    get_squeue_states_sync,
 )
+from cstar.execution.scheduler_job import _run_squeue as run_squeue
 from cstar.orchestration.utils import (
     ENV_CSTAR_SCHEDULER_ACCOUNT,
     ENV_CSTAR_SCHEDULER_QUEUE,
@@ -1776,3 +1779,157 @@ def test_get_slurm_batch_sync_unknown_status() -> None:
         result = get_slurm_batch_sync(job_id)
 
     assert result.status == ExecutionStatus.UNKNOWN
+
+
+def _squeue_ran(returncode: int, stdout: str = "", stderr: str = "") -> MagicMock:
+    """Build a stand-in for the `subprocess.run` result of a `squeue` call."""
+    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+# The squeue outputs below were captured on Anvil, Slurm 26.05.
+@pytest.mark.parametrize(
+    ("ids", "stdout", "stderr", "returncode", "expected"),
+    [
+        pytest.param(
+            ["22801806"],
+            "22801806 PENDING\n",
+            "",
+            0,
+            "22801806 PENDING\n",
+            id="pending",
+        ),
+        pytest.param(
+            ["22801806"],
+            "22801806 COMPLETED\n",
+            "",
+            0,
+            "22801806 COMPLETED\n",
+            id="ended-within-minjobage",
+        ),
+        pytest.param(
+            ["22599158"],
+            "",
+            "slurm_load_jobs error: Invalid job id specified\n",
+            1,
+            "",
+            id="one-unknown-id",
+        ),
+        pytest.param(["22599158", "22775195"], "", "", 0, "", id="unknown-ids"),
+        pytest.param(
+            ["22599158", "22801806"],
+            "22801806 COMPLETED\n",
+            "",
+            0,
+            "22801806 COMPLETED\n",
+            id="mixed",
+        ),
+    ],
+)
+def test_run_squeue_reads_what_slurm_prints(
+    ids: list[str], stdout: str, stderr: str, returncode: int, expected: str
+) -> None:
+    """Verify `squeue` is asked about the ids for jobs in every state, and its
+    listing is returned: nothing for unknown ids, a lone unknown id's error
+    included.
+    """
+    # `run_squeue` is the real function; the autouse stand-in replaced the module's
+    with patch(
+        "subprocess.run", return_value=_squeue_ran(returncode, stdout, stderr)
+    ) as run:
+        assert run_squeue(ids) == expected
+
+    assert run.call_args.args[0] == (
+        f"squeue -h -r -t all -j {','.join(ids)} -o '%i %T'"
+    )
+    assert run.call_args.kwargs["shell"] is True
+
+
+def test_run_squeue_without_ids_runs_nothing() -> None:
+    """Verify no ids, no `squeue` command, and nothing listed."""
+    with patch("subprocess.run") as run:
+        assert run_squeue([]) == ""
+
+    run.assert_not_called()
+
+
+def test_run_squeue_drops_a_step_suffix_from_an_id() -> None:
+    """Verify an id given as an int or with a `.batch` suffix is queried by its
+    job id.
+    """
+    with patch("subprocess.run", return_value=_squeue_ran(0)) as run:
+        run_squeue(["101", 102, "103.batch"])
+
+    assert "-j 101,102,103 " in run.call_args.args[0]
+
+
+def test_run_squeue_raises_for_any_other_failure() -> None:
+    """Verify a failure other than an unknown id raises, naming the command, the
+    return code and the error.
+    """
+    stderr = "slurm_load_jobs error: Socket timed out on send/recv operation"
+
+    with (
+        patch("subprocess.run", return_value=_squeue_ran(1, "", stderr)),
+        pytest.raises(
+            RuntimeError, match=r"(?s)squeue.*Return Code: `1`.*Socket timed out"
+        ),
+    ):
+        run_squeue(["101"])
+
+
+def test_get_squeue_states_sync_maps_each_listed_state() -> None:
+    """Verify each listed job is mapped through `sacct_status_map`: a job in
+    `COMPLETING` is ending, a state the map lacks is `UNKNOWN`, and blank lines are
+    ignored.
+    """
+    listing = "101 PENDING\n\n102 COMPLETING\n103 CONFIGURING\n104 STAGE_OUT\n"
+
+    with patch("cstar.execution.scheduler_job._run_squeue", return_value=listing):
+        states = get_squeue_states_sync(["101", "102", "103", "104"])
+
+    assert states == {
+        "101": ExecutionStatus.PENDING,
+        "102": ExecutionStatus.ENDING,
+        "103": ExecutionStatus.RUNNING,
+        "104": ExecutionStatus.UNKNOWN,
+    }
+
+
+def test_run_squeue_raises_for_an_unknown_id_error_on_a_list() -> None:
+    """Verify the unknown-id error is read as "none listed" only for a single id:
+    for a list, `squeue` prints the jobs it knows and exits 0, so an error there
+    is a failure.
+    """
+    stderr = "slurm_load_jobs error: Invalid job id specified\n"
+
+    with (
+        patch("subprocess.run", return_value=_squeue_ran(1, "", stderr)),
+        pytest.raises(RuntimeError, match="Invalid job id specified"),
+    ):
+        run_squeue(["22599158", "22801806"])
+
+
+# captured on Anvil, Slurm 26.05: a list of unknown ids prints nothing, rc 0; a
+# mixed list prints the job it knows
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        pytest.param("", {}, id="unknown-ids"),
+        pytest.param(
+            "22801806 COMPLETED\n",
+            {"22801806": ExecutionStatus.COMPLETED},
+            id="mixed",
+        ),
+    ],
+)
+async def test_get_squeue_states_reads_what_squeue_lists(
+    stdout: str, expected: dict[str, ExecutionStatus]
+) -> None:
+    """Verify the async form, driving the real `_run_squeue`, maps the jobs `squeue`
+    lists and nothing else.
+    """
+    with (
+        patch("cstar.execution.scheduler_job._run_squeue", run_squeue),
+        patch("subprocess.run", return_value=_squeue_ran(0, stdout)),
+    ):
+        assert await get_squeue_states(["22599158", "22801806"]) == expected

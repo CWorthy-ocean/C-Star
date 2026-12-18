@@ -31,6 +31,10 @@ applications that ship with C-Star are:
    Analyses of a run's output: the CO2 uptake and efficiency of a carbon
    dioxide removal release, and a small plotting demonstration. See
    :doc:`analytics/index`.
+``carbonate_process_model`` (experimental)
+   Runs carbonate-process-model, a box and water column model of the seawater
+   carbonate chemistry after an ocean alkalinity enhancement dose. See
+   :doc:`carbonate_process_model`.
 
 A blueprint is a YAML file that holds every input an application needs: for
 a simulation, which model code to build, which input files to use and which

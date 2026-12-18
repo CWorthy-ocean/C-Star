@@ -301,17 +301,17 @@ _BUNDLED_MODELS = (
 )
 
 
-def test_bundled_gpu_model_spec_targets_the_gpu_application():
-    data = yaml.safe_load(
-        (_BUNDLED_MODELS / "roms-marbl-gpu-0.2.0-default.yaml").read_text()
-    )
+@pytest.mark.parametrize("commit", ["0.2.0", "0.3.1"])
+def test_bundled_gpu_model_spec_targets_the_gpu_application(commit):
+    name = f"roms-marbl-gpu-{commit}-default"
+    data = yaml.safe_load((_BUNDLED_MODELS / f"{name}.yaml").read_text())
     data.pop("schema_version")
 
-    spec = ModelSpec(name="roms-marbl-gpu-0.2.0-default", **data)
+    spec = ModelSpec(name=name, **data)
 
     assert spec.application == "ucla_roms_gpu"
     assert spec.description is not None and spec.description.startswith("Experimental:")
-    assert spec.code.roms.commit == "0.2.0"
+    assert spec.code.roms.commit == commit
     assert spec.code.marbl is None and spec.code.pio is None
     assert spec.use_pio is False
 

@@ -349,6 +349,50 @@ class TestNamelistOverrides:
             warnings.simplefilter("error")
             UclaRomsGpuBlueprint.model_validate(data)
 
+    def test_the_0_18_keys_are_unknown_for_a_0_3_0_pin_and_known_for_0_3_1(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        """roms-marbl-gpu 0.3.0 reads the 0.17.0 namelist (no ``lmd_vsmooth``);
+        0.3.1 reads the 0.18.0 one.
+        """
+        overrides = {"vertical_mixing_settings": {"lmd_vsmooth": False}}
+        template_dict["code"]["roms"]["commit"] = "0.3.0"
+        with pytest.raises(ValidationError, match="lmd_vsmooth"):
+            UclaRomsGpuBlueprint.model_validate(
+                _with_overrides(template_dict, overrides)
+            )
+
+        template_dict["code"]["roms"]["commit"] = "0.3.1"
+        UclaRomsGpuBlueprint.model_validate(_with_overrides(template_dict, overrides))
+
+    def test_the_tracer_advection_overrides_of_a_0_3_1_pin(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = "0.3.1"
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "c4"}}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UclaRomsGpuBlueprint.model_validate(data)
+
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "spline"}}
+        )
+        with pytest.raises(ValidationError, match="active_vertical = 'spline'"):
+            UclaRomsGpuBlueprint.model_validate(data)
+
+    @pytest.mark.parametrize("pin", ["0.2.0", "0.3.0"])
+    def test_the_tracer_advection_group_is_unknown_for_a_0_17_pin(
+        self, template_dict: dict[str, t.Any], pin: str
+    ) -> None:
+        template_dict["code"]["roms"]["commit"] = pin
+        data = _with_overrides(
+            template_dict, {"tracer_advection_settings": {"active_vertical": "c4"}}
+        )
+        with pytest.raises(ValidationError, match="tracer_advection_settings"):
+            UclaRomsGpuBlueprint.model_validate(data)
+
     def test_a_0_2_0_pin_has_no_warn_switch(
         self, template_dict: dict[str, t.Any]
     ) -> None:
