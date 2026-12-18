@@ -25,14 +25,18 @@ RESUME_LOGGER_NAME = "cstar.applications.ucla_roms.resume"
 NC_FILL_DOUBLE = 9.969209968386869e36
 """netCDF's default fill value for a double: what an unwritten `ocean_time` reads."""
 
+NC_FILL_INT = -2147483647
+"""netCDF's default fill value for an int, as `mpi_masking` leaves a step number."""
+
 
 def _write_netcdf(
     path: Path,
     records: int = 2,
     *,
-    time_written: bool = True,
-    step_written: bool = True,
+    last_time: float | None = None,
+    last_step: int | None = None,
     time_units: str = "second",
+    dt: float | None = 60.0,
 ) -> None:
     """Write a tiny, real restart file at `path`, creating parents as needed.
 
@@ -40,18 +44,19 @@ def _write_netcdf(
     number first) along an unlimited `time` dimension, one step of the `dt`
     global attribute (60 s) apart, with `records` records: by default the whole
     pair ROMS starts from; fewer for an attempt that stopped between the two.
-    `time_written` or `step_written` false leaves the last record's
-    `ocean_time` at netCDF's fill value or its step number at 0, as an attempt
-    killed while ParallelIO wrote that record's fields leaves them.
+    `last_time` or `last_step` replaces the last record's `ocean_time` or step
+    number, as an attempt killed while ParallelIO wrote that record's fields
+    leaves them (a fill value, or 0). `dt` `None` leaves out the `dt` global
+    attribute, as roms-marbl-gpu does.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     per_unit = 86400.0 if time_units.startswith("day") else 1.0
     ocean_time = [(378694740.0 + 60.0 * i) / per_unit for i in range(records)]
     time_step = [[59 + i, i + 1, i + 1, 0, 0, 0] for i in range(records)]
-    if records and not time_written:
-        ocean_time[-1] = NC_FILL_DOUBLE
-    if records and not step_written:
-        time_step[-1][0] = 0
+    if records and last_time is not None:
+        ocean_time[-1] = last_time
+    if records and last_step is not None:
+        time_step[-1][0] = last_step
     xr.Dataset(
         {
             "ocean_time": ("time", ocean_time, {"units": time_units}),
@@ -60,7 +65,7 @@ def _write_netcdf(
                 np.array(time_step, dtype=np.int32).reshape(records, 6),
             ),
         },
-        attrs={"dt": 60.0},
+        attrs={} if dt is None else {"dt": dt},
     ).to_netcdf(
         path,
         unlimited_dims=["time"],
@@ -223,19 +228,20 @@ class TestFindResumeRestart:
         ]
 
     @pytest.mark.parametrize(
-        ("time_written", "step_written"),
+        ("last_time", "last_step"),
         [
-            pytest.param(False, False, id="time-and-step-unwritten"),
-            pytest.param(False, True, id="time-unwritten"),
-            pytest.param(True, False, id="step-unwritten"),
+            pytest.param(NC_FILL_DOUBLE, 0, id="time-and-step-unwritten"),
+            pytest.param(NC_FILL_DOUBLE, None, id="time-unwritten"),
+            pytest.param(None, 0, id="step-unwritten"),
+            pytest.param(None, NC_FILL_INT, id="step-fill-value"),
         ],
     )
     def test_unfinished_last_record_falls_back_to_the_previous_restart(
         self,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
-        time_written: bool,
-        step_written: bool,
+        last_time: float | None,
+        last_step: int | None,
     ) -> None:
         """A whole file with two records whose last one is unfinished (its time
         or step number never written, as a kill during a ParallelIO write
@@ -244,9 +250,7 @@ class TestFindResumeRestart:
         older, newer = "20120101010000", "20120101020000"
         _write_netcdf(tmp_path / _whole_name(older))
         _write_netcdf(
-            tmp_path / _whole_name(newer),
-            time_written=time_written,
-            step_written=step_written,
+            tmp_path / _whole_name(newer), last_time=last_time, last_step=last_step
         )
 
         with caplog.at_level("WARNING", logger=RESUME_LOGGER_NAME):
@@ -259,6 +263,28 @@ class TestFindResumeRestart:
             "with an unfinished record (not one time step after the record "
             "before it)"
         ]
+
+    @pytest.mark.parametrize(
+        ("last_step", "usable"),
+        [pytest.param(None, True, id="whole"), pytest.param(0, False, id="unfinished")],
+    )
+    def test_without_dt_only_the_step_numbers_are_checked(
+        self, tmp_path: Path, last_step: int | None, usable: bool
+    ) -> None:
+        """A restart without the `dt` attribute, as roms-marbl-gpu writes it, is
+        checked on its step numbers alone: a whole pair is chosen even with an
+        `ocean_time` that `dt` could not confirm, and an unfinished one skipped.
+        """
+        _write_netcdf(
+            tmp_path / _whole_name("20120101010000"),
+            last_time=NC_FILL_DOUBLE if usable else None,
+            last_step=last_step,
+            dt=None,
+        )
+
+        result = find_resume_restart(tmp_path, expected_pieces=None)
+
+        assert (result is not None) is usable
 
     def test_times_in_days_are_one_step_apart(self, tmp_path: Path) -> None:
         """`ocean_time` in days (copied from initial conditions that use days)

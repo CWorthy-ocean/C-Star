@@ -19,9 +19,11 @@ named for t, so an attempt that stopped between the two (cancelled, killed at
 its walltime, or crashed) leaves a file that is complete by name and
 readable, but holds only the first record. With ParallelIO the file counts the
 second record as soon as its first value is written, so an attempt killed
-while writing that record's fields leaves two records; a ucla-roms that writes
+while writing that record's fields leaves two records. A ucla-roms that writes
 the record's time last (ucla-roms#574) leaves the unfinished record's time
-unset, which the time-step check catches.
+unset, which the time-step check catches; released ucla-roms (up to 0.18.0)
+and roms-marbl-gpu write the time first, so such a file from them still
+passes.
 
 The original blueprint is never modified: `resume_blueprint_from_restart`
 reads it, applies the located restart as an `OverrideTransform`, and writes the
@@ -78,7 +80,8 @@ def _ends_one_step_apart(ds: netCDF4.Dataset) -> bool:
 
     The check `get_init` makes before an exact restart: the step number
     (`time_step`, first column) goes up by one, and `ocean_time` goes up by
-    `dt` (the file's `dt` global attribute) to within 1 %. Reads those two
+    `dt` (the file's `dt` global attribute) to within 1 %, `get_init`'s own
+    tolerance. Reads those two
     values of each and nothing else, unmasked, so a value never written reads
     as the raw fill value (or 0) and fails. A part whose variable or attribute
     the file lacks is skipped: roms-marbl-gpu writes no `dt` attribute.
@@ -168,9 +171,8 @@ def find_resume_restart(
     many distinct partition pieces exist for it, or when `expected_pieces` is
     `None` and a whole (unpartitioned) file exists for it, and each of those
     files opens as netCDF, holds at least `RESTART_RECORD` records, and ends
-    with two records one time step apart. An
-    unusable timestamp is skipped with one warning and the search continues
-    at the next-newest timestamp.
+    with two records one time step apart. An unusable timestamp is skipped
+    with one warning and the search continues at the next-newest timestamp.
 
     Parameters
     ----------
