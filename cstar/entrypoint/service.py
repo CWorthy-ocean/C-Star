@@ -386,10 +386,8 @@ class Service(ABC, LoggingMixin):
         exc: Exception | None = None
 
         try:
-            # a signal can arrive while the service is being created
-            if not self._stopping("start-up"):
-                self._on_start()
-                self._start_healthcheck()
+            self._on_start()
+            self._start_healthcheck()
         except Exception as e:
             self._stop_event.set()
             self.log.exception("Unable to start service.")

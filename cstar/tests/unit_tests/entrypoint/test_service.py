@@ -645,17 +645,3 @@ def test_handle_signal_stops_the_service_when_cancel_raises(
     stub_service._handle_signal(signal.SIGTERM, None)
 
     assert stub_service._stop_event.is_set()
-
-
-async def test_execute_skips_start_up_when_stopped_before_it(
-    stub_service: _StubService,
-) -> None:
-    """Verify a service whose stop event is set when `execute` begins never runs
-    `_on_start`, and `execute` returns without raising.
-    """
-    stub_service._stop_event.set()
-
-    with mock.patch.object(stub_service, "_on_start") as on_start:
-        await stub_service.execute()
-
-    on_start.assert_not_called()

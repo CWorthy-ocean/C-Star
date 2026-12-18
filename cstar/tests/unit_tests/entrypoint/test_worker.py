@@ -1992,8 +1992,9 @@ async def test_runner_on_start_stops_at_the_next_step_after_a_stop(
 ) -> None:
     """A stop before start-up, or one that arrives during a start-up step, ends
     start-up at the next check: nothing later runs and the model is not launched.
-    A stop during the pre-run or attach still leaves the `staged` marker, as that
-    step finished.
+    The progress marker says `staged` only when the pre-run or attach finished,
+    and `started` otherwise, so the next `--resume` does not attach to a working
+    directory that was never set up.
     """
     sim_runner.request.resume = resume
     mock_simulation = mock.Mock(initial_conditions=None)
@@ -2016,8 +2017,9 @@ async def test_runner_on_start_stops_at_the_next_step_after_a_stop(
     assert [c[0] for c in mock_simulation.method_calls] == expected_calls
     mock_runner_run.assert_not_called()
     progress = read_step_progress(sim_runner.blueprint.effective_working_dir)
+    assert progress is not None
     staged = stop_during in ("pre_run", "attach")
-    assert (progress is not None and progress.phase == "staged") is staged
+    assert progress.phase == ("staged" if staged else "started")
 
 
 @pytest.mark.parametrize("resume", [False, True])
