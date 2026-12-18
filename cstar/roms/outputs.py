@@ -1,8 +1,8 @@
 """The names and models of the files a UCLA-ROMS step writes.
 
 How ROMS names its output streams, which streams have an artifact kind of
-their own, and the models that parse restart, boundary, carbonate sensitivity and CDR
-output file names.
+their own, and the models that parse restart, boundary, carbonate sensitivity,
+history, average and CDR output file names.
 """
 
 import re
@@ -27,6 +27,10 @@ if t.TYPE_CHECKING:
 
 OUTPUT_ROOT_NAME: t.Final[str] = "output"
 """The root ROMS prefixes its output files with: `output_<stream>.<timestamp>.nc`."""
+
+OCEAN_TIME_VARIABLE: t.Final[str] = "ocean_time"
+"""The time variable of ROMS history and average output (seconds or days by its
+``units``, since the reference date)."""
 
 EXTRACT_ROLE: t.Final[str] = "child"
 """The role a boundary extraction's products are recorded under: they force the child grid."""
@@ -738,6 +742,47 @@ class CarbonateSensitivityFile(TimestampedOutputFile):
     reference date; `ddic_dalk_time` holds the same values)."""
 
 
+def _root_stream_glob(suffix: str) -> str:
+    """The glob of the files of the stream `<root><suffix>`, not of a stream whose
+    name ends the same way (`output_bgc_dia_his` is not the history).
+    """
+    return f"{OUTPUT_ROOT_NAME}{suffix}.{TIMESTAMP_GLOB}*.{TimestampedOutputFile.EXT}"
+
+
+class HistoryFile(TimestampedOutputFile):
+    """Reference to a path that contains ROMS history output
+    (`output_his.<timestamp>.nc`): the saved physics an offline run reads.
+    """
+
+    SUFFIX: t.ClassVar[str] = "_his"
+    """A unique suffix found in the name of history files."""
+    LABEL: t.ClassVar[str] = "history"
+    TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
+    """The time variable of the records (seconds or days by its ``units``)."""
+
+    @classmethod
+    def _search_glob(cls) -> str:
+        """Return a glob that leaves out other streams ending in `_his`."""
+        return _root_stream_glob(cls.SUFFIX)
+
+
+class AverageFile(TimestampedOutputFile):
+    """Reference to a path that contains ROMS average output
+    (`output_avg.<timestamp>.nc`): the saved physics an offline run reads.
+    """
+
+    SUFFIX: t.ClassVar[str] = "_avg"
+    """A unique suffix found in the name of average files."""
+    LABEL: t.ClassVar[str] = "average"
+    TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
+    """The time variable of the records (seconds or days by its ``units``)."""
+
+    @classmethod
+    def _search_glob(cls) -> str:
+        """Return a glob that leaves out other streams ending in `_avg`."""
+        return _root_stream_glob(cls.SUFFIX)
+
+
 class CdrOutputFile(TimestampedOutputFile):
     """Reference to a path that contains CDR diagnostics (`<base>_cdr.<timestamp>.nc`),
     as written by a UCLA-ROMS run with MARBL and CDR forcing that sets
@@ -767,8 +812,8 @@ class CdrOutputFile(TimestampedOutputFile):
 
 OUTPUT_STREAMS: t.Final[tuple[tuple[str, ArtifactKind, dict[str, str]], ...]] = (
     (f"{OUTPUT_ROOT_NAME}{RestartFile.SUFFIX}", ArtifactKind.restart, {}),
-    (f"{OUTPUT_ROOT_NAME}_his", ArtifactKind.history, {}),
-    (f"{OUTPUT_ROOT_NAME}_avg", ArtifactKind.average, {}),
+    (f"{OUTPUT_ROOT_NAME}{HistoryFile.SUFFIX}", ArtifactKind.history, {}),
+    (f"{OUTPUT_ROOT_NAME}{AverageFile.SUFFIX}", ArtifactKind.average, {}),
     (
         f"*{BoundaryFile.SUFFIX}",
         ArtifactKind.boundary_forcing,

@@ -15,7 +15,7 @@ import math
 import statistics
 import typing as t
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -52,6 +52,25 @@ RECORD_TIME_TOLERANCE: t.Final[timedelta] = timedelta(seconds=1)
 rounding differs from the dates C-Star computes."""
 
 _DAY: t.Final[timedelta] = timedelta(days=1)
+
+
+def reaches_end(excess: timedelta, strict: bool) -> bool:
+    """Whether a last record reaches the end of a run, or passes it when `strict`.
+
+    The one rule for what ends the records a run needs: forcing needs a record at
+    or after the end; the saved physics of an offline run, whose last step reads
+    the record after the last time step, needs one strictly after it.
+
+    Parameters
+    ----------
+    excess : timedelta
+        The last record minus the end of the run.
+    strict : bool
+        Whether the last record must lie after the end, not only at it.
+    """
+    if strict:
+        return excess > RECORD_TIME_TOLERANCE
+    return excess >= -RECORD_TIME_TOLERANCE
 
 
 @dataclass(frozen=True)
@@ -216,6 +235,8 @@ def check_source_coverage(
     source: str,
     remedy: str = "",
     missing_hint: str = "",
+    by_units: bool = False,
+    record_after_end: bool = False,
 ) -> None:
     """Refuse forcing files whose records leave a gap or do not span a run.
 
@@ -231,7 +252,8 @@ def check_source_coverage(
       concern), or
     - the first record is after `start_date` or the last before `end_date`
       (ROMS needs a record at or before the model time when it starts and one
-      at or after it at every later step).
+      at or after it at every later step); with `record_after_end`, the last
+      record at or before `end_date`.
 
     When no file records a reference date (extractions from ucla-roms releases
     that label `bry_time` only "Time since 2000"), the run cannot be placed
@@ -255,18 +277,30 @@ def check_source_coverage(
         How to supply files that cover the run, appended to the refusal.
     missing_hint : str
         Advice appended when a file lacks `variable`.
+    by_units : bool
+        Read `variable` in seconds or days by its ``units`` attribute, not as
+        days: for the ``ocean_time`` of saved physics.
+    record_after_end : bool
+        Require a record strictly after `end_date` (see `reaches_end`).
 
     Raises
     ------
     CstarError
         If the files leave a gap, do not span `start_date` to `end_date`, hold
-        no records, or cannot be read.
+        no records, or cannot be read; or, with `by_units`, a file's units name
+        neither seconds nor days.
     """
     subject = source[:1].upper() + source[1:]
     read: list[_FileRecords] = []
     preferred: int | None = None
     for pieces in _whole_files(files):
         found, preferred = _read_whole_file(pieces, variable, preferred, missing_hint)
+        if found is not None and by_units:
+            try:
+                found = replace(found, axis=found.axis.in_days())
+            except ValueError as err:
+                msg = f"{found.path} {variable!r}: {err}. {missing_hint}".strip()
+                raise CstarError(msg) from err
         if found is not None and found.axis.values:
             read.append(found)
 
@@ -348,10 +382,15 @@ def check_source_coverage(
                 f"the first record is at {when(first)} ({read[i].path}), after "
                 f"start_date {start_date}"
             )
-        if last < end - tolerance:
+        if not reaches_end(timedelta(days=last - end), record_after_end):
             problems.append(
-                f"the last record is at {when(last)} ({read[j].path}), before "
-                f"end_date {end_date}"
+                f"the last record is at {when(last)} ({read[j].path}), "
+                + (
+                    f"not after end_date {end_date} (the last step reads the "
+                    "record after it)"
+                    if record_after_end
+                    else f"before end_date {end_date}"
+                )
             )
 
     if problems:

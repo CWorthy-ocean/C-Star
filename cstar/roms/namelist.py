@@ -119,7 +119,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from cstar.base.gitutils import _describe_nearest_tag, _describe_remote_nearest_tag
 from cstar.base.log import get_logger
-from cstar.roms.outputs import EXTRACT_CHILDREN_MAX, child_name_problems
+from cstar.roms.outputs import (
+    EXTRACT_CHILDREN_MAX,
+    OCEAN_TIME_VARIABLE,
+    child_name_problems,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -3124,7 +3128,7 @@ class RomsNamelistV0_18_0(RomsNamelistV0_17_0):
 OfflineZetaMode = Literal["diagnose", "carry", "read"]
 """The free surfaces the offline tracers can be carried on (`offline_zeta_mode`)."""
 
-OFFLINE_TIME_NAME_DEFAULT: Final = "ocean_time"
+OFFLINE_TIME_NAME_DEFAULT: Final = OCEAN_TIME_VARIABLE
 """The time variable of the saved physics when ``offline_time_name`` is not set."""
 
 OFFLINE_STOP_PREFIX: Final = "OFFLINE_SETTINGS: offline = .true. "
@@ -3169,6 +3173,131 @@ class OfflineSettings(_NmlGroup):
     """Time variable of the saved physics"""
     offline_ubar_from_u: bool = Field(default=False)
     """The physics files hold no ubar, vbar: integrate u, v instead"""
+
+
+def offline_time_name(namelist_overrides: Mapping[str, Mapping[str, Any]]) -> str:
+    """The time variable of the saved physics a run's `namelist_overrides` name,
+    else the default.
+
+    The one rule for the name when only the overrides are known (the namelist
+    file is not read yet, or the step is not set up); a name set only in the
+    namelist file is not seen here.
+
+    Parameters
+    ----------
+    namelist_overrides : Mapping[str, Mapping[str, Any]]
+        The blueprint's `namelist_overrides`.
+    """
+    return str(
+        namelist_overrides.get("offline_settings", {}).get(
+            "offline_time_name", OFFLINE_TIME_NAME_DEFAULT
+        )
+    )
+
+
+def offline_settings_of(nml: RomsNamelistBase) -> OfflineSettings | None:
+    """The `OfflineSettings` of `nml`; None for a namelist tier that has no such group."""
+    return getattr(nml, "offline_settings", None)
+
+
+def is_offline(nml: RomsNamelistBase) -> bool:
+    """Whether `nml` sets ``offline_settings.offline = .true.``.
+
+    The one predicate for whether a run is offline: a tier without the group is
+    not.
+    """
+    group = offline_settings_of(nml)
+    return group is not None and group.offline
+
+
+OFFLINE_PHYSICS_ALWAYS: Final = ("zeta", "u", "v", "AKs")
+"""The saved variables an offline run always reads."""
+
+
+def offline_physics_variables(
+    offline: OfflineSettings, *, cdr_lite_tracers: bool
+) -> list[str]:
+    """The variables ROMS reads from the saved physics of an offline run.
+
+    Parameters
+    ----------
+    offline : OfflineSettings
+        The run's offline settings.
+    cdr_lite_tracers : bool
+        Whether the run has CDR-LiTE tracers, which are advected with the
+        saved temperature.
+    """
+    names = list(OFFLINE_PHYSICS_ALWAYS)
+    if not offline.offline_ubar_from_u:
+        names += ["ubar", "vbar"]
+    if cdr_lite_tracers or offline.offline_bulk_frc:
+        names.append("temp")
+    if offline.offline_read_ts:
+        names.append("salt")
+    return names
+
+
+ONLINE_SETTINGS_ATTRIBUTE: Final = "settings"
+"""The global attribute of ucla-roms output that records the run's namelist settings,
+one line of blank-separated ``key=value`` pairs written as the namelist writes values."""
+
+OFFLINE_ADVECTION_KEYS: Final = (
+    ("numerics_settings", "parabolic_splines"),
+    ("tracer_advection_settings", "passive_horizontal"),
+    ("tracer_advection_settings", "passive_vertical"),
+)
+"""The (group, key) settings by which the online run advected its tracers: an offline
+run must advect its tracers the same way."""
+
+
+def _namelist_text(value: object) -> str:
+    """Write a value as the namelist does: ``.true.``, ``'u3'``, ``0``."""
+    if isinstance(value, bool):
+        return ".true." if value else ".false."
+    if isinstance(value, str):
+        return f"'{value}'"
+    return str(value)
+
+
+def _canonical_setting(text: str) -> str:
+    """A setting's text without quotes, case or the dots of a logical."""
+    return text.strip().strip("'\"").strip(".").casefold()
+
+
+def online_advection_differences(
+    settings: str, nml: RomsNamelistBase
+) -> tuple[list[str], list[str]]:
+    """Compare the advection settings of the online run that wrote saved physics with
+    those of the offline namelist.
+
+    Parameters
+    ----------
+    settings : str
+        The ``settings`` global attribute of the physics files.
+    nml : RomsNamelistBase
+        The offline run's namelist, with its overrides applied.
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        One message per key whose values differ, naming the namelist key and both
+        values, and the keys that could not be compared (absent from the attribute
+        or from this namelist's tier).
+    """
+    online = dict(pair.partition("=")[::2] for pair in settings.split() if "=" in pair)
+    differing: list[str] = []
+    unknown: list[str] = []
+    for group, key in OFFLINE_ADVECTION_KEYS:
+        mine = getattr(getattr(nml, group, None), key, None)
+        theirs = online.get(key)
+        if mine is None or theirs is None:
+            unknown.append(f"{group}.{key}")
+        elif _canonical_setting(theirs) != _canonical_setting(_namelist_text(mine)):
+            differing.append(
+                f"{group}.{key} is {_namelist_text(mine)} here but {theirs} in the "
+                "online run"
+            )
+    return differing, unknown
 
 
 def offline_settings_problems(

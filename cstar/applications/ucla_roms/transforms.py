@@ -24,10 +24,13 @@ from cstar.orchestration.transforms import (
 )
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.input_dataset import CARBONATE_SENSITIVITY_REMEDY
+from cstar.roms.namelist import offline_time_name
 from cstar.roms.outputs import (
     EXTRACT_ROLE,
+    AverageFile,
     BoundaryFile,
     CarbonateSensitivityFile,
+    HistoryFile,
     RestartFile,
     TimestampedOutputFile,
     child_name_problems,
@@ -279,6 +282,66 @@ _SOURCE_COVERAGE_REMEDY: t.Final[str] = (
 )
 """How to fix directive sources that do not cover the step, appended to the refusal."""
 
+
+def source_config_problems(
+    config: Mapping[str, t.Any], what: str, optional_keys: Sequence[str] = ()
+) -> list[str]:
+    """Return the shape problems of a directive config that names its files by
+    `path` or `step`.
+
+    Parameters
+    ----------
+    config : Mapping[str, t.Any]
+        The directive's own configuration mapping.
+    what : str
+        What the directive supplies, for messages, e.g. "carbonate sensitivity".
+    optional_keys : Sequence[str]
+        The keys the directive accepts besides one source.
+
+    Returns
+    -------
+    list[str]
+    """
+    found_keys = set(config.keys())
+    source_keys = {SOURCE_KEY_PATH, SOURCE_KEY_STEP}
+    supported = source_keys | set(optional_keys)
+    problems: list[str] = []
+
+    if (found_keys - supported) or not found_keys.intersection(source_keys):
+        problems.append(
+            f"Invalid {what} transform configuration; supported "
+            f"configuration: {', '.join(sorted(supported))}, provided "
+            f"configuration: {', '.join(sorted(found_keys))}"
+        )
+        return problems
+
+    if source_keys.issubset(found_keys):
+        problems.append(
+            f"Invalid {what} transform configuration: {SOURCE_KEY_PATH!r} "
+            f"and {SOURCE_KEY_STEP!r} are mutually exclusive; supply only one "
+            f"{what} source."
+        )
+
+    path_value = config.get(SOURCE_KEY_PATH)
+    sources = _split_sources(path_value, SOURCE_DELIMITER) if path_value else []
+    sources.extend(referenced_step_names(config))
+
+    if not sources:
+        key = next(k for k in (SOURCE_KEY_PATH, SOURCE_KEY_STEP) if k in found_keys)
+        problems.append(
+            f"Invalid {what} transform configuration: no {what} source given in {key!r}"
+        )
+
+    return problems
+
+
+def referenced_step_names(config: Mapping[str, t.Any]) -> Sequence[str]:
+    """Return the steps a directive config names in its `step` value, if any."""
+    if not (value := config.get(SOURCE_KEY_STEP)):
+        return ()
+    return _split_sources(value, SOURCE_DELIMITER)
+
+
 _OutputFileT = t.TypeVar("_OutputFileT", bound=TimestampedOutputFile)
 
 _StepFileT = t.TypeVar("_StepFileT", bound=RestartFile | TimestampedOutputFile)
@@ -441,6 +504,8 @@ def verify_source_coverage(
     step: LiveStep,
     *,
     missing_hint: str = "",
+    by_units: bool = False,
+    record_after_end: bool = False,
 ) -> None:
     """Refuse the files a directive supplies when they do not cover the step's run.
 
@@ -463,6 +528,11 @@ def verify_source_coverage(
         The step with every directive applied.
     missing_hint : str
         Advice appended when a file lacks `time_variable`.
+    by_units : bool
+        Read `time_variable` in seconds or days by its ``units``, as for the
+        saved physics of an offline run (see `check_source_coverage`).
+    record_after_end : bool
+        Require a record strictly after the step's `end_date`.
 
     Raises
     ------
@@ -479,6 +549,8 @@ def verify_source_coverage(
         source=f"the `{directive}` {label} files",
         remedy=_SOURCE_COVERAGE_REMEDY,
         missing_hint=missing_hint,
+        by_units=by_units,
+        record_after_end=record_after_end,
     )
 
 
@@ -1075,37 +1147,7 @@ class CarbonateSensitivityDirective(OverrideDirective):
         -------
         list[str]
         """
-        found_keys = set(config.keys())
-        source_keys = {cls.KEY_PATH, cls.KEY_STEP}
-        problems: list[str] = []
-
-        if (found_keys - source_keys) or not found_keys.intersection(source_keys):
-            problems.append(
-                "Invalid carbonate sensitivity transform configuration; supported "
-                f"configuration: {', '.join(sorted(source_keys))}, provided "
-                f"configuration: {', '.join(sorted(found_keys))}"
-            )
-            return problems
-
-        if source_keys.issubset(found_keys):
-            problems.append(
-                f"Invalid carbonate sensitivity transform configuration: {cls.KEY_PATH!r} "
-                f"and {cls.KEY_STEP!r} are mutually exclusive; supply only one "
-                "carbonate sensitivity source."
-            )
-
-        path_value = config.get(cls.KEY_PATH)
-        sources = _split_sources(path_value, cls.SOURCE_DELIMITER) if path_value else []
-        sources.extend(cls.referenced_steps(config))
-
-        if not sources:
-            key = next(k for k in (cls.KEY_PATH, cls.KEY_STEP) if k in found_keys)
-            problems.append(
-                "Invalid carbonate sensitivity transform configuration: no "
-                f"carbonate sensitivity source given in {key!r}"
-            )
-
-        return problems
+        return source_config_problems(config, "carbonate sensitivity")
 
     @classmethod
     def validate_directives(
@@ -1139,9 +1181,7 @@ class CarbonateSensitivityDirective(OverrideDirective):
         -------
         Sequence[str]
         """
-        if not (value := config.get(cls.KEY_STEP)):
-            return ()
-        return _split_sources(value, cls.SOURCE_DELIMITER)
+        return referenced_step_names(config)
 
     def _generate_overrides(self) -> dict[str, t.Any]:
         """Create an overrides dictionary that will result in the modified blueprint.
@@ -1217,8 +1257,201 @@ class CarbonateSensitivityDirective(OverrideDirective):
         return "csfrom"
 
 
+_OFFLINE_OUTPUT_HINT: t.Final[str] = (
+    "The saved physics comes from the `output_his` (kind `history`) or "
+    "`output_avg` (kind `average`) files of an earlier UCLA-ROMS run on the same "
+    "grid, which ROMS writes only if the run's namelist enables that stream."
+)
+"""Appended to not-found errors so users know what the producing step must write."""
+
+OFFLINE_PHYSICS_KINDS: t.Final[
+    Mapping[str, tuple[type[TimestampedOutputFile], ArtifactKind]]
+] = {
+    "history": (HistoryFile, ArtifactKind.history),
+    "average": (AverageFile, ArtifactKind.average),
+}
+"""The streams of an earlier run an offline run can read as its physics, by the
+`kind` a directive names: the file type and the kind a step records it under."""
+
+OFFLINE_PHYSICS_DEFAULT_KIND: t.Final[str] = "history"
+"""The `kind` an `offline-physics-from` directive takes when it names none."""
+
+
+class OfflinePhysicsDirective(OverrideDirective):
+    """A transform that supplies the saved physics an offline run reads (ucla-roms
+    offline branch), from the history or average output of an earlier UCLA-ROMS run
+    on the same grid.
+
+    The source is exactly one of `path` (a directory or file) or `step` (a step
+    name resolved via the workplan), each accepting several sources separated by
+    `;`, as for `carbonate-sensitivity-from`. The optional `kind` is `history`
+    (the default, `output_his` files) or `average` (`output_avg` files). The
+    directive sets `forcing.offline_physics` and nothing else, so it composes
+    with the other directives in any order. Before the run starts, `verify`
+    refuses files without a record at or before the step's `start_date` and one
+    strictly after its `end_date`, on the time variable
+    `offline_settings.offline_time_name` (`ocean_time`, in seconds or days by its
+    units), or whose records leave a gap.
+    """
+
+    REPLACE_LISTS = True
+
+    _files: Sequence[TimestampedOutputFile]
+    """The files `_generate_overrides` collected, for `verify`."""
+
+    KEY_PATH: t.Final[str] = SOURCE_KEY_PATH
+    """Key used to specify a path as the source of the saved physics."""
+    KEY_STEP: t.Final[str] = SOURCE_KEY_STEP
+    """Key used to specify a step name as the source of the saved physics."""
+    KEY_KIND: t.Final[str] = "kind"
+    """Key used to choose the stream of the source (`OFFLINE_PHYSICS_KINDS`)."""
+
+    @classmethod
+    def key(cls) -> str:
+        return "offline-physics-from"
+
+    @classmethod
+    def _config_problems(cls, config: Mapping[str, t.Any]) -> list[str]:
+        """Return config-shape problems in an `offline-physics-from` directive config.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        list[str]
+        """
+        problems = source_config_problems(config, "offline physics", (cls.KEY_KIND,))
+        kind = config.get(cls.KEY_KIND, OFFLINE_PHYSICS_DEFAULT_KIND)
+        if not isinstance(kind, str) or kind not in OFFLINE_PHYSICS_KINDS:
+            problems.append(
+                f"Invalid offline physics transform configuration: {cls.KEY_KIND!r} "
+                f"is {kind!r}; use one of {', '.join(OFFLINE_PHYSICS_KINDS)}"
+            )
+        return problems
+
+    @classmethod
+    def validate_directives(
+        cls, config: Mapping[str, t.Any], step: LiveStep
+    ) -> Sequence[str]:
+        """Validate an `offline-physics-from` directive's config at schedule time.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+        step : LiveStep
+            The step the directive is configured on.
+
+        Returns
+        -------
+        Sequence[str]
+        """
+        return cls._config_problems(config)
+
+    @classmethod
+    def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
+        """Return the steps named by this directive's `step` config, if any.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        Sequence[str]
+        """
+        return referenced_step_names(config)
+
+    def _generate_overrides(self) -> dict[str, t.Any]:
+        """Create the overrides that set the step's `forcing.offline_physics` from
+        the files of the configured kind of the configured sources.
+
+        Returns
+        -------
+        dict[str, t.Any]
+
+        Raises
+        ------
+        NotImplementedError
+            If the supplied configuration is not supported.
+        FileNotFoundError
+            If a listed source contains no such files, or a listed step has no
+            `output` directory.
+        CstarError
+            If a file a listed step's record lists is missing.
+        """
+        if problems := self._config_problems(self._config):
+            raise NotImplementedError("; ".join(problems))
+
+        file_cls, kind = OFFLINE_PHYSICS_KINDS[
+            self._config.get(self.KEY_KIND, OFFLINE_PHYSICS_DEFAULT_KIND)
+        ]
+        try:
+            self._files = collect_output_files(
+                file_cls,
+                kind,
+                self._config.get(self.KEY_PATH),
+                self.referenced_steps(self._config),
+                self._workplan,
+            )
+        except FileNotFoundError as err:
+            raise FileNotFoundError(f"{err} {_OFFLINE_OUTPUT_HINT}") from err
+
+        return _forcing_data_overrides("offline_physics", self._files)
+
+    @t.override
+    def verify(self, step: LiveStep) -> None:
+        """Refuse files that leave a gap or have no record at or before the step's
+        `start_date` and one strictly after its `end_date`.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step with every directive applied.
+
+        Raises
+        ------
+        CstarError
+            If the files do not cover the run that way, lack the time variable,
+            have units that are neither seconds nor days, or cannot be read.
+        """
+        time_name = offline_time_name(
+            t.cast("UclaRomsBlueprint", step.blueprint).namelist_overrides
+        )
+        verify_source_coverage(
+            self.key(),
+            self._files,
+            time_name,
+            "offline physics",
+            step,
+            missing_hint=(
+                f"ROMS reads the saved physics on {time_name!r}: set "
+                "offline_settings.offline_time_name (in namelist_overrides) to the "
+                "time variable of the files."
+            ),
+            by_units=True,
+            record_after_end=True,
+        )
+
+    @t.override
+    @staticmethod
+    def suffix() -> str:
+        """Return a suffix used when persisting a resource modified by this transform.
+
+        Returns
+        -------
+        str
+        """
+        return "opfrom"
+
+
 DirectiveConfig.register(ContinuanceDirective.key(), ContinuanceDirective)
 DirectiveConfig.register(NestingDirective.key(), NestingDirective)
 DirectiveConfig.register(
     CarbonateSensitivityDirective.key(), CarbonateSensitivityDirective
 )
+DirectiveConfig.register(OfflinePhysicsDirective.key(), OfflinePhysicsDirective)

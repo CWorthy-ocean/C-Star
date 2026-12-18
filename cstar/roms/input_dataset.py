@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from abc import ABC
 from collections.abc import Callable, Generator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
 
@@ -237,6 +237,24 @@ def recorded_reference_date(ds: "xr.Dataset") -> RecordedReferenceDate | None:
     return None
 
 
+SECONDS_PER_DAY: Final = 86400.0
+"""Seconds in a day, the factor between ROMS output times and forcing times."""
+
+
+def days_per_unit(units: object) -> float | None:
+    """Days in one unit of a time variable's ``units`` attribute (``"second"``,
+    ``"seconds since ..."``, ``"days"``); None if it names neither.
+    """
+    word = str(units).strip().casefold().split(maxsplit=1)[0:1]
+    if not word:
+        return None
+    if word[0].startswith("sec"):
+        return 1.0 / SECONDS_PER_DAY
+    if word[0].startswith("day"):
+        return 1.0
+    return None
+
+
 @dataclass(frozen=True)
 class TimeAxis:
     """The records of one time variable of a netCDF file, with the file's
@@ -248,6 +266,25 @@ class TimeAxis:
     reference date), without fill values."""
     reference: RecordedReferenceDate | None
     """The reference date the file records, if any (see `read_model_reference_date`)."""
+    units: str | None = None
+    """The variable's ``units`` attribute, if it has one."""
+
+    def in_days(self) -> "TimeAxis":
+        """The axis with its values in days, converted from its ``units``.
+
+        For a variable ROMS reads in seconds or days by its units, such as the
+        ``ocean_time`` of saved physics, rather than always in days.
+
+        Raises
+        ------
+        ValueError
+            If the units name neither seconds nor days.
+        """
+        factor = days_per_unit(self.units)
+        if factor is None:
+            msg = f"its units {self.units!r} name neither seconds nor days"
+            raise ValueError(msg)
+        return replace(self, values=tuple(v * factor for v in self.values), units="day")
 
 
 def read_time_axis(path: Path, variable: str) -> TimeAxis | None:
@@ -288,6 +325,11 @@ def read_time_axis(path: Path, variable: str) -> TimeAxis | None:
         return TimeAxis(
             values=tuple(float(v) for v in raw[np.isfinite(raw)]),
             reference=recorded_reference_date(ds),
+            units=(
+                None
+                if (units := ds.variables[variable].attrs.get("units")) is None
+                else str(units)
+            ),
         )
 
 
@@ -1056,6 +1098,20 @@ def netcdf_variable_names(path: Path) -> set[str]:
         path, decode_cf=False, decode_times=False, create_default_indexes=False
     ) as ds:
         return {str(name) for name in ds.variables}
+
+
+def netcdf_global_attribute(path: Path, name: str) -> str | None:
+    """Return the global attribute `name` of the netCDF file at `path` as text
+    (a header read; no data is loaded), or None if the file has no such attribute.
+    """
+    # Lazy import: only needed when this check runs
+    import xarray as xr
+
+    with xr.open_dataset(
+        path, decode_cf=False, decode_times=False, create_default_indexes=False
+    ) as ds:
+        value = ds.attrs.get(name)
+    return None if value is None else str(value)
 
 
 class ROMSCarbonateSensitivity(ROMSInputDataset):

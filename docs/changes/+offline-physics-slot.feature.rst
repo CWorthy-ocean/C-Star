@@ -1,1 +1,3 @@
 The ``ucla_roms`` blueprint (schema 4.1.0) gains an optional ``forcing.offline_physics`` list of the saved physics an offline run reads, which C-Star stages and lists in ``frcfiles``, keeps only the files covering each run, and checks to reach the run's start and pass its end.
+- The ``offline-physics-from`` workplan directive sets it from the history or average output of an earlier step or a path, and refuses files that do not cover the step's run.
+- C-Star refuses, before the run starts, physics files that lack a variable ROMS reads or whose ``settings`` attribute shows tracer advection (``parabolic_splines``, ``passive_horizontal``, ``passive_vertical``) differing from the online run's.

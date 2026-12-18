@@ -128,6 +128,32 @@ entries already in the blueprint.
     such a run fails during setup with a message naming the missing
     variables.
 
+offline-physics-from
+````````````````````
+
+Supplies the saved physics that an offline run (the ucla-roms offline branch)
+reads, from the history or average output of an earlier UCLA-ROMS run on the same
+grid, by setting the blueprint's ``forcing.offline_physics`` dataset. Configure
+exactly one of ``step`` or ``path``, as for ``carbonate-sensitivity-from``
+(several sources joined by ``;``), and optionally:
+
+- ``kind`` -- ``history`` (the default, ``output_his`` files) or ``average``
+  (``output_avg`` files)
+
+Before ROMS starts, the step stops with an error naming the files if they lack a
+record at or before its ``start_date`` or one strictly after its ``end_date``
+(the last step reads the record after it), or leave a gap. The records are read
+on ``offline_settings.offline_time_name`` (``ocean_time`` by default), in seconds
+or days by the variable's ``units``. The files found replace any
+``forcing.offline_physics`` entries already in the blueprint.
+
+.. code-block:: yaml
+
+    directives:
+      offline-physics-from:
+        step: online_run
+        kind: average
+
 Ordering
 --------
 

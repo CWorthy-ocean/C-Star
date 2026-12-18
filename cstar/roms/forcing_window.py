@@ -14,8 +14,12 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from cstar.roms.input_dataset import is_cyclic, recorded_reference_date
-from cstar.roms.source_coverage import RECORD_TIME_TOLERANCE
+from cstar.roms.input_dataset import (
+    days_per_unit,
+    is_cyclic,
+    recorded_reference_date,
+)
+from cstar.roms.source_coverage import RECORD_TIME_TOLERANCE, reaches_end
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -126,24 +130,6 @@ def _is_forcing_time(name: str, var: "xr.Variable") -> bool:
     )
 
 
-SECONDS_PER_DAY: Final = 86400.0
-"""Seconds in a day, the factor between ROMS output times and forcing times."""
-
-
-def _days_per_unit(units: object) -> float | None:
-    """Days in one unit of a time variable's ``units`` attribute (``"second"``,
-    ``"seconds since ..."``, ``"days"``); None if it names neither.
-    """
-    word = str(units).strip().casefold().split(maxsplit=1)[0:1]
-    if not word:
-        return None
-    if word[0].startswith("sec"):
-        return 1.0 / SECONDS_PER_DAY
-    if word[0].startswith("day"):
-        return 1.0
-    return None
-
-
 def _span_days(var: "xr.Variable") -> tuple[float, float] | None:
     """Return the (min, max) of a time variable, reading as little as possible."""
     import numpy as np
@@ -208,7 +194,7 @@ def read_file_times(path: Path, time_name: str | None = None) -> FileTimes | Non
                 else:
                     if name != time_name or not _is_time_axis(var):
                         continue
-                    factor = _days_per_unit(var.attrs.get("units"))
+                    factor = days_per_unit(var.attrs.get("units"))
                     if factor is None:
                         return None
                     scale = factor
@@ -325,13 +311,6 @@ def files_in_window(
     return [_unknown(t) or i in needed or i not in held for i, t in enumerate(times)]
 
 
-def _reaches_end(last: datetime, end: datetime, strict: bool) -> bool:
-    """Whether a last record reaches the run's end, or passes it when `strict`."""
-    if strict:
-        return last > end + RECORD_TIME_TOLERANCE
-    return last >= end - RECORD_TIME_TOLERANCE
-
-
 def uncovered_variables(
     times: Sequence[FileTimes | None],
     kinds: Sequence[str],
@@ -398,14 +377,14 @@ def uncovered_variables(
             named = [t.spans[name] for t in held_by if name in t.spans]
             if min(
                 f for f, _ in named
-            ) <= start + RECORD_TIME_TOLERANCE and _reaches_end(
-                max(la for _, la in named), end, strict
+            ) <= start + RECORD_TIME_TOLERANCE and reaches_end(
+                max(la for _, la in named) - end, strict
             ):
                 covered = True
                 break
         if not covered:
             late = first > start + RECORD_TIME_TOLERANCE
-            early = not _reaches_end(last, end, strict)
+            early = not reaches_end(last - end, strict)
             groups.setdefault(
                 (tuple(indices), first, last, late, early, strict), []
             ).append(v)

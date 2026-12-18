@@ -155,16 +155,23 @@ from cstar.roms.input_dataset import (
     first_piece_with_records,
     missing_carbonate_sensitivity_variables,
     netcdf_dimension_size,
+    netcdf_global_attribute,
     netcdf_variable_names,
 )
 from cstar.roms.namelist import (
     OFFLINE_TIME_NAME_DEFAULT,
+    ONLINE_SETTINGS_ATTRIBUTE,
     ExtractDataSettingsV0_12_0,
     RomsNamelistBase,
     extract_root_name_problems,
+    is_offline,
     long_child_name_problems,
     namelist_schema_for_ref,
     namelist_schema_named,
+    offline_physics_variables,
+    offline_settings_of,
+    offline_time_name,
+    online_advection_differences,
     per_child_value,
 )
 from cstar.roms.outputs import (
@@ -1068,14 +1075,10 @@ class ROMSSimulation(Simulation):
         """
         if not inp.time_name_from_namelist:
             return None
-        if nml is not None:
-            group = getattr(nml, "offline_settings", None)
-            return (
-                OFFLINE_TIME_NAME_DEFAULT if group is None else group.offline_time_name
-            )
-        return self.namelist_overrides.get("offline_settings", {}).get(
-            "offline_time_name", OFFLINE_TIME_NAME_DEFAULT
-        )
+        if nml is None:
+            return offline_time_name(self.namelist_overrides)
+        group = offline_settings_of(nml)
+        return OFFLINE_TIME_NAME_DEFAULT if group is None else group.offline_time_name
 
     def _dataset_file_times(
         self, inp: ROMSInputDataset, nml: "RomsNamelistBase | None" = None
@@ -1281,6 +1284,20 @@ class ROMSSimulation(Simulation):
 
         return forcing_paths
 
+    def _namelist_schema_and_source(
+        self,
+    ) -> tuple[type["RomsNamelistBase"], str]:
+        """The namelist schema this run reads, and how it was chosen (for messages):
+        the one recorded when the executable was built, else the one selected for
+        the ucla-roms pin.
+        """
+        if self._namelist_schema is not None:
+            return self._namelist_schema, "recorded when the ROMS executable was built"
+        return (
+            self._select_namelist_schema(),
+            f"selected for ucla-roms ref {self.codebase.source.checkout_target!r}",
+        )
+
     def _read_raw_namelist(
         self,
     ) -> tuple["RomsNamelistBase", type["RomsNamelistBase"], str]:
@@ -1319,14 +1336,7 @@ class ROMSSimulation(Simulation):
                 + "ROMSSimulation.runtime_code.get() and try again."
             )
 
-        if self._namelist_schema is not None:
-            schema = self._namelist_schema
-            chosen_by = "recorded when the ROMS executable was built"
-        else:
-            schema = self._select_namelist_schema()
-            chosen_by = (
-                f"selected for ucla-roms ref {self.codebase.source.checkout_target!r}"
-            )
+        schema, chosen_by = self._namelist_schema_and_source()
         namelist_path = (
             self.runtime_code.working_copy.common_parent / self._namelist_file
         )
@@ -2750,6 +2760,7 @@ class ROMSSimulation(Simulation):
 
         # Everything the check reads is staged now: fail before `build()` compiles.
         self._validate_carbonate_sensitivity_inputs()
+        self._validate_offline_physics_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
         self._validate_nesting_prefixes()
@@ -3010,6 +3021,7 @@ class ROMSSimulation(Simulation):
         if not problems:
             try:
                 self._validate_carbonate_sensitivity_inputs()
+                self._validate_offline_physics_inputs()
             except self._ATTACH_COMPONENT_ERRORS as e:
                 problems.append(str(e))
 
@@ -4622,6 +4634,7 @@ class ROMSSimulation(Simulation):
         """
         self._validate_reference_dates()
         self._validate_carbonate_sensitivity_inputs()
+        self._validate_offline_physics_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
         self._validate_nesting_prefixes()
@@ -4843,6 +4856,134 @@ class ROMSSimulation(Simulation):
                 "carbonate-sensitivity-from workplan directive."
             )
         raise ValueError(f"{message} {CARBONATE_SENSITIVITY_REMEDY}")
+
+    def _local_offline_physics_files(self) -> list[Path]:
+        """The header-readable local source files of `offline_physics`, one per
+        dataset (the first piece of a partitioned source); empty if any dataset's
+        source is remote, missing or unreadable, since then the files cannot be
+        judged together. Nothing is staged or copied.
+        """
+        paths: list[Path] = []
+        for inp in self.offline_physics:
+            first = self._source_pieces(inp)[0]
+            if (
+                first.classification is not SourceClassification.LOCAL_BINARY_FILE
+                or not Path(first.location).is_file()
+            ):
+                return []
+            paths.append(Path(first.location))
+        return paths
+
+    def _validate_offline_physics_inputs(self) -> None:
+        """Refuse an offline run whose saved physics does not fit its namelist.
+
+        Reads the namelist (with `namelist_overrides`) and the headers of the
+        physics files, never their data. Refuses
+
+        - an offline namelist (`is_offline`) without `offline_physics`, and
+          `offline_physics` with a namelist that is not offline;
+        - physics files that together lack a variable ROMS reads
+          (`offline_physics_variables`);
+        - physics files whose recorded ``settings`` advect tracers differently
+          from this namelist (`OFFLINE_ADVECTION_KEYS`): the offline tracers must
+          be advected as the online run advected them. Without the attribute, or
+          a key in it, one warning says the settings were not compared.
+
+        The file checks are skipped for a source that is not a local file.
+
+        Raises
+        ------
+        ValueError
+            If any of the above holds; the message says what to change.
+        """
+        if (
+            not self.offline_physics
+            and "offline_settings"
+            not in self._namelist_schema_and_source()[0].model_fields
+        ):
+            return  # a release without the group can never be offline
+        nml, schema, chosen_by = self._read_raw_namelist()
+        nml = self._layer_namelist_overrides(nml, schema, chosen_by)
+        offline = is_offline(nml)
+        if offline != bool(self.offline_physics):
+            if offline:
+                raise ValueError(
+                    "The namelist sets offline_settings.offline = .true., but the "
+                    "blueprint lists no forcing.offline_physics: an offline run "
+                    "needs forcing.offline_physics, or the offline-physics-from "
+                    "directive, to read the saved physics of an earlier run."
+                )
+            reason = (
+                "this namelist has no offline_settings group (a release of "
+                "ucla-roms without the offline branch)"
+                if offline_settings_of(nml) is None
+                else "the namelist does not set offline_settings.offline = .true."
+            )
+            raise ValueError(
+                f"The blueprint lists forcing.offline_physics, but {reason}, so "
+                "ROMS would not read it. Set offline_settings.offline = true in "
+                "namelist_overrides, or remove forcing.offline_physics (or the "
+                "offline-physics-from directive)."
+            )
+        group = offline_settings_of(nml)
+        if group is None or not offline:
+            return
+
+        files = self._local_offline_physics_files()
+        if not files:
+            return
+        try:
+            held: set[str] = set()
+            for path in files:
+                held |= netcdf_variable_names(path)
+            settings = netcdf_global_attribute(files[0], ONLINE_SETTINGS_ATTRIBUTE)
+        except (OSError, ValueError) as err:
+            self.log.warning(
+                f"Could not read the header of {', '.join(p.name for p in files)}: {err}. The variables "
+                "and advection settings of the offline physics were not checked."
+            )
+            return
+
+        missing = [
+            name
+            for name in offline_physics_variables(
+                group, cdr_lite_tracers=self._cdr_lite_enabled()
+            )
+            if name not in held
+        ]
+        if missing:
+            raise ValueError(
+                f"The offline physics files ({', '.join(p.name for p in files)}) "
+                f"hold no {', '.join(missing)}, which ROMS reads by name from "
+                "frcfiles. Use the history or average output of an online run "
+                "that writes them, or set offline_settings.offline_ubar_from_u, "
+                "offline_bulk_frc or offline_read_ts to match the files."
+            )
+
+        not_compared = (
+            "Could not compare the advection settings of the offline physics "
+            "with the namelist's: "
+        )
+        if settings is None:
+            self.log.warning(
+                f"{not_compared}{files[0].name} has no "
+                f"{ONLINE_SETTINGS_ATTRIBUTE!r} attribute."
+            )
+            return
+        differing, unknown = online_advection_differences(settings, nml)
+        if differing:
+            raise ValueError(
+                f"The offline physics of {files[0].name} was written by a run that "
+                f"advected its tracers differently: {'; '.join(differing)}. The "
+                "offline tracers must be advected as the online run advected them: "
+                "set these keys in namelist_overrides to the online run's values, "
+                "or use physics from a run with the settings you want."
+            )
+        if unknown:
+            self.log.warning(
+                f"{not_compared}the {ONLINE_SETTINGS_ATTRIBUTE!r} attribute of "
+                f"{files[0].name} does not hold {', '.join(unknown)}."
+            )
 
     def _validate_river_count(self) -> None:
         """Ensure `river_frc_settings.nriv` (effective value, after

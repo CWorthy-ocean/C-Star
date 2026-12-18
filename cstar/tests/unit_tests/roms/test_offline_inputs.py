@@ -1,0 +1,308 @@
+"""Tests for the checks `ROMSSimulation` makes of an offline run's inputs before
+compute: the namelist and the physics list agree, the files hold the variables ROMS
+reads, and the online run advected its tracers as this run does.
+"""
+
+import types
+import typing as t
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from cstar.roms.input_dataset import ROMSOfflinePhysics
+from cstar.roms.namelist import (
+    OFFLINE_ADVECTION_KEYS,
+    RomsNamelistOfflineV0_18_0,
+    is_offline,
+    offline_physics_variables,
+    offline_time_name,
+)
+from cstar.roms.simulation import ROMSSimulation
+
+EXAMPLE_OFFLINE_NAMELIST = (
+    Path(__file__).parent / "fixtures" / "example_namelist_offline_0_18.nml"
+)
+ALL_VARIABLES = ("zeta", "u", "v", "AKs", "ubar", "vbar", "temp", "salt")
+MATCHING = (
+    "parabolic_splines=.false. passive_horizontal='u3' passive_vertical='default'"
+)
+
+
+def _write(
+    path: Path,
+    variables: t.Sequence[str] = ALL_VARIABLES,
+    settings: str | None = MATCHING,
+) -> str:
+    """Write a header-sized physics file and return its location."""
+    attrs = {} if settings is None else {"settings": settings}
+    xr.Dataset(
+        {name: (("ocean_time", "x"), np.zeros((2, 2))) for name in variables}
+        | {"ocean_time": ("ocean_time", np.array([0.0, 86400.0]), {"units": "second"})},
+        attrs=attrs,
+    ).to_netcdf(path)
+    return str(path)
+
+
+def _namelist(
+    *,
+    offline: bool = True,
+    bulk: bool = False,
+    read_ts: bool = False,
+    ubar_from_u: bool = False,
+) -> RomsNamelistOfflineV0_18_0:
+    nml = RomsNamelistOfflineV0_18_0.read(EXAMPLE_OFFLINE_NAMELIST)
+    # set directly: the check under test must not depend on the model's validators
+    nml.offline_settings.offline = offline
+    nml.offline_settings.offline_bulk_frc = bulk
+    nml.offline_settings.offline_read_ts = read_ts
+    nml.offline_settings.offline_ubar_from_u = ubar_from_u
+    return nml
+
+
+def _check(sim: ROMSSimulation, nml: t.Any, *, cdr_lite: bool = False) -> mock.Mock:
+    """Run the check against `nml`; return the simulation's mocked logger."""
+    sim._log = mock.Mock()
+    with (
+        mock.patch.object(
+            ROMSSimulation, "_read_raw_namelist", return_value=(nml, type(nml), "test")
+        ),
+        mock.patch.object(
+            ROMSSimulation, "_layer_namelist_overrides", side_effect=lambda n, *_: n
+        ),
+        mock.patch.object(ROMSSimulation, "_cdr_lite_enabled", return_value=cdr_lite),
+        mock.patch.object(
+            ROMSSimulation,
+            "_namelist_schema_and_source",
+            return_value=(RomsNamelistOfflineV0_18_0, "test"),
+        ),
+    ):
+        sim._validate_offline_physics_inputs()
+    return sim._log
+
+
+@pytest.fixture
+def sim(stub_romssimulation: ROMSSimulation, tmp_path: Path) -> ROMSSimulation:
+    stub_romssimulation.offline_physics = [
+        ROMSOfflinePhysics(location=_write(tmp_path / "his.nc"))
+    ]
+    return stub_romssimulation
+
+
+def _with_files(sim: ROMSSimulation, tmp_path: Path, **kw: t.Any) -> ROMSSimulation:
+    sim.offline_physics = [
+        ROMSOfflinePhysics(location=_write(tmp_path / "physics.nc", **kw))
+    ]
+    return sim
+
+
+class TestPureRules:
+    def test_is_offline_is_one_predicate(self) -> None:
+        assert is_offline(_namelist(offline=True))
+        assert not is_offline(_namelist(offline=False))
+        assert not is_offline(t.cast("t.Any", types.SimpleNamespace()))  # no group
+
+    def test_time_name_from_overrides(self) -> None:
+        assert offline_time_name({}) == "ocean_time"
+        assert offline_time_name({"offline_settings": {}}) == "ocean_time"
+        overrides = {"offline_settings": {"offline_time_name": "t_phys"}}
+        assert offline_time_name(overrides) == "t_phys"
+
+    @pytest.mark.parametrize(
+        ("settings", "cdr_lite", "expected"),
+        [
+            ({}, False, ["zeta", "u", "v", "AKs", "ubar", "vbar"]),
+            ({"ubar_from_u": True}, False, ["zeta", "u", "v", "AKs"]),
+            ({"bulk": True}, False, ["zeta", "u", "v", "AKs", "ubar", "vbar", "temp"]),
+            ({}, True, ["zeta", "u", "v", "AKs", "ubar", "vbar", "temp"]),
+            (
+                {"read_ts": True},
+                False,
+                ["zeta", "u", "v", "AKs", "ubar", "vbar", "salt"],
+            ),
+        ],
+    )
+    def test_variables(
+        self, settings: dict[str, bool], cdr_lite: bool, expected: list[str]
+    ) -> None:
+        group = _namelist(**settings).offline_settings
+        assert offline_physics_variables(group, cdr_lite_tracers=cdr_lite) == expected
+
+    def test_advection_keys_exist_in_the_offline_namelist(self) -> None:
+        nml = _namelist()
+        for group, key in OFFLINE_ADVECTION_KEYS:
+            assert hasattr(getattr(nml, group), key)
+
+
+class TestNamelistAgreesWithPhysicsList:
+    """3(a): decided once, by `is_offline`."""
+
+    def test_offline_without_physics_is_refused(
+        self, stub_romssimulation: ROMSSimulation
+    ) -> None:
+        stub_romssimulation.offline_physics = []
+        with pytest.raises(
+            ValueError,
+            match="needs forcing.offline_physics, or the offline-physics-from",
+        ):
+            _check(stub_romssimulation, _namelist(offline=True))
+
+    def test_physics_with_a_namelist_that_is_not_offline_is_refused(
+        self, sim: ROMSSimulation
+    ) -> None:
+        with pytest.raises(ValueError, match="does not set offline_settings.offline"):
+            _check(sim, _namelist(offline=False))
+
+    def test_physics_with_a_tier_without_the_group_is_refused(
+        self, sim: ROMSSimulation
+    ) -> None:
+        with pytest.raises(ValueError, match="no offline_settings group"):
+            _check(sim, types.SimpleNamespace())
+
+    def test_a_release_without_the_group_reads_no_namelist(
+        self, stub_romssimulation: ROMSSimulation
+    ) -> None:
+        """The stub pins 0.16.0: it can never be offline, so nothing is read."""
+        stub_romssimulation.offline_physics = []
+        with mock.patch.object(ROMSSimulation, "_read_raw_namelist") as read:
+            stub_romssimulation._validate_offline_physics_inputs()
+        read.assert_not_called()
+
+    def test_neither_passes_and_reads_no_file(
+        self, stub_romssimulation: ROMSSimulation
+    ) -> None:
+        stub_romssimulation.offline_physics = []
+        _check(stub_romssimulation, _namelist(offline=False))
+
+
+class TestVariables:
+    """3(b): the union of the files' variable names, from headers."""
+
+    def test_complete_files_pass(self, sim: ROMSSimulation) -> None:
+        _check(sim, _namelist(bulk=True, read_ts=True), cdr_lite=True)
+
+    def test_a_missing_variable_is_named(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, variables=("zeta", "u", "v", "ubar", "vbar"))
+        with pytest.raises(ValueError, match="hold no AKs"):
+            _check(sim, _namelist())
+
+    def test_ubar_is_not_needed_when_integrated_from_u(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, variables=("zeta", "u", "v", "AKs"))
+        _check(sim, _namelist(ubar_from_u=True))
+        with pytest.raises(ValueError, match="ubar, vbar"):
+            _check(sim, _namelist(ubar_from_u=False))
+
+    @pytest.mark.parametrize(
+        ("kwargs", "cdr_lite", "needed"),
+        [
+            ({"bulk": True}, False, "temp"),
+            ({}, True, "temp"),
+            ({"read_ts": True}, False, "salt"),
+        ],
+    )
+    def test_temp_and_salt_are_needed_when_read(
+        self,
+        sim: ROMSSimulation,
+        tmp_path: Path,
+        kwargs: dict[str, bool],
+        cdr_lite: bool,
+        needed: str,
+    ) -> None:
+        _with_files(sim, tmp_path, variables=("zeta", "u", "v", "AKs", "ubar", "vbar"))
+        with pytest.raises(ValueError, match=f"hold no {needed}"):
+            _check(sim, _namelist(**kwargs), cdr_lite=cdr_lite)
+
+    def test_variables_may_come_from_different_files(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        sim.offline_physics = [
+            ROMSOfflinePhysics(location=_write(tmp_path / "a.nc", ("zeta", "u", "v"))),
+            ROMSOfflinePhysics(
+                location=_write(tmp_path / "b.nc", ("AKs", "ubar", "vbar"))
+            ),
+        ]
+        _check(sim, _namelist())
+
+    def test_an_unreadable_header_warns(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        (tmp_path / "his.nc").write_text("not netcdf")
+        log = _check(sim, _namelist())
+        log.warning.assert_called_once()
+        text = log.warning.call_args.args[0]
+        assert "his.nc" in text
+        assert "were not checked" in text
+
+    def test_a_file_not_there_is_skipped(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A source that is not a local file yet cannot be judged, as for coverage."""
+        later = Path(_write(tmp_path / "later.nc", ("zeta",)))
+        sim.offline_physics.append(ROMSOfflinePhysics(location=str(later)))
+        later.unlink()
+        assert not _check(sim, _namelist()).warning.called
+
+
+class TestOnlineSettings:
+    """3(c): the `settings` attribute of the first physics file."""
+
+    def test_matching_settings_pass_quietly(self, sim: ROMSSimulation) -> None:
+        assert not _check(sim, _namelist()).warning.called
+
+    def test_each_mismatch_is_named_with_both_values(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(
+            sim,
+            tmp_path,
+            settings="parabolic_splines=.true. passive_horizontal='hsimt' "
+            "passive_vertical='default'",
+        )
+        with pytest.raises(ValueError) as err:
+            _check(sim, _namelist())
+        message = str(err.value)
+        assert (
+            "numerics_settings.parabolic_splines is .false. here but .true." in message
+        )
+        assert (
+            "tracer_advection_settings.passive_horizontal is 'u3' here but 'hsimt'"
+            in message
+        )
+        assert "passive_vertical" not in message
+        assert "namelist_overrides" in message
+
+    def test_only_the_first_file_is_read(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        sim.offline_physics = [
+            ROMSOfflinePhysics(location=_write(tmp_path / "a.nc")),
+            ROMSOfflinePhysics(
+                location=_write(tmp_path / "b.nc", settings="parabolic_splines=.true.")
+            ),
+        ]
+        assert not _check(sim, _namelist()).warning.called
+
+    def test_a_missing_attribute_warns_once(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, settings=None)
+        log = _check(sim, _namelist())
+        log.warning.assert_called_once()
+        assert "physics.nc has no 'settings' attribute" in log.warning.call_args.args[0]
+
+    def test_a_missing_key_warns_once(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, settings="parabolic_splines=.false. nhmg=.false.")
+        log = _check(sim, _namelist())
+        log.warning.assert_called_once()
+        text = log.warning.call_args.args[0]
+        assert "passive_horizontal" in text
+        assert "passive_vertical" in text
+        assert "parabolic_splines" not in text
