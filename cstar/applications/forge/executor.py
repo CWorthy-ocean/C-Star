@@ -207,9 +207,22 @@ def _suppress_pydantic_warnings():
         yield
 
 
-# roms-tools' topography.nan_check message (roms_tools/setup/topography.py);
-# matched as a substring so a wording tweak upstream degrades to the plain error.
-_TOPO_NAN_MARKER = "NaN values found in regridded topography"
+# Parts of roms-tools' messages for a grid its topography data does not cover,
+# or custom points that cannot be interpolated. Matched as substrings so a
+# wording tweak upstream degrades to the plain error.
+_TOPO_COVERAGE_MARKERS = (
+    "NaN values found in regridded topography",
+    "The custom topography ",
+    "does not intersect with dataset",
+    "do not span an area",
+)
+# The ones among them that already state what is wrong with custom scattered
+# points (their coverage rule, or points on a line); the others get Forge's
+# "lie fully inside the file's coverage" advice.
+_TOPO_SELF_EXPLAINED_MARKERS = (
+    "The custom topography data does not cover",
+    "do not span an area",
+)
 _GRID_LABELS = {
     "parent": "parent grid (domain.grid_kwargs_parent)",
     "self": "grid (domain.grid_kwargs)",
@@ -613,9 +626,9 @@ class ForgeExecutor(BaseModel):
 
     def _build_grid(self, label: str, grid_kwargs: dict[str, Any]) -> Any:
         """``rt.Grid(**grid_kwargs)`` for one of the (up to three) grids the
-        executor builds, with the roms-tools "NaN values found in regridded
-        topography" failure re-raised naming WHICH grid failed and its
-        approximate footprint.
+        executor builds, with roms-tools' failures for a grid outside its
+        topography data re-raised naming WHICH grid failed and its approximate
+        footprint.
 
         roms-tools' message only says "the ROMS grid ... is not fully contained
         within the topography dataset" -- but a nested setup builds the parent,
@@ -640,15 +653,25 @@ class ForgeExecutor(BaseModel):
             try:
                 return rt.Grid(**build_kwargs, verbose=self.verbose)
             except ValueError as exc:
-                if _TOPO_NAN_MARKER not in str(exc):
+                if not any(marker in str(exc) for marker in _TOPO_COVERAGE_MARKERS):
                     raise
-                raise ValueError(
-                    f"Building the {_GRID_LABELS.get(label, label)} failed: {exc}\n"
-                    f"  grid: {_describe_grid_kwargs(grid_kwargs)}\n"
-                    f"  topography_source: {grid_kwargs.get('topography_source')}\n"
-                    "  This grid must lie fully inside its topography file's "
+                grid_label = _GRID_LABELS.get(label, label)
+                if label == "self" and (self.grid_kwargs_parent or self.children):
+                    grid_label = f"main {grid_label}"
+                # roms-tools explains custom scattered data itself; a gridded
+                # custom file fails like a named dataset and gets the advice
+                coverage = (
+                    ""
+                    if any(m in str(exc) for m in _TOPO_SELF_EXPLAINED_MARKERS)
+                    else "This grid must lie fully inside its topography file's "
                     "longitude/latitude coverage (plus a few cells' margin) -- "
                     "check the footprint above against that file's lon/lat range. "
+                )
+                raise ValueError(
+                    f"Building {grid_label} failed: {exc}\n"
+                    f"  grid: {_describe_grid_kwargs(grid_kwargs)}\n"
+                    f"  topography_source: {grid_kwargs.get('topography_source')}\n"
+                    f"  {coverage}"
                     "A nested parent/child grid can name its own topography_source/"
                     "topography_path inside grid_kwargs_parent/children[<name>].grid_kwargs."
                 ) from exc

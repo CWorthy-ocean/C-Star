@@ -408,6 +408,17 @@ class TestFingerprint:
         grid = rt.Grid(**GRID_KWARGS)
         assert RomsInputGenerator._grid_parameters(grid) == grid.grid_to_dict()
 
+    def test_differs_when_a_custom_topography_file_is_edited(
+        self, tmp_path: Path, writer: Writer
+    ) -> None:
+        topo = tmp_path / "topo.csv"
+        topo.write_text("lon,lat,z\n")
+        gen = make_generator(tmp_path)
+        gen.grid.topography_source = {"name": "custom", "path": str(topo)}
+        base = self._fp(gen, "grid")
+        topo.write_text("lon,lat,z\n-20,45,100\n")
+        assert self._fp(gen, "grid") != base
+
 
 def test_only_run_on_legacy_dir_does_not_orphan_other_files(
     tmp_path: Path, writer: Writer

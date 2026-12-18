@@ -49,7 +49,8 @@ dependencies = [
     # release with `bottom_fill_blend_m` (Forge and nest_ic, C-Star #877) and with the
     # CONUS404 surface source and surface-forcing blend (roms-tools #722/#723).
     # >=5.5.0: the first release with GLORYS SSS restoring (roms-tools #739).
-    "roms_tools>=5.5.0,<6",
+    # >=5.6.0: the first release with custom topography (roms-tools #757).
+    "roms_tools>=5.6.0,<6",
     "typer<=0.25",
     # cstar.applications.forge.stack compares the installed roms-tools with a
     # blueprint's pin (PEP 440 versions).

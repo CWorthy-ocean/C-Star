@@ -1390,6 +1390,57 @@ def test_domain_grid_file_rejects_generation_geometry_keys():
         )
 
 
+def test_custom_topography_needs_a_path():
+    """A grid naming the custom source without its file is refused when the
+    blueprint is built, whichever grid names it; an attached grid file reads none.
+    """
+    from cstar.applications.forge.blueprint import (
+        Domain,
+        NestedChild,
+        OpenBoundaries,
+        Partitioning,
+        UserProvidedFile,
+    )
+
+    def _domain(**kwargs):
+        return Domain(
+            grid_name="g",
+            open_boundaries=OpenBoundaries(),
+            partitioning=Partitioning(n_procs_x=1, n_procs_y=1),
+            **{"grid_kwargs": {"nx": 6}, **kwargs},
+        )
+
+    custom = {"topography_source": "custom"}
+    with_file = {**custom, "topography_path": "/data/survey.csv"}
+
+    with pytest.raises(ValueError, match=r"Missing in: domain\."):
+        _domain(**custom, grid_kwargs_parent={"nx": 6})
+    with pytest.raises(ValueError, match=r"Missing in: domain\.grid_kwargs_parent\."):
+        _domain(**with_file, grid_kwargs_parent={"nx": 6, **custom})
+    with pytest.raises(ValueError, match=r"Missing in: domain\.children\.bay\.grid"):
+        _domain(children={"bay": NestedChild(grid_kwargs={"nx": 6, **custom})})
+
+    # roms-tools reads only the lower-case name: another spelling is refused
+    # here, with or without a file, rather than at the grid build
+    upper = {"topography_source": "CUSTOM", "topography_path": "/data/survey.csv"}
+    with pytest.raises(ValueError, match=r"lower case. .*spelling in: domain\. \["):
+        _domain(**upper)
+    with pytest.raises(ValueError, match=r"lower case.*domain\.children\.bay\.grid"):
+        _domain(
+            children={
+                "bay": NestedChild(grid_kwargs={"nx": 6, "topography_source": "Custom"})
+            }
+        )
+
+    domain = _domain(**with_file, grid_kwargs_parent={"nx": 6, **with_file})
+    assert domain.topography_source == "custom"
+    _domain(
+        **custom,
+        grid_file=UserProvidedFile(**_USER_FILE_KWARGS),
+        grid_kwargs={"theta_s": 5.0},
+    )
+
+
 def test_domain_grid_file_allows_vertical_coord_kwargs():
     """theta_s/theta_b/hc/N remain allowed alongside a supplied grid file --
     roms-tools accepts them alongside ``filename``.

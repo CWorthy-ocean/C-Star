@@ -197,12 +197,25 @@ ROMS-Tools as it is:
              name: GLODAP
              path: /project/shared/data/GLODAPv2.2016b
 
-Two sources work only this way:
+Three sources work only this way:
 
 CESM_REGRIDDED
    Biogeochemical fields from CESM output on a regular latitude-longitude
    grid, for surface forcing and initial and boundary conditions. Forge has
    nothing to download or check for it, so it needs a ``path``.
+custom
+   Your own bathymetry: a CSV or netCDF file of ``lat``, ``lon`` and ``z``
+   (elevation in meters, negative below sea level). It is a topography source,
+   so the file goes in the domain's ``topography_path``:
+
+   .. code-block:: yaml
+
+      domain:
+        topography_source: custom
+        topography_path: /project/me/survey.csv
+
+   In the wizard, **Refresh preview** then shows your data beside the grid's
+   bathymetry.
 A pre-made river forcing file
    A river source named ``CUSTOM_FILE`` uses a river forcing netCDF you
    already have in place of building one from Dai or GloFAS. The file goes
