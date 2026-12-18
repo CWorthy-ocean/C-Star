@@ -13,6 +13,7 @@ from cstar.system.scheduler import (
     SlurmPartition,
     SlurmQOS,
     SlurmScheduler,
+    array_task_ids,
     format_walltime,
     in_scheduler_job,
     is_array_task_id,
@@ -1049,3 +1050,12 @@ def test_max_submit_per_user_of_a_pbs_queue_is_none() -> None:
 )
 def test_is_array_task_id(job_id: str, expected: bool) -> None:
     assert is_array_task_id(job_id) is expected
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "expected"),
+    [(3, 3, "77_3"), (2, 5, "77_[2-5]")],
+)
+def test_array_task_ids(first: int, last: int, expected: str) -> None:
+    """Verify one task is `<id>_<k>` and several are a bracketed range."""
+    assert array_task_ids("77", first, last) == expected

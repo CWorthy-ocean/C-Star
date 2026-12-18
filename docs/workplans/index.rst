@@ -437,9 +437,11 @@ chains and take ``chain_submission="array"``. Consecutive steps that set the
 option form the chain; a step that does not set it runs as a plain job, before
 or after the chain.
 
-One segment runs at a time, in order, and the array asks for the longest
-walltime of its segments. Each segment keeps its own directory, script and log,
-and ``cstar workplan log`` works as before; each segment's log also names the
+One segment runs at a time, in order. The array is submitted with the longest
+walltime of its segments, and each shorter segment's limit is lowered right
+after; a segment whose limit cannot be lowered keeps the longer one. Each
+segment keeps its own directory, script and log, and ``cstar workplan log``
+works as before; each segment's log also names the
 file that holds SLURM's own messages for it, such as a time limit.
 ``cstar run show`` lists each segment with its array task, ``<array id>_<k>``.
 

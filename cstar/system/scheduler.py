@@ -46,7 +46,28 @@ class SlurmArrayTask:
         """The tasks from this one to the array's last, as `scancel` names them."""
         if self.last is None:
             return self.job_id
-        return f"{self.array_id}_[{self.index}-{self.last}]"
+        return array_task_ids(self.array_id, self.index, self.last)
+
+
+def array_task_ids(array_id: str, first: int, last: int) -> str:
+    """Name array tasks as SLURM tools take them: `<id>_<k>` or `<id>_[a-b]`.
+
+    The range is bracketed, so quote it for a shell (`shlex.quote`).
+
+    Parameters
+    ----------
+    array_id : str
+        The array's job id.
+    first, last : int
+        The first and last task index, inclusive.
+
+    Returns
+    -------
+    str
+    """
+    if first == last:
+        return f"{array_id}_{first}"
+    return f"{array_id}_[{first}-{last}]"
 
 
 def is_array_task_id(job_id: str) -> bool:

@@ -2546,7 +2546,8 @@ def _chain_steps(
                     "depends_on": [f"seg-{i - 1}"] if i > 1 else [],
                     "compute_overrides": {
                         "scheduler": {
-                            "max_walltime": walltime,
+                            # an empty walltime is left unset: the queue's maximum
+                            **({"max_walltime": walltime} if walltime else {}),
                             "chain_submission": "array",
                             "queue_name": "fake-q",
                         }
@@ -2578,12 +2579,14 @@ async def _save_prior(
 def _sbatch(tmp_path: Path) -> t.Iterator[mock.Mock]:
     """Run launches against a SLURM system whose `sbatch` makes array `ARRAY_JOB`."""
     sbatch = mock.Mock(return_value=f"Submitted batch job {ARRAY_JOB}")
+    sbatch.scontrol = mock.Mock(return_value="")  # the time-limit updates
     with (
         mock.patch(
             "cstar.execution.scheduler_job.get_sysmgr",
             mock.Mock(return_value=_queue_manager(tmp_path, "fake-q")),
         ),
         mock.patch("cstar.execution.scheduler_job._run_cmd", sbatch),
+        mock.patch(f"{SLURM}._run_cmd", sbatch.scontrol),
         mock.patch(f"{SLURM}.get_slurm_batches", mock.AsyncMock(return_value={})),
         mock.patch.object(SlurmLauncher, "POST_SUBMIT_DELAY", 0),
     ):
@@ -2830,3 +2833,163 @@ async def test_launch_chain_resolves_the_prior_attempts_of_later_segments(
     assert ARG_CLOBBER in steps[0].script_path.read_text()
     assert ARG_CLOBBER in steps[1].script_path.read_text()
     assert ARG_CLOBBER not in steps[2].script_path.read_text()
+
+
+def _update_ids(sbatch: mock.Mock) -> list[str]:
+    """Return the commands the launch sent to `scontrol`."""
+    return [c.args[0] for c in sbatch.scontrol.call_args_list]
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_lowers_shorter_segments_to_their_own_walltime(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify the array takes the longest walltime, and each shorter task that is
+    not adjacent to another with the same walltime gets its own command.
+    """
+    steps = _chain_steps(single_step, "04:00:00", "06:00:00", "04:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert "#SBATCH --time=06:00:00" in (steps[0].working_dir / "array.sh").read_text()
+    assert _update_ids(sbatch) == [
+        f"scontrol update JobId={ARRAY_JOB}_1 TimeLimit=04:00:00",
+        f"scontrol update JobId={ARRAY_JOB}_3 TimeLimit=04:00:00",
+    ]
+    assert all(c.kwargs["raise_on_error"] for c in sbatch.scontrol.call_args_list)
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_groups_consecutive_equal_walltimes_in_a_range(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify consecutive tasks with one walltime are one quoted range command."""
+    steps = _chain_steps(single_step, "02:00:00", "02:00:00", "06:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert _update_ids(sbatch) == [
+        f"scontrol update JobId='{ARRAY_JOB}_[1-2]' TimeLimit=02:00:00"
+    ]
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_of_equal_walltimes_lowers_nothing(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify no `scontrol` command is run when no segment is shorter."""
+    steps = _chain_steps(single_step, "03:00:00", "03:00:00", "03:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    sbatch.scontrol.assert_not_called()
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_with_a_queue_maximum_segment_lowers_the_others(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify an empty walltime makes the array ask for the queue's maximum, the
+    other segments are lowered to their own, and the empty one is left alone.
+    """
+    steps = _chain_steps(single_step, "02:00:00", "", "03:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    # the fake queue's maximum
+    assert "#SBATCH --time=48:00:00" in (steps[0].working_dir / "array.sh").read_text()
+    assert _update_ids(sbatch) == [
+        f"scontrol update JobId={ARRAY_JOB}_1 TimeLimit=02:00:00",
+        f"scontrol update JobId={ARRAY_JOB}_3 TimeLimit=03:00:00",
+    ]
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+@pytest.mark.parametrize(
+    ("walltimes", "expected"),
+    [
+        (("", "12:00:00"), [f"scontrol update JobId={ARRAY_JOB}_2 TimeLimit=12:00:00"]),
+    ],
+)
+async def test_launch_chain_compares_with_the_walltime_the_array_got(
+    single_step: LiveStep,
+    mock_run_id: str,
+    tmp_path: Path,
+    walltimes: tuple[str, ...],
+    expected: list[str],
+) -> None:
+    """Verify a task is compared with the walltime the array got (the queue's
+    maximum when a segment is empty).
+    """
+    steps = _chain_steps(single_step, *walltimes)
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert _update_ids(sbatch) == expected
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_goes_on_when_lowering_a_time_limit_fails(
+    single_step: LiveStep,
+    mock_run_id: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify a failed `scontrol` only warns: every task is still returned."""
+    steps = _chain_steps(single_step, "01:00:00", "03:00:00")
+
+    with _sbatch(tmp_path) as sbatch:
+        sbatch.scontrol.side_effect = RuntimeError("scontrol: invalid")
+        with caplog.at_level(logging.WARNING):
+            tasks = await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert [x.handle.pid for x in tasks] == [f"{ARRAY_JOB}_1", f"{ARRAY_JOB}_2"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any(
+        f"{ARRAY_JOB}_1" in w and "keep the array's longer limit" in w for w in warnings
+    )
+
+
+@pytest.mark.usefixtures("read_yaml_intercept")
+async def test_launch_chain_lowers_a_resumed_tail_by_segment_number(
+    single_step: LiveStep, mock_run_id: str, tmp_path: Path
+) -> None:
+    """Verify a tail numbered from 2 updates `<array>_2` and `<array>_3`."""
+    steps = _chain_steps(single_step, "01:00:00", "01:00:00", "03:00:00")
+    steps[1].workflow_overrides["resume"] = True
+    await _save_prior(steps[0], mock_run_id, Status.Done, "777_1")
+    await _save_prior(steps[1], mock_run_id, Status.Failed, "777_2")
+
+    with _sbatch(tmp_path) as sbatch:
+        await SlurmLauncher.launch_chain(steps, [], run_uuid="")
+
+    assert _update_ids(sbatch) == [
+        f"scontrol update JobId={ARRAY_JOB}_2 TimeLimit=01:00:00"
+    ]
+
+
+def test_time_limit_command_quotes_the_ids() -> None:
+    """Verify a plain id is unchanged and an array range is quoted."""
+    assert (
+        SlurmLauncher.time_limit_command("12_3", "01:00:00")
+        == "scontrol update JobId=12_3 TimeLimit=01:00:00"
+    )
+    assert (
+        SlurmLauncher.time_limit_command("12_[1-2]", "01:00:00")
+        == "scontrol update JobId='12_[1-2]' TimeLimit=01:00:00"
+    )
+
+
+def test_lower_time_limits_never_raises_a_limit() -> None:
+    """Verify a task longer than the array's resolved walltime is not touched."""
+    with mock.patch(f"{SLURM}._run_cmd") as run:
+        SlurmLauncher._lower_time_limits(  # type: ignore[attr-defined]
+            "9", 1, ["", "72:00:00", "48:00:00"], "48:00:00"
+        )
+
+    run.assert_not_called()
