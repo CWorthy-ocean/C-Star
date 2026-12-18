@@ -6,19 +6,33 @@ was cancelled as `first` exited: PBS refused to delete the exiting `first`
 after the cancel had returned. The states come from that session
 (`fixtures/cancel_race_t4a.json`); the order they are replayed in here is
 inferred, since the cancel's own `qdel` and `qstat` answers were not logged.
+
+`fixtures/cancel_race_t4c2.json` is the 2026-12-17 case of a `qdel` landing as a
+step exits 0.
 """
 
 import json
 import typing as t
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from cstar.cli.run.cancel import _print_outcome
 from cstar.execution.scheduler_job import PBSJobInfo
 from cstar.orchestration.dag_runner import CancelOutcome, cancel_run_steps
 from cstar.orchestration.launch.pbs import PBSHandle, PBSLauncher
+from cstar.orchestration.manifest import (
+    Attempt,
+    BlueprintIdentity,
+    RunManifest,
+    StepEntry,
+    StepRecord,
+    fold_step_records,
+    write_step_record,
+)
 from cstar.orchestration.models import Application
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan, Status
 from cstar.orchestration.state import StateRepository
@@ -32,8 +46,14 @@ FIRST: t.Final[str] = CAPTURE["jobs"]["first"]
 SECOND: t.Final[str] = CAPTURE["jobs"]["second"]
 
 
+LATE_CAPTURE: t.Final = json.loads(
+    (Path(__file__).parent / "fixtures" / "cancel_race_t4c2.json").read_text()
+)
+"""The 2026-12-17 capture, of a `qdel` that landed as the script exited 0."""
+
+
 def _state(name: str) -> dict[str, t.Any]:
-    return CAPTURE["qstat"][name]
+    return {**CAPTURE["qstat"], **LATE_CAPTURE["qstat"]}[name]
 
 
 @dataclass
@@ -361,3 +381,84 @@ async def test_a_dependent_read_as_ended_whose_cancel_again_fails_is_recorded_qu
     assert outcomes["second"].failed
     assert "which is still Submitted" in outcomes["second"].error
     assert (await _sentinels())["second"] is Status.Submitted
+
+
+@pytest.mark.usefixtures("state_home")
+async def test_a_running_step_deleted_as_it_exits_zero_ended_on_its_own(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify a `qdel` that landed as a running step's script exited 0 (PBS
+    substate 91 with exit status 0, as on Derecho) reads as the step having ended
+    on its own: Done, reported so by `cstar run cancel`, and its `completed`
+    record is kept.
+    """
+    first, second = LATE_CAPTURE["jobs"]["first"], LATE_CAPTURE["jobs"]["second"]
+    pbs = _FakePBS(
+        {
+            first: _Job(answers=["first_finished"], qdels=[(0, [])]),
+            second: _Job(
+                answers=["second_running"],
+                qdels=[(0, ["second_exited_then_deleted"])],
+            ),
+        }
+    )
+    repo = StateRepository()
+    await repo.put_sentinel(_handle("first", first, Status.Done))
+    await repo.put_sentinel(_handle("second", second, Status.Running))
+    with (
+        mock.patch("cstar.orchestration.launch.pbs.get_pbs_jobs", pbs.get_pbs_jobs),
+        mock.patch("cstar.orchestration.launch.common._run_cmd", pbs.run_cmd),
+    ):
+        outcomes = await cancel_run_steps(
+            RUN_ID,
+            PBSLauncher,
+            _workplan(tmp_path),
+            include_running=True,
+            dry_run=False,
+        )
+
+    by_step = {o.step: o for o in outcomes}
+    assert pbs.jobs[second].deleted == 1
+    assert (by_step["second"].after, by_step["second"].error) == (Status.Done, "")
+    _print_outcome(by_step["second"], dry_run=False)
+    assert capsys.readouterr().out == "'second' ended on its own (Done)\n"
+
+    # the run's status for the step, and the record the step wrote itself
+    sentinels = await _sentinels()
+    assert sentinels["second"] is Status.Done
+    now = datetime(2026, 12, 17, 23, 31, tzinfo=UTC)
+    write_step_record(
+        tmp_path / "tasks" / "second",
+        StepRecord(
+            step="second",
+            application="hello_world",
+            blueprint=BlueprintIdentity(
+                kind="Blueprint",
+                application="hello_world",
+                name="bp",
+                content_hash="abc",
+            ),
+            outcome="completed",
+            finished_at=now,
+        ),
+    )
+    manifest = RunManifest(
+        run_id=RUN_ID,
+        name=RUN_ID,
+        kind="workplan",
+        created_at=now,
+        attempts=[Attempt(start_at=now)],
+        steps=[
+            StepEntry(
+                name="second", application="hello_world", working_dir="tasks/second"
+            )
+        ],
+    )
+
+    fold_step_records(manifest, tmp_path, {"second": sentinels["second"].name})
+
+    entry = manifest.step("second")
+    assert entry is not None
+    assert entry.status == "Done"
+    assert entry.record is not None
+    assert entry.record.outcome == "completed"

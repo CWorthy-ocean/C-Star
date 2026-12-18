@@ -1,0 +1,31 @@
+{
+    "_comment": [
+        "What PBS reported on Derecho (test 4c2, 2026-12-17) for `second`, running, then deleted by a `qdel` that landed as its script exited 0 (substate 91, Exit_status 0). Only the fields C-Star reads are kept; the user name is anonymized."
+    ],
+    "jobs": {
+        "first": "8577273.desched1",
+        "second": "8577274.desched1"
+    },
+    "qstat": {
+        "first_finished": {
+            "Job_Name": "first",
+            "job_state": "F",
+            "substate": 92,
+            "Exit_status": 0,
+            "comment": "Job run at Thu Dec 17 at 16:31 on (dec2435:ncpus=1:mem=10485760kb:ngpus=0) and finished"
+        },
+        "second_running": {
+            "Job_Name": "second",
+            "job_state": "R",
+            "substate": 41,
+            "comment": "Job was sent for execution at Thu Dec 17 at 16:31 on (dec2435:ncpus=1:mem=10485760kb:ngpus=0)"
+        },
+        "second_exited_then_deleted": {
+            "Job_Name": "second",
+            "job_state": "F",
+            "substate": 91,
+            "Exit_status": 0,
+            "comment": "Job run at Thu Dec 17 at 16:31 on (dec2435:ncpus=1:mem=10485760kb:ngpus=0) and terminated by user@example.org"
+        }
+    }
+}

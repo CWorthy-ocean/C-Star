@@ -73,10 +73,12 @@ Its row in `pbs_status_map` follows from its substate and exit status; see
 """
 
 PBS_SUBSTATE_TERMINATED: t.Final = 91
-"""The `substate` of a finished PBS job that was deleted with `qdel`.
+"""The `substate` of a finished PBS job that a delete request ended.
 
-OpenPBS `JOB_SUBSTATE_TERMINATED`; the server sets it for a job a delete request
-ended, whether it was running or queued (`src/server/req_delete.c`).
+OpenPBS `JOB_SUBSTATE_TERMINATED`; the server sets it for a `qdel` of a running
+or a queued job (`src/server/req_delete.c`), and it keeps `Exit_status` as the
+job had it: none for a job that never ran, 271 (256 + SIGTERM) for one `qdel`
+killed, and 0 for one whose script had already finished when the `qdel` landed.
 """
 
 PBS_EXIT_WALLTIME: t.Final = -29
@@ -102,11 +104,11 @@ pbs_status_map: t.Final[Mapping[str, ExecutionStatus]] = {
     "E": ExecutionStatus.ENDING,  # exiting after having run
     # a finished job (job_state F, or X), in the order `pbs_execution_status`
     # reads them:
-    "finished:deleted": ExecutionStatus.CANCELLED,  # substate 91: `qdel`
-    # no Exit_status: it never ran, e.g. the server removed it when an afterok
-    # dependency failed
-    "finished:no-exit-status": ExecutionStatus.CANCELLED,
+    # the script finished, even if a `qdel` landed as it exited (substate 91)
     "finished:exit-0": ExecutionStatus.COMPLETED,
+    "finished:deleted": ExecutionStatus.CANCELLED,  # substate 91: `qdel`
+    # it never ran, e.g. its afterok dependency failed
+    "finished:no-exit-status": ExecutionStatus.CANCELLED,
     "finished:walltime": ExecutionStatus.TIMEOUT,  # Exit_status -29
     # any other Exit_status: the script's own non-zero code, 256 + n for a job
     # killed by signal n, or a negative JOB_EXEC_* code for a job PBS could not run
@@ -114,9 +116,11 @@ pbs_status_map: t.Final[Mapping[str, ExecutionStatus]] = {
 }
 """Map what PBS reports for a job to its `ExecutionStatus`.
 
-Unverified: built from PBS Pro's documentation and the OpenPBS source, not from
-a PBS machine. It is the one place to correct once qstat output from NCAR's
-Derecho is captured (see `cstar/tests/unit_tests/execution/fixtures/pbs/`).
+Checked against `qstat -x -f -F json` output captured on NCAR's Derecho (PBS
+2024.1.6) in December 2026: every row below was seen there, except the letters
+`W`, `T`, `M`, `B`, `S`, `U` and `X`, which come from PBS Pro's documentation and
+the OpenPBS source. The captures are in
+`cstar/tests/unit_tests/execution/fixtures/pbs/`.
 
 A state missing from the table, or a job the server has forgotten, reads as
 `ExecutionStatus.UNKNOWN`: the server did not say. A launcher keeps the status it
@@ -148,12 +152,12 @@ def pbs_execution_status(
     if job_state not in PBS_FINISHED_STATES:
         return pbs_status_map.get(job_state, ExecutionStatus.UNKNOWN)
 
-    if substate == PBS_SUBSTATE_TERMINATED:
+    if exit_status == 0:
+        key = "finished:exit-0"
+    elif substate == PBS_SUBSTATE_TERMINATED:
         key = "finished:deleted"
     elif exit_status is None:
         key = "finished:no-exit-status"
-    elif exit_status == 0:
-        key = "finished:exit-0"
     elif exit_status == PBS_EXIT_WALLTIME:
         key = "finished:walltime"
     else:
@@ -829,7 +833,8 @@ def get_pbs_jobs_sync(job_ids: Iterable[str | int]) -> dict[str, PBSJobInfo]:
     try:
         records = _parse_qstat_json(stdout)
     except json.JSONDecodeError as ex:
-        # unverified: whether PBS escapes every exported value in its JSON
+        # Derecho's PBS kept a `-V` job's record, shell functions included, valid
+        # JSON; this plain-output fallback is a guard for other versions
         log.warning(
             "Could not parse qstat's JSON output (%s); reading its plain output "
             "instead. An exported environment variable (`#PBS -V`) whose value PBS "
@@ -1953,9 +1958,9 @@ class PBSJob(SchedulerJob):
     job submission, status retrieval, and script generation. It targets PBS Pro
     (and OpenPBS); Torque is not supported.
 
-    Unverified: no PBS job has been submitted through this class on a real machine.
-    The script, the `qsub` and `qstat` handling and the status mapping
-    (`pbs_status_map`) follow PBS Pro's documentation and the OpenPBS source.
+    Tested on NCAR's Derecho (PBS 2024.1.6): submission, `afterok` dependencies,
+    `qdel`, walltime kills and the status mapping (`pbs_status_map`), with the
+    captured `qstat` output behind the unit tests.
 
     Attributes
     ----------
@@ -2053,7 +2058,7 @@ class PBSJob(SchedulerJob):
 
         scheduler_script += "\n\nset -e"
         # Fortran automatic arrays overflow the default 8 MB stack at larger tile
-        # sizes, so this must precede the commands. Unverified on PBS: whether the
+        # sizes, so this must precede the commands. Not checked on Derecho: whether the
         # MPI launcher carries the limit to the ranks on other nodes.
         scheduler_script += "\nulimit -s unlimited"
         # a PBS job starts in the user's home directory
