@@ -1,2 +1,0 @@
-Forge's nested child grids change with roms-tools 5.6.0: ``align_grids`` turns wet child boundary points with land just inside them into land, and sets the child grid's ``mask_u`` and ``mask_v`` from its blended ``mask_rho``, so a child's masks and depths near its open boundaries, and the velocities in its forcing there, can differ from an earlier release's.
-- A grid without children is unchanged.

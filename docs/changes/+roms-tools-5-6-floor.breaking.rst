@@ -1,2 +1,0 @@
-C-Star now requires roms-tools 5.6.0 or later (``roms-tools>=5.6.0,<6``); upgrade roms-tools in your environment along with C-Star.
-- A Forge blueprint pinned to roms-tools 5.5, as the 0.20.1 wizard and ``cstar blueprint pin`` pin them, is refused under 5.6 until you pin it again with ``cstar blueprint pin <blueprint file>``; for a workplan step, pin its source blueprint or set ``code.roms_tools.version`` in the step's ``blueprint_overrides``.
