@@ -392,6 +392,11 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
                 ic.source.location, self.simulation.start_date, log=self.log
             )
 
+        # a stop (a scheduler's SIGTERM) ends start-up at the next of these checks,
+        # so a stopped step neither clobbers, builds nor launches the model after it
+        if self._stopping("the simulation's setup"):
+            return
+
         if self.request.resume:
             self.log.info("Resuming simulation from its existing working directory")
             self.simulation.attach()
@@ -403,9 +408,13 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
                 clobber=self.request.clobber,
                 build_reuse=self._build_reuse(),
             )
+            if self._stopping("the build"):
+                return
             self.log.trace("Building simulation")
             self.simulation.build()
             self._report_build()
+            if self._stopping("the pre-run"):
+                return
             self.log.trace("Executing simulation pre-run")
             self.simulation.pre_run()
             self._mark_staged()
@@ -423,6 +432,8 @@ class RomsSimulationRunner(BlueprintRunner[TRomsBlueprint]):
                 self.add_state(ExecutionStatus.COMPLETED)
                 return
 
+        if self._stopping("the model launch"):
+            return
         self.log.trace("Starting simulation.")
         self._handler = self.simulation.run(job_name=self.request.name)
 

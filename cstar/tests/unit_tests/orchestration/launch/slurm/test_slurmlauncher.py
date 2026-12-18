@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import resource
 import shlex
 import shutil
 import signal
@@ -480,9 +481,12 @@ def test_slurmlauncher_job_script_signal_reaches_the_runner(
     with mock.patch.object(StepToRunRequestAdapter, "adapt", return_value=run_request):
         job = _slurm_job_with_queue_override(tmp_path, wp_templates_dir)
 
-    # Raising the stack limit to unlimited fails on macOS (the hard limit is lower)
-    # and `set -e` then aborts the script, so drop that line and keep the rest.
-    lines = [ln for ln in job.script.splitlines() if ln != "ulimit -s unlimited"]
+    # Raising the stack limit to unlimited fails where the hard limit is lower
+    # (macOS), and `set -e` then aborts the script: keep the line only where it works.
+    unlimited = resource.getrlimit(resource.RLIMIT_STACK)[1] == resource.RLIM_INFINITY
+    lines = [
+        ln for ln in job.script.splitlines() if unlimited or ln != "ulimit -s unlimited"
+    ]
     script = tmp_path / "job.sh"
     script.write_text("\n".join(lines) + "\n")
 

@@ -150,6 +150,28 @@ class Service(ABC, LoggingMixin):
         """
         self.log.trace(f"Starting {self._service_type}")
 
+    def _stopping(self, before: str) -> bool:
+        """Say whether the service is stopping, so the caller starts no more work.
+
+        A termination signal (or a terminal state) sets the stop event while
+        start-up work is still running; that work then stops at its next check
+        instead of carrying on until the scheduler kills the process.
+
+        Parameters
+        ----------
+        before : str
+            The work the caller is about to start, for the log.
+
+        Returns
+        -------
+        bool
+            `True` when the stop event is set.
+        """
+        if not self._stop_event.is_set():
+            return False
+        self.log.info(f"The service is stopping; skipping {before}.")
+        return True
+
     def _on_error(self, ex: Exception) -> None:
         """Empty hook method for use by subclasses.
 
@@ -364,8 +386,10 @@ class Service(ABC, LoggingMixin):
         exc: Exception | None = None
 
         try:
-            self._on_start()
-            self._start_healthcheck()
+            # a signal can arrive while the service is being created
+            if not self._stopping("start-up"):
+                self._on_start()
+                self._start_healthcheck()
         except Exception as e:
             self._stop_event.set()
             self.log.exception("Unable to start service.")

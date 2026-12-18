@@ -189,10 +189,12 @@ def test_pbslauncher_adapt_step_chains_dependencies_with_afterok(
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")
-def test_pbslauncher_adapt_step_replaces_the_shell_with_the_runner(
+def test_pbslauncher_adapt_step_keeps_the_runner_a_child_of_the_shell(
     tmp_path: Path, wp_templates_dir: Path
 ) -> None:
-    """Verify the job script ends with the variables, then `exec`, then the runner."""
+    """Verify the job script's last line has no `exec`: PBS signals every process of
+    the job, so its script stays as tested on Derecho.
+    """
     step = LiveStep.from_step(
         deserialize(wp_templates_dir / "single_step.yaml", Workplan).steps[0],
         update={"compute_overrides": {"scheduler": {"queue_name": "alt"}}},
@@ -218,12 +220,11 @@ def test_pbslauncher_adapt_step_replaces_the_shell_with_the_runner(
     last_line = [ln for ln in job.script.splitlines() if ln.strip()][-1]
     tokens = shlex.split(last_line)
 
-    assert tokens.count("exec") == 1
-    at = tokens.index("exec")
+    assert "exec" not in tokens
+    at = tokens.index("cstar")
     assert at > 0
     assert all("=" in token for token in tokens[:at])
     assert "CSTAR_SCHEDULER_QUEUE=alt" in tokens[:at]
-    assert tokens[at + 1] == "cstar"
 
 
 @pytest.mark.usefixtures("read_yaml_intercept")

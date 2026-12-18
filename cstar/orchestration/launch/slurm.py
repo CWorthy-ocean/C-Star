@@ -42,6 +42,10 @@ class SlurmLauncher(SchedulerLauncher[SlurmHandle]):
     POST_SUBMIT_DELAY: t.ClassVar[float] = 1.0
     """Delay after a submission to ensure status for a SLURM job can be queried."""
 
+    exec_runner: t.ClassVar[bool] = True
+    """SLURM signals only the batch script's process on `scancel` and at the
+    walltime (seen on Perlmutter, proctrack/cgroup), then kills the rest."""
+
     @classmethod
     async def _completed_job_ids(cls, dependencies: list[SlurmHandle]) -> set[str]:
         """Return the ids of the dependency jobs that completed.

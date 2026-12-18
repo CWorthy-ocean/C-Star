@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
 import textwrap
 import typing as t
@@ -1969,3 +1970,68 @@ async def test_runner_on_start_passes_build_pins_to_setup(
     mock_simulation.setup.assert_called_once_with(
         clobber=False, build_reuse=BuildReuse(pins_dir=tmp_path / "build-pins")
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resume", "stop_during", "expected_calls"),
+    [
+        (False, None, []),
+        (False, "setup", ["setup"]),
+        (False, "build", ["setup", "build"]),
+        (False, "pre_run", ["setup", "build", "pre_run"]),
+        (True, None, []),
+        (True, "attach", ["attach"]),
+    ],
+)
+async def test_runner_on_start_stops_at_the_next_step_after_a_stop(
+    sim_runner: UclaRomsRunner,
+    resume: bool,
+    stop_during: str | None,
+    expected_calls: list[str],
+) -> None:
+    """A stop before start-up, or one that arrives during a start-up step, ends
+    start-up at the next check: nothing later runs and the model is not launched.
+    A stop during the pre-run or attach still leaves the `staged` marker, as that
+    step finished.
+    """
+    sim_runner.request.resume = resume
+    mock_simulation = mock.Mock(initial_conditions=None)
+
+    def stop(*args: t.Any, **kwargs: t.Any) -> None:
+        sim_runner._handle_signal(signal.SIGTERM, None)
+
+    if stop_during is None:
+        sim_runner._handle_signal(signal.SIGTERM, None)
+    else:
+        getattr(mock_simulation, stop_during).side_effect = stop
+
+    with (
+        mock.patch.object(sim_runner, "_on_shutdown", mock.Mock()),
+        mock.patch.object(sim_runner, "run", mock.AsyncMock()) as mock_runner_run,
+        mock.patch.object(sim_runner, "simulation", mock_simulation),
+    ):
+        await sim_runner.execute()
+
+    assert [c[0] for c in mock_simulation.method_calls] == expected_calls
+    mock_runner_run.assert_not_called()
+    progress = read_step_progress(sim_runner.blueprint.effective_working_dir)
+    staged = stop_during in ("pre_run", "attach")
+    assert (progress is not None and progress.phase == "staged") is staged
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_runner_on_start_does_nothing_when_stopped_before_setup(
+    sim_runner: UclaRomsRunner, resume: bool
+) -> None:
+    """A stop that arrives while the runner creates its start-up state ends
+    `_on_start` before it sets up or attaches the simulation.
+    """
+    sim_runner.request.resume = resume
+    mock_simulation = mock.Mock(initial_conditions=None)
+    sim_runner._handle_signal(signal.SIGTERM, None)
+
+    with mock.patch.object(sim_runner, "simulation", mock_simulation):
+        sim_runner._on_start()
+
+    assert mock_simulation.method_calls == []

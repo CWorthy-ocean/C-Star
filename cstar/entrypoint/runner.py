@@ -516,7 +516,10 @@ class BlueprintRunner(Service, XRunner[TBlueprint]):
         except Exception as ex:
             self.log.warning(f"Unable to read the facts of the step record: {ex}")
 
-        self._write_step_progress("started")
+        # a `started` marker over a `staged` one would send the next `--resume`
+        # to start over
+        if not self._stopping("the progress marker"):
+            self._write_step_progress("started")
 
     @t.override
     async def _on_iteration(self) -> None:

@@ -711,6 +711,14 @@ class SchedulerLauncher(Launcher[_THandle]):
     POST_SUBMIT_DELAY: t.ClassVar[float] = 1.0
     """Delay after a submission to ensure the scheduler can report the new job."""
 
+    exec_runner: t.ClassVar[bool] = False
+    """Whether the job script replaces its shell with the step's runner (`exec`).
+
+    A scheduler that signals only the job's main process when it stops the job,
+    and kills the rest once that process exits, needs it: a runner left as the
+    shell's child is killed before it records how the step ended.
+    """
+
     @staticmethod
     def configured_queue() -> str:
         """Get the queue to use for scheduler jobs.
@@ -939,11 +947,8 @@ class SchedulerLauncher(Launcher[_THandle]):
         """Create a `SchedulerJob` that will execute the desired command for a
         `Step` while also waiting for any dependencies to complete.
 
-        The job script replaces its shell with the step's runner (`exec`), so the
-        runner is the job's main process. SLURM signals only that process when it
-        cancels the job or ends it at its walltime, and kills the rest once that
-        process exits: a runner left as the shell's child would be killed before
-        it could record how the step ended.
+        With `exec_runner`, the job script ends by replacing its shell with the
+        step's runner.
 
         Returns
         -------
@@ -963,8 +968,11 @@ class SchedulerLauncher(Launcher[_THandle]):
         if compute.environment:
             run_request.environment.update(compute.environment)
 
-        # `exec` follows the variables: `exec K='v' cmd` looks for a program `K=v`
-        run_request.command = ["exec", *run_request.command]
+        if cls.exec_runner:
+            # `exec` follows the variables: `exec K='v' cmd` looks for a program `K=v`
+            run_request = run_request.model_copy(
+                update={"command": ["exec", *run_request.command]}
+            )
         command = RunRequestCommandFormatter().format(run_request)
 
         return create_scheduler_job(
