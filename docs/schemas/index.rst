@@ -156,6 +156,16 @@ older version is not migrated.
 - :download:`carbonate-process-model Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/carbonate_process_model/carbonate_process_model_schema.1.0.0.json>`
 
 
+ocean-metrics Blueprint (experimental)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `ocean_metrics` blueprint checks a run with an ocean-metrics suite. It is
+experimental: its fields may change in any release, and an older version is not
+migrated.
+
+- :download:`ocean-metrics Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/ocean_metrics/ocean_metrics_schema.1.0.0.json>`
+
+
 Nesting Initial Conditions Blueprint
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
