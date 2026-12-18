@@ -390,6 +390,12 @@ class TopographySource(StrEnum):
     CUSTOM = "custom"
 
 
+def _names_custom_topography(source: Any) -> bool:
+    """Whether a ``topography_source`` value names the custom source, in any case."""
+    name = getattr(source, "value", source)
+    return isinstance(name, str) and name.lower() == TopographySource.CUSTOM
+
+
 # Top-level sections EXCLUDED from the integrity hash on top of the Blueprint-base
 # metadata (``BLUEPRINT_METADATA_FIELDS``, provenance -- where the hash lives --
 # among them; see ``Blueprint._hashed_content``): the forge schema version and
@@ -973,11 +979,25 @@ class Domain(_Section):
         }
         for name, child in self.children.items():
             grids[f"domain.children.{name}.grid_kwargs"] = child.grid_kwargs
-        missing = [
-            where
+        named = {
+            where: grid
             for where, grid in grids.items()
-            if grid.get("topography_source") == TopographySource.CUSTOM
-            and not grid.get("topography_path")
+            if _names_custom_topography(grid.get("topography_source"))
+        }
+        # roms-tools matches the name exactly; refuse 'CUSTOM' here, not at
+        # the grid build
+        miscased = [
+            where
+            for where, grid in named.items()
+            if grid["topography_source"] != TopographySource.CUSTOM
+        ]
+        if miscased:
+            raise ValueError(
+                "topography_source 'custom' is written in lower case. Found another "
+                f"spelling in: {', '.join(miscased)}."
+            )
+        missing = [
+            where for where, grid in named.items() if not grid.get("topography_path")
         ]
         if missing:
             raise ValueError(
