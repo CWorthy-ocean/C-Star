@@ -29,15 +29,35 @@ its own::
 - ``suite: mid-run-check`` reads the restarts of each ``outputs`` source, in mapping
   order. A step's ``output`` directory reads the restart files the step's record lists
   in it; a directory without such a record is searched recursively, and a file is taken
-  as it is. ``grid`` is required.
+  as it is. ``outputs`` and ``grid`` come together; a workplan step may leave both to
+  an ``outputs-from`` directive (below). ``cstar blueprint check``, ``cstar workplan
+  check`` and ``submit`` refuse a step with neither and no directive, and so does the
+  step when it starts.
 - ``suite: input-check`` reads the input files in the ``inputs`` directory. ``grid`` is
   required.
-- ``suite_file`` is a suite of the user's own (``final-report``, ``model-comparison``),
-  whose ``refresh:`` block names the files it reads, so ``outputs``, ``inputs`` and
-  ``grid`` are not given with it. It is copied to ``work/suite.yaml`` (without its
-  comments), and the copy gets the step's keys; the file itself is not changed. Its
-  relative ``catalog_search_paths`` stay relative to the file, but ocean-metrics reads
-  other relative paths from the step's working directory, so give those absolute.
+- ``suite_file`` is a suite of the user's own (``final-report``, ``model-comparison``,
+  or one with the project's own ``check:`` pages). It is copied to ``work/suite.yaml``
+  (without its comments), and the copy gets the step's keys; the file itself is not
+  changed. Its relative ``catalog_search_paths`` stay relative to the file, but
+  ocean-metrics reads other relative paths from the step's working directory, so give
+  those absolute. Its ``refresh:`` block names the files it reads, unless the
+  blueprint gives ``outputs`` and ``grid``: then the suite must have one ``refresh:``
+  source, which reads the restarts of every ``outputs`` source, as ``mid-run-check``
+  does, on that grid. The source's reference and the catalog the refresh writes go
+  under ``output/``, so the suite need not name the run's paths. Its other settings,
+  such as the source's ``subchunk`` and the dates under ``defaults:``, stay as the file
+  has them. ``inputs`` is not given with a suite file.
+- ``streams`` lets a suite file read other output than restarts, such as the daily
+  means of ``output_avg.*.nc``. It maps each ``refresh:`` source of the suite to the
+  ROMS output stream (``avg``, ``bgc_avg``, ``cdr``, ``rst``, ...) that source reads
+  from every ``outputs`` source, so the suite's sources must be named exactly as
+  ``streams`` names them. A step's ``output`` directory reads the files of that
+  stream the step's record lists in it, and a directory without such a record is
+  searched (not recursively) for them. ``streams`` needs ``outputs`` and ``grid``,
+  written out or filled by an ``outputs-from`` directive::
+
+      suite_file: {location: /path/to/averages-check.yaml}
+      streams: {physics_avg: avg, bgc_avg: bgc_avg, cdr_avg: cdr}
 
 Every form also takes ``limits`` (a limits file, read by ocean-metrics releases that
 judge findings against limits), ``catalogs`` (observation catalog directories),
@@ -49,6 +69,14 @@ suite's ``defaults:``, so its pages can refer to them as ``{name}``).
 label of one's choosing (for ``outputs``, the segment's step name reads best), not
 lists, so that an inline workplan step can set them through its
 ``blueprint_overrides``, which do not accept a top-level list of mappings.
+
+In a workplan, a check step can name the segments it reads instead of spelling paths:
+the ``outputs-from`` directive, ``steps: [segment-02]``, fills ``outputs`` with each
+named step's ``output`` directory, in the order given, and ``grid`` with the grid the
+first named step ran on, read from that step's record. The step's blueprint then sets
+neither (a step with neither, and no directive, is refused when the workplan is
+checked); this suits segments whose blueprints a Forge step writes, so that the grid is
+not known when the workplan is submitted.
 
 The suite is written to ``work/suite.yaml``: a template by ocean-metrics' own
 ``ocean-metrics-suite new``, then the step's cache, catalogs, context and limits are set
@@ -74,27 +102,30 @@ import importlib.util
 import io
 import sys
 import typing as t
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import yaml
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from cstar.applications.core import (
     ApplicationDefinition,
     ArtifactKind,
     ArtifactSpec,
     RunnerResult,
+    get_application,
     register_application,
 )
-from cstar.base.exceptions import CstarError
+from cstar.base.application_names import canonical_application
+from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.base.log import get_logger
 from cstar.base.utils import cpus_available
 from cstar.entrypoint.runner import BlueprintRunner
-from cstar.execution.file_system import JobFileSystemManager
+from cstar.execution.file_system import JobFileSystemManager, is_remote_resource
 from cstar.execution.handler import ExecutionStatus
 from cstar.orchestration.manifest import (
     Product,
+    read_step_record,
     recorded_files_in,
     require_recorded_files,
 )
@@ -103,8 +134,17 @@ from cstar.orchestration.models import (
     ComputeNeeds,
     PathLocation,
     RequiredString,
+    StepRef,
 )
-from cstar.roms.outputs import RestartFile
+from cstar.orchestration.orchestration import LiveStep
+from cstar.orchestration.serialization import load_blueprint
+from cstar.orchestration.transforms import (
+    DirectiveConfig,
+    OverrideDirective,
+    OverrideTransform,
+    lookup_step,
+)
+from cstar.roms.outputs import OUTPUT_FILE_PATTERN, RestartFile
 
 if t.TYPE_CHECKING:
     from types import ModuleType
@@ -130,6 +170,22 @@ EXPERIMENTAL_MESSAGE: t.Final[str] = (
 )
 """What every check, submit and run of the application warns."""
 
+NO_RESTARTS_MESSAGE: t.Final[str] = (
+    "suite 'mid-run-check' has no restarts to check: set `outputs` and `grid`, or "
+    "add an `outputs-from` directive"
+)
+"""What a `mid-run-check` that starts with no `outputs` says."""
+
+NO_OUTPUTS_FOR_STREAMS_MESSAGE: t.Final[str] = (
+    "streams fills the suite's refresh: sources from outputs: set `outputs` and "
+    "`grid`, or add an `outputs-from` directive"
+)
+"""What a suite file with `streams` that starts with no `outputs` says."""
+
+ROMS_APPLICATIONS: t.Final[frozenset[str]] = frozenset({"ucla_roms", "ucla_roms_gpu"})
+"""The applications whose steps write ROMS restarts on a `grid` dataset, which the
+`outputs-from` directive reads."""
+
 MID_RUN_CHECK: t.Final = "mid-run-check"
 """The template that checks a run's restarts."""
 INPUT_CHECK: t.Final = "input-check"
@@ -146,6 +202,9 @@ CACHE_DIRNAME: t.Final[str] = "cache"
 """The directory under the step's `work` directory that holds ocean-metrics' cache."""
 CATALOG_DIRNAME: t.Final[str] = "catalogs"
 """The directory under the step's `output` directory that holds the suite's own catalog."""
+REFS_DIRNAME: t.Final[str] = "refs"
+"""The directory under the step's `output` directory that holds a source's reference,
+where ``ocean-metrics-suite new`` puts a template's."""
 CHECKS_FILENAME: t.Final[str] = "checks.json"
 """The file of check records ocean-metrics writes beside its report."""
 
@@ -176,7 +235,11 @@ _SUITE_INPUTS: t.Final[Mapping[str, frozenset[str]]] = {
     MID_RUN_CHECK: frozenset({"outputs", "grid"}),
     INPUT_CHECK: frozenset({"inputs", "grid"}),
 }
-"""The blueprint fields naming files that each template needs; a suite file takes none."""
+"""The blueprint fields naming files that each template reads."""
+_SUITE_FILE_INPUTS: t.Final[frozenset[str]] = frozenset({"outputs", "grid"})
+"""The blueprint fields naming files that a suite file takes together, or not at all,
+to fill its one `refresh:` source. A template that reads these fields takes them the
+same way, so that an `outputs-from` directive can fill them."""
 _INPUT_FIELDS: t.Final[tuple[str, ...]] = ("outputs", "inputs", "grid")
 """The blueprint fields naming the files a template reads."""
 
@@ -184,6 +247,10 @@ ContextName: t.TypeAlias = t.Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 ]
 """A name a suite's pages can refer to as ``{name}``."""
+StreamName: t.TypeAlias = t.Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_]+$")
+]
+"""A ROMS output stream: the ``avg`` of ``output_avg.<timestamp>.nc``."""
 
 log = get_logger(__name__)
 
@@ -198,18 +265,28 @@ class OceanMetricsBlueprint(Blueprint):
     suite: SuiteTemplate | None = Field(default=None)
     """The shipped template to write the suite from; give this or `suite_file`."""
     suite_file: PathLocation | None = Field(default=None)
-    """A suite of one's own, whose `refresh:` block names the files it reads; give
-    this or `suite`."""
+    """A suite of one's own; give this or `suite`. Its `refresh:` block names the
+    files it reads, unless `outputs` and `grid` fill its one source, or its sources
+    named in `streams`."""
+    streams: dict[RequiredString, StreamName] = Field(default_factory=dict)
+    """For a `suite_file` read from `outputs`: the ROMS output stream each of its
+    `refresh:` sources reads from every `outputs` source, by source name: ``avg``,
+    ``bgc_avg``, ``cdr``, ``rst``, ``his`` and so on. The suite's sources must be
+    named exactly as the keys are. Without `streams`, the suite's one source reads
+    the restarts."""
     outputs: dict[RequiredString, PathLocation] = Field(default_factory=dict)
-    """For `mid-run-check`: the sources of the restarts to check, by label (the
-    segment's step name reads best), in mapping order, typically one
-    ``{{output_dir: <segment>}}`` per segment. A step's `output` directory reads the
-    restart files the step recorded; any other directory is searched recursively,
-    and a file is taken as it is."""
+    """For `mid-run-check`, or a `suite_file` whose `refresh:` sources are filled from
+    them (one source, or the sources named in `streams`): the sources of the output
+    to check, by label (the segment's step name reads best), in mapping order,
+    typically one ``{{output_dir: <segment>}}`` per segment. Without `streams` the
+    files are the restarts. A step's `output` directory reads the files the step
+    recorded; for restarts, any other directory is searched recursively, and a file is
+    taken as it is."""
     inputs: PathLocation | None = Field(default=None)
     """For `input-check`: the directory holding the run's input files."""
     grid: PathLocation | None = Field(default=None)
-    """For a template: the domain's ROMS grid file."""
+    """The domain's ROMS grid file: for a template, and for a `suite_file` together
+    with `outputs`, on which every `refresh:` source it fills reads."""
     limits: PathLocation | None = Field(default=None)
     """A limits file the suite judges its findings against; needs an ocean-metrics
     release that reads one."""
@@ -236,19 +313,32 @@ class OceanMetricsBlueprint(Blueprint):
             msg = f"give `suite` (one of {names}) or `suite_file`"
             raise ValueError(msg)
 
-        needed = _SUITE_INPUTS[self.suite] if self.suite else frozenset()
+        reads = _SUITE_INPUTS[self.suite] if self.suite else _SUITE_FILE_INPUTS
+        together = reads == _SUITE_FILE_INPUTS
+        needed = frozenset() if together else reads
         given = {name for name in _INPUT_FIELDS if getattr(self, name)}
         form = f"suite {self.suite!r}" if self.suite else "a suite_file"
         problems: list[str] = []
         if missing := sorted(needed - given):
             problems.append(f"{form} needs {' and '.join(missing)}")
-        if extra := sorted(given - needed):
-            reads = (
-                "reads the files its own refresh: block names"
+        if extra := sorted(given - reads):
+            what = (
+                "takes only outputs and grid, which fill its one refresh: source"
                 if self.suite_file
                 else "does not read them"
             )
-            problems.append(f"{form} {reads}; remove {' and '.join(extra)}")
+            problems.append(f"{form} {what}; remove {' and '.join(extra)}")
+        pair = given & _SUITE_FILE_INPUTS
+        if together and pair and pair != _SUITE_FILE_INPUTS:
+            (absent,) = _SUITE_FILE_INPUTS - pair
+            fills = ", to fill its one refresh: source" if self.suite_file else ""
+            problems.append(
+                f"{form} takes outputs and grid together{fills}; add {absent}"
+            )
+        if self.streams and self.suite_file is None:
+            problems.append(
+                "streams names the refresh: sources of a suite_file; remove streams"
+            )
         if problems:
             raise ValueError("; ".join(problems))
         return self
@@ -518,6 +608,126 @@ def find_restarts(sources: Mapping[str, PathLocation]) -> list[Path]:
     return list(found)
 
 
+def _stream_of(name: str) -> str | None:
+    """Return the ROMS output stream a file name is of, or `None` for any other name."""
+    match = OUTPUT_FILE_PATTERN.match(name)
+    return match["stream"] if match else None
+
+
+def segment_stream_files(source: Path, stream: str) -> list[Path]:
+    """Locate the files of one ROMS output stream in one source.
+
+    Files are told apart by the stream in their name (``output_avg.<timestamp>.nc``
+    is of ``avg``), not by the kind the record gives them. When the record beside a
+    directory lists any product in it, the record decides: the files of the stream it
+    lists are used, so that a stray file beside them is not. A directory without such a
+    record (none, or one a C-Star 0.17.0 step wrote) is searched, not recursively. A
+    file is taken if it is of the stream. A partitioned piece is never of a stream.
+
+    Parameters
+    ----------
+    source : Path
+        A directory, such as a step's `output` directory, or an output file.
+    stream : str
+        The stream, such as ``avg`` or ``bgc_avg``.
+
+    Returns
+    -------
+    list[Path]
+        The source's files of the stream, ordered by path; empty for a file that is
+        of another stream.
+
+    Raises
+    ------
+    CstarError
+        If the record cannot be read, or a file it lists is missing.
+    FileNotFoundError
+        If the source does not exist, or a directory holds no files of the stream.
+    """
+    source = source.expanduser().resolve()
+    if source.is_file():
+        return [source] if _stream_of(source.name) == stream else []
+    if not source.is_dir():
+        msg = f"No directory or file at {source}"
+        raise FileNotFoundError(msg)
+
+    step_root = source.parent
+    record = read_step_record(step_root)
+    listed = (
+        [
+            path
+            for path in (step_root / product.path for product in record.products)
+            if path.parent == source
+        ]
+        if record
+        else []
+    )
+    if listed:
+        files = sorted(path for path in listed if _stream_of(path.name) == stream)
+        if not files:
+            streams = sorted(
+                {s for s in map(_stream_of, (p.name for p in listed)) if s}
+            )
+            msg = (
+                f"the record lists no `{stream}` files in {source}; it lists: "
+                f"{', '.join(streams) or 'no output files'}"
+            )
+            raise FileNotFoundError(msg)
+        require_recorded_files(step_root, files)
+        return files
+
+    log.debug(f"No recorded files in {source}; searching it for `{stream}` files")
+    files = sorted(
+        path
+        for path in source.iterdir()
+        if path.is_file() and _stream_of(path.name) == stream
+    )
+    if not files:
+        msg = f"No `{stream}` files in {source}"
+        raise FileNotFoundError(msg)
+    return files
+
+
+def find_stream_files(sources: Mapping[str, PathLocation], stream: str) -> list[Path]:
+    """Locate the files of one output stream in every source, in order, without
+    duplicates.
+
+    Parameters
+    ----------
+    sources : Mapping[str, PathLocation]
+        The directories or files to read (see `segment_stream_files`), by label.
+    stream : str
+        The stream, such as ``avg`` or ``bgc_avg``.
+
+    Returns
+    -------
+    list[Path]
+        The files of each source in mapping order.
+
+    Raises
+    ------
+    CstarError, FileNotFoundError
+        As `segment_stream_files` does, with the source's label prefixed; also if a
+        source has no file of the stream.
+    """
+    found: dict[Path, None] = {}
+    for label, source in sources.items():
+        prefix = f"outputs {label!r}: "
+        try:
+            files = segment_stream_files(source.location, stream)
+            if not files:
+                msg = f"{source.location} is not a `{stream}` output file"
+                raise FileNotFoundError(msg)
+        except FileNotFoundError as err:
+            raise FileNotFoundError(f"{prefix}{err}") from err
+        except CstarError as err:
+            raise CstarError(f"{prefix}{err}") from err
+        for file in files:
+            found.setdefault(file)
+    log.debug(f"Found {len(found)} `{stream}` files in {len(sources)} sources")
+    return list(found)
+
+
 def _run_root(step_root: Path) -> Path:
     """Return the run folder a workplan step's root lies in, else the step root.
 
@@ -637,6 +847,185 @@ def _load_suite_file(path: Path) -> dict[str, t.Any]:
     return raw
 
 
+def _source_problem(
+    raw: Mapping[str, t.Any], path: Path, streams: Mapping[str, str]
+) -> str | None:
+    """Say why a suite's `refresh:` block cannot be filled from `outputs`, if it cannot.
+
+    Parameters
+    ----------
+    raw : Mapping[str, Any]
+        The suite, as loaded.
+    path : Path
+        The suite file, for the message.
+    streams : Mapping[str, str]
+        The blueprint's `streams`; empty when the suite's one source reads restarts.
+
+    Returns
+    -------
+    str | None
+        The problem, or `None` when the suite has one named `refresh:` source (no
+        `streams`), or named sources exactly those `streams` names.
+    """
+    refresh = raw.get("refresh")
+    sources = refresh.get("sources") if isinstance(refresh, Mapping) else None
+    if not streams:
+        if not isinstance(sources, list) or len(sources) != 1:
+            count = len(sources) if isinstance(sources, list) else 0
+            return (
+                f"outputs fill one refresh: source, and the suite file {path} has "
+                f"{count}; give a suite with one source, or remove outputs and name "
+                "the files in the suite"
+            )
+        (source,) = sources
+        if not isinstance(source, Mapping) or not source.get("name"):
+            return f"the refresh: source of the suite file {path} has no name"
+        return None
+
+    if not isinstance(sources, list) or not all(
+        isinstance(source, Mapping) and source.get("name") for source in sources
+    ):
+        return (
+            f"streams names the refresh: sources of the suite file {path}, and every "
+            "source there needs a name"
+        )
+    names = [str(source["name"]) for source in sources]
+    if repeated := sorted({name for name in names if names.count(name) > 1}):
+        return (
+            f"the refresh: sources of the suite file {path} repeat the names "
+            f"{', '.join(repeated)}; name each source once"
+        )
+    missing = sorted(set(streams) - set(names))
+    extra = sorted(set(names) - set(streams))
+    if not missing and not extra:
+        return None
+    found = []
+    if missing:
+        found.append(f"has no source named {', '.join(missing)}")
+    if extra:
+        found.append(f"has the source {', '.join(extra)}, which streams does not name")
+    return (
+        f"the suite file {path} {' and '.join(found)}; name every source in streams "
+        "or remove it from the suite"
+    )
+
+
+def _suite_file_problem(path: Path, streams: Mapping[str, str]) -> str | None:
+    """Say why a suite file that exists cannot have its `refresh:` sources filled.
+
+    Parameters
+    ----------
+    path : Path
+        The suite file.
+    streams : Mapping[str, str]
+        The blueprint's `streams`.
+
+    Returns
+    -------
+    str | None
+        The problem, or `None` when the file is missing (found at run time, as every
+        other path is) or its `refresh:` sources are as `_source_problem` needs.
+    """
+    if not path.is_file():
+        return None
+    try:
+        return _source_problem(_load_suite_file(path), path, streams)
+    except (CstarError, OSError, yaml.YAMLError) as ex:
+        return f"the suite file {path} cannot be read: {ex}"
+
+
+def _files_for(blueprint: OceanMetricsBlueprint) -> Callable[[str], Sequence[Path]]:
+    """Say how a suite file's `refresh:` source, by name, finds the files it reads.
+
+    Parameters
+    ----------
+    blueprint : OceanMetricsBlueprint
+        A blueprint naming a suite file, with its `outputs`.
+
+    Returns
+    -------
+    Callable[[str], Sequence[Path]]
+        With `streams`, the files of the stream the named source reads, from every
+        `outputs` source; without, the restarts of every `outputs` source.
+
+    Raises
+    ------
+    CstarError, FileNotFoundError, ValueError
+        Without `streams`, as `find_restarts` does; with them, the returned function
+        raises as `find_stream_files` does.
+    """
+    if blueprint.streams:
+        streams, outputs = blueprint.streams, blueprint.outputs
+        return lambda name: find_stream_files(outputs, streams[name])
+    restarts = find_restarts(blueprint.outputs)
+    return lambda _name: restarts
+
+
+def _fill_source(
+    raw: dict[str, t.Any],
+    blueprint: OceanMetricsBlueprint,
+    *,
+    files_for: Callable[[str], Sequence[Path]],
+    step_root: Path,
+) -> dict[str, t.Any]:
+    """Point a suite file's `refresh:` sources at the files to check.
+
+    Each source reads its files, passed as globs escaped to match only themselves,
+    on the blueprint's grid. Its reference and the catalog the refresh writes go
+    under the step's `output` directory, where ``ocean-metrics-suite new`` puts a
+    template's; the catalog is named after the first source. That catalog directory
+    is the last of the suite's `catalog_search_paths`, so this run's entry shadows one
+    of the same name in the others (though not one in the user's or the project's own
+    ocean-metrics catalogs, which ocean-metrics searches after them). The sources'
+    other keys, such as `subchunk`, are kept, in the suite's order.
+
+    Parameters
+    ----------
+    raw : dict[str, Any]
+        The suite, as loaded.
+    blueprint : OceanMetricsBlueprint
+        A blueprint naming a suite file, with its grid.
+    files_for : Callable[[str], Sequence[Path]]
+        The files a source reads, given its name (see `_files_for`); called only
+        once the suite's sources are known to be the ones the blueprint fills.
+    step_root : Path
+        The step's working directory.
+
+    Raises
+    ------
+    CstarError
+        If the suite's sources are not what the blueprint fills, or as `files_for`
+        raises.
+    FileNotFoundError, ValueError
+        As `files_for` raises, for a source whose files cannot be found.
+    """
+    if blueprint.suite_file is None or blueprint.grid is None:
+        msg = "a suite file's source is filled only for a suite file, with its grid"
+        raise ValueError(msg)
+    path = blueprint.suite_file.location
+    if problem := _source_problem(raw, path, blueprint.streams):
+        raise CstarError(problem)
+    fs = JobFileSystemManager(step_root)
+    catalog_dir = fs.output_dir / CATALOG_DIRNAME
+    refresh = dict(raw["refresh"])
+    sources = [dict(source) for source in refresh["sources"]]
+    for source in sources:
+        name = str(source["name"])
+        source["files"] = [glob.escape(str(file)) for file in files_for(name)]
+        source["ref"] = str(fs.output_dir / REFS_DIRNAME / f"{name}.parquet")
+        source["grid"] = str(blueprint.grid.location)
+    refresh["sources"] = sources
+    refresh["catalog"] = str(catalog_dir / f"{sources[0]['name']}.yaml")
+    return {
+        **raw,
+        "refresh": refresh,
+        "catalog_search_paths": [
+            *(raw.get("catalog_search_paths") or []),
+            str(catalog_dir),
+        ],
+    }
+
+
 def _set_step_keys(
     raw: dict[str, t.Any], blueprint: OceanMetricsBlueprint, step_root: Path
 ) -> dict[str, t.Any]:
@@ -751,6 +1140,39 @@ def suite_products(result: t.Any, step_root: Path) -> list[Product]:
     return products
 
 
+def unfilled_outputs(
+    blueprint: OceanMetricsBlueprint, filled: frozenset[str]
+) -> list[str]:
+    """Say why a check that needs `outputs` cannot run without them, if it cannot.
+
+    A `mid-run-check`, and a suite file with `streams`, read `outputs`, which the
+    blueprint may leave to an `outputs-from` directive. Scheduling asks with the
+    fields the step's directives fill; the runner asks once they have run.
+
+    Parameters
+    ----------
+    blueprint : OceanMetricsBlueprint
+        The blueprint of the check.
+    filled : frozenset[str]
+        The top-level fields a directive of the step still sets.
+
+    Returns
+    -------
+    list[str]
+        `NO_RESTARTS_MESSAGE` for a `mid-run-check` and `NO_OUTPUTS_FOR_STREAMS_MESSAGE`
+        for `streams`, when the blueprint has no `outputs` and `filled` does not name
+        them; empty otherwise.
+    """
+    if blueprint.outputs or "outputs" in filled:
+        return []
+    problems: list[str] = []
+    if blueprint.suite == MID_RUN_CHECK:
+        problems.append(NO_RESTARTS_MESSAGE)
+    if blueprint.streams:
+        problems.append(NO_OUTPUTS_FOR_STREAMS_MESSAGE)
+    return problems
+
+
 class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
     """Worker class that runs an ocean-metrics check suite."""
 
@@ -768,6 +1190,9 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
 
         log.warning(EXPERIMENTAL_MESSAGE)
         bp = self.blueprint
+        # a directive that fills `outputs` has run by now, so nothing else will
+        if problems := unfilled_outputs(bp, frozenset()):
+            raise CstarError("; ".join(problems))
         om = _import_ocean_metrics()
         if bp.limits is not None and not om.reads_limits:
             msg = "the installed ocean-metrics does not read a limits file"
@@ -783,6 +1208,10 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
 
         if bp.suite_file is not None:
             raw = _load_suite_file(bp.suite_file.location)
+            if bp.outputs:
+                raw = _fill_source(
+                    raw, bp, files_for=_files_for(bp), step_root=fs.root_dir
+                )
         else:
             restarts = find_restarts(bp.outputs) if bp.suite == MID_RUN_CHECK else []
             argv = suite_new_argv(
@@ -815,6 +1244,380 @@ class OceanMetricsRunner(BlueprintRunner[OceanMetricsBlueprint]):
         return self.result
 
 
+class OutputsFromDirective(OverrideDirective):
+    """A directive that fills a check step's `outputs` and `grid` from the steps it
+    reads, when the step starts.
+
+    ``outputs-from: {steps: [segment-02]}`` sets `outputs` to the `output` directory
+    of each named step, keyed by the step's name, in the order given, and `grid` to
+    the grid the first named step ran on. The grid is read from that step's record,
+    which names the blueprint the step ran, so it is known even when the step's
+    blueprint came from a Forge step and did not exist at submit time.
+
+    The steps must be steps of this workplan that the check step depends on and that
+    run a ROMS application. The step's own blueprint sets neither `outputs` nor
+    `grid`. Before the run starts, `verify` refuses steps that ran on different
+    grids, since one suite reads one grid.
+    """
+
+    FILLS = _SUITE_FILE_INPUTS
+
+    KEY_STEPS: t.Final[str] = "steps"
+    """Key listing the names of the steps whose restarts the check reads."""
+
+    _grids: dict[str, Path]
+    """The grid each named step ran on, for `verify`."""
+
+    @classmethod
+    def key(cls) -> str:
+        return "outputs-from"
+
+    @classmethod
+    def _config_problems(cls, config: Mapping[str, t.Any]) -> list[str]:
+        """Return the problems in an `outputs-from` directive config.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        list[str]
+        """
+        found = set(config)
+        if found != {cls.KEY_STEPS}:
+            return [
+                "Invalid outputs-from configuration; supported configuration: "
+                f"{cls.KEY_STEPS}, provided configuration: "
+                f"{', '.join(sorted(map(str, found))) or 'none'}"
+            ]
+        value = config[cls.KEY_STEPS]
+        if isinstance(value, str):
+            return [
+                f"{cls.KEY_STEPS!r} must be a list of step names, not the string "
+                f"{value!r}; write `{cls.KEY_STEPS}: [{value}]`"
+            ]
+        if not isinstance(value, list):
+            return [
+                f"{cls.KEY_STEPS!r} must be a list of step names, got "
+                f"{type(value).__name__}"
+            ]
+        if not value:
+            return [f"{cls.KEY_STEPS!r} must name at least one step, got an empty list"]
+
+        problems: list[str] = []
+        names: list[str] = []
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                problems.append(
+                    f"{cls.KEY_STEPS!r} must hold non-empty step names, got {item!r}"
+                )
+                continue
+            name = item.strip()
+            try:
+                ref = StepRef.parse(name)
+            except ValueError as err:
+                problems.append(str(err))
+                continue
+            if ref.is_external:
+                problems.append(
+                    f"outputs-from reads steps of this workplan; {name!r} is a step "
+                    "of another run"
+                )
+            elif name in names:
+                problems.append(f"step {name!r} is listed twice")
+            names.append(name)
+        return problems
+
+    @classmethod
+    def validate_directives(
+        cls, config: Mapping[str, t.Any], step: LiveStep
+    ) -> Sequence[str]:
+        """Validate an `outputs-from` directive's config and the step's blueprint.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+        step : LiveStep
+            The step the directive is configured on. When its blueprint is known at
+            schedule time, it must not set what the directive fills, and must read
+            restarts.
+
+        Returns
+        -------
+        Sequence[str]
+            The config's problems; when there are none, what is wrong with the
+            step's blueprint for this directive. A blueprint that cannot be built
+            is left for `preflight_overrides` to report.
+        """
+        if problems := cls._config_problems(config):
+            return problems
+        if step.is_deferred:
+            return []
+        try:
+            blueprint = t.cast(
+                "OceanMetricsBlueprint",
+                OverrideTransform().apply(
+                    step.blueprint, dict(step.blueprint_overrides)
+                ),
+            )
+        except (
+            ValidationError,
+            ValueError,
+            CstarError,
+            CstarExpectationFailed,
+            OSError,
+        ):
+            return []
+
+        if problem := cls._hand_set_problem(blueprint):
+            problems.append(problem)
+        if blueprint.suite == INPUT_CHECK:
+            problems.append(
+                f"suite {INPUT_CHECK!r} reads inputs, not restarts; outputs-from is "
+                f"for suite {MID_RUN_CHECK!r} or a suite_file"
+            )
+        if blueprint.suite_file is not None and (
+            problem := _suite_file_problem(
+                blueprint.suite_file.location, blueprint.streams
+            )
+        ):
+            problems.append(problem)
+        return problems
+
+    @staticmethod
+    def _hand_set_problem(blueprint: "OceanMetricsBlueprint") -> str | None:
+        """Say which of the fields the directive fills a blueprint already sets.
+
+        Parameters
+        ----------
+        blueprint : OceanMetricsBlueprint
+            The check step's blueprint, before the directive fills it.
+
+        Returns
+        -------
+        str | None
+            The problem, or `None` when the blueprint sets neither `outputs` nor
+            `grid`.
+        """
+        found = [
+            name
+            for name, value in (
+                ("outputs", blueprint.outputs),
+                ("grid", blueprint.grid),
+            )
+            if value
+        ]
+        if not found:
+            return None
+        return (
+            f"the blueprint sets {' and '.join(found)} by hand, which outputs-from "
+            "fills; remove them, or remove the directive"
+        )
+
+    @classmethod
+    def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
+        """Return the names of the steps whose restarts the check reads.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        Sequence[str]
+            The names, stripped, in the order given; empty when the config is
+            malformed, which `validate_directives` reports.
+        """
+        if cls._config_problems(config):
+            return ()
+        return tuple(str(name).strip() for name in config[cls.KEY_STEPS])
+
+    @classmethod
+    def referenced_step_problems(
+        cls,
+        config: Mapping[str, t.Any],
+        referenced: Mapping[str, LiveStep],
+    ) -> Sequence[str]:
+        """Refuse a named step that does not run a ROMS application.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+        referenced : Mapping[str, LiveStep]
+            The steps of this workplan that the directive names, by name.
+
+        Returns
+        -------
+        Sequence[str]
+        """
+        roms = ", ".join(sorted(ROMS_APPLICATIONS))
+        return [
+            f"step {name!r} runs application {named.application!r}; outputs-from "
+            f"reads the restarts and grid of a ROMS step ({roms})"
+            for name, named in referenced.items()
+            if canonical_application(named.application) not in ROMS_APPLICATIONS
+        ]
+
+    @staticmethod
+    def _grid_of(producer: LiveStep) -> Path:
+        """Read the grid a step ran on from its record.
+
+        Parameters
+        ----------
+        producer : LiveStep
+            The step that ran.
+
+        Returns
+        -------
+        Path
+            The location of the first resource of the `grid` dataset of the
+            blueprint the step ran, which its record names.
+
+        Raises
+        ------
+        CstarError
+            If the step has no record or its record names no blueprint file, or the
+            blueprint has no local, whole grid file.
+        """
+        name = producer.name
+        remedy = (
+            "; set `outputs` and `grid` on the check step instead of using outputs-from"
+        )
+        root = producer.fsm.root_dir
+        record = read_step_record(root)
+        if record is None:
+            msg = (
+                f"outputs-from cannot read the grid of step {name!r}: it has no "
+                f"record in {root}{remedy}"
+            )
+            raise CstarError(msg)
+        if not record.blueprint_file:
+            msg = (
+                f"outputs-from cannot read the grid of step {name!r}: its record "
+                f"does not name the blueprint it ran{remedy}"
+            )
+            raise CstarError(msg)
+
+        path = root / record.blueprint_file
+        try:
+            ran = load_blueprint(path, get_application(producer.application).blueprint)
+        except (OSError, ValueError) as ex:
+            msg = (
+                f"outputs-from cannot read the grid of step {name!r}: the blueprint "
+                f"its record names, {path}, cannot be loaded: {ex}{remedy}"
+            )
+            raise CstarError(msg) from ex
+        grid = getattr(ran, "grid", None)
+        if grid is None or not grid.data:
+            msg = (
+                f"outputs-from cannot read the grid of step {name!r}: the blueprint "
+                f"it ran, {path}, has no grid{remedy}"
+            )
+            raise CstarError(msg)
+        resource = grid.data[0]
+        location = str(resource.location)
+        if is_remote_resource(location) or resource.partitioned:
+            msg = (
+                f"step {name!r} ran on the grid {location}, which is remote or "
+                "partitioned; ocean-metrics reads one local grid file"
+                f"{remedy}"
+            )
+            raise CstarError(msg)
+        return Path(location)
+
+    @t.override
+    def __call__(self, step: LiveStep) -> Sequence[LiveStep]:
+        """Refuse a blueprint that sets what the directive fills, then fill it.
+
+        Schedule-time validation cannot see a blueprint that exists only once the
+        step starts, so the check is repeated here.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The check step, with its blueprint as it stands before the directive.
+
+        Returns
+        -------
+        Sequence[LiveStep]
+            The step with its blueprint filled.
+
+        Raises
+        ------
+        CstarError
+            If the blueprint already sets `outputs` or `grid`.
+        """
+        blueprint = t.cast("OceanMetricsBlueprint", step.blueprint)
+        if problem := self._hand_set_problem(blueprint):
+            raise CstarError(problem)
+        return super().__call__(step)
+
+    def _generate_overrides(self) -> dict[str, t.Any]:
+        """Create the overrides that fill `outputs` and `grid`.
+
+        Returns
+        -------
+        dict[str, t.Any]
+
+        Raises
+        ------
+        NotImplementedError
+            If the supplied configuration is not supported.
+        CstarError
+            If a named step's grid cannot be read from its record.
+        """
+        if problems := self._config_problems(self._config):
+            raise NotImplementedError("; ".join(problems))
+
+        outputs: dict[str, t.Any] = {}
+        self._grids = {}
+        for name in self.referenced_steps(self._config):
+            producer = lookup_step(self.workplan, name)
+            outputs[name] = {"location": str(producer.fsm.output_dir)}
+            self._grids[name] = self._grid_of(producer)
+
+        first = next(iter(self._grids.values()))
+        return {"outputs": outputs, "grid": {"location": str(first)}}
+
+    @t.override
+    def verify(self, step: LiveStep) -> None:
+        """Refuse named steps that ran on different grids.
+
+        Parameters
+        ----------
+        step : LiveStep
+            The step with every directive applied.
+
+        Raises
+        ------
+        CstarError
+            If the named steps do not share one grid.
+        """
+        if len({grid.resolve() for grid in self._grids.values()}) > 1:
+            listed = "; ".join(f"{name}: {grid}" for name, grid in self._grids.items())
+            msg = (
+                f"outputs-from names steps that ran on different grids ({listed}). "
+                "One suite reads one grid: give each grid its own check step."
+            )
+            raise CstarError(msg)
+
+    @t.override
+    @staticmethod
+    def suffix() -> str:
+        """Return a suffix used when persisting a resource modified by this transform.
+
+        Returns
+        -------
+        str
+        """
+        return "ofrom"
+
+
 @register_application
 class OceanMetricsApplication(
     ApplicationDefinition[OceanMetricsBlueprint, OceanMetricsRunner],
@@ -823,6 +1626,31 @@ class OceanMetricsApplication(
     long_name = _APP_NAME_LONG
     runner = OceanMetricsRunner
     blueprint = OceanMetricsBlueprint
+    directives = (OutputsFromDirective,)
+
+    @t.override
+    def unfilled_problems(
+        self, blueprint: OceanMetricsBlueprint, filled: frozenset[str]
+    ) -> Sequence[str]:
+        """Refuse a check with no `outputs` that no directive fills.
+
+        The blueprint model accepts a step without `outputs` and `grid`, since an
+        `outputs-from` directive fills them when the step starts.
+
+        Parameters
+        ----------
+        blueprint : OceanMetricsBlueprint
+            The blueprint of the check.
+        filled : frozenset[str]
+            The top-level fields the step's directives set when it starts.
+
+        Returns
+        -------
+        Sequence[str]
+            `NO_RESTARTS_MESSAGE` for a `mid-run-check` with no `outputs`, and
+            `NO_OUTPUTS_FOR_STREAMS_MESSAGE` for `streams` with no `outputs`.
+        """
+        return unfilled_outputs(blueprint, filled)
 
     @t.override
     def blueprint_problems(self, blueprint: OceanMetricsBlueprint) -> Sequence[str]:
@@ -838,13 +1666,24 @@ class OceanMetricsApplication(
         Sequence[str]
             Why ocean-metrics cannot run it: not installed, not importable, unable
             to read the blueprint's limits file, or giving no verdict for `gate`
-            to act on.
+            to act on; or a suite file that exists, given `outputs`, without one
+            `refresh:` source to fill.
         """
         try:
             om = _import_ocean_metrics()
         except CstarError as ex:
             return [str(ex)]
         problems: list[str] = []
+        if (
+            blueprint.suite_file is not None
+            and blueprint.outputs
+            and (
+                problem := _suite_file_problem(
+                    blueprint.suite_file.location, blueprint.streams
+                )
+            )
+        ):
+            problems.append(problem)
         if blueprint.limits is not None and not om.reads_limits:
             problems.append(
                 "limits names a limits file, which the installed ocean-metrics "
@@ -905,3 +1744,6 @@ class OceanMetricsApplication(
                 metadata=metadata,
             )
         ]
+
+
+DirectiveConfig.register(OutputsFromDirective.key(), OutputsFromDirective)

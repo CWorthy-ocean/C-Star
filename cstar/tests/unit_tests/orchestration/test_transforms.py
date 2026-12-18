@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 from pydantic import ValidationError
 
-from cstar.applications.core import ArtifactKind
+from cstar.applications.core import ArtifactKind, get_application
 from cstar.applications.hello_world import HelloWorldBlueprint
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import (
@@ -31,6 +31,7 @@ from cstar.applications.ucla_roms.transforms import (
 from cstar.base.env import ENV_CSTAR_PROJECT_HOME, ENV_CSTAR_RUNID
 from cstar.base.exceptions import CstarError, CstarExpectationFailed
 from cstar.execution.file_system import JobFileSystemManager, StateDirectoryManager
+from cstar.orchestration import transforms
 from cstar.orchestration.adapter import DIRECTIVES_FILENAME, prepare_directive_file
 from cstar.orchestration.check import deep_check
 from cstar.orchestration.compute_environment import (
@@ -4262,6 +4263,77 @@ def test_collect_directive_problems_sibling_not_ancestor(
     assert "not an upstream dependency" in problems[0]
 
 
+def test_collect_directive_problems_gives_the_hook_the_local_referenced_steps(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `referenced_step_problems` receives exactly the steps of this
+    workplan the directive names, not a step of an external run, and that what it
+    returns comes out prefixed with the step and directive.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The pytest-provided temporary directory.
+    hello_world_bp_path : Path
+        Fixture returning the path to a hello-world blueprint file.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture used to make the test directive one the step may declare.
+    """
+    received: list[list[str]] = []
+
+    class HookDirective(OverrideDirective):
+        """Directive that names two local steps and one external one."""
+
+        @classmethod
+        def key(cls) -> str:
+            return "hook-test"
+
+        @classmethod
+        def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
+            return ("a", "b", "far@run")
+
+        @classmethod
+        def referenced_step_problems(
+            cls,
+            config: Mapping[str, t.Any],
+            referenced: Mapping[str, LiveStep],
+        ) -> Sequence[str]:
+            received.append(list(referenced))
+            return [f"saw {sorted(referenced)}"]
+
+    def live(name: str, *depends_on: str, **extra: t.Any) -> LiveStep:
+        return LiveStep(
+            name=name,
+            application="hello_world",
+            blueprint=hello_world_bp_path.as_posix(),
+            working_dir=tmp_path / name,
+            depends_on=list(depends_on),
+            **extra,
+        )
+
+    steps = [
+        live("a"),
+        live("b"),
+        live("c", "a", "b", directives={HookDirective.key(): {"x": 1}}),
+    ]
+    monkeypatch.setattr(
+        transforms,
+        "allowed_directives",
+        lambda application: {HookDirective.key(): HookDirective},
+    )
+    DirectiveConfig.register(HookDirective.key(), HookDirective)
+    try:
+        problems = collect_directive_problems(steps)
+    finally:
+        DirectiveConfig.directive_map.pop(HookDirective.key(), None)
+
+    assert received == [["a", "b"]]
+    assert "step 'c' directive 'hook-test': saw ['a', 'b']" in problems
+    assert any("far@run" in problem for problem in problems)
+
+
 def test_collect_directive_problems_accepts_transitive_ancestor(
     tmp_path: Path,
     hello_world_bp_path: Path,
@@ -6274,6 +6346,66 @@ def test_preflight_overrides_refuses_what_the_application_refuses(
         _ = WorkplanTransformer(wp).apply()
 
     assert "Cannot build ParallelIO: PNETCDFHOME not set" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("with_directive", [True, False])
+def test_preflight_overrides_gives_the_hook_what_the_directives_fill(
+    tmp_path: Path,
+    hello_world_bp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_directive: bool,
+) -> None:
+    """Verify `preflight_overrides` passes the `FILLS` of the step's directives
+    (none for a step without directives) to `unfilled_problems`, and refuses the
+    step with what it returns.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The pytest-provided temporary directory.
+    hello_world_bp_path : Path
+        Fixture returning the path to a hello-world blueprint file.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture used to patch the hook and the directives the step may declare.
+    with_directive : bool
+        Whether the step declares the test directive.
+    """
+    received: list[frozenset[str]] = []
+
+    class FillingDirective(OverrideDirective):
+        """Directive that fills two fields."""
+
+        FILLS = frozenset({"a", "b"})
+
+        @classmethod
+        def key(cls) -> str:
+            return "fills-test"
+
+    def unfilled(self: object, blueprint: object, filled: frozenset[str]) -> list[str]:
+        received.append(filled)
+        return ["nothing sets c"]
+
+    monkeypatch.setattr(
+        type(get_application("hello_world")), "unfilled_problems", unfilled
+    )
+    monkeypatch.setattr(
+        transforms,
+        "allowed_directives",
+        lambda application: {FillingDirective.key(): FillingDirective},
+    )
+    step = LiveStep(
+        name="s",
+        application="hello_world",
+        blueprint=hello_world_bp_path.as_posix(),
+        working_dir=tmp_path / "s",
+        directives={FillingDirective.key(): {"x": 1}} if with_directive else {},
+    )
+
+    with pytest.raises(ValueError, match="Step 's' cannot run") as excinfo:
+        transforms.preflight_overrides(step)
+
+    assert "- nothing sets c" in str(excinfo.value)
+    assert received == [frozenset({"a", "b"}) if with_directive else frozenset()]
 
 
 @pytest.mark.usefixtures("no_pnetcdf")

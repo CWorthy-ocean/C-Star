@@ -126,11 +126,12 @@ jobs:
           conda info
           printenv
 
+      # the ocean-metrics extra: the ocean_metrics e2e tests run once it installs 0.2.0
       - name: Install C-Star
         shell: micromamba-shell {0}
         run: |
            python -V
-           python -m pip install -e ".[dev]"
+           python -m pip install -e ".[dev,ocean-metrics]"
 
       - name: Locate pooch caches
         id: pooch-caches

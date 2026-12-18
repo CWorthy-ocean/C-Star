@@ -635,11 +635,40 @@ class ApplicationDefinition(t.Protocol, t.Generic[TBlueprint, TRunner]):
         its producer runs, so it is not checked at schedule time. Check what the
         blueprint decides and what this machine must provide for it (a library
         location the build reads, for example); no data is staged or generated.
+        Both callers also ask `unfilled_problems`, for fields a directive may fill.
 
         Parameters
         ----------
         blueprint : TBlueprint
             A blueprint that passed schema validation.
+
+        Returns
+        -------
+        Sequence[str]
+            One message per problem; empty when the application finds none.
+        """
+        return ()
+
+    def unfilled_problems(
+        self, blueprint: TBlueprint, filled: frozenset[str]
+    ) -> Sequence[str]:
+        """Name what `blueprint` needs before its run that nothing sets.
+
+        A blueprint may leave a field to a directive that fills it when the step
+        starts (`Directive.FILLS`), so its model accepts it without the field.
+        Scheduling a workplan (`cstar workplan submit`, `cstar blueprint submit`,
+        `cstar workplan check`) calls this with the fields the step's directives
+        fill, next to `blueprint_problems`; `cstar blueprint check` calls it with
+        none, since a blueprint file has no directives. Return a problem for a
+        field the run needs that the blueprint leaves unset and `filled` does not
+        name.
+
+        Parameters
+        ----------
+        blueprint : TBlueprint
+            A blueprint that passed schema validation.
+        filled : frozenset[str]
+            The top-level fields the step's directives set when it starts.
 
         Returns
         -------

@@ -1302,7 +1302,10 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
     merged blueprint validates it, preserving schedule-time fail-fast
     behavior for bad overrides. The merged blueprint is then checked as its
     application checks it before a run
-    (`ApplicationDefinition.blueprint_problems`), so a run this machine would
+    (`ApplicationDefinition.blueprint_problems`), and for what neither the
+    blueprint nor a directive of the step sets
+    (`ApplicationDefinition.unfilled_problems`, given the fields the step's
+    directives fill, `Directive.FILLS`), so a run this machine would
     refuse stops before any job is queued. Its warnings
     (`ApplicationDefinition.blueprint_warnings`) are logged, prefixed with the
     step name. A deferred step's blueprint is not
@@ -1342,7 +1345,14 @@ def preflight_overrides(step: LiveStep) -> LiveStep:
         step.blueprint, dict(step.blueprint_overrides)
     )
     app_def = get_application(step.application)
-    if problems := app_def.blueprint_problems(merged):
+    directives = allowed_directives(step.application)
+    filled = frozenset().union(
+        *(directives[key].FILLS for key in step.directives if key in directives)
+    )
+    if problems := [
+        *app_def.blueprint_problems(merged),
+        *app_def.unfilled_problems(merged, filled),
+    ]:
         msg = "\n".join(
             [
                 f"Step {step.name!r} cannot run:",
@@ -1668,7 +1678,9 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
     another step in `steps` that is a transitive `depends_on` ancestor of
     the referencing step. A reference to a step of an external run
     (`<step>@<alias>`) must likewise be an ancestor; whether that step is
-    usable is gated once per dependency by `WorkplanTransformer.apply`.
+    usable is gated once per dependency by `WorkplanTransformer.apply`. Last,
+    the directive's `referenced_step_problems` is given the steps of this
+    workplan that it references, so it can check what they are.
 
     Parameters
     ----------
@@ -1682,7 +1694,8 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
         directive it concerns; empty when every step's directives are valid.
     """
     ancestors = _ancestor_map(steps)
-    step_names = {step.name for step in steps}
+    by_name = {step.name: step for step in steps}
+    step_names = set(by_name)
     problems: list[str] = []
 
     for step in steps:
@@ -1710,6 +1723,7 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
                 for problem in directive_cls.validate_directives(config, step)
             )
 
+            referenced: dict[str, LiveStep] = {}
             for token in directive_cls.referenced_steps(config):
                 try:
                     ref = StepRef.parse(token)
@@ -1722,12 +1736,22 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
                         f"step {step.name!r} directive {key!r}: references "
                         f"unknown step {token!r}"
                     )
-                elif str(ref) not in ancestors[step.name]:
+                    continue
+                if not ref.is_external:
+                    referenced[ref.step] = by_name[ref.step]
+                if str(ref) not in ancestors[step.name]:
                     problems.append(
                         f"step {step.name!r} directive {key!r}: step {token!r} "
                         f"is not an upstream dependency of step {step.name!r} "
                         "(via depends_on)"
                     )
+
+            problems.extend(
+                f"step {step.name!r} directive {key!r}: {problem}"
+                for problem in directive_cls.referenced_step_problems(
+                    config, referenced
+                )
+            )
 
     return problems
 
@@ -1737,6 +1761,15 @@ class Directive(Transform[LiveStep], t.Protocol):
     """Contract of a transform that can be used as a directive."""
     _workplan: LiveWorkplan | None = None
     """The workplan instance containing contextual information for the directive."""
+
+    FILLS: t.ClassVar[frozenset[str]] = frozenset()
+    """The top-level blueprint fields this directive sets when its step starts.
+
+    A blueprint is validated before any directive runs, so its model may accept a
+    field that only a directive fills. Scheduling passes these names to
+    `ApplicationDefinition.unfilled_problems`, so a step that leaves a field to a
+    directive is not refused for the gap. Default: none.
+    """
 
     def __init__(
         self,
@@ -1815,6 +1848,33 @@ class Directive(Transform[LiveStep], t.Protocol):
         Returns
         -------
         Sequence[str]
+        """
+        return ()
+
+    @classmethod
+    def referenced_step_problems(
+        cls,
+        config: Mapping[str, t.Any],
+        referenced: Mapping[str, LiveStep],
+    ) -> Sequence[str]:
+        """Check what the steps this directive references are, at schedule time.
+
+        `validate_directives` cannot see other steps; this can. Called by
+        `collect_directive_problems` with the steps of this workplan that
+        `referenced_steps` names, by name; a step of an external run is not
+        included. Default: no problems.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+        referenced : Mapping[str, LiveStep]
+            The steps of this workplan that `referenced_steps` names, by name.
+
+        Returns
+        -------
+        Sequence[str]
+            Problem messages; empty when the referenced steps are fine.
         """
         return ()
 

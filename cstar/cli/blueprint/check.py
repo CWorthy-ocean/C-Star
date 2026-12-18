@@ -25,7 +25,9 @@ def check(
     its content is validated. A newer minor is validated, and reported as too
     new if it holds anything this build does not know. A blueprint that passes
     is then checked as its application checks it before a run
-    (`ApplicationDefinition.blueprint_problems`); what it does not refuse but
+    (`ApplicationDefinition.blueprint_problems`, and
+    `ApplicationDefinition.unfilled_problems` with no directive to fill a
+    field, since a blueprint file has none); what it does not refuse but
     the user should know is printed to stderr as warnings
     (`ApplicationDefinition.blueprint_warnings`).
 
@@ -65,7 +67,10 @@ def check(
     if result.item is None:
         raise typer.BadParameter(result.error_msg)
 
-    if problems := app_def.blueprint_problems(result.item):
+    if problems := [
+        *app_def.blueprint_problems(result.item),
+        *app_def.unfilled_problems(result.item, frozenset()),
+    ]:
         typer.echo(
             f"The blueprint `{result.item.name}` has invalid values:\n  "
             # a problem's own line breaks stay inside its indented block

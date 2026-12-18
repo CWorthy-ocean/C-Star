@@ -54,11 +54,15 @@ jobs:
       # No --force-reinstall: it made pip replace the conda builds of numpy,
       # netCDF4, h5py, numba, ... with PyPI wheels, so CI tested a different
       # binary stack than environment-laptop.yml installs.
+      #
+      # The ocean-metrics extra, so the ocean_metrics application's tests that need the
+      # real package run instead of skipping. Those that need features of a later
+      # release skip by what the installed release can do.
       - name: Install C-Star
         shell: micromamba-shell {0}
         run: |
            python -V
-           python -m pip install -e ".[dev]"
+           python -m pip install -e ".[dev,ocean-metrics]"
 
       - name: Locate pooch caches
         id: pooch-caches
