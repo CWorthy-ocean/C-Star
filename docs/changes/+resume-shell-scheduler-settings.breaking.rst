@@ -1,1 +1,0 @@
-Resuming or re-entering a run takes ``CSTAR_SCHEDULER_*`` settings from your shell and configuration file, not from those recorded when the run started; set them again before resuming a run started with other values.

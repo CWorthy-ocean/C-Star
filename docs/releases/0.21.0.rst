@@ -1,0 +1,209 @@
+.. _0.21.0:
+
+0.21.0
+------
+
+Breaking Changes
+~~~~~~~~~~~~~~~~
+
+- On a cluster, a submit with ``--clobber`` is refused while the step's pre-run is still running on a login node: wait for it, or use ``--pre-run --clobber`` on that login node. (`#1015 <https://github.com/CWorthy-ocean/C-Star/pull/1015>`_)
+- To continue from a monthly restart written by ucla-roms 0.16 or earlier with 0.17 or later, set the start date to the restart's time, one ``dt`` before the month start; otherwise the run stops one step short of the next month, its monthly restart has one record ROMS cannot start from, and its monthly averages are not written. (`#1029 <https://github.com/CWorthy-ocean/C-Star/pull/1029>`_)
+- The bundled ``standard`` OutputSpec is removed; use ``daily-restarts``.
+  Switching changes output volume: ocean averages are daily instead of weekly,
+  surface fluxes are one file per day instead of one per ten years, and history,
+  diagnostic and BGC files hold one record instead of seven. Use
+  ``monthly-restarts`` if you want the ucla-roms default cadences (weekly
+  averages) without daily restarts. A blueprint that names ``standard`` still
+  runs through the CLI and Forge, because Forge takes the output settings stored
+  in the blueprint and never looks a spec up by name. The wizard loads it with
+  ``daily-restarts`` selected and the stored values kept as overrides. (`#1031 <https://github.com/CWorthy-ocean/C-Star/pull/1031>`_)
+- Resuming or re-entering a run takes ``CSTAR_SCHEDULER_*`` settings from your shell and configuration file, not from those recorded when the run started; set them again before resuming a run started with other values. (`#1044 <https://github.com/CWorthy-ocean/C-Star/pull/1044>`_)
+- New namelist tier for ucla-roms >= 0.18.0: it adds ``&TRACER_ADVECTION_SETTINGS``, ``marbl_tendency_limit``, ``bulk_tair_height``, ``bulk_qair_height`` and ``lmd_vsmooth``. Earlier releases stop on unknown namelist keys, so they keep the 0.17 tier, and Forge rejects the new settings there with an error naming 0.18.0. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+
+  - A run pinned to a ucla-roms branch, or to a commit hash C-Star cannot resolve, gets the newest tier, so code without ucla-roms #568-#571 stops on the new keys; pin the ``0.18.0`` tag or code that has them. A GPU run pinned to a roms-marbl-gpu branch likewise gets the 0.3.1 namelist.
+  - From 0.18.0 Forge refuses ``cppdefs.parabolic_splines: true``: choose ``spline`` as each block's vertical scheme (``tracer_advection``) instead.
+
+- C-Star now requires roms-tools 5.6.0 or later (``roms-tools>=5.6.0,<6``); upgrade roms-tools in your environment along with C-Star. (`#1050 <https://github.com/CWorthy-ocean/C-Star/pull/1050>`_)
+
+  - A Forge blueprint pinned to roms-tools 5.5, as the 0.20.1 wizard and ``cstar blueprint pin`` pin them, is refused under 5.6 until you pin it again with ``cstar blueprint pin <blueprint file>``; for a workplan step, pin its source blueprint or set ``code.roms_tools.version`` in the step's ``blueprint_overrides``.
+
+Python API Changes
+~~~~~~~~~~~~~~~~~~
+
+- Nesting info is keyed by child name in the Python API. (`#973 <https://github.com/CWorthy-ocean/C-Star/pull/973>`_)
+
+  - ``UclaRomsBlueprint.nesting_info``, ``UclaRomsGpuBlueprint.nesting_info`` and ``ROMSSimulation.nesting_info`` are mappings from child name to nesting dataset.
+  - Forge's ``Domain.grid_kwargs_child``, ``metadata_child`` and ``nesting_include_pressure_fluxes`` are replaced by ``children`` and ``nest_period``.
+  - ``cstar.roms.outputs.EXTRACT_ROOT_NAME`` is removed; use ``DEFAULT_CHILD_NAME``.
+
+- ``catalog.output_data("standard")`` raises a ``KeyError`` that names the
+  replacement, ``daily-restarts``. (`#1031 <https://github.com/CWorthy-ocean/C-Star/pull/1031>`_)
+
+Changes to Output
+~~~~~~~~~~~~~~~~~
+
+- Forge names each child's grid and nesting files after the child, ``<domain>_grid_child-<name>.nc`` and ``<domain>_nesting-<name>.nc``; an existing parent's one child is named ``child``, so its boundary files stay ``child_bry.*.nc``. (`#973 <https://github.com/CWorthy-ocean/C-Star/pull/973>`_)
+- A child domain's open boundaries now follow its grid after alignment to the parent, so its ``cppdefs.opt`` opens the sides the parent writes boundary data for; Forge warns when they differ from the blueprint's ``open_boundaries``, and the wizard shows them read-only for a child. (`#973 <https://github.com/CWorthy-ocean/C-Star/pull/973>`_)
+- Forge turns ``calc_pflx`` on for a parent only when a child sets ``include_pressure_fluxes: true`` (or for sponge tuning); other parents on ``roms-marbl-0.17-default`` no longer compute the pressure fluxes or write ``u_slow``, ``v_slow`` and ``p_slow`` to restart files. (`#1018 <https://github.com/CWorthy-ocean/C-Star/pull/1018>`_)
+
+  - A ModelSpec or ``run_time_overrides`` that sets ``calc_pflx: true`` still gets it.
+
+- The step record of a UCLA-ROMS step gives its executable's ``sha256`` digest and whether the step compiled it or took it from the build cache. (`#1020 <https://github.com/CWorthy-ocean/C-Star/pull/1020>`_)
+- A UCLA-ROMS step that reuses a cached build has no model source under ``input/codebases/``; it holds the executable and the ``ncjoin`` and ``extract_data_join`` programs beside it. (`#1020 <https://github.com/CWorthy-ocean/C-Star/pull/1020>`_)
+- Every step now writes ``cstar-step-progress.yaml`` beside ``cstar-step.yaml`` when it starts, saying whether its working directory is staged; ``cstar run promote`` keeps it with the record. (`#1025 <https://github.com/CWorthy-ocean/C-Star/pull/1025>`_)
+- Every Forge run with MARBL, on the CPU or the GPU, gives different biogeochemistry: in a one-year California Current test, POC export at 100 m fell 35 % and CO2 uptake fell from 74 to 51 Tg C per year. (`#1047 <https://github.com/CWorthy-ocean/C-Star/pull/1047>`_)
+
+  - MARBL's reference-depth flux diagnostics are now named ``*_FLUX_100m`` instead of ``*_FLUX_10000m``.
+
+- GPU runs default to the new bundled ``roms-marbl-gpu-0.3.1-default`` (roms-marbl-gpu 0.3.1), which writes different output from an unchanged setup; ``roms-marbl-gpu-0.2.0-default`` stays for reproducing 0.2.0 answers. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+
+  - Bulk-forced runs read air temperature and humidity at 2 m, the height in roms-tools forcing, where 0.2.0 assumed 10 m.
+  - The new spec turns off the vertical smoothing of the LMD mixing coefficients (``vertical_mixing.lmd_vsmooth``), which roms-marbl-gpu 0.3.1 leaves on, as earlier releases always did.
+
+- The default ModelSpec, the wizard default, the bundled domains and the integration pin move to ``roms-marbl-0.18-default`` (ucla-roms 0.18.0), which writes different output from an unchanged setup; ``roms-marbl-0.17-default`` stays for reproducing 0.17.1 answers. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+
+  - Bulk-forced runs read air temperature and humidity at 2 m, the height in roms-tools forcing, where 0.17.1 took them as 10 m and so weakened the turbulent heat loss (ucla-roms #570).
+  - The new spec turns off the vertical smoothing of the LMD mixing coefficients (``vertical_mixing.lmd_vsmooth``), which ucla-roms 0.18.0 leaves on, as earlier releases always did (ucla-roms #571).
+  - Averaged CDR-LiTE files change in about their seventh significant digit, from double-precision averaging weights (ucla-roms #565).
+
+- Forge's nested child grids change with roms-tools 5.6.0: ``align_grids`` turns wet child boundary points with land just inside them into land, and sets the child grid's ``mask_u`` and ``mask_v`` from its blended ``mask_rho``, so a child's masks and depths near its open boundaries, and the velocities in its forcing there, can differ from an earlier release's. (`#1056 <https://github.com/CWorthy-ocean/C-Star/pull/1056>`_)
+
+  - A grid without children is unchanged.
+
+Deprecations
+~~~~~~~~~~~~
+
+- Deprecated: the settings ``CSTAR_SLURM_ACCOUNT``, ``CSTAR_SLURM_QUEUE``, ``CSTAR_SLURM_MAX_WALLTIME``, ``CSTAR_SLURM_GPU_ACCOUNT`` and ``CSTAR_SLURM_GPU_QUEUE``, removed in 0.23.0; use the matching ``CSTAR_SCHEDULER_*`` names (``cstar init`` rewrites your configuration file). (`#1021 <https://github.com/CWorthy-ocean/C-Star/pull/1021>`_)
+
+New features
+~~~~~~~~~~~~
+
+- A parent grid can now have several named child grids, and its run writes each child's boundary data under the child's name. (`#973 <https://github.com/CWorthy-ocean/C-Star/pull/973>`_)
+
+  - A Forge blueprint lists them by name in ``domain.children``, with one shared ``nest_period``; the wizard adds them with **+ Add child grid**.
+  - ``nest-from`` takes ``child_name`` to read that child's ``<name>_bry.*.nc`` files; it can be left out when the parent has one child.
+  - A name starts with a letter and uses letters, digits and ``-``, at most 20 characters (12 without ParallelIO on ucla-roms before 0.17.1); more than one child needs ucla-roms 0.12.0 or later, which reads up to eight; the experimental GPU model reads one.
+  - In the wizard, a child row's **Save domain spec** saves the child with this grid as its parent; picking that spec loads the child with its parent filled in. The nesting previews warn when a child's cells are more than 4 times finer than its parent's in x or y.
+
+- New ``cstar run pause <run-id>`` and ``cstar run cancel <run-id>`` stop a workplan run partway, for example to move the rest of it to a new C-Star or ucla-roms release. (`#1016 <https://github.com/CWorthy-ocean/C-Star/pull/1016>`_)
+
+  - ``pause`` cancels the queued steps and lets running steps finish; submitting the workplan again continues the run.
+  - ``cancel`` also stops running steps, asking first unless ``--yes``; a stopped step starts over when resubmitted, or continues from its last restart with ``--resume``.
+  - Both take ``--dry-run``, and exit 1 when a step cannot be cancelled from this machine.
+
+- UCLA-ROMS steps reuse a matching build from the build cache instead of compiling, and a step that compiles ucla-roms 0.17 or later shares its build for later steps and runs (see :ref:`runs-reusing-builds`). (`#1020 <https://github.com/CWorthy-ocean/C-Star/pull/1020>`_)
+
+  - A workplan run keeps one build for each combination of code and build settings, even if the machine's modules change during the run.
+  - ``--rebuild`` on ``cstar workplan submit`` and ``cstar blueprint submit`` compiles afresh for one submission and replaces the cached build.
+  - ``CSTAR_DISABLE_BUILD_CACHE=1`` makes every step compile its own build, without the cache.
+
+- A workplan now asks for its queue, account, walltime, CPUs, nodes and GPUs under ``scheduler`` (``compute_overrides.scheduler``, ``compute_environment.scheduler``), a key that names no scheduler, in workplan schema 1.3.0. (`#1021 <https://github.com/CWorthy-ocean/C-Star/pull/1021>`_)
+
+  - A workplan older than schema 1.3.0, or one without ``schema_version``, may still use ``slurm``, which is read as ``scheduler``; a 1.3.0 workplan that uses ``slurm`` is refused.
+  - The matching settings are ``CSTAR_SCHEDULER_ACCOUNT``, ``CSTAR_SCHEDULER_QUEUE``, ``CSTAR_SCHEDULER_MAX_WALLTIME``, ``CSTAR_SCHEDULER_GPU_ACCOUNT`` and ``CSTAR_SCHEDULER_GPU_QUEUE``, which ``cstar init`` writes.
+
+- ``cstar blueprint submit`` and ``cstar workplan submit`` now submit to PBS Pro, on NCAR's Derecho or a system whose system file says ``family: pbs``: each step is a PBS job that waits for the steps it depends on, and ``cstar run show``, ``cstar run cancel`` and ``--resume`` follow those jobs. (`#1023 <https://github.com/CWorthy-ocean/C-Star/pull/1023>`_)
+
+  - This was tested on NCAR's Derecho with C-Star's bundled Derecho settings: submit, dependencies, cancel and ``--resume``, and one- and two-node ROMS runs.
+  - Inside a PBS job, ``cstar workplan submit`` now queues each step as a job of its own; to run the steps in that job instead, set ``compute_environment.launcher: local`` in the workplan.
+  - ``cstar init`` asks for the PBS project code (account), queue and walltime on a PBS system.
+  - On Derecho, C-Star's own job status queries bypass NCAR's caching ``qstat`` (it sets ``QSCACHE_BYPASS`` for those calls only), so you need not export it; a job that ``qstat`` does not know yet in the first minutes after submission reads as queued.
+
+- A resumed run can change its walltime, queue and account. (`#1044 <https://github.com/CWorthy-ocean/C-Star/pull/1044>`_)
+
+  - Change ``CSTAR_SCHEDULER_MAX_WALLTIME``, ``CSTAR_SCHEDULER_QUEUE``, ``CSTAR_SCHEDULER_ACCOUNT`` or their ``GPU`` forms in your shell or configuration file; a warning names each that differs from the run's record.
+  - ``cstar workplan submit <workplan> --resume`` accepts a workplan whose only edits are a ``max_walltime``, ``queue_name`` or ``account_name``, and later re-entries of the run keep them.
+
+- Forge models pinned to ucla-roms 0.18.0 or later have settings for the tracer advection schemes (``tracer_advection``), the vertical smoothing of LMD mixing (``vertical_mixing.lmd_vsmooth``) and MARBL's tendency filter (``marbl_bgc.marbl_tendency_limit``), also in the wizard's advanced settings. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+
+  - Forge refuses, before generating inputs, a combination ROMS stops on, such as ``mpdata`` or the positivity limiter with CDR-LiTE tracers.
+  - Parabolic splines are each block's ``spline`` vertical scheme; the wizard shows ``cppdefs.parabolic_splines`` only for earlier releases, or while a loaded blueprint has it on.
+
+- New bundled ModelSpec ``roms-marbl-0.18-default`` pins ucla-roms 0.18.0 with the MKS ``marbl_in``. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+- GPU runs (``ucla_roms_gpu``) can use roms-marbl-gpu 0.3.1, which reads the ucla-roms 0.18.0 namelist, so the 0.18 Forge settings apply to them; Forge refuses ``spline`` vertical advection, which the GPU model lacks. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
+
+  - A roms-marbl-gpu 0.3.0 pin keeps the 0.17.0 namelist, since 0.3.0 stops on ``lmd_vsmooth``, so it takes none of the 0.18 settings and C-Star refuses 0.3.0's own namelist template; pin 0.3.1 instead.
+  - ``mpdata`` with more than 128 passive tracers, which roms-marbl-gpu 0.3.1 stops on, is refused before the run.
+
+- A new, experimental ``carbonate_process_model`` application runs carbonate-process-model's box or water column from the model's own blueprint and writes NetCDF; it may change without notice. (`#1049 <https://github.com/CWorthy-ocean/C-Star/pull/1049>`_)
+
+  - ``code`` pins a model commit by its full hash; C-Star fetches that commit's ``src`` directory into its cache the first time it is checked or run.
+  - ``cstar blueprint check`` and ``cstar workplan check`` ask the model to check the blueprint, so a mistake is refused before a job is queued.
+  - ``baseline: true`` also runs the blueprint with its doses removed, into ``output/<name>.baseline.nc``.
+
+- A Forge grid can take its bathymetry from your own CSV or netCDF file of ``lat``, ``lon`` and ``z``: set ``topography_source: custom`` and put the file in ``topography_path``, or pick **custom** as the wizard's topography source. (`#1050 <https://github.com/CWorthy-ocean/C-Star/pull/1050>`_)
+
+  - For a custom source, the wizard's **Refresh preview** shows your data beside the grid's bathymetry.
+  - **Refresh preview** warns where the data leaves part of the grid's water uncovered, and shows no plot when the grid cannot be built.
+
+Bug Fixes
+~~~~~~~~~
+
+- ``cstar blueprint submit --pre-run`` and ``cstar workplan submit --pre-run`` wait for the preparation to finish, so the submit that follows is no longer refused while the pre-run is still running. (`#1015 <https://github.com/CWorthy-ocean/C-Star/pull/1015>`_)
+
+  - if a step is not prepared, the command names it and exits with an error
+  - Ctrl-C stops the wait, not the pre-run; ``cstar run status`` shows when it has finished
+
+- A step's record (``cstar-step.yaml``) now says how the step ended: a cancelled step's record no longer says ``failed`` or ``running``, and a failed setup or post-run is recorded as ``failed``, not ``completed``. (`#1024 <https://github.com/CWorthy-ocean/C-Star/pull/1024>`_)
+
+  - ``cstar blueprint run`` exits 0 only when the step completed and 1 otherwise; it exited with the number of errors, so a completed step with an earlier error recorded ``completed`` but exited non-zero.
+  - On SLURM and PBS, a running step stopped with ``scancel``, ``qdel`` or ``cstar run cancel`` still ends without a record: the job's shell exits before the step can write one. ``cstar run show`` reports the step as Cancelled.
+
+- ``cstar workplan submit --resume`` now starts a failed UCLA-ROMS step over when its working directory was never staged, for example when it was cancelled while queued, instead of failing to attach to it. (`#1025 <https://github.com/CWorthy-ocean/C-Star/pull/1025>`_)
+
+  - a step whose directory was staged is still resumed, whichever earlier attempt staged it
+
+- A SLURM job state C-Star does not know no longer stops ``cstar run show`` or ``cstar workplan submit``; the step keeps its last known status, with a warning. (`#1026 <https://github.com/CWorthy-ocean/C-Star/pull/1026>`_)
+- A finished SLURM step whose job has left SLURM's accounting is no longer read as unsubmitted and submitted again when its workplan is submitted again. (`#1026 <https://github.com/CWorthy-ocean/C-Star/pull/1026>`_)
+- Calling ``partition(..., overwrite_existing_files=True)`` on a dataset staged from an already partitioned source, or ``ROMSSimulation.pre_run(overwrite_existing_files=True)``, no longer deletes the source files. (`#1027 <https://github.com/CWorthy-ocean/C-Star/pull/1027>`_)
+
+  - A dataset partitioned at source is left as it is; asking for a different arrangement raises an error.
+  - The previous pieces are now backed up beside the pieces by renaming them, never copying, so an interrupted overwrite cannot replace an intact piece with a partial one. If a piece cannot be restored, the backup directory is kept and named in the error.
+  - For a dataset partitioned at source, ROMS now reads the staged copies rather than the source files.
+
+- A run whose only output is a monthly restart ROMS cannot start from, or a monthly average that never closes, is now refused before it starts instead of losing its results; the check follows the timing of the pinned ucla-roms release (0.16 and earlier, or 0.17 and later). (`#1029 <https://github.com/CWorthy-ocean/C-Star/pull/1029>`_)
+- Commands run with ``--format json``, ``csv`` or ``yaml`` no longer mix C-Star's info and debug log lines into the output on stdout; those lines go to stderr, so ``cstar run ls --format json | jq .`` works at any ``CSTAR_LOG_LEVEL``. (`#1032 <https://github.com/CWorthy-ocean/C-Star/pull/1032>`_)
+- The output checks now count the upscaling output of a ucla-roms 0.17 run with CDR_LITE tracers and no MARBL, so a run whose only output is upscaling is no longer refused for writing nothing, and its upscaling period is checked against the restart period.
+  Forge also accepts upscaling output with CDR_LITE-only tracers (no MARBL) from ucla-roms 0.17. (`#1034 <https://github.com/CWorthy-ocean/C-Star/pull/1034>`_)
+- On Derecho, steps run by ``cstar workplan submit`` or ``cstar blueprint submit`` no longer stop with a module error about ``cray-mpich/8.1.27``, whether they run with the ``local`` launcher or as PBS jobs. (`#1038 <https://github.com/CWorthy-ocean/C-Star/pull/1038>`_)
+- ``CSTAR_LOG_LEVEL=TRACE`` and ``--log-level TRACE`` printed the same lines as ``DEBUG``; trace lines now print, naming the file and line that wrote them. (`#1045 <https://github.com/CWorthy-ocean/C-Star/pull/1045>`_)
+- While SLURM's accounting lags behind new jobs, ``cstar run show`` no longer reports queued steps as unsubmitted, and resuming a workplan no longer submits a step a second time. (`#1046 <https://github.com/CWorthy-ocean/C-Star/pull/1046>`_)
+
+  - C-Star now asks ``squeue`` about the jobs the scheduler still holds and ``sacct`` about the rest; on Anvil, ``sacct`` was seen running 16 to 19 minutes behind.
+  - A completed dependency that ``sacct`` does not list yet no longer makes the next step's submission fail.
+  - ``SlurmJob.status`` in the Python API asks ``squeue`` first in the same way.
+
+- Forge's ``marbl_in`` held MARBL's settings in cgs units, but ROMS runs MARBL in MKS, so particle remineralization lengths were 100 times too long and iron scavenging rates 100 times too small; every bundled model spec now uses the MKS file. (`#1047 <https://github.com/CWorthy-ocean/C-Star/pull/1047>`_)
+
+  - A Forge blueprint written by an earlier C-Star keeps the cgs file; build it again in the wizard to take the fix.
+  - ucla-roms 0.18.0 and later stop at start-up on a cgs ``marbl_in``, including one you supply yourself; generate yours with MARBL's ``MARBL_generate_settings_file.py -u mks``.
+
+- ``cstar blueprint check`` resolves a blueprint's relative ``location`` paths as a run does before the application checks them: against the blueprint file's folder, or the working directory for a blueprint given as a URL. (`#1049 <https://github.com/CWorthy-ocean/C-Star/pull/1049>`_)
+
+  - A relative location found only beside the working directory, which a run refuses, is now refused by the check too.
+
+- ``--resume`` no longer continues from a restart file that a cancelled, timed-out or crashed step left half written; ucla-roms stopped at start-up on one, and the experimental GPU model started a timestep early. (`#1051 <https://github.com/CWorthy-ocean/C-Star/pull/1051>`_)
+
+  - It continues from the previous complete restart instead, with a warning naming the file it skipped.
+  - A restart is complete when it holds both records ROMS starts from, one time step apart. A ParallelIO run killed while writing a restart can still leave one that looks complete, until a ucla-roms release writes each record's time last (ucla-roms#574).
+
+Improvements
+~~~~~~~~~~~~
+
+- Refreshing a run's status asks SLURM or PBS once for all of its steps still in progress, and not at all for finished ones. (`#1026 <https://github.com/CWorthy-ocean/C-Star/pull/1026>`_)
+- An input dataset with a ``file_hash`` is checksummed once per run instead of on every check that it is still in place; it is read again only when its size, modification time or change time differs. (`#1028 <https://github.com/CWorthy-ocean/C-Star/pull/1028>`_)
+- ``cstar workplan check``, ``cstar workplan submit`` and the ``cstar blueprint`` commands report an invalid file with the validator's message and its place in the file (``steps.0.blueprint``), without pydantic's input dump and link. (`#1037 <https://github.com/CWorthy-ocean/C-Star/pull/1037>`_)
+
+  - ``cstar workplan submit`` says why the workplan is invalid instead of only that it is improperly formatted.
+
+- When C-Star waits on a repository-cache, build-cache or build-pin lock, its waiting and timeout messages now name the process the lock file records as holding it, or say that process has exited. (`#1043 <https://github.com/CWorthy-ocean/C-Star/pull/1043>`_)
+
+  - While it holds the lock, a process records its host, PID, start time, command and scheduler job in the lock file, and empties it on release.
+
+- Re-entering a run refuses a step whose queue the system does not list, or whose walltime exceeds the queue's limit, before anything is queued, and says where each setting came from. (`#1044 <https://github.com/CWorthy-ocean/C-Star/pull/1044>`_)
+
+Miscellaneous
+~~~~~~~~~~~~~
+
+- The docs, the wizard and Forge's messages now spell CDR-LiTE (CDR Linear Tracer Estimation) one way, and the docs and the wizard link the paper that describes its method, `Loose et al. (2026) <https://cdrxiv.org/preprint/567>`__. (`#991 <https://github.com/CWorthy-ocean/C-Star/pull/991>`_)
+- The example Forge blueprints, the blueprint and workplan tutorials and the weekly extended integration run (ucla-roms 0.18.0 and ``main``) use ``roms-marbl-0.18-default``; the CDR and nesting tutorials stay on ucla-roms 0.13.0. (`#1048 <https://github.com/CWorthy-ocean/C-Star/pull/1048>`_)
