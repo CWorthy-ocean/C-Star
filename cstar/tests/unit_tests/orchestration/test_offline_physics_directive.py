@@ -5,7 +5,7 @@ output files it reads.
 import re
 import types
 import typing as t
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -17,8 +17,11 @@ from cstar.applications.core import ArtifactKind
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import (
     OfflinePhysicsDirective,
+    step_output_files,
 )
 from cstar.base.exceptions import CstarError
+from cstar.orchestration.manifest import Product, StepRecord, write_step_record
+from cstar.orchestration.models import BlueprintIdentity
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan, Workplan
 from cstar.orchestration.serialization import deserialize
 from cstar.orchestration.transforms import collect_directive_problems
@@ -28,6 +31,8 @@ from cstar.roms.outputs import (
     OUTPUT_STREAMS,
     AverageFile,
     HistoryFile,
+    SurfaceFluxAverageFile,
+    SurfaceFluxHistoryFile,
 )
 
 REF = datetime(2025, 1, 1)
@@ -340,3 +345,237 @@ class TestVerify:
         _write_physics(tmp_path / "output_his.20250101000000.nc", 0, 12, units=units)
         with pytest.raises(CstarError, match="not seconds, hours or days"):
             _verify(tmp_path, 1, 10)
+
+
+class TestSwflx:
+    """The `swflx` key: the surface-flux stream holding the saved rain minus
+    evaporation, listed in `forcing.offline_physics` after the physics.
+    """
+
+    FLX_HIS = "output_flx_his.20250101000000.nc"
+    FLX_AVG = "output_flx_avg.20250101000000.nc"
+    READ_SWFLX: t.ClassVar[dict[str, t.Any]] = {
+        "offline_settings": {"offline_read_swflx": True}
+    }
+
+    @staticmethod
+    def _directive(
+        path: Path, start_swflx: float = 0, swflx: str | None = "history"
+    ) -> OfflinePhysicsDirective:
+        """A directive that collected the physics and swflx files of `path`."""
+        config = {OfflinePhysicsDirective.KEY_PATH: str(path)}
+        if swflx is not None:
+            config[OfflinePhysicsDirective.KEY_SWFLX] = swflx
+        directive = OfflinePhysicsDirective(config)
+        directive._generate_overrides()
+        return directive
+
+    @pytest.fixture
+    def files(self, tmp_path: Path) -> Path:
+        """Physics from day 0 to 12; swflx streams from day 1, one period later."""
+        _write_physics(tmp_path / "output_his.20250101000000.nc", 0, 12)
+        _write_physics(tmp_path / "output_avg.20250101000000.nc", 0, 12)
+        _write_physics(tmp_path / self.FLX_HIS, 1, 12)
+        _write_physics(tmp_path / self.FLX_AVG, 1, 12)
+        (tmp_path / "output_bgc_dia_flx_his.20250101000000.nc").write_text("x")
+        return tmp_path
+
+    @pytest.mark.parametrize("swflx", ["history", "average"])
+    def test_config_accepts_a_stream(
+        self, swflx: str, single_step_workplan: Workplan
+    ) -> None:
+        step = single_step_workplan.steps[0]
+        config = {"path": "p", "swflx": swflx}
+        assert not OfflinePhysicsDirective.validate_directives(config, step)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("value", ["restart", None, ["history"], ""])
+    def test_config_refuses_another_value(
+        self, value: t.Any, single_step_workplan: Workplan
+    ) -> None:
+        step = single_step_workplan.steps[0]
+        config = {"path": "p", "swflx": value}
+        (problem,) = OfflinePhysicsDirective.validate_directives(config, step)  # type: ignore[arg-type]
+        assert f"'swflx' is {value!r}; use one of history, average" in problem
+        with pytest.raises(NotImplementedError, match="'swflx'"):
+            OfflinePhysicsDirective(config)
+
+    @pytest.mark.parametrize(
+        ("swflx", "name"), [("history", FLX_HIS), ("average", FLX_AVG)]
+    )
+    def test_the_overrides_list_the_physics_then_the_swflx_files(
+        self, files: Path, swflx: str, name: str
+    ) -> None:
+        directive = self._directive(files, swflx=swflx)
+        overrides = directive._generate_overrides()
+        data = overrides["forcing"]["offline_physics"]["data"]
+        assert [Path(d["location"]).name for d in data] == [
+            "output_his.20250101000000.nc",
+            name,
+        ]
+
+    def test_without_the_key_only_the_physics_are_listed(self, files: Path) -> None:
+        directive = self._directive(files, swflx=None)
+        data = directive._generate_overrides()["forcing"]["offline_physics"]["data"]
+        assert [Path(d["location"]).name for d in data] == [
+            "output_his.20250101000000.nc"
+        ]
+
+    def test_the_stream_follows_the_swflx_key_not_the_kind(self, files: Path) -> None:
+        config = {"path": str(files), "kind": "average", "swflx": "history"}
+        data = OfflinePhysicsDirective(config)._generate_overrides()["forcing"][
+            "offline_physics"
+        ]["data"]
+        assert [Path(d["location"]).name for d in data] == [
+            "output_avg.20250101000000.nc",
+            self.FLX_HIS,
+        ]
+
+    def test_other_streams_ending_alike_are_left_out(self, files: Path) -> None:
+        assert [f.path.name for f in SurfaceFluxHistoryFile.in_directory(files)] == [
+            self.FLX_HIS
+        ]
+        assert [f.path.name for f in SurfaceFluxAverageFile.in_directory(files)] == [
+            self.FLX_AVG
+        ]
+
+    def test_a_source_without_the_stream_says_what_to_write(self, files: Path) -> None:
+        (files / self.FLX_AVG).unlink()
+        with pytest.raises(FileNotFoundError, match=r"output_flx_avg.*wrt_swflx"):
+            self._directive(files, swflx="average")
+
+    def test_a_record_lists_the_streams_as_output_and_only_that_stream_is_read(
+        self, tmp_path: Path
+    ) -> None:
+        """These streams have no kind of their own: a step records them as `output`,
+        beside other streams and the history, and only the named stream parses.
+        """
+        names = {
+            ArtifactKind.output: [
+                self.FLX_HIS,
+                self.FLX_AVG,
+                "output_bgc_dia_his.20250101000000.nc",
+            ],
+            ArtifactKind.history: ["output_his.20250101000000.nc"],
+        }
+        products = []
+        for kind, kind_names in names.items():
+            for name in kind_names:
+                target = tmp_path / "output" / name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(b"x")
+                products.append(Product(kind=kind, path=f"output/{name}"))
+        write_step_record(
+            tmp_path,
+            StepRecord(
+                step="online",
+                application="ucla_roms",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="ucla_roms", name="bp"
+                ),
+                outcome="completed",
+                finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+                products=products,
+            ),
+        )
+        for file_cls, expected in (
+            (SurfaceFluxHistoryFile, self.FLX_HIS),
+            (SurfaceFluxAverageFile, self.FLX_AVG),
+        ):
+            found, source = step_output_files(
+                file_cls, tmp_path, "online", (ArtifactKind.output,)
+            )
+            assert [f.path.name for f in found] == [expected]
+            assert source.name != "output"  # read from the record, not searched
+
+    def test_covering_files_pass(self, files: Path) -> None:
+        self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+
+    def test_a_run_starting_before_the_first_swflx_record_is_refused(
+        self, files: Path
+    ) -> None:
+        """The first record is one output period after the online start."""
+        with pytest.raises(CstarError, match="first record") as err:
+            self._directive(files).verify(_step(0, 10, self.READ_SWFLX))
+        assert "offline swflx files" in str(err.value)
+        assert "one output period after its start" in str(err.value)
+
+    def test_the_swflx_files_need_a_record_strictly_after_the_end(
+        self, files: Path
+    ) -> None:
+        _write_physics(files / self.FLX_HIS, 1, 10)
+        with pytest.raises(CstarError, match="not after end_date"):
+            self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+
+    def test_swflx_files_are_checked_on_their_own(self, files: Path) -> None:
+        """Physics that cover do not excuse swflx files that leave a gap."""
+        (files / self.FLX_HIS).unlink()
+        _write_physics(files / "output_flx_his.20250101000000.nc", 1, 3)
+        _write_physics(files / "output_flx_his.20250111000000.nc", 9, 12)
+        with pytest.raises(CstarError, match="no record between"):
+            self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+
+    def test_swflx_without_read_swflx_is_refused(self, files: Path) -> None:
+        with pytest.raises(CstarError, match="offline_read_swflx = true"):
+            self._directive(files).verify(_step(1, 10))
+
+    @pytest.mark.parametrize("value", [False, "true"])
+    def test_swflx_with_read_swflx_not_true_is_refused(
+        self, files: Path, value: t.Any
+    ) -> None:
+        overrides = {"offline_settings": {"offline_read_swflx": value}}
+        with pytest.raises(CstarError, match="does not set"):
+            self._directive(files).verify(_step(1, 10, overrides))
+
+    def test_read_swflx_without_the_key_is_refused(self, files: Path) -> None:
+        directive = self._directive(files, swflx=None)
+        with pytest.raises(CstarError, match="names no swflx") as err:
+            directive.verify(_step(1, 10, self.READ_SWFLX))
+        assert "would have no swflx" in str(err.value)
+
+    def test_neither_passes(self, files: Path) -> None:
+        self._directive(files, swflx=None).verify(_step(1, 10))
+
+    def test_a_step_source_reads_the_streams_the_record_lists_as_output(
+        self,
+        tmp_path: Path,
+        bp_templates_dir: Path,
+        hello_world_bp_path: Path,
+        mock_run_id: str,
+    ) -> None:
+        """The record is read first, under the `output` kind: a file in the output
+        directory that the record does not list is not collected (a search of the
+        directory would find it).
+        """
+        config = {"step": "online", "swflx": "history"}
+        plan, child, fsm = _plan_with_producer(
+            tmp_path, bp_templates_dir, hello_world_bp_path, mock_run_id, config
+        )
+        listed, unlisted = self.FLX_HIS, "output_flx_his.20250201000000.nc"
+        for name in (listed, unlisted):
+            (fsm.output_dir / name).write_text("x")
+        write_step_record(
+            fsm.root_dir,
+            StepRecord(
+                step="online",
+                application="ucla_roms",
+                blueprint=BlueprintIdentity(
+                    kind="Blueprint", application="ucla_roms", name="bp"
+                ),
+                outcome="completed",
+                finished_at=datetime(2026, 10, 15, 12, tzinfo=UTC),
+                products=[
+                    Product(kind=ArtifactKind.output, path=f"output/{listed}"),
+                    Product(
+                        kind=ArtifactKind.history,
+                        path="output/output_his.20250101000000.nc",
+                    ),
+                ],
+            ),
+        )
+        data = OfflinePhysicsDirective(config, workplan=plan)._generate_overrides()[
+            "forcing"
+        ]["offline_physics"]["data"]
+        assert [Path(d["location"]).name for d in data] == [
+            "output_his.20250101000000.nc",
+            listed,
+        ]

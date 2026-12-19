@@ -783,6 +783,42 @@ class AverageFile(TimestampedOutputFile):
         return _root_stream_glob(cls.SUFFIX)
 
 
+class SurfaceFluxHistoryFile(TimestampedOutputFile):
+    """Reference to a path that contains ROMS surface-flux history output
+    (`output_flx_his.<timestamp>.nc`): the saved rain minus evaporation (``swflx``)
+    an offline run reads with ``offline_read_swflx``.
+    """
+
+    SUFFIX: t.ClassVar[str] = "_flx_his"
+    """A unique suffix found in the name of surface-flux history files."""
+    LABEL: t.ClassVar[str] = "surface-flux history"
+    TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
+    """The time variable of the records (seconds, hours or days by its ``units``)."""
+
+    @classmethod
+    def _search_glob(cls) -> str:
+        """Return a glob that leaves out other streams ending in `_flx_his`."""
+        return _root_stream_glob(cls.SUFFIX)
+
+
+class SurfaceFluxAverageFile(TimestampedOutputFile):
+    """Reference to a path that contains ROMS surface-flux average output
+    (`output_flx_avg.<timestamp>.nc`, written with ``sflx_avg``): the saved rain
+    minus evaporation (``swflx``) an offline run reads with ``offline_read_swflx``.
+    """
+
+    SUFFIX: t.ClassVar[str] = "_flx_avg"
+    """A unique suffix found in the name of surface-flux average files."""
+    LABEL: t.ClassVar[str] = "surface-flux average"
+    TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
+    """The time variable of the records (seconds, hours or days by its ``units``)."""
+
+    @classmethod
+    def _search_glob(cls) -> str:
+        """Return a glob that leaves out other streams ending in `_flx_avg`."""
+        return _root_stream_glob(cls.SUFFIX)
+
+
 class CdrOutputFile(TimestampedOutputFile):
     """Reference to a path that contains CDR diagnostics (`<base>_cdr.<timestamp>.nc`),
     as written by a UCLA-ROMS run with MARBL and CDR forcing that sets

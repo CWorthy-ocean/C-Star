@@ -37,12 +37,19 @@ def _write(
     settings: str | None = MATCHING,
     time_name: str = "ocean_time",
     units: str | None = "second",
+    swflx_units: str | None = "m/s",
 ) -> str:
-    """Write a header-sized physics file and return its location."""
+    """Write a header-sized physics file and return its location; a ``swflx`` in
+    it has the units `swflx_units`.
+    """
     attrs = {} if settings is None else {"settings": settings}
     time_attrs = {} if units is None else {"units": units}
+    swflx_attrs = {} if swflx_units is None else {"units": swflx_units}
     xr.Dataset(
-        {name: (("t", "x"), np.zeros((2, 2))) for name in variables}
+        {
+            name: (("t", "x"), np.zeros((2, 2)), swflx_attrs if name == "swflx" else {})
+            for name in variables
+        }
         | {time_name: ("t", np.array([0.0, 86400.0]), time_attrs)},
         attrs=attrs,
     ).to_netcdf(path)
@@ -364,6 +371,59 @@ class TestTimeVariable:
         self, sim: ROMSSimulation, tmp_path: Path, units: str
     ) -> None:
         _with_files(sim, tmp_path, units=units)
+        _check(sim, _namelist())
+
+
+class TestSwflxUnits:
+    """With ``offline_read_swflx`` ROMS stops unless ``swflx`` is in m/s or m s-1."""
+
+    @pytest.mark.parametrize("units", ["m/s", "m s-1", " m/s", "m s-1  "])
+    def test_units_ROMS_accepts_pass(
+        self, sim: ROMSSimulation, tmp_path: Path, units: str
+    ) -> None:
+        _with_files(
+            sim, tmp_path, variables=(*ALL_VARIABLES, "swflx"), swflx_units=units
+        )
+        _check(sim, _namelist(read_swflx=True))
+
+    @pytest.mark.parametrize(
+        ("units", "found"),
+        [
+            (None, "no units attribute"),
+            ("cm/day", "units 'cm/day'"),
+            ("m/s since", "units 'm/s since'"),
+            ("M/S", "units 'M/S'"),
+            ("m  s-1", "units 'm  s-1'"),
+        ],
+    )
+    def test_other_units_are_refused(
+        self, sim: ROMSSimulation, tmp_path: Path, units: str | None, found: str
+    ) -> None:
+        _with_files(
+            sim, tmp_path, variables=(*ALL_VARIABLES, "swflx"), swflx_units=units
+        )
+        with pytest.raises(ValueError, match=f"physics.nc: 'swflx' has {found}") as err:
+            _check(sim, _namelist(read_swflx=True))
+        assert "'m/s' or 'm s-1'" in str(err.value)
+
+    def test_each_file_holding_swflx_is_checked(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        sim.offline_physics = [
+            ROMSOfflinePhysics(location=_write(tmp_path / "a.nc")),
+            ROMSOfflinePhysics(
+                location=_write(tmp_path / "b.nc", ("swflx",), swflx_units="mm/day")
+            ),
+        ]
+        with pytest.raises(ValueError, match="b.nc: 'swflx' has units 'mm/day'"):
+            _check(sim, _namelist(read_swflx=True))
+
+    def test_units_are_not_read_without_read_swflx(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(
+            sim, tmp_path, variables=(*ALL_VARIABLES, "swflx"), swflx_units="mm/day"
+        )
         _check(sim, _namelist())
 
 

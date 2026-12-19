@@ -54,6 +54,22 @@ def _write_physics(
     return str(path)
 
 
+def _write_swflx(path: Path, first: float, last: float) -> str:
+    """Write a tiny surface-flux file (`swflx`, m/s) with daily records from day
+    `first` to `last` on ``ocean_time`` (seconds), and return its location.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    days = np.arange(first, last + 1.0)
+    xr.Dataset(
+        {
+            "ocean_time": ("ocean_time", days * 86400.0, {"units": "second"}),
+            "swflx": (("ocean_time", "x"), np.zeros((days.size, 2)), {"units": "m/s"}),
+        },
+        attrs={"model_reference_date": "2025-01-01 00:00:00"},
+    ).to_netcdf(path)
+    return str(path)
+
+
 def _day(n: float) -> datetime:
     return START + timedelta(days=n)
 
@@ -360,6 +376,40 @@ class TestSimulation:
             ds.get(tmp_path / "staged")
         with pytest.raises(ValueError, match="no record after the run ends"):
             self._check(sim, "t_phys")
+
+    @pytest.mark.parametrize(
+        ("start_day", "passes"),
+        [(0, False), (1, True)],
+        ids=["starts-with-the-online-run", "starts-one-period-later"],
+    )
+    def test_swflx_has_no_record_at_the_online_start(
+        self,
+        stub_romssimulation: ROMSSimulation,
+        tmp_path: Path,
+        start_day: float,
+        passes: bool,
+    ) -> None:
+        """The online run writes its first swflx record one output period (here a
+        day) after its start, so ROMS stops unless the offline run starts at or
+        after it, whatever the physics cover (`check_var_time_coverage`).
+        """
+        sim = self._sim(stub_romssimulation, [(0, 12)], tmp_path, start_day, 11)
+        sim.offline_physics = [
+            *sim.offline_physics,
+            ROMSOfflinePhysics(
+                location=_write_swflx(tmp_path / "src" / "flx.nc", 1, 12)
+            ),
+        ]
+        for ds in sim.offline_physics:
+            ds.get(tmp_path / "staged")
+        if passes:
+            self._check(sim)
+            return
+        with pytest.raises(ValueError, match="offline physics flx.nc") as err:
+            self._check(sim)
+        assert "variables swflx" in str(err.value)
+        assert "h0.nc" not in str(err.value)
+        assert "starts after the run starts" in str(err.value)
 
 
 def test_to_dict_and_from_dict(

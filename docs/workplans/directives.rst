@@ -139,6 +139,14 @@ exactly one of ``step`` or ``path``, as for ``carbonate-sensitivity-from``
 
 - ``kind`` -- ``history`` (the default, ``output_his`` files) or ``average``
   (``output_avg`` files)
+- ``swflx`` -- ``history`` (``output_flx_his`` files) or ``average``
+  (``output_flx_avg`` files, written when the online run sets ``sflx_avg``):
+  the online run's surface-flux stream, which holds the saved rain minus
+  evaporation ``swflx`` (in ``m/s``). It is listed in ``forcing.offline_physics``
+  after the physics. Give it exactly when the blueprint's ``namelist_overrides``
+  set ``offline_settings.offline_read_swflx`` to true, and set that when you give
+  it; the step stops otherwise. The online run writes its first ``swflx`` record
+  one output period after its start, so start the offline run at or after it.
 
 Before ROMS starts, the step stops with an error naming the files if they lack a
 record at or before its ``start_date`` or one strictly after its ``end_date``
@@ -163,6 +171,7 @@ nothing is partitioned.
       offline-physics-from:
         step: online_run
         kind: average
+        swflx: average
 
 Ordering
 --------

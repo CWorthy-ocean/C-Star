@@ -171,6 +171,8 @@ from cstar.roms.input_dataset import (
     read_time_axis,
 )
 from cstar.roms.namelist import (
+    OFFLINE_SWFLX_UNITS,
+    OFFLINE_SWFLX_VARIABLE,
     OFFLINE_TIME_NAME_DEFAULT,
     ONLINE_SETTINGS_ATTRIBUTE,
     ExtractDataSettingsV0_12_0,
@@ -5080,6 +5082,22 @@ class ROMSSimulation(Simulation):
                     f"{path.name}: {time_name!r} has {found}, and ROMS stops unless "
                     "they begin 'second', 'hour' or 'day' (lower case)"
                 )
+            if group.offline_read_swflx and OFFLINE_SWFLX_VARIABLE in header.variables:
+                swflx_units = header.variables[OFFLINE_SWFLX_VARIABLE].get("units")
+                if swflx_units is None or str(swflx_units).strip() not in (
+                    OFFLINE_SWFLX_UNITS
+                ):
+                    found = (
+                        "no units attribute"
+                        if swflx_units is None
+                        else f"units {swflx_units!r}"
+                    )
+                    problems.append(
+                        f"{path.name}: {OFFLINE_SWFLX_VARIABLE!r} has {found}, and "
+                        "ROMS stops unless they are exactly "
+                        f"{' or '.join(map(repr, OFFLINE_SWFLX_UNITS))} (blanks "
+                        "either side are trimmed)"
+                    )
         if problems:
             raise ValueError(
                 "The offline physics cannot be read by ROMS: "

@@ -548,7 +548,8 @@ class TestHeader:
 
 def _write_physics_with_swflx(path: Path) -> str:
     xr.Dataset(
-        {name: (("t", "x"), np.zeros((2, 2))) for name in (*PHYSICS_VARIABLES, "swflx")}
+        {name: (("t", "x"), np.zeros((2, 2))) for name in PHYSICS_VARIABLES}
+        | {"swflx": (("t", "x"), np.zeros((2, 2)), {"units": "m/s"})}
         | {"ocean_time": ("t", np.array([0.0, DAY]), {"units": "second"})},
         attrs={"settings": MATCHING},
     ).to_netcdf(path)

@@ -3215,6 +3215,13 @@ def is_offline(nml: RomsNamelistBase) -> bool:
 OFFLINE_PHYSICS_ALWAYS: Final = ("zeta", "u", "v", "AKs")
 """The saved variables an offline run always reads."""
 
+OFFLINE_SWFLX_VARIABLE: Final = "swflx"
+"""The saved rain minus evaporation an offline run reads with ``offline_read_swflx``."""
+
+OFFLINE_SWFLX_UNITS: Final = ("m/s", "m s-1")
+"""The ``units`` of `OFFLINE_SWFLX_VARIABLE` ROMS accepts, after trimming blanks
+on both sides (``check_swflx_units``)."""
+
 
 def offline_physics_variables(
     offline: OfflineSettings, *, cdr_lite_tracers: bool
@@ -3237,7 +3244,7 @@ def offline_physics_variables(
     if offline.offline_read_ts:
         names.append("salt")
     if offline.offline_read_swflx:
-        names.append("swflx")
+        names.append(OFFLINE_SWFLX_VARIABLE)
     return names
 
 
