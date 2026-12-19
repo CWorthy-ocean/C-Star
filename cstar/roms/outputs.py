@@ -29,7 +29,7 @@ OUTPUT_ROOT_NAME: t.Final[str] = "output"
 """The root ROMS prefixes its output files with: `output_<stream>.<timestamp>.nc`."""
 
 OCEAN_TIME_VARIABLE: t.Final[str] = "ocean_time"
-"""The time variable of ROMS history and average output (seconds or days by its
+"""The time variable of ROMS history and average output (seconds, hours or days by its
 ``units``, since the reference date)."""
 
 EXTRACT_ROLE: t.Final[str] = "child"
@@ -758,7 +758,7 @@ class HistoryFile(TimestampedOutputFile):
     """A unique suffix found in the name of history files."""
     LABEL: t.ClassVar[str] = "history"
     TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
-    """The time variable of the records (seconds or days by its ``units``)."""
+    """The time variable of the records (seconds, hours or days by its ``units``)."""
 
     @classmethod
     def _search_glob(cls) -> str:
@@ -775,7 +775,7 @@ class AverageFile(TimestampedOutputFile):
     """A unique suffix found in the name of average files."""
     LABEL: t.ClassVar[str] = "average"
     TIME_VARIABLE: t.ClassVar[str] = OCEAN_TIME_VARIABLE
-    """The time variable of the records (seconds or days by its ``units``)."""
+    """The time variable of the records (seconds, hours or days by its ``units``)."""
 
     @classmethod
     def _search_glob(cls) -> str:

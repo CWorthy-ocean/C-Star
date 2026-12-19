@@ -46,7 +46,11 @@ blueprint has these:
    The forcing files, one list per kind: ``surface``, ``boundary``,
    ``tidal``, ``river`` and, for a CDR-LiTE build that does not compute them
    online, ``carbonate_sensitivity`` (the ``ddic_dco2`` and ``ddic_dalk``
-   files that an earlier MARBL run wrote as its ``_cdrgas`` output).
+   files that an earlier MARBL run wrote as its ``_cdrgas`` output) and, for an
+   offline run, ``offline_physics`` (the history or average output of an earlier
+   run on the same grid). An offline run sets ``offline_settings: {offline:
+   true}`` in ``namelist_overrides`` and pins the ucla-roms offline branch by
+   branch name.
    List a long run's forcing in full: each run passes to ROMS only the files
    that hold records for its own window. A run whose forcing does not reach
    back to its start or on to its end is refused before ROMS is built: extend

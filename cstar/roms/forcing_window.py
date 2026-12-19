@@ -159,7 +159,7 @@ def read_file_times(path: Path, time_name: str | None = None) -> FileTimes | Non
     time_name : str, optional
         Read the one time variable of this name instead of the file's forcing
         time variables, and convert its values to days from its ``units``
-        attribute (seconds or days). This is for the saved physics of an offline
+        attribute (seconds, hours or days). This is for the saved physics of an offline
         run, which ROMS reads against ``offline_time_name`` -- by default
         ``ocean_time``, a name that is otherwise never a forcing time. A file
         that lacks the variable, or whose ``units`` name neither seconds nor

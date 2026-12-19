@@ -152,11 +152,12 @@ from cstar.roms.input_dataset import (
     ROMSRiverForcing,
     ROMSSurfaceForcing,
     ROMSTidalForcing,
+    days_per_unit,
     first_piece_with_records,
     missing_carbonate_sensitivity_variables,
     netcdf_dimension_size,
-    netcdf_global_attribute,
     netcdf_variable_names,
+    read_netcdf_header,
 )
 from cstar.roms.namelist import (
     OFFLINE_TIME_NAME_DEFAULT,
@@ -722,6 +723,10 @@ class ROMSSimulation(Simulation):
         # the namelist schema `exe_path` was built for, once `build()` or
         # `attach()` knows it
         self._namelist_schema: type[RomsNamelistBase] | None = None
+        # schemas selected for a pin, so a repeated check does not resolve it again
+        self._selected_schemas: dict[
+            tuple[str | None, Path | None], type[RomsNamelistBase]
+        ] = {}
         # how `setup()` was asked to use the shared build cache; `None` is not at all
         self._build_reuse: BuildReuse | None = None
         # the run's pin of this step's build identity, once `setup()` found one
@@ -1293,10 +1298,13 @@ class ROMSSimulation(Simulation):
         """
         if self._namelist_schema is not None:
             return self._namelist_schema, "recorded when the ROMS executable was built"
-        return (
-            self._select_namelist_schema(),
-            f"selected for ucla-roms ref {self.codebase.source.checkout_target!r}",
-        )
+        target = self.codebase.source.checkout_target
+        copy = self.codebase.working_copy
+        # keyed by the clone too: a commit hash resolves to a tag only once staged
+        key = (target, copy.path if copy is not None else None)
+        if key not in self._selected_schemas:
+            self._selected_schemas[key] = self._select_namelist_schema()
+        return self._selected_schemas[key], f"selected for ucla-roms ref {target!r}"
 
     def _read_raw_namelist(
         self,
@@ -4857,14 +4865,16 @@ class ROMSSimulation(Simulation):
             )
         raise ValueError(f"{message} {CARBONATE_SENSITIVITY_REMEDY}")
 
-    def _local_offline_physics_files(self) -> list[Path]:
-        """The header-readable local source files of `offline_physics`, one per
-        dataset (the first piece of a partitioned source); empty if any dataset's
-        source is remote, missing or unreadable, since then the files cannot be
-        judged together. Nothing is staged or copied.
+    def _offline_physics_header_paths(self) -> list[Path]:
+        """One file per `offline_physics` dataset whose header can be read: the
+        staged copy (its first piece), else a local source file. Empty if any
+        dataset has neither, since then the files cannot be judged together.
         """
         paths: list[Path] = []
         for inp in self.offline_physics:
+            if inp.exists_locally and (staged := inp._working_copy_files()):
+                paths.append(staged[0])
+                continue
             first = self._source_pieces(inp)[0]
             if (
                 first.classification is not SourceClassification.LOCAL_BINARY_FILE
@@ -4882,6 +4892,8 @@ class ROMSSimulation(Simulation):
 
         - an offline namelist (`is_offline`) without `offline_physics`, and
           `offline_physics` with a namelist that is not offline;
+        - a physics file without the namelist's `offline_time_name`, or whose
+          units ROMS stops on (`days_per_unit`);
         - physics files that together lack a variable ROMS reads
           (`offline_physics_variables`);
         - physics files whose recorded ``settings`` advect tracers differently
@@ -4889,7 +4901,8 @@ class ROMSSimulation(Simulation):
           be advected as the online run advected them. Without the attribute, or
           a key in it, one warning says the settings were not compared.
 
-        The file checks are skipped for a source that is not a local file.
+        The file checks read each dataset's staged copy, else its local source;
+        they are skipped if a dataset has neither.
 
         Raises
         ------
@@ -4929,20 +4942,44 @@ class ROMSSimulation(Simulation):
         if group is None or not offline:
             return
 
-        files = self._local_offline_physics_files()
+        files = self._offline_physics_header_paths()
         if not files:
             return
+        time_name = group.offline_time_name
+        problems: list[str] = []
+        held: set[str] = set()
         try:
-            held: set[str] = set()
-            for path in files:
-                held |= netcdf_variable_names(path)
-            settings = netcdf_global_attribute(files[0], ONLINE_SETTINGS_ATTRIBUTE)
+            # every file's header: ROMS reads each one's time variable and units
+            headers = [read_netcdf_header(path) for path in files]
         except (OSError, ValueError) as err:
             self.log.warning(
-                f"Could not read the header of {', '.join(p.name for p in files)}: {err}. The variables "
-                "and advection settings of the offline physics were not checked."
+                f"Could not read the header of {', '.join(p.name for p in files)}: "
+                f"{err}. The variables, units and advection settings of the offline "
+                "physics were not checked."
             )
             return
+        for path, header in zip(files, headers, strict=True):
+            held |= header.variables.keys()
+            if time_name not in header.variables:
+                problems.append(
+                    f"{path.name} has no time variable {time_name!r}, which ROMS "
+                    "reads the saved physics on (set offline_settings.offline_time_name "
+                    "in namelist_overrides to the file's time variable)"
+                )
+                continue
+            units = header.variables[time_name].get("units")
+            if days_per_unit(units) is None:
+                found = "no units attribute" if units is None else f"units {units!r}"
+                problems.append(
+                    f"{path.name}: {time_name!r} has {found}, and ROMS stops unless "
+                    "they begin 'second', 'hour' or 'day' (lower case)"
+                )
+        if problems:
+            raise ValueError(
+                "The offline physics cannot be read by ROMS: "
+                + "; ".join(problems)
+                + ". Fix the file's time variable, or use the output of an online run."
+            )
 
         missing = [
             name
@@ -4960,6 +4997,7 @@ class ROMSSimulation(Simulation):
                 "offline_bulk_frc or offline_read_ts to match the files."
             )
 
+        settings = headers[0].attributes.get(ONLINE_SETTINGS_ATTRIBUTE)
         not_compared = (
             "Could not compare the advection settings of the offline physics "
             "with the namelist's: "
@@ -4970,7 +5008,7 @@ class ROMSSimulation(Simulation):
                 f"{ONLINE_SETTINGS_ATTRIBUTE!r} attribute."
             )
             return
-        differing, unknown = online_advection_differences(settings, nml)
+        differing, unknown = online_advection_differences(str(settings), nml)
         if differing:
             raise ValueError(
                 f"The offline physics of {files[0].name} was written by a run that "
@@ -5090,7 +5128,8 @@ class ROMSSimulation(Simulation):
         if not staged:
             return
 
-        if not any(
+        # offline physics are placed on a time name the namelist file may set
+        if not any(inp.time_name_from_namelist for inp in staged) and not any(
             (t := self._dataset_file_times(inp)) is not None
             and t.placeable
             and not t.cyclic

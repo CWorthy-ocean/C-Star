@@ -5,7 +5,7 @@ import re
 import shutil
 import tempfile
 from abc import ABC
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
@@ -242,16 +242,19 @@ SECONDS_PER_DAY: Final = 86400.0
 
 
 def days_per_unit(units: object) -> float | None:
-    """Days in one unit of a time variable's ``units`` attribute (``"second"``,
-    ``"seconds since ..."``, ``"days"``); None if it names neither.
+    """Days in one unit of a time variable's ``units`` attribute, by ucla-roms's own
+    rule (``time_scale_to_days`` in ``src/roms_read_write.F90``): after leading
+    blanks, a case-sensitive prefix ``second`` is 1/86400, ``hour`` is 1/24 and
+    ``day`` is 1. None for any other value or none, on which ROMS stops.
     """
-    word = str(units).strip().casefold().split(maxsplit=1)[0:1]
-    if not word:
-        return None
-    if word[0].startswith("sec"):
-        return 1.0 / SECONDS_PER_DAY
-    if word[0].startswith("day"):
-        return 1.0
+    text = "" if units is None else str(units).lstrip()
+    for prefix, days in (
+        ("second", 1.0 / SECONDS_PER_DAY),
+        ("hour", 1.0 / 24.0),
+        ("day", 1.0),
+    ):
+        if text.startswith(prefix):
+            return days
     return None
 
 
@@ -272,7 +275,7 @@ class TimeAxis:
     def in_days(self) -> "TimeAxis":
         """The axis with its values in days, converted from its ``units``.
 
-        For a variable ROMS reads in seconds or days by its units, such as the
+        For a variable ROMS reads in seconds, hours or days by its units, such as the
         ``ocean_time`` of saved physics, rather than always in days.
 
         Raises
@@ -282,7 +285,7 @@ class TimeAxis:
         """
         factor = days_per_unit(self.units)
         if factor is None:
-            msg = f"its units {self.units!r} name neither seconds nor days"
+            msg = f"its units {self.units!r} are not seconds, hours or days"
             raise ValueError(msg)
         return replace(self, values=tuple(v * factor for v in self.values), units="day")
 
@@ -391,7 +394,7 @@ class ROMSInputDataset(InputDataset, ABC):
     """What this kind of dataset is called in log and error messages."""
     time_name_from_namelist: ClassVar[bool] = False
     """Whether ROMS reads this dataset against the time variable the namelist names
-    (`offline_settings.offline_time_name`), in seconds or days, rather than against a
+    (`offline_settings.offline_time_name`), in seconds, hours or days, rather than against a
     forcing time variable in days. Only the saved physics of an offline run is: its
     time variable, ``ocean_time`` by default, is one the forcing-window logic
     otherwise ignores, so it needs this to be windowed and checked."""
@@ -1100,9 +1103,19 @@ def netcdf_variable_names(path: Path) -> set[str]:
         return {str(name) for name in ds.variables}
 
 
-def netcdf_global_attribute(path: Path, name: str) -> str | None:
-    """Return the global attribute `name` of the netCDF file at `path` as text
-    (a header read; no data is loaded), or None if the file has no such attribute.
+@dataclass(frozen=True)
+class NetcdfHeader:
+    """What a netCDF file's header says; no data is read."""
+
+    attributes: Mapping[str, Any]
+    """The global attributes."""
+    variables: Mapping[str, Mapping[str, Any]]
+    """The attributes of each variable, by name."""
+
+
+def read_netcdf_header(path: Path) -> NetcdfHeader:
+    """Read the header of the netCDF file at `path`: its global attributes and the
+    attributes of each variable (never a data variable).
     """
     # Lazy import: only needed when this check runs
     import xarray as xr
@@ -1110,8 +1123,10 @@ def netcdf_global_attribute(path: Path, name: str) -> str | None:
     with xr.open_dataset(
         path, decode_cf=False, decode_times=False, create_default_indexes=False
     ) as ds:
-        value = ds.attrs.get(name)
-    return None if value is None else str(value)
+        return NetcdfHeader(
+            attributes=dict(ds.attrs),
+            variables={str(n): dict(v.attrs) for n, v in ds.variables.items()},
+        )
 
 
 class ROMSCarbonateSensitivity(ROMSInputDataset):

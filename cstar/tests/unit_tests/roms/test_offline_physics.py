@@ -86,7 +86,7 @@ class TestReadFileTimes:
         path = Path(_write_physics(tmp_path / "h.nc", 10, 20))
         assert read_file_times(path) is None
 
-    @pytest.mark.parametrize("units", [None, "hours since 1900-01-01"])
+    @pytest.mark.parametrize("units", [None, "minutes since 1900-01-01"])
     def test_unplaceable_units_leave_the_file_unchecked(
         self, tmp_path: Path, units: str | None
     ) -> None:
@@ -342,18 +342,24 @@ class TestSimulation:
     def test_coverage_reads_the_namelists_time_name(
         self, stub_romssimulation: ROMSSimulation, tmp_path: Path
     ) -> None:
-        """A name set only in the namelist file is read once the namelist is."""
-        sim = self._sim(stub_romssimulation, [(0, 12)], tmp_path, 1, 11)
+        """A name set only in the namelist file is what the files are checked on.
+
+        The physics are the only placeable dataset and fall short of the run's
+        end, so a check that ignored the namelist's name would find nothing to
+        check and pass.
+        """
+        sim = self._sim(stub_romssimulation, [(0, 11)], tmp_path, 2, 11)
         sim.offline_physics = [
             ROMSOfflinePhysics(
                 location=_write_physics(
-                    tmp_path / "src" / "p.nc", 0, 12, time_name="t_phys"
+                    tmp_path / "src" / "p.nc", 0, 11, time_name="t_phys"
                 )
             )
         ]
         for ds in sim.offline_physics:
             ds.get(tmp_path / "staged")
-        self._check(sim, "t_phys")
+        with pytest.raises(ValueError, match="no record after the run ends"):
+            self._check(sim, "t_phys")
 
 
 def test_to_dict_and_from_dict(

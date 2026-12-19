@@ -1290,8 +1290,11 @@ class OfflinePhysicsDirective(OverrideDirective):
     with the other directives in any order. Before the run starts, `verify`
     refuses files without a record at or before the step's `start_date` and one
     strictly after its `end_date`, on the time variable
-    `offline_settings.offline_time_name` (`ocean_time`, in seconds or days by its
-    units), or whose records leave a gap.
+    `offline_settings.offline_time_name` (`ocean_time`, in seconds, hours or days by
+    its units), or whose records leave a gap. `verify` and the per-run choice of
+    files read `offline_time_name` from the blueprint's `namelist_overrides` only:
+    set only in the namelist file, physics without `ocean_time` are staged whole
+    and `verify` refuses them.
     """
 
     REPLACE_LISTS = True

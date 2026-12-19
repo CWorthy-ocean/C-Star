@@ -311,8 +311,9 @@ def test_resume_without_a_record_selects_from_the_ref(
     sim = staged_sim
     caplog.set_level(logging.DEBUG, logger=sim.log.name)
 
-    sim.attach()
+    # `attach` selects the schema itself, so the warning may come from either call
     with pytest.warns(UserWarning, match="not a release tag"):
+        sim.attach()
         _, schema, chosen_by = sim._read_raw_namelist()
 
     assert schema is _RomsNamelistNext

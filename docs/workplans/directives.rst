@@ -147,6 +147,15 @@ on ``offline_settings.offline_time_name`` (``ocean_time`` by default), in second
 or days by the variable's ``units``. The files found replace any
 ``forcing.offline_physics`` entries already in the blueprint.
 
+The directive and the per-run choice of files read ``offline_time_name`` from
+the blueprint's ``namelist_overrides``. If you set it only in the namelist file,
+physics files without ``ocean_time`` are staged whole and the directive refuses
+them: set it in ``namelist_overrides``.
+
+Joined physics files are partitioned at each launch, which takes time in
+proportion to their size; with ``use_pio`` ROMS reads the joined files and
+nothing is partitioned.
+
 .. code-block:: yaml
 
     directives:

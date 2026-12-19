@@ -28,6 +28,7 @@ from cstar.applications.ucla_roms.transforms import (
     CarbonateSensitivityDirective,
     ContinuanceDirective,
     NestingDirective,
+    OfflinePhysicsDirective,
 )
 from cstar.base.env import ENV_CSTAR_DISABLE_BUILD_CACHE
 from cstar.base.exceptions import CstarError
@@ -497,6 +498,7 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         ContinuanceDirective,
         NestingDirective,
         CarbonateSensitivityDirective,
+        OfflinePhysicsDirective,
     )
     resumable = True
     pre_runnable = True

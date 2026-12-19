@@ -35,12 +35,15 @@ def _write(
     path: Path,
     variables: t.Sequence[str] = ALL_VARIABLES,
     settings: str | None = MATCHING,
+    time_name: str = "ocean_time",
+    units: str | None = "second",
 ) -> str:
     """Write a header-sized physics file and return its location."""
     attrs = {} if settings is None else {"settings": settings}
+    time_attrs = {} if units is None else {"units": units}
     xr.Dataset(
-        {name: (("ocean_time", "x"), np.zeros((2, 2))) for name in variables}
-        | {"ocean_time": ("ocean_time", np.array([0.0, 86400.0]), {"units": "second"})},
+        {name: (("t", "x"), np.zeros((2, 2))) for name in variables}
+        | {time_name: ("t", np.array([0.0, 86400.0]), time_attrs)},
         attrs=attrs,
     ).to_netcdf(path)
     return str(path)
@@ -274,7 +277,10 @@ class TestOnlineSettings:
             "tracer_advection_settings.passive_horizontal is 'u3' here but 'hsimt'"
             in message
         )
-        assert "passive_vertical" not in message
+        assert (
+            "passive_vertical is 'default' (u3) here but 'default' in the online "
+            "run (hsimt)" in message
+        )
         assert "namelist_overrides" in message
 
     def test_only_the_first_file_is_read(
@@ -306,3 +312,157 @@ class TestOnlineSettings:
         assert "passive_horizontal" in text
         assert "passive_vertical" in text
         assert "parabolic_splines" not in text
+
+
+class TestTimeVariable:
+    """Each file holds the namelist's time variable, in units ROMS accepts."""
+
+    def test_a_file_without_the_time_variable_is_refused(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, time_name="t_phys")
+        with pytest.raises(ValueError, match="no time variable 'ocean_time'") as err:
+            _check(sim, _namelist())
+        assert "offline_settings.offline_time_name" in str(err.value)
+
+    def test_the_namelists_name_is_the_one_required(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, time_name="t_phys")
+        nml = _namelist()
+        nml.offline_settings.offline_time_name = "t_phys"
+        _check(sim, nml)
+
+    @pytest.mark.parametrize(
+        ("units", "found"),
+        [
+            (None, "no units attribute"),
+            ("minutes since 1900-01-01", "units 'minutes since 1900-01-01'"),
+            ("Seconds", "units 'Seconds'"),
+        ],
+    )
+    def test_units_ROMS_stops_on_are_refused(
+        self, sim: ROMSSimulation, tmp_path: Path, units: str | None, found: str
+    ) -> None:
+        _with_files(sim, tmp_path, units=units)
+        with pytest.raises(ValueError, match=found):
+            _check(sim, _namelist())
+
+    @pytest.mark.parametrize(
+        "units",
+        ["second", "seconds since 2025-01-01", "hours since 1900-01-01", "days"],
+    )
+    def test_units_ROMS_reads_pass(
+        self, sim: ROMSSimulation, tmp_path: Path, units: str
+    ) -> None:
+        _with_files(sim, tmp_path, units=units)
+        _check(sim, _namelist())
+
+
+class TestStagedCopies:
+    def test_the_staged_copy_of_a_remote_source_is_read(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A source that is not a local file is judged by its staged copy."""
+        source = Path(_write(tmp_path / "gone.nc", ("zeta",)))
+        staged = Path(_write(tmp_path / "staged.nc", ("zeta", "u", "v", "AKs")))
+        sim.offline_physics = [ROMSOfflinePhysics(location=str(source))]
+        source.unlink()
+        nml = _namelist(ubar_from_u=True)
+        with (
+            mock.patch.object(
+                ROMSOfflinePhysics,
+                "exists_locally",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                ROMSOfflinePhysics, "_working_copy_files", return_value=[staged]
+            ),
+        ):
+            _check(sim, nml)  # complete: nothing refused
+            nml.offline_settings.offline_read_ts = True
+            with pytest.raises(ValueError, match="hold no salt"):
+                _check(sim, nml)
+
+
+class TestAdvectionEquivalence:
+    """`'default'` and the scheme it stands for are one setting."""
+
+    @staticmethod
+    def _online(horizontal: str, vertical: str, splines: str) -> str:
+        return (
+            f"parabolic_splines={splines} passive_horizontal='{horizontal}' "
+            f"passive_vertical='{vertical}'"
+        )
+
+    @pytest.mark.parametrize(
+        ("splines", "online_vertical", "offline_vertical"),
+        [
+            (True, "spline", "default"),
+            (True, "default", "spline"),
+            (False, "u3", "default"),
+            (False, "default", "u3"),
+        ],
+    )
+    def test_default_equals_its_scheme(
+        self,
+        sim: ROMSSimulation,
+        tmp_path: Path,
+        splines: bool,
+        online_vertical: str,
+        offline_vertical: t.Literal["default", "u3", "c4", "spline"],
+    ) -> None:
+        text = ".true." if splines else ".false."
+        _with_files(sim, tmp_path, settings=self._online("u3", online_vertical, text))
+        nml = _namelist()
+        nml.numerics_settings.parabolic_splines = splines
+        nml.tracer_advection_settings.passive_vertical = offline_vertical
+        assert not _check(sim, nml).warning.called
+
+    def test_a_real_difference_is_refused(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_files(sim, tmp_path, settings=self._online("u3", "c4", ".false."))
+        with pytest.raises(ValueError, match="passive_vertical is 'default' \\(u3\\)"):
+            _check(sim, _namelist())
+
+    def test_default_resolves_with_the_online_splines(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """Online 'default' with splines is 'spline', not this run's 'u3'."""
+        _with_files(sim, tmp_path, settings=self._online("u3", "default", ".true."))
+        nml = _namelist()
+        nml.tracer_advection_settings.passive_vertical = "u3"
+        with pytest.raises(ValueError, match="passive_vertical"):
+            _check(sim, nml)
+
+
+class TestSchemaMemo:
+    def test_selection_is_made_once_until_the_clone_appears(
+        self, stub_romssimulation: ROMSSimulation
+    ) -> None:
+        sim = stub_romssimulation
+        sim._namelist_schema = None
+        copy = types.SimpleNamespace(path=Path("/clone"))
+        with (
+            mock.patch.object(
+                ROMSSimulation,
+                "_select_namelist_schema",
+                return_value=RomsNamelistOfflineV0_18_0,
+            ) as select,
+            mock.patch.object(
+                type(sim.codebase),
+                "working_copy",
+                new_callable=mock.PropertyMock,
+                return_value=None,
+            ) as working_copy,
+        ):
+            sim._namelist_schema_and_source()
+            sim._namelist_schema_and_source()
+            assert select.call_count == 1
+            # once the repo is staged a hash pin can resolve: select again
+            working_copy.return_value = copy
+            sim._namelist_schema_and_source()
+            sim._namelist_schema_and_source()
+            assert select.call_count == 2

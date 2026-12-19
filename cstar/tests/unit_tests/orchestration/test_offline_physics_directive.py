@@ -16,13 +16,12 @@ import xarray as xr
 from cstar.applications.core import ArtifactKind
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import (
-    OFFLINE_PHYSICS_KINDS,
     OfflinePhysicsDirective,
 )
 from cstar.base.exceptions import CstarError
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan, Workplan
 from cstar.orchestration.serialization import deserialize
-from cstar.orchestration.transforms import DirectiveConfig
+from cstar.orchestration.transforms import collect_directive_problems
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.outputs import (
     OUTPUT_FILE_PATTERN,
@@ -75,17 +74,6 @@ def _verify(path: Path, start: float, end: float, **kw: t.Any) -> None:
     directive.verify(_step(start, end, **kw))
 
 
-def test_history_and_average_files() -> None:
-    """The two kinds of output name their stream, time variable and glob."""
-    assert (HistoryFile.SUFFIX, AverageFile.SUFFIX) == ("_his", "_avg")
-    assert HistoryFile.TIME_VARIABLE == AverageFile.TIME_VARIABLE == "ocean_time"
-    h = HistoryFile(path=Path("output_his.20250101000000.nc"))
-    assert h.timestamp == datetime(2025, 1, 1)
-    a = AverageFile(path=Path("output_avg.20250101000000.003.nc"))
-    assert a.is_partitioned
-    assert a.partition == 3
-
-
 def test_search_leaves_out_other_streams_ending_alike(tmp_path: Path) -> None:
     """`output_bgc_dia_his` is not the history the physics come from."""
     for name in (
@@ -118,18 +106,33 @@ def test_output_streams_still_classify_history_and_average(
     assert match is not None
     row = next((r for r in OUTPUT_STREAMS if fnmatch(match["stem"], r[0])), None)
     assert (row[1] if row else ArtifactKind.output) is kind
-    assert OFFLINE_PHYSICS_KINDS["history"][1] is ArtifactKind.history
-    assert OFFLINE_PHYSICS_KINDS["average"][1] is ArtifactKind.average
 
 
-def test_key_suffix_and_registration() -> None:
-    assert OfflinePhysicsDirective.key() == "offline-physics-from"
-    assert OfflinePhysicsDirective.suffix() == "opfrom"
-    assert OfflinePhysicsDirective.REPLACE_LISTS is True
-    assert (
-        DirectiveConfig.directive_map[OfflinePhysicsDirective.key()]
-        is OfflinePhysicsDirective
-    )
+def test_workplan_check_accepts_the_directive(
+    tmp_path: Path, hello_world_bp_path: Path
+) -> None:
+    """`ucla_roms` lists the directive, so schedule-time validation (what
+    `cstar workplan check` runs) accepts it and reports a bad `kind`.
+    """
+
+    def step(name: str, config: dict[str, str], depends_on: list[str]) -> LiveStep:
+        return LiveStep(
+            name=name,
+            application="ucla_roms",
+            blueprint=hello_world_bp_path.as_posix(),
+            working_dir=tmp_path / name,
+            depends_on=depends_on,
+            directives={OfflinePhysicsDirective.key(): config},
+        )
+
+    producer = step("online", {"path": "x"}, [])
+    good = step("good", {"step": "online", "kind": "average"}, ["online"])
+    assert collect_directive_problems([producer, good]) == []
+
+    bad = step("bad", {"step": "online", "kind": "bogus"}, ["online"])
+    (problem,) = collect_directive_problems([producer, bad])
+    assert "'kind' is 'bogus'" in problem
+    assert "not a directive of application" not in problem
 
 
 @pytest.mark.parametrize(
@@ -330,10 +333,10 @@ class TestVerify:
         with pytest.raises(CstarError, match="offline_settings.offline_time_name"):
             _verify(tmp_path, 1, 10)
 
-    @pytest.mark.parametrize("units", [None, "hours since 1900-01-01"])
+    @pytest.mark.parametrize("units", [None, "minutes since 1900-01-01"])
     def test_units_that_are_neither_seconds_nor_days_are_refused(
         self, tmp_path: Path, units: str | None
     ) -> None:
         _write_physics(tmp_path / "output_his.20250101000000.nc", 0, 12, units=units)
-        with pytest.raises(CstarError, match="neither seconds nor days"):
+        with pytest.raises(CstarError, match="not seconds, hours or days"):
             _verify(tmp_path, 1, 10)

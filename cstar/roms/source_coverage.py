@@ -278,7 +278,7 @@ def check_source_coverage(
     missing_hint : str
         Advice appended when a file lacks `variable`.
     by_units : bool
-        Read `variable` in seconds or days by its ``units`` attribute, not as
+        Read `variable` in seconds, hours or days by its ``units`` attribute, not as
         days: for the ``ocean_time`` of saved physics.
     record_after_end : bool
         Require a record strictly after `end_date` (see `reaches_end`).

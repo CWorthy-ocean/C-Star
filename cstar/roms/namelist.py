@@ -3287,17 +3287,79 @@ def online_advection_differences(
     online = dict(pair.partition("=")[::2] for pair in settings.split() if "=" in pair)
     differing: list[str] = []
     unknown: list[str] = []
-    for group, key in OFFLINE_ADVECTION_KEYS:
-        mine = getattr(getattr(nml, group, None), key, None)
-        theirs = online.get(key)
-        if mine is None or theirs is None:
+
+    def compare(
+        key: str, group: str, mine: str, theirs: str | None, shown: str
+    ) -> None:
+        if theirs is None:
             unknown.append(f"{group}.{key}")
-        elif _canonical_setting(theirs) != _canonical_setting(_namelist_text(mine)):
+        elif _canonical_setting(theirs) != _canonical_setting(mine):
             differing.append(
-                f"{group}.{key} is {_namelist_text(mine)} here but {theirs} in the "
-                "online run"
+                f"{group}.{key} is {shown} here but {theirs} in the online run"
             )
+
+    numerics = nml.numerics_settings
+    advection = getattr(nml, "tracer_advection_settings", None)
+    if advection is None:
+        return [], [f"{g}.{k}" for g, k in OFFLINE_ADVECTION_KEYS]
+    splines = numerics.parabolic_splines
+    horizontal = advection.passive_horizontal
+    compare(
+        "parabolic_splines",
+        "numerics_settings",
+        _namelist_text(splines),
+        online.get("parabolic_splines"),
+        _namelist_text(splines),
+    )
+    compare(
+        "passive_horizontal",
+        "tracer_advection_settings",
+        _namelist_text(horizontal),
+        online.get("passive_horizontal"),
+        _namelist_text(horizontal),
+    )
+    # 'default' stands for the scheme the horizontal one and parabolic_splines
+    # imply, so it equals that scheme written out
+    mine = default_vertical_scheme(horizontal, parabolic_splines=splines)
+    if advection.passive_vertical != "default":
+        mine = advection.passive_vertical
+    theirs = _resolved_online_vertical(online)
+    shown = _namelist_text(advection.passive_vertical)
+    if advection.passive_vertical == "default":
+        shown += f" ({mine})"
+    if theirs is None:
+        unknown.append("tracer_advection_settings.passive_vertical")
+    elif theirs != mine:
+        differing.append(
+            f"tracer_advection_settings.passive_vertical is {shown} here but "
+            f"{online['passive_vertical']} in the online run"
+            + (
+                ""
+                if _canonical_setting(online["passive_vertical"]) != "default"
+                else f" ({theirs})"
+            )
+        )
     return differing, unknown
+
+
+def _resolved_online_vertical(online: Mapping[str, str]) -> str | None:
+    """The passive vertical scheme an online run's settings record names, with
+    ``'default'`` resolved; None if the record does not say.
+    """
+    vertical = online.get("passive_vertical")
+    if vertical is None:
+        return None
+    scheme = _canonical_setting(vertical)
+    if scheme != "default":
+        return scheme
+    horizontal = online.get("passive_horizontal")
+    splines = online.get("parabolic_splines")
+    if horizontal is None or splines is None:
+        return None
+    return default_vertical_scheme(
+        _canonical_setting(horizontal),
+        parabolic_splines=_canonical_setting(splines) == "true",
+    )
 
 
 def offline_settings_problems(

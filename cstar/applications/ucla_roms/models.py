@@ -172,9 +172,11 @@ class ForcingConfiguration(ConfiguredBaseModel):
     which it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``
     in the namelist. The files must hold a record at or before the start of the
     run and one strictly after its end, on the time variable
-    ``offline_settings.offline_time_name`` (``ocean_time``, in seconds or days per
-    its ``units``). The ucla_roms_gpu application does not read them and refuses
-    them.
+    ``offline_settings.offline_time_name`` (``ocean_time``, in seconds, hours or days
+    per its ``units``). Set ``offline_time_name`` in ``namelist_overrides``: C-Star
+    windows and checks the files on the name found there, not on one set only in
+    the namelist file. The ucla_roms_gpu application does not read them and
+    refuses them.
     """
 
 

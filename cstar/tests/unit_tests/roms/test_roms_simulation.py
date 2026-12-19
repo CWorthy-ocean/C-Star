@@ -6267,6 +6267,46 @@ class TestAttach:
         with pytest.raises(CstarExpectationFailed, match="no carbonate sensitivities"):
             sim.attach()
 
+    @mock.patch.object(ROMSSimulation, "_validate_offline_physics_inputs")
+    @mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs")
+    @mock.patch.object(ROMSExternalCodeBase, "attach")
+    @mock.patch.object(MARBLExternalCodeBase, "attach")
+    @mock.patch.object(ROMSInputDataset, "get")
+    @mock.patch.object(ROMSInputDataset, "partition")
+    @mock.patch("cstar.roms.simulation.verify_roms_linkage")
+    def test_attach_runs_the_offline_physics_check(
+        self,
+        mock_verify_linkage,
+        mock_partition,
+        mock_get,
+        mock_marbl_attach,
+        mock_roms_attach,
+        mock_validate_carbonate_sensitivity,
+        mock_validate_offline,
+        stub_romssimulation: ROMSSimulation,
+    ):
+        """A resumed run refuses offline physics that do not fit its namelist."""
+        sim = stub_romssimulation
+        assert sim.compile_time_code
+        assert sim.discretization.n_procs_x is not None
+        assert sim.discretization.n_procs_y is not None
+        mock_validate_offline.side_effect = ValueError("offline physics mismatch")
+        self._stage_additional_code(
+            sim.compile_time_code, sim.fs_manager.compile_time_code_dir
+        )
+        self._stage_additional_code(sim.runtime_code, sim.fs_manager.runtime_code_dir)
+
+        np_xi, np_eta = sim.discretization.n_procs_x, sim.discretization.n_procs_y
+        for inp in sim.input_datasets:
+            self._stage_input_dataset(
+                sim.fs_manager.input_datasets_dir, inp, np_xi, np_eta
+            )
+        (sim.fs_manager.compile_time_code_dir / "roms").write_text("binary")
+
+        with pytest.raises(CstarExpectationFailed, match="offline physics mismatch"):
+            sim.attach()
+        mock_validate_offline.assert_called_once_with()
+
     @mock.patch.object(ROMSExternalCodeBase, "attach")
     @mock.patch.object(MARBLExternalCodeBase, "attach")
     @mock.patch.object(ROMSInputDataset, "get")
@@ -8354,6 +8394,45 @@ class TestForcingCoverage:
             pytest.raises(ValueError, match="coverage"),
         ):
             stub_romssimulation.pre_run()
+
+    @mock.patch.object(ROMSInputDataset, "partition")
+    @mock.patch.object(ROMSSimulation, "_validate_pio_inputs")
+    @mock.patch.object(ROMSSimulation, "_validate_reference_dates")
+    def test_pre_run_runs_the_offline_physics_check(
+        self, mock_ref, mock_pio, mock_partition, stub_romssimulation
+    ):
+        """`pre_run` refuses offline physics that do not fit the namelist."""
+        with (
+            mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs"),
+            mock.patch.object(
+                ROMSSimulation,
+                "_validate_offline_physics_inputs",
+                side_effect=ValueError("offline physics mismatch"),
+            ) as mock_validate,
+            pytest.raises(ValueError, match="offline physics mismatch"),
+        ):
+            stub_romssimulation.pre_run()
+        mock_validate.assert_called_once_with()
+
+    @mock.patch.object(ROMSSimulation, "build")
+    @mock.patch.object(ROMSInputDataset, "get")
+    @mock.patch.object(AdditionalCode, "get")
+    @mock.patch.object(ExternalCodeBase, "setup")
+    def test_setup_runs_the_offline_physics_check(
+        self, mock_setup, mock_ac_get, mock_get, mock_build, stub_romssimulation
+    ):
+        """`setup` runs it once everything is staged, before the build."""
+        with (
+            mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs"),
+            mock.patch.object(
+                ROMSSimulation,
+                "_validate_offline_physics_inputs",
+                side_effect=ValueError("offline physics mismatch"),
+            ),
+            pytest.raises(ValueError, match="offline physics mismatch"),
+        ):
+            stub_romssimulation.setup()
+        mock_build.assert_not_called()
 
     @mock.patch.object(ROMSSimulation, "build")
     @mock.patch.object(ROMSInputDataset, "get")
