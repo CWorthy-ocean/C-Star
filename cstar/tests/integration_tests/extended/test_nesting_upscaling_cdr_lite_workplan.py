@@ -50,7 +50,6 @@ from cstar.tests.integration_tests.cases import MODEL_SPEC, ROMS_REF
 from cstar.tests.integration_tests.cli_harness import (
     DONE,
     kill_run,
-    run_cstar,
     run_log_tails,
 )
 from cstar.tests.integration_tests.extended.test_nesting_upscaling_workplan import (
@@ -64,6 +63,7 @@ from cstar.tests.integration_tests.extended.test_nesting_upscaling_workplan impo
     NestingRun,
     assert_injects_export,
     assert_injects_flux,
+    assert_status_shows_done,
     child_start_days,
     open_dataset,
     schedule_and_wait,
@@ -400,12 +400,7 @@ def test_all_steps_done(run: NestingRun) -> None:
 
 def test_workplan_status_names_all_steps(run: NestingRun) -> None:
     """``cstar run status`` succeeds and shows every step as done."""
-    # a wide terminal keeps rich from truncating step names
-    proc = run_cstar({**run.env, "COLUMNS": "200"}, "run", "status", RUN_ID)
-    assert proc.returncode == 0, proc.stderr
-    for step in STEPS:
-        assert step in proc.stdout
-    assert proc.stdout.count("✔") == len(STEPS), proc.stdout
+    assert_status_shows_done(run, STEPS)
 
 
 def test_child_export_has_cdr_lite_tracers_only(run: NestingRun) -> None:

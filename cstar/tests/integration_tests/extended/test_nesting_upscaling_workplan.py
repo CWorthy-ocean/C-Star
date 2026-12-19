@@ -44,6 +44,7 @@ from cstar.tests.integration_tests.cli_harness import (
     TERMINAL,
     kill_run,
     make_cli_env,
+    plain_output,
     run_cstar,
     run_log_tails,
     step_root,
@@ -354,6 +355,27 @@ def schedule_and_wait(
     )
 
 
+def assert_status_shows_done(run: NestingRun, steps: Sequence[str]) -> None:
+    """Assert ``cstar run status`` succeeds and marks each of ``steps`` in its Done column.
+
+    The table puts the same mark in whichever state column applies, ``Failed`` too, so
+    the mark's column is checked, not how many marks there are.
+    """
+    # a wide terminal keeps rich from truncating step names
+    proc = run_cstar({**run.env, "COLUMNS": "200"}, "run", "status", run.run_id)
+    assert proc.returncode == 0, proc.stderr
+    lines = plain_output(proc.stdout).splitlines()
+    header = next((line for line in lines if "┃" in line and "Done" in line), None)
+    assert header is not None, proc.stdout
+    done = [cell.strip() for cell in header.split("┃")].index("Done")
+    marked = {}
+    for line in lines:
+        cells = [cell.strip() for cell in line.split("│")]
+        if len(cells) > done and (row := re.match(r"\d+\.\s+(\S+)\s+\(", cells[1])):
+            marked[row.group(1)] = [i for i, cell in enumerate(cells) if cell == "✔"]
+    assert marked == {step: [done] for step in steps}, proc.stdout
+
+
 def open_dataset(path: Path) -> "xr.Dataset":
     """Open ``path`` with times left as the raw numbers the model wrote."""
     import xarray as xr
@@ -510,12 +532,7 @@ def test_all_steps_done(nesting_run: NestingRun) -> None:
 
 def test_workplan_status_names_all_steps(nesting_run: NestingRun) -> None:
     """``cstar run status`` succeeds and shows every step as done."""
-    # a wide terminal keeps rich from truncating step names
-    proc = run_cstar({**nesting_run.env, "COLUMNS": "200"}, "run", "status", RUN_ID)
-    assert proc.returncode == 0, proc.stderr
-    for step in STEPS:
-        assert step in proc.stdout
-    assert proc.stdout.count("✔") == len(STEPS), proc.stdout
+    assert_status_shows_done(nesting_run, STEPS)
 
 
 def test_parent_wrote_child_boundaries(nesting_run: NestingRun) -> None:
