@@ -1,7 +1,7 @@
 $schema: https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/forge/forge_schema.1.1.0.json
 name: offchain-ccs-offline
 description: ccs-off, 24x24x10 grid at ~4.2 km, 2012-01-02 to 2012-01-03, roms-marbl-0.18,
-  CDR-LiTE, upscaled CDR
+  CDR-LiTE, glorys-era5-esper, upscaled CDR
 application: forge
 state: notset
 schema_version: 1.1.0

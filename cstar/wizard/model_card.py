@@ -110,6 +110,8 @@ class ModelCard:
         self._suspend = suspend
         self._is_suspended = is_suspended
         self._use_pio = use_pio
+        # The branch a loaded blueprint pins ucla-roms to, when it pins one.
+        self._loaded_roms_branch: str | None = None
 
         # --- spec selectors ---
         # The model code the selected ModelSpec runs with: derived from that spec
@@ -470,6 +472,9 @@ class ModelCard:
             kw["carbonate_sensitivity"] = self._carbonate_sensitivity
         if self.typed_roms_ref:
             kw["roms_ref"] = self.typed_roms_ref
+            # A branch pin the file carried and the user left alone stays a branch.
+            if self.typed_roms_ref == self._loaded_roms_branch:
+                kw["roms_ref_is_branch"] = True
         if self.typed_marbl_ref:
             kw["marbl_ref"] = self.typed_marbl_ref
         return kw
@@ -480,6 +485,7 @@ class ModelCard:
         (on a model switch, or construction).
         """
         self._show_application(self._declared()["application"])
+        self._loaded_roms_branch = None
         self.roms_ref.value = self.default_roms_ref()
         self.marbl_ref.value = self.default_marbl_ref()
         self.bgc_dd.value = self.default_bgc_mode()
@@ -498,6 +504,7 @@ class ModelCard:
         # Show the file's actual pinned ref, falling back to the (now-selected)
         # model's default when the file matches it exactly.
         stored_ref = _pinned_roms_ref(cfg)
+        self._loaded_roms_branch = None if cfg.code.roms.commit else stored_ref or None
         default_ref = self.default_roms_ref()
         self.roms_ref.value = default_ref if stored_ref == default_ref else stored_ref
         # Same for MARBL -- code.marbl is absent when the file was saved with

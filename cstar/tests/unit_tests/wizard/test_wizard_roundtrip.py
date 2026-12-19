@@ -46,25 +46,6 @@ _SHIPPED_BLUEPRINTS = sorted(
     ]
 )
 
-# The offline levels of the nested offline chain example need what the wizard does
-# not edit yet: it saves no `code.roms.branch` pin, and it cannot load a CDR-LiTE
-# blueprint in CDR mode "upscaled", whose tracer counts come from run_time_overrides.
-_WIZARD_CANNOT_EDIT = {
-    f"docs/developers/offline_nested_chain/forge_{level}_off.yaml": reason
-    for level, reason in (
-        ("salish", "the wizard saves no code.roms.branch pin"),
-        ("ccs", "the wizard cannot load an upscaled CDR-LiTE blueprint"),
-        ("pacific", "the wizard cannot load an upscaled CDR-LiTE blueprint"),
-    )
-}
-
-
-def _shipped_param(path: Path) -> Any:
-    reason = _WIZARD_CANNOT_EDIT.get(path.relative_to(_REPO).as_posix())
-    marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-    return pytest.param(path, marks=marks, id=path.relative_to(_REPO).as_posix())
-
-
 # Keys a newer ucla-roms namelist tier added to the ModelSpec after a shipped file
 # was written. The wizard writes them at their default, which ROMS also gets when
 # the key is absent (an unset cppdef is undefined; the namelist default is False).
@@ -148,6 +129,28 @@ def _variant(tmp_path: Path, source: Path, edit) -> Path:
     return out
 
 
+class TestUpscaledCdrLiteTracerCounts:
+    """A blueprint in CDR mode "upscaled" with bgc_mode "cdr_lite" states its
+    tracer counts in ``run_time_overrides``; the resolver refuses it without them,
+    and the settings editor has no widget for them.
+    """
+
+    _CCS = _REPO / "docs/developers/offline_nested_chain/forge_ccs_off.yaml"
+
+    def test_the_wizard_loads_it_and_keeps_the_counts(self, tmp_path):
+        wiz = _load(self._CCS)
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert wiz.config.model_settings["param"]["nt_cdr_oae"] == 1
+        assert wiz._overrides[("param", "nt_cdr_oae")] == 1
+        saved = _save(wiz, tmp_path / "saved.yaml")
+        assert saved["model_settings"]["param"]["nt_cdr_oae"] == 1
+        assert saved["composition"]["overrides"]["param"]["nt_cdr_oae"] == 1
+
+    def test_other_cdr_modes_pass_no_run_time_overrides(self):
+        wiz = _load(_WIO_RELEASE)
+        assert "run_time_overrides" not in wiz._gather()
+
+
 class TestLoadSaveKeepsTheData:
     def test_the_shipped_blueprints_are_found(self):
         names = {p.relative_to(_REPO).as_posix() for p in _SHIPPED_BLUEPRINTS}
@@ -157,7 +160,11 @@ class TestLoadSaveKeepsTheData:
             "cstar/catalog/bundled/blueprints/forge/wio-toy-example.yaml",
         } <= names
 
-    @pytest.mark.parametrize("path", [_shipped_param(p) for p in _SHIPPED_BLUEPRINTS])
+    @pytest.mark.parametrize(
+        "path",
+        _SHIPPED_BLUEPRINTS,
+        ids=lambda p: p.relative_to(_REPO).as_posix(),
+    )
     def test_a_shipped_blueprint_saves_back_unchanged(self, path, tmp_path):
         saved = _save(_load(path), tmp_path / "saved.yaml")
 

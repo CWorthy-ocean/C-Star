@@ -262,6 +262,23 @@ def _is_output_key(section: str, field: Any) -> bool:
     )
 
 
+# The CDR-LiTE tracer counts the "upscaled" CDR mode takes from the blueprint.
+_UPSCALED_TRACER_COUNTS = ("nt_cdr_oae", "nt_cdr_dor")
+
+
+def _upscaled_tracer_counts(cfg: ForgeBlueprint) -> dict[tuple[str, str], int]:
+    """The ``(param, nt_cdr_*)`` overrides of a blueprint in CDR mode "upscaled".
+
+    The mode generates no CDR forcing to read the counts off, so they are the
+    blueprint's own (``build_forge_blueprint`` takes them as ``run_time_overrides``
+    and refuses a CDR-LiTE build without them). Empty for any other CDR mode.
+    """
+    if cfg.cdr.mode != "upscaled":
+        return {}
+    param = cfg.model_settings.get("param") or {}
+    return {("param", k): param[k] for k in _UPSCALED_TRACER_COUNTS if k in param}
+
+
 def _diff_overrides(
     effective: dict[str, Any], composed: dict[str, Any]
 ) -> dict[Any, Any]:
@@ -1246,7 +1263,13 @@ class ForgeBlueprintWizard:
                 # Re-applying the live widget values here would apply them to BOTH
                 # sides and make the verifier structurally blind to a spec that
                 # dropped them.
-                for k in ("use_pio", "bgc_mode", "roms_ref", "marbl_ref"):
+                for k in (
+                    "use_pio",
+                    "bgc_mode",
+                    "roms_ref",
+                    "marbl_ref",
+                    "roms_ref_is_branch",
+                ):
                     kw.pop(k, None)
                 # The wizard-only settings are not saved into the spec but stay on
                 # the live config, so they stay on both sides too.
@@ -1711,11 +1734,17 @@ class ForgeBlueprintWizard:
         # Reconstruct the overrides layer = diff(loaded model_settings, composed). This
         # captures every manual deviation regardless of the file's recorded provenance,
         # making load fully non-lossy.
+        # An upscaled CDR-LiTE blueprint states its tracer counts (no generated CDR
+        # forcing supplies them) and the resolver refuses it without them, so they
+        # go in first and stay: composing with them would diff them away.
+        counts = _upscaled_tracer_counts(cfg)
+        self._overrides = dict(counts)
         try:
             composed = build_forge_blueprint(**self._gather()).model_settings
             self._overrides = _diff_overrides(cfg.model_settings, composed)
         except Exception:
             self._overrides = {}
+        self._overrides.update(counts)
         self._rebuild()
         return loaded_problems
 
@@ -1752,6 +1781,16 @@ class ForgeBlueprintWizard:
             kw["forcing_inputs"]["forcing"]["surface"] = [
                 item for item in surface if not _is_co2_item(item)
             ]
+        if (kw.get("cdr") or {}).get("mode") == "upscaled":
+            # The resolver needs these before it can compose (see
+            # `_upscaled_tracer_counts`); the settings editor has no widget for them.
+            counts = {
+                field: value
+                for (section, field), value in self._active_overrides.items()
+                if section == "param" and field in _UPSCALED_TRACER_COUNTS
+            }
+            if counts:
+                kw["run_time_overrides"] = {"param": counts}
         kw["output_settings"] = self._output_settings()
         kw["composition"] = self._composition()
         kw["provenance"] = self._carried_provenance

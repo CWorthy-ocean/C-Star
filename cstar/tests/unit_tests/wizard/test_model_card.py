@@ -284,6 +284,39 @@ def test_loading_a_blueprint_with_an_archived_model_selects_it(tmp_path):
     assert "roms-marbl-0.7-default" in _dd_values(wiz2.model_card.model_dd)
 
 
+class TestBranchPinOnLoad:
+    """A ``code.roms.branch`` pin a loaded blueprint carries is saved as a branch
+    while the user leaves the ref alone; a ref the user changes is saved as a
+    commit, as before.
+    """
+
+    _SALISH = (
+        Path(__file__).resolve().parents[4]
+        / "docs/developers/offline_nested_chain/forge_salish_off.yaml"
+    )
+
+    def _loaded(self) -> ForgeBlueprintWizard:
+        wiz = ForgeBlueprintWizard()
+        wiz.load_path.value = str(self._SALISH)
+        wiz._on_load_path(None)
+        assert wiz.config is not None, wiz.review_card.derived.value
+        return wiz
+
+    def test_an_unchanged_branch_pin_is_saved_as_a_branch(self):
+        wiz = self._loaded()
+        assert wiz.model_card.roms_ref.value == "claude/offline-0.18"
+        roms = wiz.config.code.roms
+        assert (roms.branch, roms.commit) == ("claude/offline-0.18", None)
+
+    def test_a_changed_ref_is_saved_as_a_commit(self):
+        wiz = self._loaded()
+        wiz.model_card.roms_ref.value = "v0.18.0"
+        wiz._rebuild()
+        assert wiz.config is not None, wiz.review_card.derived.value
+        roms = wiz.config.code.roms
+        assert (roms.branch, roms.commit) == (None, "v0.18.0")
+
+
 # ---------------------------------------------------------------------------
 # bgc_mode "cdr_lite": the BGC dropdown option, the carbonate sensitivities
 # group (cs_*), and the CDR panel's cdr_lite hint.

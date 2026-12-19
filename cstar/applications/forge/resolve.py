@@ -878,6 +878,7 @@ def build_forge_blueprint(
     bgc_mode: BgcMode | None = None,
     roms_ref: str | None = None,
     marbl_ref: str | None = None,
+    roms_ref_is_branch: bool = False,
     run_time_overrides: dict[str, Any] | None = None,
     compile_time_overrides: dict[str, Any] | None = None,
     dt: float | None = None,
@@ -921,7 +922,9 @@ def build_forge_blueprint(
     tag, or branch) for ``code.roms``/``code.marbl``. If ``None`` (the default),
     the ModelSpec's own pin is snapshotted verbatim; when set, the override is
     stored in ``commit`` with ``branch`` cleared (C-Star's CodeRepository treats
-    all three as the same checkout target). ``marbl_ref`` only takes effect when
+    all three as the same checkout target). ``roms_ref_is_branch`` stores a
+    ``roms_ref`` in ``branch`` instead, to keep a branch pin a loaded blueprint
+    carries. ``marbl_ref`` only takes effect when
     ``bgc_mode == "marbl"`` (otherwise ``code.marbl`` is not populated at all).
 
     ``use_pio`` is a per-run toggle mirroring ``bgc_mode``: it overwrites
@@ -1865,6 +1868,7 @@ def build_forge_blueprint(
         bgc_mode=bgc_mode,
         roms_ref=roms_ref,
         marbl_ref=marbl_ref,
+        roms_ref_is_branch=roms_ref_is_branch,
         application=application,
         roms_tools=roms_tools,
     )
@@ -2214,6 +2218,7 @@ def _build_code(
     bgc_mode: str = "marbl",
     roms_ref: str | None = None,
     marbl_ref: str | None = None,
+    roms_ref_is_branch: bool = False,
     application: str = DEFAULT_EMITTED_APPLICATION,
     roms_tools: PackagePin | None = None,
 ) -> Code:
@@ -2263,7 +2268,10 @@ def _build_code(
         # collapse to the same checkout_target downstream (C-Star CodeRepository), so
         # store the override in `commit` and clear `branch` to satisfy C-Star's
         # "exactly one of commit/branch" validator.
-        roms = CodeRepo(location=roms.location, commit=roms_ref, branch=None)
+        if roms_ref_is_branch:
+            roms = CodeRepo(location=roms.location, commit=None, branch=roms_ref)
+        else:
+            roms = CodeRepo(location=roms.location, commit=roms_ref, branch=None)
     # MARBL is a submodule of roms-marbl-gpu, and the GPU build uses no ParallelIO.
     separate_checkouts = application != GPU_APP_NAME
     pio = None
