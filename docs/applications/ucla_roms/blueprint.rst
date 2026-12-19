@@ -48,7 +48,8 @@ blueprint has these:
    online, ``carbonate_sensitivity`` (the ``ddic_dco2`` and ``ddic_dalk``
    files that an earlier MARBL run wrote as its ``_cdrgas`` output) and, for an
    offline run, ``offline_physics`` (the history or average output of an earlier
-   run on the same grid). An offline run sets ``offline_settings: {offline:
+   run on the same grid) and, with ``offline_settings.offline_flux_cor``,
+   ``offline_flux_correction`` (the one correction file). An offline run sets ``offline_settings: {offline:
    true}`` in ``namelist_overrides`` and pins the ucla-roms offline branch by
    branch name.
    List a long run's forcing in full: each run passes to ROMS only the files

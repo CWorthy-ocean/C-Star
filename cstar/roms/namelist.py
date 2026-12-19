@@ -3161,6 +3161,8 @@ class OfflineSettings(_NmlGroup):
     """Relaxation of the diagnosed zeta toward the saved one (1/s, >= 0)"""
     offline_bulk_frc: bool = Field(default=True)
     """Recompute rain and evaporation with the bulk formulas (needs surf_frc_type = 'bulk')"""
+    offline_read_swflx: bool = Field(default=False)
+    """T: read the saved rain minus evaporation (swflx, m/s) from frcfiles (not with offline_bulk_frc)"""
     offline_diagnostics: bool = Field(default=True)
     """Print the OFF-VOL and OFF-INV budgets every ninfo steps"""
     offline_flux_cor: bool = Field(default=False)
@@ -3234,6 +3236,8 @@ def offline_physics_variables(
         names.append("temp")
     if offline.offline_read_ts:
         names.append("salt")
+    if offline.offline_read_swflx:
+        names.append("swflx")
     return names
 
 
@@ -3465,10 +3469,16 @@ def offline_settings_problems(
             "with offline_flux_cor = true needs offline_zeta_mode = 'carry'",
         ),
         (
+            offline.offline_read_swflx and offline.offline_bulk_frc,
+            "with offline_read_swflx = true needs offline_bulk_frc = false: both "
+            "would set rain and evaporation (P - E); set offline_bulk_frc = false "
+            "or offline_read_swflx = false",
+        ),
+        (
             offline.offline_flux_cor and offline.offline_bulk_frc,
-            "with offline_flux_cor = true needs offline_bulk_frc = false: the flux "
-            "correction does not yet take rain and evaporation out of the saved "
-            "surface change",
+            "with offline_flux_cor = true needs offline_bulk_frc = false: the "
+            "correction is made for the P - E the driver uses, the saved one "
+            "(offline_read_swflx = true) or none, never the bulk recomputation",
         ),
         (
             nml.numerics_settings.adv_isoneutral,

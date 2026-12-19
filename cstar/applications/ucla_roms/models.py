@@ -168,7 +168,8 @@ class ForcingConfiguration(ConfiguredBaseModel):
     ``u``, ``v`` and ``AKs``; ``ubar`` and ``vbar`` unless
     ``offline_settings.offline_ubar_from_u``; ``temp`` with CDR-LiTE tracers or
     ``offline_settings.offline_bulk_frc``; ``salt`` with
-    ``offline_settings.offline_read_ts``. ROMS finds them by name in these files,
+    ``offline_settings.offline_read_ts``; ``swflx`` with
+    ``offline_settings.offline_read_swflx``. ROMS finds them by name in these files,
     which it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``
     in the namelist. The files must hold a record at or before the start of the
     run and one strictly after its end, on the time variable
@@ -178,6 +179,37 @@ class ForcingConfiguration(ConfiguredBaseModel):
     the namelist file. The ucla_roms_gpu application does not read them and
     refuses them.
     """
+
+    offline_flux_correction: Dataset | None = Field(
+        default=None, validate_default=False
+    )
+    """The flux-correction file of an offline run with ``offline_settings.offline_flux_cor``.
+
+    Made by the flux-correction tool for this run's ``dt``, start and physics: the
+    variables ``du_cor0``, ``du_cor1``, ``du_cor2``, ``dv_cor0``, ``dv_cor1`` and
+    ``dv_cor2`` on ``cor_time`` (seconds, hours or days per its ``units``), and the
+    global attributes ``dt`` and ``swflx_source``. ROMS reads it through
+    ``frcfiles``, and exactly one file may hold ``du_cor0``, so at most one entry is
+    accepted. Requires ``offline_settings.offline_flux_cor = .true.`` in the
+    namelist, and that setting requires this file. The file must hold a record at or
+    before the start of the run and one at or after its end. The ucla_roms_gpu
+    application does not read it and refuses it.
+    """
+
+    @model_validator(mode="after")
+    def _validate_offline_flux_correction(self) -> "ForcingConfiguration":
+        """Refuse more than one correction file: ROMS reads exactly one."""
+        if (
+            self.offline_flux_correction is not None
+            and len(self.offline_flux_correction) > 1
+        ):
+            msg = (
+                "forcing.offline_flux_correction lists "
+                f"{len(self.offline_flux_correction)} files, but ROMS reads exactly "
+                "one file holding du_cor0: list the one correction file for this run"
+            )
+            raise ValueError(msg)
+        return self
 
 
 class ROMSCompositeCodeRepository(ConfiguredBaseModel):

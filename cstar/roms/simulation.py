@@ -32,6 +32,7 @@ from cstar.applications.ucla_roms.adapter import (
     InitialConditionAdapter,
     MARBLAdapter,
     NestingInfoAdapter,
+    OfflineFluxCorrectionAdapter,
     OfflinePhysicsAdapter,
     PIOAdapter,
     RiverForcingAdapter,
@@ -139,6 +140,14 @@ from cstar.roms.forcing_window import (
 from cstar.roms.input_dataset import (
     CARBONATE_SENSITIVITY_REMEDY,
     CARBONATE_SENSITIVITY_VARIABLES,
+    OFFLINE_FLUX_COR_DT_ATTRIBUTE,
+    OFFLINE_FLUX_COR_DT_TOLERANCE,
+    OFFLINE_FLUX_COR_STEP_TOLERANCE,
+    OFFLINE_FLUX_COR_TIME_VARIABLE,
+    OFFLINE_FLUX_COR_VARIABLES,
+    OFFLINE_SWFLX_SOURCE_ATTRIBUTE,
+    OFFLINE_SWFLX_SOURCE_NONE,
+    OFFLINE_SWFLX_SOURCE_SAVED_PREFIX,
     RecordedReferenceDate,
     ROMSBoundaryForcing,
     ROMSCarbonateSensitivity,
@@ -148,6 +157,7 @@ from cstar.roms.input_dataset import (
     ROMSInputDataset,
     ROMSModelGrid,
     ROMSNestingInfo,
+    ROMSOfflineFluxCorrection,
     ROMSOfflinePhysics,
     ROMSRiverForcing,
     ROMSSurfaceForcing,
@@ -158,6 +168,7 @@ from cstar.roms.input_dataset import (
     netcdf_dimension_size,
     netcdf_variable_names,
     read_netcdf_header,
+    read_time_axis,
 )
 from cstar.roms.namelist import (
     OFFLINE_TIME_NAME_DEFAULT,
@@ -210,7 +221,8 @@ if TYPE_CHECKING:
     from cstar.base.external_codebase import ExternalCodeBase
     from cstar.execution.file_system import JobFileSystemManager
     from cstar.execution.handler import ExecutionHandler
-    from cstar.roms.namelist import RomsNamelistV0_17_0
+    from cstar.roms.input_dataset import NetcdfHeader
+    from cstar.roms.namelist import OfflineSettings, RomsNamelistV0_17_0
 
 
 MAKE_OPTION_YES: Final[str] = "yes"
@@ -479,6 +491,9 @@ class ROMSSimulation(Simulation):
         List of carbonate sensitivity datasets read by a CDR-LiTE build.
     offline_physics : list[ROMSOfflinePhysics]
         List of saved-physics datasets an offline run reads.
+    offline_flux_correction : list[ROMSOfflineFluxCorrection]
+        The flux-correction file of an offline run with
+        ``offline_settings.offline_flux_cor`` (at most one).
     exe_path : Path
         Path to the compiled ROMS executable.
     partitioned_files : List[Path]
@@ -539,6 +554,7 @@ class ROMSSimulation(Simulation):
         forcing_corrections: list["ROMSForcingCorrections"] | None = None,
         carbonate_sensitivity: list["ROMSCarbonateSensitivity"] | None = None,
         offline_physics: list["ROMSOfflinePhysics"] | None = None,
+        offline_flux_correction: list["ROMSOfflineFluxCorrection"] | None = None,
         use_pio: bool = False,
         pio_codebase: Optional["PIOExternalCodeBase"] = None,
         auto_tiling: bool = False,
@@ -599,6 +615,9 @@ class ROMSSimulation(Simulation):
         offline_physics : list[ROMSOfflinePhysics], optional
             List of saved-physics datasets (the history or average output of an
             earlier run) for an offline run.
+        offline_flux_correction : list[ROMSOfflineFluxCorrection], optional
+            The flux-correction file of an offline run with
+            ``offline_settings.offline_flux_cor``.
         use_pio : bool, optional
             If True, ROMS uses the ParallelIO library for input/output, reading and
             writing joined files directly: input datasets are not partitioned and
@@ -628,6 +647,8 @@ class ROMSSimulation(Simulation):
             If `carbonate_sensitivity` is not a list of `ROMSCarbonateSensitivity`
             instances.
             If `offline_physics` is not a list of `ROMSOfflinePhysics` instances.
+            If `offline_flux_correction` is not a list of `ROMSOfflineFluxCorrection`
+            instances.
         ValueError
             If `pio_codebase` is provided but `use_pio` is False.
             If `auto_tiling` is True but `use_pio` is False.
@@ -697,6 +718,13 @@ class ROMSSimulation(Simulation):
 
         self._validate_input(offline_physics, typecheck=ROMSOfflinePhysics)
         self.offline_physics = [] if offline_physics is None else offline_physics
+
+        self._validate_input(
+            offline_flux_correction, typecheck=ROMSOfflineFluxCorrection
+        )
+        self.offline_flux_correction = (
+            [] if offline_flux_correction is None else offline_flux_correction
+        )
 
         self.marbl_codebase = marbl_codebase
 
@@ -1062,6 +1090,7 @@ class ROMSSimulation(Simulation):
                     self.forcing_corrections,
                     self.carbonate_sensitivity,
                     self.offline_physics,
+                    self.offline_flux_correction,
                 ),
             )
         ]
@@ -1069,21 +1098,23 @@ class ROMSSimulation(Simulation):
     def _time_name(
         self, inp: ROMSInputDataset, nml: "RomsNamelistBase | None" = None
     ) -> str | None:
-        """The time variable ROMS reads `inp` against, if the namelist names it.
+        """The time variable ROMS reads `inp` against by its units, if it has one
+        (`ROMSInputDataset.units_time_name`).
 
-        Only a dataset with `time_name_from_namelist` has one
-        (`offline_settings.offline_time_name`). Files are windowed before the
-        runtime namelist is fetched, so without `nml` the name comes from
-        `namelist_overrides`, else the default; a name set only in the namelist
-        file is not seen there, and `_validate_forcing_coverage` reads the files
-        again against it.
+        The saved physics is read on `offline_settings.offline_time_name`. Files are
+        windowed before the runtime namelist is fetched, so without `nml` that name
+        comes from `namelist_overrides`, else the default; a name set only in the
+        namelist file is not seen there, and `_validate_forcing_coverage` reads the
+        files again against it.
         """
-        if not inp.time_name_from_namelist:
-            return None
         if nml is None:
-            return offline_time_name(self.namelist_overrides)
-        group = offline_settings_of(nml)
-        return OFFLINE_TIME_NAME_DEFAULT if group is None else group.offline_time_name
+            physics_name = offline_time_name(self.namelist_overrides)
+        else:
+            group = offline_settings_of(nml)
+            physics_name = (
+                OFFLINE_TIME_NAME_DEFAULT if group is None else group.offline_time_name
+            )
+        return inp.units_time_name(physics_name)
 
     def _dataset_file_times(
         self, inp: ROMSInputDataset, nml: "RomsNamelistBase | None" = None
@@ -1843,6 +1874,7 @@ class ROMSSimulation(Simulation):
                 *self.forcing_corrections,
                 *self.carbonate_sensitivity,
                 *self.offline_physics,
+                *self.offline_flux_correction,
             ]
             if x is not None
         ]
@@ -2042,6 +2074,18 @@ class ROMSSimulation(Simulation):
                 ROMSOfflinePhysics(**op_kwargs) for op_kwargs in offline_physics_entries
             ]
 
+        # Construct any ROMSOfflineFluxCorrection instances:
+        offline_flux_correction_entries = simulation_dict.get(
+            "offline_flux_correction", []
+        )
+        if isinstance(offline_flux_correction_entries, dict):
+            offline_flux_correction_entries = [offline_flux_correction_entries]
+        if len(offline_flux_correction_entries) > 0:
+            simulation_kwargs["offline_flux_correction"] = [
+                ROMSOfflineFluxCorrection(**fc_kwargs)
+                for fc_kwargs in offline_flux_correction_entries
+            ]
+
         return cls(**simulation_kwargs)
 
     def to_dict(self) -> dict:
@@ -2123,6 +2167,10 @@ class ROMSSimulation(Simulation):
         if len(self.offline_physics) > 0:
             simulation_dict["offline_physics"] = [
                 op.to_dict() for op in self.offline_physics
+            ]
+        if len(self.offline_flux_correction) > 0:
+            simulation_dict["offline_flux_correction"] = [
+                fc.to_dict() for fc in self.offline_flux_correction
             ]
 
         return simulation_dict
@@ -2217,6 +2265,7 @@ class ROMSSimulation(Simulation):
             forcing_corrections=ForcingCorrectionAdapter(bp).adapt(),
             carbonate_sensitivity=CarbonateSensitivityAdapter(bp).adapt(),
             offline_physics=OfflinePhysicsAdapter(bp).adapt(),
+            offline_flux_correction=OfflineFluxCorrectionAdapter(bp).adapt(),
             boundary_forcing=BoundaryForcingAdapter(bp).adapt(),
             surface_forcing=SurfaceForcingAdapter(bp).adapt(),
             cdr_forcing=CdrForcingAdapter(bp).adapt(),
@@ -2768,7 +2817,7 @@ class ROMSSimulation(Simulation):
 
         # Everything the check reads is staged now: fail before `build()` compiles.
         self._validate_carbonate_sensitivity_inputs()
-        self._validate_offline_physics_inputs()
+        self._validate_offline_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
         self._validate_nesting_prefixes()
@@ -3029,7 +3078,7 @@ class ROMSSimulation(Simulation):
         if not problems:
             try:
                 self._validate_carbonate_sensitivity_inputs()
-                self._validate_offline_physics_inputs()
+                self._validate_offline_inputs()
             except self._ATTACH_COMPONENT_ERRORS as e:
                 problems.append(str(e))
 
@@ -4642,7 +4691,7 @@ class ROMSSimulation(Simulation):
         """
         self._validate_reference_dates()
         self._validate_carbonate_sensitivity_inputs()
-        self._validate_offline_physics_inputs()
+        self._validate_offline_inputs()
         self._validate_river_count()
         self._validate_forcing_coverage()
         self._validate_nesting_prefixes()
@@ -4865,13 +4914,15 @@ class ROMSSimulation(Simulation):
             )
         raise ValueError(f"{message} {CARBONATE_SENSITIVITY_REMEDY}")
 
-    def _offline_physics_header_paths(self) -> list[Path]:
-        """One file per `offline_physics` dataset whose header can be read: the
-        staged copy (its first piece), else a local source file. Empty if any
-        dataset has neither, since then the files cannot be judged together.
+    def _offline_header_paths(
+        self, datasets: "Sequence[ROMSInputDataset]"
+    ) -> list[Path]:
+        """One file per dataset whose header can be read: the staged copy (its
+        first piece), else a local source file. Empty if any dataset has neither,
+        since then the files cannot be judged together.
         """
         paths: list[Path] = []
-        for inp in self.offline_physics:
+        for inp in datasets:
             if inp.exists_locally and (staged := inp._working_copy_files()):
                 paths.append(staged[0])
                 continue
@@ -4884,22 +4935,19 @@ class ROMSSimulation(Simulation):
             paths.append(Path(first.location))
         return paths
 
-    def _validate_offline_physics_inputs(self) -> None:
-        """Refuse an offline run whose saved physics does not fit its namelist.
+    def _validate_offline_inputs(self) -> None:
+        """Refuse an offline run whose saved physics or flux correction does not
+        fit its namelist.
 
         Reads the namelist (with `namelist_overrides`) and the headers of the
-        physics files, never their data. Refuses
+        offline files, never their data. Refuses
 
         - an offline namelist (`is_offline`) without `offline_physics`, and
           `offline_physics` with a namelist that is not offline;
-        - a physics file without the namelist's `offline_time_name`, or whose
-          units ROMS stops on (`days_per_unit`);
-        - physics files that together lack a variable ROMS reads
-          (`offline_physics_variables`);
-        - physics files whose recorded ``settings`` advect tracers differently
-          from this namelist (`OFFLINE_ADVECTION_KEYS`): the offline tracers must
-          be advected as the online run advected them. Without the attribute, or
-          a key in it, one warning says the settings were not compared.
+        - ``offline_flux_cor = .true.`` without `offline_flux_correction`, and a
+          correction file (or more than one) with a namelist that does not read
+          it (`_validate_offline_physics_files`,
+          `_validate_offline_flux_correction_file` check the files themselves).
 
         The file checks read each dataset's staged copy, else its local source;
         they are skipped if a dataset has neither.
@@ -4911,6 +4959,7 @@ class ROMSSimulation(Simulation):
         """
         if (
             not self.offline_physics
+            and not self.offline_flux_correction
             and "offline_settings"
             not in self._namelist_schema_and_source()[0].model_fields
         ):
@@ -4939,10 +4988,65 @@ class ROMSSimulation(Simulation):
                 "offline-physics-from directive)."
             )
         group = offline_settings_of(nml)
+        flux_cor = group is not None and offline and group.offline_flux_cor
+        if flux_cor != bool(self.offline_flux_correction):
+            if flux_cor:
+                raise ValueError(
+                    "The namelist sets offline_settings.offline_flux_cor = .true., "
+                    "but the blueprint lists no forcing.offline_flux_correction: "
+                    "ROMS needs exactly one file in frcfiles holding du_cor0. List "
+                    "the correction file made for this run in "
+                    "forcing.offline_flux_correction, or set "
+                    "offline_settings.offline_flux_cor = false in namelist_overrides."
+                )
+            reason = (
+                "the namelist is not an offline run (offline_settings.offline is "
+                "not .true.)"
+                if not offline
+                else "the namelist does not set offline_settings.offline_flux_cor "
+                "= .true."
+            )
+            raise ValueError(
+                f"The blueprint lists forcing.offline_flux_correction, but {reason}, "
+                "so ROMS would not read it. Set offline_settings.offline_flux_cor = "
+                "true in namelist_overrides, or remove "
+                "forcing.offline_flux_correction."
+            )
+        if len(self.offline_flux_correction) > 1:
+            raise ValueError(
+                f"The run lists {len(self.offline_flux_correction)} flux-correction "
+                "files, but ROMS reads exactly one file holding du_cor0: list the "
+                "one correction file made for this run."
+            )
         if group is None or not offline:
             return
 
-        files = self._offline_physics_header_paths()
+        self._validate_offline_physics_files(nml, group)
+        if flux_cor:
+            self._validate_offline_flux_correction_file(nml, group)
+
+    def _validate_offline_physics_files(
+        self, nml: RomsNamelistBase, group: "OfflineSettings"
+    ) -> None:
+        """Refuse saved physics files that do not fit the offline namelist `nml`.
+
+        Refuses
+
+        - a physics file without the namelist's `offline_time_name`, or whose
+          units ROMS stops on (`days_per_unit`);
+        - physics files that together lack a variable ROMS reads
+          (`offline_physics_variables`);
+        - physics files whose recorded ``settings`` advect tracers differently
+          from this namelist (`OFFLINE_ADVECTION_KEYS`): the offline tracers must
+          be advected as the online run advected them. Without the attribute, or
+          a key in it, one warning says the settings were not compared.
+
+        Raises
+        ------
+        ValueError
+            If any of the above holds; the message says what to change.
+        """
+        files = self._offline_header_paths(self.offline_physics)
         if not files:
             return
         time_name = group.offline_time_name
@@ -4964,9 +5068,9 @@ class ROMSSimulation(Simulation):
                 problems.append(
                     f"{path.name} has no time variable {time_name!r}, which ROMS "
                     "reads the saved physics on (set offline_settings.offline_time_name "
-                    "in namelist_overrides to the file's time variable; flux-correction "
-                    "files, on cor_time, are not supported in forcing.offline_physics "
-                    "yet)"
+                    "in namelist_overrides to the file's time variable; a "
+                    "flux-correction file, on cor_time, belongs in "
+                    "forcing.offline_flux_correction)"
                 )
                 continue
             units = header.variables[time_name].get("units")
@@ -4996,7 +5100,7 @@ class ROMSSimulation(Simulation):
                 f"hold no {', '.join(missing)}, which ROMS reads by name from "
                 "frcfiles. Use the history or average output of an online run "
                 "that writes them, or set offline_settings.offline_ubar_from_u, "
-                "offline_bulk_frc or offline_read_ts to match the files."
+                "offline_bulk_frc, offline_read_ts or offline_read_swflx to match the files."
             )
 
         settings = headers[0].attributes.get(ONLINE_SETTINGS_ATTRIBUTE)
@@ -5024,6 +5128,217 @@ class ROMSSimulation(Simulation):
                 f"{not_compared}the {ONLINE_SETTINGS_ATTRIBUTE!r} attribute of "
                 f"{files[0].name} does not hold {', '.join(unknown)}."
             )
+
+    def _validate_offline_flux_correction_file(
+        self, nml: RomsNamelistBase, group: "OfflineSettings"
+    ) -> None:
+        """Refuse a flux-correction file ROMS would stop on, or that does not fit
+        this run (ucla-roms ``init_offline_flux_cor`` and ``set_offline_flux_cor``).
+
+        Reads the header and the one-dimensional ``cor_time``. Refuses
+
+        - a file without ``du_cor0`` to ``dv_cor2`` or ``cor_time``, or with
+          ``cor_time`` units ROMS does not read (`days_per_unit`);
+        - a global ``dt`` that is missing or differs from `time_stepping.dt` by
+          more than `OFFLINE_FLUX_COR_DT_TOLERANCE`;
+        - a ``swflx_source`` that is neither ``none`` nor ``saved:...``, ``none``
+          with ``offline_read_swflx`` and ``saved:...`` without it (a missing one
+          only logs a warning, as ROMS only prints a note);
+        - ``cor_time`` records that do not cover the run, or do not lie a whole
+          number of steps from its start (`_flux_correction_step_problems`).
+
+        Parameters
+        ----------
+        nml : RomsNamelistBase
+            The composed offline namelist.
+        group : OfflineSettings
+            Its offline settings.
+
+        Raises
+        ------
+        ValueError
+            If any of the above holds; the message says what to change.
+        """
+        files = self._offline_header_paths(self.offline_flux_correction)
+        if not files:
+            return
+        path = files[0]
+        try:
+            header = read_netcdf_header(path)
+        except (OSError, ValueError) as err:
+            self.log.warning(
+                f"Could not read the header of {path.name}: {err}. The offline flux "
+                "correction was not checked."
+            )
+            return
+
+        dt = nml.time_stepping.dt
+        problems: list[str] = []
+        missing = [
+            name
+            for name in (*OFFLINE_FLUX_COR_VARIABLES, OFFLINE_FLUX_COR_TIME_VARIABLE)
+            if name not in header.variables
+        ]
+        if missing:
+            problems.append(
+                f"it holds no {', '.join(missing)}, which ROMS reads by name"
+            )
+        if OFFLINE_FLUX_COR_TIME_VARIABLE in header.variables:
+            units = header.variables[OFFLINE_FLUX_COR_TIME_VARIABLE].get("units")
+            if days_per_unit(units) is None:
+                found = "no units attribute" if units is None else f"units {units!r}"
+                problems.append(
+                    f"{OFFLINE_FLUX_COR_TIME_VARIABLE} has {found}, and ROMS stops "
+                    "unless they begin 'second', 'hour' or 'day' (lower case)"
+                )
+        made_for = header.attributes.get(OFFLINE_FLUX_COR_DT_ATTRIBUTE)
+        if made_for is None:
+            problems.append(
+                f"it has no global attribute {OFFLINE_FLUX_COR_DT_ATTRIBUTE!r}, which "
+                "ROMS compares with the run's time step and stops without"
+            )
+        else:
+            try:
+                differs = abs(float(made_for) - dt) > OFFLINE_FLUX_COR_DT_TOLERANCE
+            except (TypeError, ValueError):
+                differs = True
+            if differs:
+                problems.append(
+                    f"it was made for {OFFLINE_FLUX_COR_DT_ATTRIBUTE} = {made_for} s, "
+                    f"but this run's time_stepping.dt is {dt} s, and ROMS stops on "
+                    "a difference: make the correction again for this dt, or set dt "
+                    "to the file's"
+                )
+        problems += self._swflx_source_problems(header, group)
+        if problems:
+            raise ValueError(
+                f"The offline flux correction {path.name} cannot be used by ROMS: "
+                + "; ".join(problems)
+                + ". Use the correction file made for this run by the "
+                "flux-correction tool."
+            )
+        if step_problems := self._flux_correction_step_problems(path, nml):
+            raise ValueError(
+                f"The offline flux correction {path.name} does not fit this run: "
+                + "; ".join(step_problems)
+                + ". Make the correction again for this run's start, end and dt."
+            )
+
+    def _swflx_source_problems(
+        self, header: "NetcdfHeader", group: "OfflineSettings"
+    ) -> list[str]:
+        """What ROMS would stop on in a correction file's ``swflx_source`` given
+        ``offline_read_swflx``; a missing attribute only logs a warning, as ROMS
+        only prints a note.
+        """
+        source = header.attributes.get(OFFLINE_SWFLX_SOURCE_ATTRIBUTE)
+        if source is None:
+            self.log.warning(
+                f"The offline flux correction has no {OFFLINE_SWFLX_SOURCE_ATTRIBUTE!r} "
+                "attribute, so ROMS cannot tell which rain minus evaporation it was "
+                f"made for: check that it matches offline_read_swflx = "
+                f"{str(group.offline_read_swflx).lower()}."
+            )
+            return []
+        text = str(source)
+        if text == OFFLINE_SWFLX_SOURCE_NONE:
+            if group.offline_read_swflx:
+                return [
+                    f"{OFFLINE_SWFLX_SOURCE_ATTRIBUTE} = {text!r} says it was made for "
+                    "P - E = 0, and ROMS stops with offline_read_swflx = true: make "
+                    "the correction with the saved swflx, or set "
+                    "offline_read_swflx = false"
+                ]
+        elif text.startswith(OFFLINE_SWFLX_SOURCE_SAVED_PREFIX):
+            if not group.offline_read_swflx:
+                return [
+                    f"{OFFLINE_SWFLX_SOURCE_ATTRIBUTE} = {text!r} says it was made "
+                    "with the saved swflx, and ROMS stops with offline_read_swflx = "
+                    "false: set offline_read_swflx = true (and offline_bulk_frc = "
+                    "false), or make the correction for P - E = 0"
+                ]
+        else:
+            return [
+                f"{OFFLINE_SWFLX_SOURCE_ATTRIBUTE} = {text!r} is neither "
+                f"{OFFLINE_SWFLX_SOURCE_NONE!r} nor starts "
+                f"{OFFLINE_SWFLX_SOURCE_SAVED_PREFIX!r}, and ROMS stops on it"
+            ]
+        return []
+
+    def _flux_correction_step_problems(
+        self, path: Path, nml: RomsNamelistBase
+    ) -> list[str]:
+        """What ROMS would stop on in the ``cor_time`` records of the run's window.
+
+        The records are placed like ROMS places them: raw values by their units
+        (`TimeAxis.in_days`) on the namelist ``reference_date``, never on a
+        reference date the file records (the tool that writes correction files
+        records none). Returns a message for
+
+        - no record at or before ROMS's start (it stops at start-up), and none at
+          or after the run's end (it stops at the last steps; a closing record
+          exactly at the end suffices);
+        - a record the steps meet, from the last at or before the start through the
+          first at or after the end, that lies off the step grid, that is not a
+          whole number of steps (to `OFFLINE_FLUX_COR_STEP_TOLERANCE`) from the start
+          of the run: ROMS stops mid-run on it.
+
+        Returns
+        -------
+        list[str]
+            The messages; empty when the run is fine, or cannot be judged: no start,
+            end or positive ``dt``, or a time axis that cannot be read or whose units
+            ROMS does not read (the header check reports those).
+        """
+        start = self._roms_start() or self.start_date
+        dt = nml.time_stepping.dt
+        if start is None or self.start_date is None or self.end_date is None or dt <= 0:
+            return []
+        self._derive_ntimes(nml)
+        ntimes = nml.time_stepping.ntimes
+        try:
+            axis = read_time_axis(path, OFFLINE_FLUX_COR_TIME_VARIABLE)
+            if axis is None:
+                return []
+            days = axis.in_days().values
+            year, month, day = nml.reference_date
+            epoch = datetime(year, month, day)
+            offsets = sorted(
+                (epoch + timedelta(days=v) - start).total_seconds() / dt for v in days
+            )
+        except (OSError, ValueError, OverflowError):
+            return []
+        if not offsets:
+            return []
+        tol = OFFLINE_FLUX_COR_STEP_TOLERANCE
+        end = start + timedelta(seconds=ntimes * dt)
+        problems: list[str] = []
+        before = [o for o in offsets if o <= tol]
+        after = [o for o in offsets if o >= ntimes - tol]
+        if not before:
+            problems.append(
+                f"it has no record at or before the start of the run "
+                f"({start:%Y-%m-%d %H:%M:%S}; the first is "
+                f"{start + timedelta(seconds=offsets[0] * dt):%Y-%m-%d %H:%M:%S}), "
+                "and ROMS stops at start-up"
+            )
+        if not after:
+            problems.append(
+                f"it has no record at or after the end of the run "
+                f"({end:%Y-%m-%d %H:%M:%S}; the last is "
+                f"{start + timedelta(seconds=offsets[-1] * dt):%Y-%m-%d %H:%M:%S}), "
+                "and ROMS stops at its last steps"
+            )
+        lower = before[-1] if before else offsets[0]
+        upper = after[0] if after else offsets[-1]
+        problems += [
+            f"the record at {start + timedelta(seconds=o * dt):%Y-%m-%d %H:%M:%S} "
+            f"lies {o:.6f} steps from the start of the run, and ROMS stops mid-run "
+            "('the correction file does not match this run's start time or dt')"
+            for o in offsets
+            if lower <= o <= upper and abs(o - round(o)) > tol
+        ]
+        return problems
 
     def _validate_river_count(self) -> None:
         """Ensure `river_frc_settings.nriv` (effective value, after
@@ -5130,8 +5445,8 @@ class ROMSSimulation(Simulation):
         if not staged:
             return
 
-        # offline physics are placed on a time name the namelist file may set
-        if not any(inp.time_name_from_namelist for inp in staged) and not any(
+        # offline inputs are placed on a time name the namelist file may set
+        if not any(self._time_name(inp) is not None for inp in staged) and not any(
             (t := self._dataset_file_times(inp)) is not None
             and t.placeable
             and not t.cyclic

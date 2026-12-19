@@ -2966,6 +2966,11 @@ OFFLINE_STOPS = [
         id="flux_cor_with_bulk_frc",
     ),
     pytest.param(
+        {"offline_settings": {"offline": True, "offline_read_swflx": True}},
+        "offline_read_swflx = true needs offline_bulk_frc = false",
+        id="read_swflx_with_bulk_frc",
+    ),
+    pytest.param(
         {"numerics_settings": {"adv_isoneutral": True}},
         "adv_isoneutral",
         id="adv_isoneutral",
@@ -2986,6 +2991,27 @@ OFFLINE_STOPS = [
         id="passive_mpdata",
     ),
 ]
+
+
+def test_offline_read_swflx_is_a_key_that_round_trips_and_stops_only_with_bulk(
+    tmp_path,
+):
+    """`offline_read_swflx` defaults off, is written and read back, and is refused only
+    together with `offline_bulk_frc`.
+    """
+    assert OfflineSettings().offline_read_swflx is False
+    data = _offline_namelist(
+        offline_settings={
+            "offline": True,
+            "offline_bulk_frc": False,
+            "offline_read_swflx": True,
+        }
+    )
+    nml = RomsNamelistOfflineV0_18_0.model_validate(data)
+    out = tmp_path / "roms.in"
+    nml.write(out)
+    assert f90nml.read(str(out))["offline_settings"]["offline_read_swflx"] is True
+    assert offline_settings_problems(nml.offline_settings, nml) == []
 
 
 def _offline_case(changes: dict, *, offline: bool) -> dict:

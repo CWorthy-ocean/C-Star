@@ -217,6 +217,19 @@ class TestDatasets:
         with pytest.raises(ValidationError, match="no offline mode"):
             UclaRomsGpuBlueprint.model_validate(template_dict)
 
+    def test_offline_flux_correction_is_rejected(
+        self, template_dict: dict[str, t.Any]
+    ) -> None:
+        """The correction file is read only by the offline branch, so it is refused."""
+        template_dict["forcing"]["offline_flux_correction"] = {
+            "data": [{"location": "https://example.com/cor.nc"}]
+        }
+
+        with pytest.raises(
+            ValidationError, match="offline_flux_correction.*no offline mode"
+        ):
+            UclaRomsGpuBlueprint.model_validate(template_dict)
+
     def test_whole_file_datasets_are_accepted(
         self, template_dict: dict[str, t.Any]
     ) -> None:

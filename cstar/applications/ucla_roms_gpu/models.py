@@ -192,12 +192,13 @@ class UclaRomsGpuBlueprint(Blueprint):
         if (release := _parse_gpu_release(ref)) is not None:
             check_supported_gpu_release(release, ref)
 
-        if self.forcing.offline_physics is not None:
-            msg = (
-                "forcing.offline_physics is read by the ucla-roms offline branch; "
-                "the GPU model has no offline mode"
-            )
-            raise ValueError(msg)
+        for offline_field in ("offline_physics", "offline_flux_correction"):
+            if getattr(self.forcing, offline_field) is not None:
+                msg = (
+                    f"forcing.{offline_field} is read by the ucla-roms offline "
+                    "branch; the GPU model has no offline mode"
+                )
+                raise ValueError(msg)
 
         if partitioned := self._partitioned_datasets():
             msg = (

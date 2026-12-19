@@ -16,6 +16,7 @@ from cstar.applications.ucla_roms.adapter import (
     CarbonateSensitivityAdapter,
     GridAdapter,
     InitialConditionAdapter,
+    OfflineFluxCorrectionAdapter,
     OfflinePhysicsAdapter,
     PIOAdapter,
 )
@@ -852,6 +853,76 @@ class TestOfflinePhysics:
                 source_np_xi=n_x,
                 source_np_eta=n_y,
             ),
+        ]
+
+
+class TestOfflineFluxCorrection:
+    """Tests for the `forcing.offline_flux_correction` field and its adapter."""
+
+    @pytest.fixture
+    def with_correction(self, complete_blueprint_dict) -> dict[str, Any]:
+        """The complete blueprint with one offline flux-correction file."""
+        complete_blueprint_dict["forcing"]["offline_flux_correction"] = {
+            "documentation": "correction for the online run",
+            "data": [
+                {
+                    "location": "https://example.com/cor.1.000.nc",
+                    "hash": "abc",
+                    "partitioned": True,
+                }
+            ],
+        }
+        return complete_blueprint_dict
+
+    def test_published_schema_has_the_field(self):
+        repo_root = Path(cstar.__file__).resolve().parents[1]
+        published = repo_root / "docs/schemas/bp/ucla_roms/ucla_roms_schema.4.1.0.json"
+        assert "offline_flux_correction" in published.read_text()
+
+    def test_defaults_to_none(self, complete_blueprint_dict):
+        bp = UclaRomsBlueprint.model_validate(complete_blueprint_dict)
+        assert bp.forcing.offline_flux_correction is None
+        assert "offline_flux_correction" not in model_to_yaml(bp)
+        assert OfflineFluxCorrectionAdapter(bp).adapt() is None
+
+    def test_round_trips(self, with_correction):
+        bp = UclaRomsBlueprint.model_validate(with_correction)
+        assert bp.forcing.offline_flux_correction is not None
+
+        reloaded = UclaRomsBlueprint.model_validate(yaml.safe_load(model_to_yaml(bp)))
+
+        assert (
+            reloaded.forcing.offline_flux_correction
+            == bp.forcing.offline_flux_correction
+        )
+
+    def test_more_than_one_file_is_refused(self, with_correction):
+        """ROMS reads exactly one file holding `du_cor0`."""
+        with_correction["forcing"]["offline_flux_correction"]["data"].append(
+            {"location": "https://example.com/cor2.nc"}
+        )
+        with pytest.raises(ValidationError, match="exactly one file holding du_cor0"):
+            UclaRomsBlueprint.model_validate(with_correction)
+
+    def test_adapter_builds_the_dataset(self, with_correction):
+        bp = UclaRomsBlueprint.model_validate(with_correction)
+        n_x, n_y = bp.partitioning.n_procs_x, bp.partitioning.n_procs_y
+
+        with mock.patch(
+            "cstar.applications.ucla_roms.adapter.ROMSOfflineFluxCorrection"
+        ) as mock_dataset:
+            datasets = OfflineFluxCorrectionAdapter(bp).adapt()
+
+        assert datasets == [mock_dataset.return_value]
+        assert mock_dataset.call_args_list == [
+            mock.call(
+                location="https://example.com/cor.1.000.nc",
+                file_hash="abc",
+                start_date=None,
+                end_date=None,
+                source_np_xi=n_x,
+                source_np_eta=n_y,
+            )
         ]
 
 

@@ -2,3 +2,4 @@ The ``ucla_roms`` blueprint (schema 4.1.0) gains an optional ``forcing.offline_p
 - The ``offline-physics-from`` workplan directive fills it from an earlier step's history (the default) or average output, or from a path.
 - Before the run starts, C-Star refuses physics without a record at or before the start and one after the end, without a variable or time units ROMS reads, or written with different tracer advection (``parabolic_splines``, ``passive_horizontal``, ``passive_vertical``).
 - C-Star also refuses ``offline_settings.offline = .true.`` without ``forcing.offline_physics`` and the reverse; the GPU blueprint (schema 2.0.2) refuses the field.
+- ``forcing.offline_flux_correction`` holds the one flux-correction file of a run with ``offline_settings.offline_flux_cor``; C-Star stages it, lists it in ``frcfiles``, and before the run refuses a file whose ``dt``, ``swflx_source``, variables, ``cor_time`` units or record times do not fit the run.

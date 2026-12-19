@@ -55,6 +55,7 @@ def _namelist(
     bulk: bool = False,
     read_ts: bool = False,
     ubar_from_u: bool = False,
+    read_swflx: bool = False,
 ) -> RomsNamelistOfflineV0_18_0:
     nml = RomsNamelistOfflineV0_18_0.read(EXAMPLE_OFFLINE_NAMELIST)
     # set directly: the check under test must not depend on the model's validators
@@ -62,6 +63,7 @@ def _namelist(
     nml.offline_settings.offline_bulk_frc = bulk
     nml.offline_settings.offline_read_ts = read_ts
     nml.offline_settings.offline_ubar_from_u = ubar_from_u
+    nml.offline_settings.offline_read_swflx = read_swflx
     return nml
 
 
@@ -82,7 +84,7 @@ def _check(sim: ROMSSimulation, nml: t.Any, *, cdr_lite: bool = False) -> mock.M
             return_value=(RomsNamelistOfflineV0_18_0, "test"),
         ),
     ):
-        sim._validate_offline_physics_inputs()
+        sim._validate_offline_inputs()
     return sim._log
 
 
@@ -124,6 +126,11 @@ class TestPureRules:
                 {"read_ts": True},
                 False,
                 ["zeta", "u", "v", "AKs", "ubar", "vbar", "salt"],
+            ),
+            (
+                {"read_swflx": True},
+                False,
+                ["zeta", "u", "v", "AKs", "ubar", "vbar", "swflx"],
             ),
         ],
     )
@@ -170,7 +177,7 @@ class TestNamelistAgreesWithPhysicsList:
         """The stub pins 0.16.0: it can never be offline, so nothing is read."""
         stub_romssimulation.offline_physics = []
         with mock.patch.object(ROMSSimulation, "_read_raw_namelist") as read:
-            stub_romssimulation._validate_offline_physics_inputs()
+            stub_romssimulation._validate_offline_inputs()
         read.assert_not_called()
 
     def test_neither_passes_and_reads_no_file(
@@ -207,9 +214,10 @@ class TestVariables:
             ({"bulk": True}, False, "temp"),
             ({}, True, "temp"),
             ({"read_ts": True}, False, "salt"),
+            ({"read_swflx": True}, False, "swflx"),
         ],
     )
-    def test_temp_and_salt_are_needed_when_read(
+    def test_temp_salt_and_swflx_are_needed_when_read(
         self,
         sim: ROMSSimulation,
         tmp_path: Path,

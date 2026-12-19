@@ -19,6 +19,7 @@ from cstar.roms.input_dataset import (
     ROMSInitialConditions,
     ROMSModelGrid,
     ROMSNestingInfo,
+    ROMSOfflineFluxCorrection,
     ROMSOfflinePhysics,
     ROMSRiverForcing,
     ROMSSurfaceForcing,
@@ -390,4 +391,25 @@ class OfflinePhysicsAdapter(
                 **_source_np(self.model, f.partitioned),
             )
             for f in self.model.forcing.offline_physics.data
+        ]
+
+
+class OfflineFluxCorrectionAdapter(
+    ModelAdapter[RomsInputsBlueprint, list[ROMSOfflineFluxCorrection]]
+):
+    """Create a ROMSOfflineFluxCorrection from a blueprint model."""
+
+    @t.override
+    def adapt(self) -> list[ROMSOfflineFluxCorrection] | None:
+        if self.model.forcing.offline_flux_correction is None:
+            return None
+        return [
+            ROMSOfflineFluxCorrection(
+                location=str(f.location),
+                file_hash=(f.hash if isinstance(f, models.VersionedResource) else None),
+                start_date=None,
+                end_date=None,
+                **_source_np(self.model, f.partitioned),
+            )
+            for f in self.model.forcing.offline_flux_correction.data
         ]

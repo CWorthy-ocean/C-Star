@@ -392,12 +392,24 @@ class ROMSInputDataset(InputDataset, ABC):
     """Set to False if the input dataset should not be partitioned."""
     label: ClassVar[str] = "input"
     """What this kind of dataset is called in log and error messages."""
-    time_name_from_namelist: ClassVar[bool] = False
-    """Whether ROMS reads this dataset against the time variable the namelist names
-    (`offline_settings.offline_time_name`), in seconds, hours or days, rather than against a
-    forcing time variable in days. Only the saved physics of an offline run is: its
-    time variable, ``ocean_time`` by default, is one the forcing-window logic
-    otherwise ignores, so it needs this to be windowed and checked."""
+
+    @classmethod
+    def units_time_name(cls, offline_time_name: str) -> str | None:
+        """The time variable ROMS reads this kind of dataset against by its
+        ``units`` (seconds, hours or days), rather than against a forcing time
+        variable in days.
+
+        None for the forcing datasets, which are windowed and checked on their own
+        forcing times. The inputs of an offline run have time variables the
+        forcing-window logic otherwise ignores, so they name them here.
+
+        Parameters
+        ----------
+        offline_time_name : str
+            The namelist's ``offline_settings.offline_time_name``, the time
+            variable of the saved physics.
+        """
+        return None
 
     def __init__(
         self,
@@ -1152,8 +1164,64 @@ class ROMSOfflinePhysics(ROMSInputDataset):
 
     label: ClassVar[str] = "offline physics"
     """What this dataset is called in log and error messages."""
-    time_name_from_namelist: ClassVar[bool] = True
-    """ROMS finds the records on `offline_settings.offline_time_name`."""
+
+    @classmethod
+    def units_time_name(cls, offline_time_name: str) -> str | None:
+        """ROMS finds the records on `offline_settings.offline_time_name`."""
+        return offline_time_name
+
+
+OFFLINE_FLUX_COR_TIME_VARIABLE: Final = "cor_time"
+"""The time variable of a flux-correction file, which ROMS reads by its ``units``."""
+
+OFFLINE_FLUX_COR_VARIABLES: Final = (
+    "du_cor0",
+    "du_cor1",
+    "du_cor2",
+    "dv_cor0",
+    "dv_cor1",
+    "dv_cor2",
+)
+"""The correction fields a flux-correction file holds."""
+
+OFFLINE_FLUX_COR_DT_ATTRIBUTE: Final = "dt"
+"""The global attribute of a flux-correction file with the time step (s) it was made for."""
+
+OFFLINE_SWFLX_SOURCE_ATTRIBUTE: Final = "swflx_source"
+"""The global attribute of a flux-correction file that says which rain minus
+evaporation it was made for."""
+
+OFFLINE_SWFLX_SOURCE_NONE: Final = "none"
+"""`OFFLINE_SWFLX_SOURCE_ATTRIBUTE` for a correction made for P - E = 0."""
+
+OFFLINE_SWFLX_SOURCE_SAVED_PREFIX: Final = "saved:"
+"""Starts `OFFLINE_SWFLX_SOURCE_ATTRIBUTE` for a correction made with the saved swflx."""
+
+
+OFFLINE_FLUX_COR_DT_TOLERANCE: Final = 1e-6
+"""How far (s) the ``dt`` of a flux-correction file may differ from the run's; ROMS's."""
+
+OFFLINE_FLUX_COR_STEP_TOLERANCE: Final = 1e-6
+"""How far (in time steps) a ``cor_time`` record may lie from a whole number of steps
+from the start of the run; ROMS's."""
+
+
+class ROMSOfflineFluxCorrection(ROMSInputDataset):
+    """The flux-correction file of an offline run (ucla-roms offline branch).
+
+    Made by the flux-correction tool for the run's time step, start and physics:
+    ``du_cor0`` to ``dv_cor2`` on ``cor_time``, read through the generic
+    `frcfiles` list. ROMS reads exactly one such file; like the saved physics it
+    is partitioned per rank.
+    """
+
+    label: ClassVar[str] = "offline flux correction"
+    """What this dataset is called in log and error messages."""
+
+    @classmethod
+    def units_time_name(cls, offline_time_name: str) -> str | None:
+        """ROMS finds the records on `cor_time`, whatever the saved physics' name."""
+        return OFFLINE_FLUX_COR_TIME_VARIABLE
 
 
 class ROMSRiverForcing(ROMSInputDataset):

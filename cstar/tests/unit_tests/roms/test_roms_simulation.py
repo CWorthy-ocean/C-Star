@@ -524,6 +524,7 @@ class TestROMSSimulationInitialization:
             ("boundary_forcing", "ROMSBoundaryForcing"),
             ("forcing_corrections", "ROMSForcingCorrections"),
             ("carbonate_sensitivity", "ROMSCarbonateSensitivity"),
+            ("offline_flux_correction", "ROMSOfflineFluxCorrection"),
         ],
     )
     def test_check_inputdataset_types(
@@ -6267,7 +6268,7 @@ class TestAttach:
         with pytest.raises(CstarExpectationFailed, match="no carbonate sensitivities"):
             sim.attach()
 
-    @mock.patch.object(ROMSSimulation, "_validate_offline_physics_inputs")
+    @mock.patch.object(ROMSSimulation, "_validate_offline_inputs")
     @mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs")
     @mock.patch.object(ROMSExternalCodeBase, "attach")
     @mock.patch.object(MARBLExternalCodeBase, "attach")
@@ -8406,7 +8407,7 @@ class TestForcingCoverage:
             mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs"),
             mock.patch.object(
                 ROMSSimulation,
-                "_validate_offline_physics_inputs",
+                "_validate_offline_inputs",
                 side_effect=ValueError("offline physics mismatch"),
             ) as mock_validate,
             pytest.raises(ValueError, match="offline physics mismatch"),
@@ -8426,7 +8427,7 @@ class TestForcingCoverage:
             mock.patch.object(ROMSSimulation, "_validate_carbonate_sensitivity_inputs"),
             mock.patch.object(
                 ROMSSimulation,
-                "_validate_offline_physics_inputs",
+                "_validate_offline_inputs",
                 side_effect=ValueError("offline physics mismatch"),
             ),
             pytest.raises(ValueError, match="offline physics mismatch"),

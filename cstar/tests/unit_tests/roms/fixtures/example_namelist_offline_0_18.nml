@@ -659,6 +659,7 @@ offline = .false.                    ! T: offline tracer run on saved physics
 offline_zeta_mode = 'diagnose'       ! 'diagnose' (saved zeta), 'carry' (zeta of the previous step) or 'read' (no budget)
 offline_relax_zeta = 0.0             ! Relaxation of the diagnosed zeta toward the saved one (1/s, >= 0)
 offline_bulk_frc = .true.            ! Recompute rain and evaporation with the bulk formulas (needs surf_frc_type = 'bulk')
+offline_read_swflx = .false.         ! T: read the saved rain minus evaporation (swflx, m/s) from frcfiles (not with offline_bulk_frc)
 offline_diagnostics = .true.         ! Print the OFF-VOL and OFF-INV budgets every ninfo steps
 offline_flux_cor = .false.           ! Add the barotropic flux correction du_cor0 from frcfiles (needs 'carry')
 offline_reuse_physics = .true.       ! Take the physics at n from the previous step's n+1, not read again (same result)

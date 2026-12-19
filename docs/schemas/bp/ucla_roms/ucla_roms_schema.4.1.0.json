@@ -259,7 +259,19 @@
                         }
                     ],
                     "default": null,
-                    "description": "The saved physics an offline run reads (ucla-roms offline branch).\n\nThe history or average output of an earlier run on the same grid: ``zeta``,\n``u``, ``v`` and ``AKs``; ``ubar`` and ``vbar`` unless\n``offline_settings.offline_ubar_from_u``; ``temp`` with CDR-LiTE tracers or\n``offline_settings.offline_bulk_frc``; ``salt`` with\n``offline_settings.offline_read_ts``. ROMS finds them by name in these files,\nwhich it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``\nin the namelist. The files must hold a record at or before the start of the\nrun and one strictly after its end, on the time variable\n``offline_settings.offline_time_name`` (``ocean_time``, in seconds, hours or days\nper its ``units``). Set ``offline_time_name`` in ``namelist_overrides``: C-Star\nwindows and checks the files on the name found there, not on one set only in\nthe namelist file. The ucla_roms_gpu application does not read them and\nrefuses them."
+                    "description": "The saved physics an offline run reads (ucla-roms offline branch).\n\nThe history or average output of an earlier run on the same grid: ``zeta``,\n``u``, ``v`` and ``AKs``; ``ubar`` and ``vbar`` unless\n``offline_settings.offline_ubar_from_u``; ``temp`` with CDR-LiTE tracers or\n``offline_settings.offline_bulk_frc``; ``salt`` with\n``offline_settings.offline_read_ts``; ``swflx`` with\n``offline_settings.offline_read_swflx``. ROMS finds them by name in these files,\nwhich it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``\nin the namelist. The files must hold a record at or before the start of the\nrun and one strictly after its end, on the time variable\n``offline_settings.offline_time_name`` (``ocean_time``, in seconds, hours or days\nper its ``units``). Set ``offline_time_name`` in ``namelist_overrides``: C-Star\nwindows and checks the files on the name found there, not on one set only in\nthe namelist file. The ucla_roms_gpu application does not read them and\nrefuses them."
+                },
+                "offline_flux_correction": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/Dataset"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "description": "The flux-correction file of an offline run with ``offline_settings.offline_flux_cor``.\n\nMade by the flux-correction tool for this run's ``dt``, start and physics: the\nvariables ``du_cor0``, ``du_cor1``, ``du_cor2``, ``dv_cor0``, ``dv_cor1`` and\n``dv_cor2`` on ``cor_time`` (seconds, hours or days per its ``units``), and the\nglobal attributes ``dt`` and ``swflx_source``. ROMS reads it through\n``frcfiles``, and exactly one file may hold ``du_cor0``, so at most one entry is\naccepted. Requires ``offline_settings.offline_flux_cor = .true.`` in the\nnamelist, and that setting requires this file. The file must hold a record at or\nbefore the start of the run and one at or after its end. The ucla_roms_gpu\napplication does not read it and refuses it."
                 }
             },
             "required": [
