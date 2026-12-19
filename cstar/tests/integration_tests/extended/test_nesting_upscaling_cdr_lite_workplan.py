@@ -7,12 +7,17 @@ without MARBL has no ``ALK_add_*`` or ``DIC_add_*``), the upscaler finds the bou
 from ``h_<side>`` and names the tracer columns of ``upscaled_cdr.nc``, and ``parent_up``
 reads that file into its own CDR-LiTE tracers.
 
-The geometry, dates, names and output settings of the three Forge blueprints come from the
-example's committed ones; this module only changes what a build without MARBL needs:
+The three Forge blueprints are resolved again, not copied from the example, so the example's
+geometry, dates, names, output settings and run-time overrides are read from its committed
+blueprints and the rest follows the bundled 0.18 ModelSpec: settings the ModelSpec owns
+(``calc_pflx``, ``pio_stride``, ``implicit_fs``, ``tracer_advection``) differ from the
+example's. They are resolved again because ``bgc_mode`` decides compile-time settings, MARBL
+sections and tracer counts, which workplan ``blueprint_overrides`` do not re-resolve.
 
 - ``forge_parent`` is ``bgc_mode: none``. A ``cdr_lite`` build needs an active CDR forcing,
-  which the parent does not have, and ucla-roms 0.18.0 starts CDR tracers at zero when the
-  initial and boundary files lack them, so the child needs nothing CDR from the parent.
+  which the parent does not have. Passive and CDR tracers may be absent from the initial and
+  boundary files, and start at zero (ucla-roms 0.17.0 and later), so the child needs nothing
+  CDR from the parent.
 - ``forge_child`` is ``bgc_mode: cdr_lite`` with the example's alkalinity release, and
   writes the ``_uscl`` export.
 - ``forge_parent_up`` is ``bgc_mode: cdr_lite`` in the ``upscaled`` CDR mode.
@@ -23,8 +28,7 @@ module writes one constant file per grid, which the ``child`` and ``parent_up`` 
 through the ``carbonate-sensitivity-from`` directive (`write_carbonate_sensitivity`).
 
 The example's ``cdr_metrics`` step is left out: it reads the ``_cdr`` output of MARBL's
-``ALK_source``, which a CDR-LiTE run does not write (it writes ``_cdrtrc``). The run is
-eight steps and compiles ROMS with ParallelIO three times.
+``ALK_source``, which a CDR-LiTE run does not write (it writes ``_cdrtrc``).
 """
 
 import copy
@@ -45,7 +49,6 @@ from cstar.roms.outputs import OUTPUT_ROOT_NAME, CarbonateSensitivityFile
 from cstar.tests.integration_tests.cases import MODEL_SPEC, ROMS_REF
 from cstar.tests.integration_tests.cli_harness import (
     DONE,
-    REPO_ROOT,
     kill_run,
     run_cstar,
     run_log_tails,
@@ -59,9 +62,11 @@ from cstar.tests.integration_tests.extended.test_nesting_upscaling_workplan impo
     USCL_BOUNDARIES,
     WORKPLAN,
     NestingRun,
-    _schedule_and_wait,
+    assert_injects_export,
+    assert_injects_flux,
     child_start_days,
     open_dataset,
+    schedule_and_wait,
     with_registry_sources,
 )
 
@@ -95,20 +100,25 @@ CDR_TRACERS = (ALK_TRACER, DIC_TRACER)
 UPSCALED_TRACER_COUNTS = {"nt_cdr_oae": 1, "nt_cdr_dor": 0}
 """The CDR-LiTE tracer counts of ``parent_up``: ``upscaled`` mode generates no CDR forcing to
 count them from, so they match `CDR_TRACERS` (one OAE pair, no DOR tracer)."""
+ALK_SOURCE = f"{ALK_TRACER}_source"
+"""The alkalinity ``parent_up`` injects, in meq/s per cell, which ``_cdrtrc`` holds with
+``cdr_frc.cdr_source`` and ``cdr_lite_output.wrt_sources`` on."""
+CDRTRC_GLOB = "*_cdrtrc.*.nc"
+"""The ``_cdrtrc`` output files, which hold the CDR-LiTE tracers and their sources."""
 DDIC_DCO2 = 16.0
 """The ``ddic_dco2`` of the carbonate sensitivity files, dDIC/dCO2 at every point and time."""
 DDIC_DALK = 0.85
 """The ``ddic_dalk`` of the carbonate sensitivity files, dDIC/dALK at every point and time."""
 SENSITIVITY_PERIOD = timedelta(hours=1)
 """The spacing of the records of the carbonate sensitivity files."""
-MODEL_SPEC_PATH = (
-    REPO_ROOT / "cstar" / "catalog" / "bundled" / "specs" / "ModelSpec"
-) / f"{MODEL_SPEC}.yaml"
-"""The bundled ModelSpec every blueprint resolves from."""
 
 
-def _namelist_has_cdr_lite_without_marbl() -> bool:
-    """Whether the namelist tier C-Star selects for ``ROMS_REF`` is ucla-roms 0.17.0 or later."""
+def _uscl_export_without_marbl() -> bool:
+    """Whether the namelist tier C-Star selects for ``ROMS_REF`` is ucla-roms 0.17.0 or later.
+
+    A ``cdr_lite`` build without MARBL works from 0.10.0 (the ``upscaled`` CDR mode from
+    0.11.0), but before 0.17.0 the child's ``_uscl`` export needs MARBL (``read_nml_upscale``).
+    """
     with warnings.catch_warnings():  # a branch ref warns that it is not a release tag
         warnings.simplefilter("ignore")
         return issubclass(namelist_schema_for_ref(ROMS_REF), RomsNamelistV0_17_0)
@@ -119,10 +129,10 @@ pytestmark = [
         "nccopy", "mpirun", "mpifort or gfortran", "GNU timeout or gtimeout"
     ),
     pytest.mark.skipif(
-        not _namelist_has_cdr_lite_without_marbl(),
+        not _uscl_export_without_marbl(),
         reason=(
-            f"ucla-roms {ROMS_REF} is before 0.17.0: its CDR-LiTE builds need MARBL, "
-            "and this test runs them without it"
+            f"ucla-roms {ROMS_REF} is before 0.17.0: the child's _uscl export needs "
+            "MARBL there (read_nml_upscale), and this test runs without MARBL"
         ),
     ),
 ]
@@ -131,16 +141,18 @@ pytestmark = [
 def forge_blueprint(
     tutorial: dict[str, t.Any], bgc_mode: "BgcMode", data: dict[str, Path]
 ) -> dict[str, t.Any]:
-    """Resolve the example's blueprint ``tutorial`` as a build without MARBL.
+    """Resolve the example's blueprint ``tutorial`` again as a build without MARBL.
 
     The domain, run window, partitioning, time step, topography, output settings and
-    run-time overrides (the child's sponge on currents only) are the example's. The
-    forcing is its physics only: ERA5 surface forcing, and GLORYS initial and boundary
-    conditions where the example has them. A ``cdr_lite`` build keeps
-    the example's CDR forcing, as ``simple`` mode so that the release's ``tracer_set``
-    is the CDR-LiTE one, or is ``upscaled`` where the example's is. Its ``_cdrtrc`` stream
-    takes the period and file length of the example's ``_cdr`` stream, which MARBL builds
-    write and these do not. The sources read the registry files (`with_registry_sources`).
+    run-time overrides (the child's sponge on currents only) are the example's. The rest
+    follows the ModelSpec (see the module docstring). The forcing is the example's physics
+    only: ERA5 surface forcing, and GLORYS initial and boundary conditions where the
+    example has them. The sources read the registry files (`with_registry_sources`).
+
+    A ``cdr_lite`` build keeps the example's CDR forcing. A ``simple`` forcing becomes
+    ``simple`` mode, which sets each release's ``tracer_set`` to the CDR-LiTE one, and an
+    ``upscaled`` one stays ``upscaled``. The ``_cdrtrc`` stream takes the period and file
+    length of the example's ``_cdr`` stream, which MARBL builds write and these do not.
 
     Returns
     -------
@@ -151,6 +163,7 @@ def forge_blueprint(
         build_forge_blueprint,
         extract_output_settings,
     )
+    from cstar.catalog.domain_catalog import DomainCatalog
 
     run, domain, forcing = tutorial["run"], tutorial["domain"], tutorial["forcing"]
     inputs: dict[str, t.Any] = {
@@ -192,7 +205,7 @@ def forge_blueprint(
             }
 
     blueprint = build_forge_blueprint(
-        model_path=MODEL_SPEC_PATH,
+        model_path=DomainCatalog().model_path(MODEL_SPEC),
         grid_name=domain["grid_name"],
         grid_kwargs=domain["grid_kwargs"],
         grid_kwargs_parent=domain["grid_kwargs_parent"],
@@ -229,8 +242,8 @@ def write_carbonate_sensitivity(directory: Path, blueprint: dict[str, t.Any]) ->
     ``ddic_dalk_time`` in days since its ``model_reference_date``. It is a CDF-5 file, which
     ParallelIO needs to read it, and is named as ucla-roms names the stream.
 
-    The values are physically plausible, and only they and the file's layout matter here:
-    how much CO2 the child's release exchanges with the air is not under test.
+    The values are arbitrary plausible constants. Only the file's layout matters here:
+    CO2 exchange with the air is not under test.
 
     Returns
     -------
@@ -301,9 +314,9 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
             data,
         )
         blueprints[step["name"]] = blueprint
-        copy = path.parent / name
-        copy.write_text(yaml.safe_dump(blueprint, sort_keys=False))
-        step["blueprint"] = str(copy)
+        target = path.parent / name
+        target.write_text(yaml.safe_dump(blueprint, sort_keys=False))
+        step["blueprint"] = str(target)
     for step in workplan["steps"]:
         if step["name"] in SENSITIVITY_STEPS:
             directory = write_carbonate_sensitivity(
@@ -336,7 +349,7 @@ def run(
     root = tmp_path_factory.mktemp("nesting_upscaling_cdr_lite")
     state_home = root / "state"
     try:
-        finished = _schedule_and_wait(
+        finished = schedule_and_wait(
             integration_test_data,
             cstar_shim,
             root,
@@ -355,17 +368,22 @@ def run(
     kill_run(state_home, RUN_ID, STEPS)
 
 
-def alk_tracer_values(path: Path) -> "np.ndarray":
-    """The ``CDR_OAE_ALK1`` of the ``_cdrtrc`` file ``path``, with fill values as NaN.
+def assert_alk_tracer_released(path: Path) -> None:
+    """Assert the ``_cdrtrc`` file ``path`` has a finite ``CDR_OAE_ALK1`` with a positive maximum.
 
-    The file is opened with masking, unlike `open_dataset`, so a fill value over land
-    cannot pass for a release.
+    The file is read raw, as ucla-roms writes ``_cdrtrc`` variables with no ``_FillValue``.
+    The maximum must also be below netCDF's default fill value for the dtype, which
+    unwritten points would hold and which would pass for a release.
     """
-    import xarray as xr
+    from netCDF4 import default_fillvals
 
-    with xr.open_dataset(path, decode_times=False) as ds:
+    with open_dataset(path) as ds:
         assert ALK_TRACER in ds, f"{path.name} has {sorted(ds.variables)}"
-        return ds[ALK_TRACER].values
+        values = ds[ALK_TRACER].values
+    assert np.isfinite(values).all(), f"{path.name}: {ALK_TRACER} not finite"
+    fill = default_fillvals[values.dtype.str[1:]]
+    assert values.max() < fill, f"{path.name}: {ALK_TRACER} holds netCDF's default fill"
+    assert values.max() > 0, f"{path.name}: {ALK_TRACER} is never positive"
 
 
 def tracer_names(path: Path) -> list[str]:
@@ -391,9 +409,10 @@ def test_workplan_status_names_all_steps(run: NestingRun) -> None:
 
 
 def test_child_export_has_cdr_lite_tracers_only(run: NestingRun) -> None:
-    """The child's ``_uscl`` files hold ``h_<side>`` and the CDR-LiTE fluxes for each open side, and no MARBL fluxes.
+    """The child's ``_uscl`` files hold CDR-LiTE fluxes and no MARBL ones.
 
-    The sides are the ones the example's child blueprint opens. A run without MARBL has no
+    Each file has ``h_<side>`` and ``CDR_OAE_ALK1_add_<side>`` and
+    ``CDR_OAE_DIC1_add_<side>`` for the sides the example's child blueprint opens. A run without MARBL has no
     ``ALK_add_<side>`` or ``DIC_add_<side>``, so the upscaler can only find the boundaries
     from ``h_<side>``.
     """
@@ -428,7 +447,11 @@ def test_upscaled_forcing_is_cdf5(run: NestingRun) -> None:
 
 
 def test_upscaled_forcing_names_the_cdr_lite_tracers(run: NestingRun) -> None:
-    """``cdr_trc_name`` is exactly the two tracers of the release, and the tracer axis of the flux has that length."""
+    """``upscaled_cdr.nc`` names exactly the release's two tracers.
+
+    ``cdr_trc_name`` is ``CDR_OAE_ALK1`` and ``CDR_OAE_DIC1``, and the tracer axis of
+    ``cdr_trcflx_profile`` has that length.
+    """
     (path,) = run.outputs("upscale", "upscaled_cdr.nc")
     names = tracer_names(path)
     with open_dataset(path) as ds:
@@ -439,7 +462,11 @@ def test_upscaled_forcing_names_the_cdr_lite_tracers(run: NestingRun) -> None:
 
 
 def test_upscaled_forcing_time_and_flux(run: NestingRun) -> None:
-    """``cdr_time`` increases from the child's start, and the ALK column is finite, non-zero and closed by a zero record."""
+    """``upscaled_cdr.nc`` has a time axis from the child's start and a non-zero ALK flux.
+
+    ``cdr_time`` increases from the child's start. The ``CDR_OAE_ALK1`` column is finite
+    with a non-zero maximum, and the closing record of the file is all zero.
+    """
     (path,) = run.outputs("upscale", "upscaled_cdr.nc")
     column = tracer_names(path).index(ALK_TRACER)
     with open_dataset(path) as ds:
@@ -466,27 +493,53 @@ def test_parent_up_namelist_has_the_tracer_counts(run: NestingRun) -> None:
 
 
 def test_child_released_the_alk_tracer(run: NestingRun) -> None:
-    """Each ``_cdrtrc`` file of the child has a ``CDR_OAE_ALK1`` with no infinity and a positive maximum."""
-    files = run.outputs("child", "*_cdrtrc.*.nc")
+    """The child's ``_cdrtrc`` files show the release: ``CDR_OAE_ALK1`` is positive."""
+    files = run.outputs("child", CDRTRC_GLOB)
     assert files, sorted(p.name for p in (run.root("child") / "output").iterdir())
     for path in files:
-        tracer = alk_tracer_values(path)
-        assert not np.isinf(tracer).any(), f"{path.name}: {ALK_TRACER} not finite"
-        assert np.nanmax(tracer) > 0, f"{path.name}: {ALK_TRACER} is never positive"
+        assert_alk_tracer_released(path)
 
 
 def test_export_reached_the_parent(run: NestingRun) -> None:
-    """Each ``_cdrtrc`` file of ``parent_up`` has a ``CDR_OAE_ALK1`` with no infinity and a positive maximum.
+    """``parent_up``'s ``_cdrtrc`` files hold alkalinity: ``CDR_OAE_ALK1`` is positive.
 
     ``parent_up`` restarts from a parent run without CDR tracers, so the alkalinity it
-    holds came through ``upscaled_cdr.nc``.
+    holds came through ``upscaled_cdr.nc``. The two conservation tests below say how much.
     """
-    files = run.outputs("parent_up", "*_cdrtrc.*.nc")
+    files = run.outputs("parent_up", CDRTRC_GLOB)
     assert files, sorted(p.name for p in (run.root("parent_up") / "output").iterdir())
     for path in files:
-        tracer = alk_tracer_values(path)
-        assert not np.isinf(tracer).any(), f"{path.name}: {ALK_TRACER} not finite"
-        assert np.nanmax(tracer) > 0, f"{path.name}: {ALK_TRACER} is never positive"
+        assert_alk_tracer_released(path)
+
+
+def test_parent_up_injects_the_upscaled_alk_flux(run: NestingRun) -> None:
+    """``parent_up``'s ``CDR_OAE_ALK1_source``, summed over the domain, matches the file's ``CDR_OAE_ALK1`` flux.
+
+    The column is the one ``cdr_trc_name`` names, not the first. Every record but the
+    closing zero one is compared, as in the MARBL example's test of the same name, to
+    ``CONSERVATION_RTOL``. That the file's records are the right hours of the child's
+    export is checked by the next test.
+    """
+    (upscaled,) = run.outputs("upscale", "upscaled_cdr.nc")
+    column = tracer_names(upscaled).index(ALK_TRACER)
+    with open_dataset(upscaled) as ds:
+        profile = ds["cdr_trcflx_profile"]
+        flux = (
+            profile.isel({profile.dims[2]: column})
+            .sum(("s_rho", "ncdr_prof"), skipna=False)
+            .values
+        )
+    assert_injects_flux(run, flux, ALK_SOURCE, CDRTRC_GLOB)
+
+
+def test_parent_up_injects_the_childs_export_in_the_same_hour(run: NestingRun) -> None:
+    """In each hour, ``parent_up`` injects the ``CDR_OAE_ALK1`` the child exported in that hour.
+
+    This ties ``parent_up`` to the child's own ``CDR_OAE_ALK1_add_<side>`` in ``_uscl``,
+    so a swapped column, a one-hour lag or a lost share of the flux fails it. It is the
+    MARBL example's test of the same name, for the CDR-LiTE tracer.
+    """
+    assert_injects_export(run, ALK_TRACER, ALK_SOURCE, CDRTRC_GLOB)
 
 
 @pytest.mark.parametrize("step", ROMS_STEPS)

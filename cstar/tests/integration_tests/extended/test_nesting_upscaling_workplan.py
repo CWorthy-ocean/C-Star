@@ -292,7 +292,7 @@ def nesting_run(
     root = tmp_path_factory.mktemp("nesting_upscaling")
     state_home = root / "state"
     try:
-        run = _schedule_and_wait(integration_test_data, cstar_shim, root)
+        run = schedule_and_wait(integration_test_data, cstar_shim, root)
     except BaseException:
         kill_run(state_home, RUN_ID, STEPS)
         raise
@@ -304,7 +304,7 @@ def nesting_run(
     kill_run(state_home, RUN_ID, STEPS)
 
 
-def _schedule_and_wait(
+def schedule_and_wait(
     integration_test_data: dict[str, Path],
     shim: Path,
     root: Path,
@@ -379,16 +379,16 @@ def alk_profile(ds: "xr.Dataset") -> "xr.DataArray":
     return profile.isel({profile.dims[2]: 0})
 
 
-def _alk_source_total(path: Path) -> "np.ndarray":
-    """The ``ALK_source`` of the ``_cdr`` file ``path`` summed over the domain, per record."""
+def source_total(path: Path, variable: str) -> "np.ndarray":
+    """The ``variable`` (a CDR source) of the ``path`` output file summed over the domain, per record."""
     with open_dataset(path) as ds:
-        return ds["ALK_source"].sum(("s_rho", "eta_rho", "xi_rho"), skipna=False).values
+        return ds[variable].sum(("s_rho", "eta_rho", "xi_rho"), skipna=False).values
 
 
-def child_export(nesting_run: NestingRun) -> "np.ndarray":
-    """The child's ALK export at each ``_uscl`` record, summed over its open boundaries.
+def child_export(nesting_run: NestingRun, tracer: str = "ALK") -> "np.ndarray":
+    """The child's ``tracer`` export at each ``_uscl`` record, summed over its open boundaries.
 
-    The sum runs over every dimension but time, of ``ALK_add_<side>`` for each side the
+    The sum runs over every dimension but time, of ``<tracer>_add_<side>`` for each side the
     child writes. These are the per-cell rates in meq/s that the upscaler copies into
     ``cdr_trcflx_profile``, so the sum is comparable with ``alk_profile`` summed over
     its depth and profile axes. The files are read as the upscaler reads them, with
@@ -401,10 +401,10 @@ def child_export(nesting_run: NestingRun) -> "np.ndarray":
         with xr.open_dataset(path) as ds:
             exports = [
                 ds[name].sum([d for d in ds[name].dims if d != "time"], skipna=False)
-                for name in (f"ALK_add_{side}" for side in USCL_BOUNDARIES)
+                for name in (f"{tracer}_add_{side}" for side in USCL_BOUNDARIES)
                 if name in ds
             ]
-            assert exports, f"{path.name} has no ALK_add_<side> variable"
+            assert exports, f"{path.name} has no {tracer}_add_<side> variable"
             records.append(sum(exports).values)
     return np.concatenate(records)
 
@@ -436,6 +436,69 @@ def child_start_days() -> float:
     start = datetime.fromisoformat(run["start_date"])
     epoch = datetime.fromisoformat(run["model_reference_date"])
     return (start - epoch).total_seconds() / 86400
+
+
+def injected_total(run: NestingRun, variable: str, glob: str) -> "np.ndarray":
+    """The ``variable`` of ``parent_up``'s ``glob`` output files summed over the domain, per record, in file order."""
+    return np.concatenate(
+        [source_total(path, variable) for path in run.outputs("parent_up", glob)]
+    )
+
+
+def assert_injects_flux(
+    run: NestingRun, flux: "np.ndarray", source_variable: str, source_glob: str
+) -> None:
+    """Assert ``parent_up``'s ``source_variable``, summed over the domain, matches ``flux`` record by record.
+
+    ``flux`` is a column of ``upscaled_cdr.nc`` summed over its depth and profile axes;
+    the comparison is that of `test_parent_up_injects_the_upscaled_alk_flux`.
+    """
+    injected = injected_total(run, source_variable, source_glob)
+    # parent_up runs to the child's end: one hourly record for each flux record but the closing one
+    assert len(injected) == len(flux) - 1, (len(injected), len(flux))
+    np.testing.assert_allclose(
+        injected,
+        flux[:-1],
+        rtol=CONSERVATION_RTOL,
+        atol=CONSERVATION_RTOL * np.abs(flux).max(),
+    )
+
+
+def assert_injects_export(
+    run: NestingRun, tracer: str, source_variable: str, source_glob: str
+) -> None:
+    """Assert that in each hour ``parent_up``'s ``source_variable`` is the child's ``tracer`` export of that hour.
+
+    The comparison is that of `test_parent_up_injects_the_childs_export_in_the_same_hour`,
+    for the child's ``<tracer>_add_<side>`` and ``parent_up``'s ``source_variable`` in its
+    ``source_glob`` output files.
+    """
+    times = child_uscl_times(run)
+    has_bounds = "avg_begin_time" in times
+    first_window_record = 0 if has_bounds else 1
+    (upscaled,) = run.outputs("upscale", "upscaled_cdr.nc")
+    with open_dataset(upscaled) as ds:
+        windows = ds.attrs["uscl_windows"]
+        cdr_time = ds["cdr_time"].values
+
+    assert windows == (
+        USCL_WINDOWS_FROM_BOUNDS if has_bounds else USCL_WINDOWS_INFERRED
+    )
+    if has_bounds:
+        expected_time = np.append(times["avg_begin_time"], times["avg_end_time"][-1])
+    else:
+        expected_time = times["ocean_time"]
+    assert len(cdr_time) == len(expected_time), (len(cdr_time), len(expected_time))
+    np.testing.assert_allclose(cdr_time, expected_time / 86400, rtol=0, atol=1e-6)
+
+    injected = injected_total(run, source_variable, source_glob)
+    exported = child_export(run, tracer)[first_window_record:]
+
+    assert len(injected) == len(exported), (windows, len(injected), len(exported))
+    assert np.abs(exported).max() > 0
+    atol = CONSERVATION_RTOL * np.abs(exported).max()
+    np.testing.assert_allclose(injected, exported, rtol=CONSERVATION_RTOL, atol=atol)
+    assert injected.sum() == pytest.approx(exported.sum(), rel=CONSERVATION_RTOL)
 
 
 def test_all_steps_done(nesting_run: NestingRun) -> None:
@@ -525,21 +588,7 @@ def test_parent_up_injects_the_upscaled_alk_flux(nesting_run: NestingRun) -> Non
     (upscaled,) = nesting_run.outputs("upscale", "upscaled_cdr.nc")
     with open_dataset(upscaled) as ds:
         flux = alk_profile(ds).sum(("s_rho", "ncdr_prof"), skipna=False).values
-    injected = np.concatenate(
-        [
-            _alk_source_total(path)
-            for path in nesting_run.outputs("parent_up", "*_cdr.*.nc")
-        ]
-    )
-
-    # parent_up runs to the child's end: one hourly record for each flux record but the closing one
-    assert len(injected) == len(flux) - 1, (len(injected), len(flux))
-    np.testing.assert_allclose(
-        injected,
-        flux[:-1],
-        rtol=CONSERVATION_RTOL,
-        atol=CONSERVATION_RTOL * np.abs(flux).max(),
-    )
+    assert_injects_flux(nesting_run, flux, "ALK_source", "*_cdr.*.nc")
 
 
 def test_parent_up_injects_the_childs_export_in_the_same_hour(
@@ -566,37 +615,7 @@ def test_parent_up_injects_the_childs_export_in_the_same_hour(
     absolute floor as the record-by-record test, and so must the totals. A one-hour lag
     would not: the export changes from hour to hour while the release is on.
     """
-    times = child_uscl_times(nesting_run)
-    has_bounds = "avg_begin_time" in times
-    first_window_record = 0 if has_bounds else 1
-    (upscaled,) = nesting_run.outputs("upscale", "upscaled_cdr.nc")
-    with open_dataset(upscaled) as ds:
-        windows = ds.attrs["uscl_windows"]
-        cdr_time = ds["cdr_time"].values
-
-    assert windows == (
-        USCL_WINDOWS_FROM_BOUNDS if has_bounds else USCL_WINDOWS_INFERRED
-    )
-    if has_bounds:
-        expected_time = np.append(times["avg_begin_time"], times["avg_end_time"][-1])
-    else:
-        expected_time = times["ocean_time"]
-    assert len(cdr_time) == len(expected_time), (len(cdr_time), len(expected_time))
-    np.testing.assert_allclose(cdr_time, expected_time / 86400, rtol=0, atol=1e-6)
-
-    injected = np.concatenate(
-        [
-            _alk_source_total(path)
-            for path in nesting_run.outputs("parent_up", "*_cdr.*.nc")
-        ]
-    )
-    exported = child_export(nesting_run)[first_window_record:]
-
-    assert len(injected) == len(exported), (windows, len(injected), len(exported))
-    assert np.abs(exported).max() > 0
-    atol = CONSERVATION_RTOL * np.abs(exported).max()
-    np.testing.assert_allclose(injected, exported, rtol=CONSERVATION_RTOL, atol=atol)
-    assert injected.sum() == pytest.approx(exported.sum(), rel=CONSERVATION_RTOL)
+    assert_injects_export(nesting_run, "ALK", "ALK_source", "*_cdr.*.nc")
 
 
 def test_cdr_metrics_wrote_its_outputs(nesting_run: NestingRun) -> None:
