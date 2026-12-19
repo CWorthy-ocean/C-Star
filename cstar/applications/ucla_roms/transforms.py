@@ -529,7 +529,7 @@ def verify_source_coverage(
     missing_hint : str
         Advice appended when a file lacks `time_variable`.
     by_units : bool
-        Read `time_variable` in seconds or days by its ``units``, as for the
+        Read `time_variable` in seconds, hours or days by its ``units``, as for the
         saved physics of an offline run (see `check_source_coverage`).
     record_after_end : bool
         Require a record strictly after the step's `end_date`.
@@ -1420,7 +1420,7 @@ class OfflinePhysicsDirective(OverrideDirective):
         ------
         CstarError
             If the files do not cover the run that way, lack the time variable,
-            have units that are neither seconds nor days, or cannot be read.
+            have units ROMS does not read, or cannot be read.
         """
         time_name = offline_time_name(
             t.cast("UclaRomsBlueprint", step.blueprint).namelist_overrides

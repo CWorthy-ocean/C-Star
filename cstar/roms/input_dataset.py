@@ -281,7 +281,7 @@ class TimeAxis:
         Raises
         ------
         ValueError
-            If the units name neither seconds nor days.
+            If ROMS does not read the units (see `days_per_unit`).
         """
         factor = days_per_unit(self.units)
         if factor is None:

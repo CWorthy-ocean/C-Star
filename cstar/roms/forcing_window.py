@@ -162,8 +162,8 @@ def read_file_times(path: Path, time_name: str | None = None) -> FileTimes | Non
         attribute (seconds, hours or days). This is for the saved physics of an offline
         run, which ROMS reads against ``offline_time_name`` -- by default
         ``ocean_time``, a name that is otherwise never a forcing time. A file
-        that lacks the variable, or whose ``units`` name neither seconds nor
-        days, is returned as None, so it is kept and not checked.
+        that lacks the variable, or whose ``units`` ROMS does not read (see
+        `days_per_unit`), is returned as None, so it is kept and not checked.
 
     Returns
     -------

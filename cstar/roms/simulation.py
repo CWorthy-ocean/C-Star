@@ -4964,7 +4964,9 @@ class ROMSSimulation(Simulation):
                 problems.append(
                     f"{path.name} has no time variable {time_name!r}, which ROMS "
                     "reads the saved physics on (set offline_settings.offline_time_name "
-                    "in namelist_overrides to the file's time variable)"
+                    "in namelist_overrides to the file's time variable; flux-correction "
+                    "files, on cor_time, are not supported in forcing.offline_physics "
+                    "yet)"
                 )
                 continue
             units = header.variables[time_name].get("units")

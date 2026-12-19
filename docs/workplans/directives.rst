@@ -143,8 +143,9 @@ exactly one of ``step`` or ``path``, as for ``carbonate-sensitivity-from``
 Before ROMS starts, the step stops with an error naming the files if they lack a
 record at or before its ``start_date`` or one strictly after its ``end_date``
 (the last step reads the record after it), or leave a gap. The records are read
-on ``offline_settings.offline_time_name`` (``ocean_time`` by default), in seconds
-or days by the variable's ``units``. The files found replace any
+on ``offline_settings.offline_time_name`` (``ocean_time`` by default), in seconds,
+hours or days by the variable's ``units`` (ROMS writes ``second``; it
+reads only these lower-case words). The files found replace any
 ``forcing.offline_physics`` entries already in the blueprint.
 
 The directive and the per-run choice of files read ``offline_time_name`` from

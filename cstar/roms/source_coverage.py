@@ -288,7 +288,7 @@ def check_source_coverage(
     CstarError
         If the files leave a gap, do not span `start_date` to `end_date`, hold
         no records, or cannot be read; or, with `by_units`, a file's units name
-        neither seconds nor days.
+        none that ROMS reads (see `days_per_unit`).
     """
     subject = source[:1].upper() + source[1:]
     read: list[_FileRecords] = []
