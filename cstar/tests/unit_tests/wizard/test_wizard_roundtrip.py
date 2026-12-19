@@ -141,14 +141,39 @@ class TestUpscaledCdrLiteTracerCounts:
         wiz = _load(self._CCS)
         assert wiz.config is not None, wiz.review_card.derived.value
         assert wiz.config.model_settings["param"]["nt_cdr_oae"] == 1
-        assert wiz._overrides[("param", "nt_cdr_oae")] == 1
         saved = _save(wiz, tmp_path / "saved.yaml")
         assert saved["model_settings"]["param"]["nt_cdr_oae"] == 1
-        assert saved["composition"]["overrides"]["param"]["nt_cdr_oae"] == 1
 
-    def test_other_cdr_modes_pass_no_run_time_overrides(self):
-        wiz = _load(_WIO_RELEASE)
+    def test_the_saved_composition_overrides_keep_the_counts(self, tmp_path):
+        saved = _save(_load(self._CCS), tmp_path / "saved.yaml")
+        written = yaml.safe_load(self._CCS.read_text())
+        assert (
+            saved["composition"]["overrides"]["param"]
+            == written["composition"]["overrides"]["param"]
+        )
+
+    def test_the_counts_apply_only_while_upscaled_cdr_lite(self, tmp_path):
+        wiz = _load(self._CCS)
+        assert "run_time_overrides" in wiz._gather()
+
+        # MARBL needs BGC forcing this file lacks, but the stale counts no longer
+        # make the blueprint invalid.
+        wiz.model_card.bgc_dd.value = "marbl"
+        assert "nt_cdr" not in wiz.review_card.derived.value
         assert "run_time_overrides" not in wiz._gather()
+
+        wiz.model_card.bgc_dd.value = "cdr_lite"
+        assert wiz.config is not None, wiz.review_card.derived.value
+        assert wiz.config.model_settings["param"]["nt_cdr_oae"] == 1
+
+    def test_another_cdr_mode_saves_without_the_counts(self, tmp_path):
+        wiz = _load(self._CCS)
+        wiz.run_card.cdr_mode_dd.value = "none"
+        assert "run_time_overrides" not in wiz._gather()
+        if wiz.config is not None:
+            saved = _save(wiz, tmp_path / "saved.yaml")
+            assert not saved["model_settings"]["param"].get("nt_cdr_oae")
+            assert "param" not in (saved["composition"]["overrides"] or {})
 
 
 class TestLoadSaveKeepsTheData:

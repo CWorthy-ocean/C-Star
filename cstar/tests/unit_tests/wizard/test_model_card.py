@@ -316,6 +316,50 @@ class TestBranchPinOnLoad:
         roms = wiz.config.code.roms
         assert (roms.branch, roms.commit) == (None, "v0.18.0")
 
+    def _loaded_with_catalog(self, tmp_path, *, branch: bool):
+        """A wizard on a temporary catalog with the toy example loaded, its
+        ucla-roms pinned to branch ``main`` or to a commit.
+        """
+        from cstar.catalog.domain_catalog import _DEFAULT_CATALOG_ROOT, DomainCatalog
+
+        root = tmp_path / "catalog"
+        shutil.copytree(_DEFAULT_CATALOG_ROOT, root)
+        toy = root.parent / "toy.yaml"
+        text = (
+            Path(__file__).resolve().parents[4]
+            / "cstar/catalog/bundled/blueprints/forge/wio-toy-example.yaml"
+        ).read_text()
+        if branch:
+            old = "    commit: 0.18.0\n    branch: null\n  marbl:"
+            assert old in text
+            text = text.replace(old, "    commit: null\n    branch: main\n  marbl:")
+        toy.write_text(text)
+        wiz = ForgeBlueprintWizard(DomainCatalog(catalog_root=root))
+        wiz.load_path.value = str(toy)
+        wiz._on_load_path(None)
+        assert wiz.config is not None, wiz.review_card.derived.value
+        return wiz, wiz.catalog
+
+    def test_save_as_model_spec_keeps_the_branch_and_reports_unmodified(self, tmp_path):
+        wiz, catalog = self._loaded_with_catalog(tmp_path, branch=True)
+        wiz.save_model_name.value = "branch-pin-spec"
+        wiz._on_save_model(None)
+        assert "now unmodified" in wiz.save_model_status.value, (
+            wiz.save_model_status.value
+        )
+        roms = catalog.model_data("branch-pin-spec")["code"]["roms"]
+        assert (roms.get("branch"), roms.get("commit")) == ("main", None)
+
+    def test_save_as_model_spec_with_a_commit_pin_stays_a_commit(self, tmp_path):
+        wiz, catalog = self._loaded_with_catalog(tmp_path, branch=False)
+        wiz.save_model_name.value = "commit-pin-spec"
+        wiz._on_save_model(None)
+        assert "now unmodified" in wiz.save_model_status.value, (
+            wiz.save_model_status.value
+        )
+        roms = catalog.model_data("commit-pin-spec")["code"]["roms"]
+        assert (roms.get("branch"), roms.get("commit")) == (None, "0.18.0")
+
 
 # ---------------------------------------------------------------------------
 # bgc_mode "cdr_lite": the BGC dropdown option, the carbonate sensitivities

@@ -400,6 +400,7 @@ class SCoordCfg(_SettingsSection):
 # ``param`` keys counting ucla-roms' passive CDR tracers (>= 0.4.0 only), each
 # mapped to the tracers one unit adds (an OAE tracer is an ALK/DIC pair).
 _CDR_TRACER_WEIGHTS = {"nt_cdr_oae": 2, "nt_cdr_dor": 1}
+CDR_TRACER_COUNT_KEYS = tuple(_CDR_TRACER_WEIGHTS)
 
 
 class _ParamCfgCommon(_SettingsSection):

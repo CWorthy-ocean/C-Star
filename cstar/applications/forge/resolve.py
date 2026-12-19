@@ -922,10 +922,11 @@ def build_forge_blueprint(
     tag, or branch) for ``code.roms``/``code.marbl``. If ``None`` (the default),
     the ModelSpec's own pin is snapshotted verbatim; when set, the override is
     stored in ``commit`` with ``branch`` cleared (C-Star's CodeRepository treats
-    all three as the same checkout target). ``roms_ref_is_branch`` stores a
-    ``roms_ref`` in ``branch`` instead, to keep a branch pin a loaded blueprint
-    carries. ``marbl_ref`` only takes effect when
+    all three as the same checkout target). ``marbl_ref`` only takes effect when
     ``bgc_mode == "marbl"`` (otherwise ``code.marbl`` is not populated at all).
+    ``roms_ref_is_branch`` stores ``roms_ref`` in ``branch`` instead of ``commit``,
+    to keep a branch pin a loaded blueprint carries; it has no effect without
+    ``roms_ref``.
 
     ``use_pio`` is a per-run toggle mirroring ``bgc_mode``: it overwrites
     ``cppdefs.use_pio`` and gates whether ``code.pio`` is populated (raising if PIO
@@ -2267,7 +2268,8 @@ def _build_code(
         # User override: commit/branch/tag are all valid `git checkout` targets and
         # collapse to the same checkout_target downstream (C-Star CodeRepository), so
         # store the override in `commit` and clear `branch` to satisfy C-Star's
-        # "exactly one of commit/branch" validator.
+        # "exactly one of commit/branch" validator; `roms_ref_is_branch` swaps the
+        # two, for a branch pin that is kept as it was.
         if roms_ref_is_branch:
             roms = CodeRepo(location=roms.location, commit=None, branch=roms_ref)
         else:

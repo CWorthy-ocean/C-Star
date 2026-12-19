@@ -54,6 +54,7 @@ from cstar.applications.forge.blueprint import (
     children_include_pressure_fluxes,
 )
 from cstar.applications.forge.namelist_model import (
+    CDR_TRACER_COUNT_KEYS,
     namelist_ref_for_application,
     run_time_settings_for_ref,
     validate_run_time_sections,
@@ -262,12 +263,8 @@ def _is_output_key(section: str, field: Any) -> bool:
     )
 
 
-# The CDR-LiTE tracer counts the "upscaled" CDR mode takes from the blueprint.
-_UPSCALED_TRACER_COUNTS = ("nt_cdr_oae", "nt_cdr_dor")
-
-
-def _upscaled_tracer_counts(cfg: ForgeBlueprint) -> dict[tuple[str, str], int]:
-    """The ``(param, nt_cdr_*)`` overrides of a blueprint in CDR mode "upscaled".
+def _upscaled_tracer_counts(cfg: ForgeBlueprint) -> dict[str, int]:
+    """The ``param.nt_cdr_*`` counts of a blueprint in CDR mode "upscaled".
 
     The mode generates no CDR forcing to read the counts off, so they are the
     blueprint's own (``build_forge_blueprint`` takes them as ``run_time_overrides``
@@ -276,7 +273,7 @@ def _upscaled_tracer_counts(cfg: ForgeBlueprint) -> dict[tuple[str, str], int]:
     if cfg.cdr.mode != "upscaled":
         return {}
     param = cfg.model_settings.get("param") or {}
-    return {("param", k): param[k] for k in _UPSCALED_TRACER_COUNTS if k in param}
+    return {k: param[k] for k in CDR_TRACER_COUNT_KEYS if k in param}
 
 
 def _diff_overrides(
@@ -773,6 +770,8 @@ class ForgeBlueprintWizard:
 
         # --- advanced settings editor (built lazily on first rebuild) ---
         self.editor: _SettingsEditor | None = None
+        # ``param.nt_cdr_*`` a loaded upscaled CDR-LiTE blueprint states.
+        self._upscaled_counts: dict[str, int] = {}
         # What the editor was built for (None while there is none): rebuilt not only
         # on a model switch but also when the effective ucla-roms ref crosses a schema
         # boundary (e.g. editing the roms_ref override across the 0.5.0 line while
@@ -1736,19 +1735,34 @@ class ForgeBlueprintWizard:
         # making load fully non-lossy.
         # An upscaled CDR-LiTE blueprint states its tracer counts (no generated CDR
         # forcing supplies them) and the resolver refuses it without them, so they
-        # go in first and stay: composing with them would diff them away.
-        counts = _upscaled_tracer_counts(cfg)
-        self._overrides = dict(counts)
+        # are set before composing. They are not overrides: the composed settings
+        # carry them (see `_gather`).
+        self._upscaled_counts = _upscaled_tracer_counts(cfg)
+        self._overrides = {}
         try:
             composed = build_forge_blueprint(**self._gather()).model_settings
             self._overrides = _diff_overrides(cfg.model_settings, composed)
         except Exception:
             self._overrides = {}
-        self._overrides.update(counts)
         self._rebuild()
         return loaded_problems
 
     # ---- gather + resolve ----------------------------------------------------
+    def _composition_overrides(
+        self, cfg: ForgeBlueprint, active: dict[Any, Any]
+    ) -> dict[str, Any]:
+        """``composition.overrides``: the active overrides, plus the tracer counts a
+        loaded upscaled CDR-LiTE blueprint states while it is still one.
+        """
+        nested = _overrides_nested(active)
+        if (
+            self._upscaled_counts
+            and cfg.cdr.mode == "upscaled"
+            and self.model_card.bgc_mode == "cdr_lite"
+        ):
+            nested.setdefault("param", {}).update(self._upscaled_counts)
+        return nested
+
     def _gather(self) -> dict[str, Any]:
         # One call per card, in page order. The resolver takes keywords, so the
         # order only decides which error shows when two cards raise: the Model
@@ -1781,16 +1795,16 @@ class ForgeBlueprintWizard:
             kw["forcing_inputs"]["forcing"]["surface"] = [
                 item for item in surface if not _is_co2_item(item)
             ]
-        if (kw.get("cdr") or {}).get("mode") == "upscaled":
+        if (
+            self._upscaled_counts
+            and (kw.get("cdr") or {}).get("mode") == "upscaled"
+            and kw.get("bgc_mode") == "cdr_lite"
+        ):
             # The resolver needs these before it can compose (see
-            # `_upscaled_tracer_counts`); the settings editor has no widget for them.
-            counts = {
-                field: value
-                for (section, field), value in self._active_overrides.items()
-                if section == "param" and field in _UPSCALED_TRACER_COUNTS
-            }
-            if counts:
-                kw["run_time_overrides"] = {"param": counts}
+            # `_upscaled_tracer_counts`); the settings editor has no widget for
+            # them. They apply only while the blueprint is upscaled CDR-LiTE, and
+            # come back when the user switches back to it.
+            kw["run_time_overrides"] = {"param": dict(self._upscaled_counts)}
         kw["output_settings"] = self._output_settings()
         kw["composition"] = self._composition()
         kw["provenance"] = self._carried_provenance
@@ -2025,7 +2039,7 @@ class ForgeBlueprintWizard:
 
         comp = cfg.composition.model_copy(
             update={
-                "overrides": _overrides_nested(active_overrides),
+                "overrides": self._composition_overrides(cfg, active_overrides),
                 "model": cfg.composition.model.model_copy(
                     update={"modified": model_modified}
                 ),
@@ -2457,6 +2471,7 @@ class ForgeBlueprintWizard:
                 use_pio=self.run_card.use_pio,
                 roms_ref=self.model_card.typed_roms_ref or None,
                 marbl_ref=self.model_card.typed_marbl_ref or None,
+                roms_ref_is_branch=self.model_card.roms_ref_is_branch,
             )
         except FileExistsError as exc:
             self.save_model_status.value = components.status_span("err", f"{exc}")

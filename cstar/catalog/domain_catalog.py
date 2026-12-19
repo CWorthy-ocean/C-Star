@@ -1388,6 +1388,7 @@ class DomainCatalog:
         use_pio: bool | None = None,
         roms_ref: str | None = None,
         marbl_ref: str | None = None,
+        roms_ref_is_branch: bool = False,
     ) -> None:
         """Create a new ModelSpec entry (``specs/ModelSpec/<name>.yaml``).
 
@@ -1413,7 +1414,9 @@ class DomainCatalog:
         )
         code = dict(base.get("code") or {})
 
-        def _override_ref(repo_key: str, ref: str | None) -> None:
+        def _override_ref(
+            repo_key: str, ref: str | None, is_branch: bool = False
+        ) -> None:
             # Mirror forge_blueprint_resolve.py's roms_ref/marbl_ref handling:
             # commit/branch/tag are all valid checkout targets, so store the
             # override in `commit` and drop `branch` (C-Star requires exactly one
@@ -1422,11 +1425,13 @@ class DomainCatalog:
             # later.
             if ref and code.get(repo_key):
                 repo = dict(code[repo_key])
-                repo["commit"] = ref
-                repo.pop("branch", None)
+                # ``is_branch``: keep a branch pin as the branch (see
+                # build_forge_blueprint's ``roms_ref_is_branch``).
+                repo.pop("branch" if not is_branch else "commit", None)
+                repo["branch" if is_branch else "commit"] = ref
                 code[repo_key] = repo
 
-        _override_ref("roms", roms_ref)
+        _override_ref("roms", roms_ref, roms_ref_is_branch)
         _override_ref("marbl", marbl_ref)
         data = {
             "description": description or base.get("description", ""),
@@ -1965,6 +1970,7 @@ class LayeredCatalog:
         use_pio: bool | None = None,
         roms_ref: str | None = None,
         marbl_ref: str | None = None,
+        roms_ref_is_branch: bool = False,
     ) -> None:
         self._check_unique("model", name)
         self.top.register_model_from_settings(
@@ -1976,6 +1982,7 @@ class LayeredCatalog:
             use_pio=use_pio,
             roms_ref=roms_ref,
             marbl_ref=marbl_ref,
+            roms_ref_is_branch=roms_ref_is_branch,
         )
 
     def register_model(self, model_path: Path | str) -> None:

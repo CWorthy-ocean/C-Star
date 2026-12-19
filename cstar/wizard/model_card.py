@@ -472,12 +472,20 @@ class ModelCard:
             kw["carbonate_sensitivity"] = self._carbonate_sensitivity
         if self.typed_roms_ref:
             kw["roms_ref"] = self.typed_roms_ref
-            # A branch pin the file carried and the user left alone stays a branch.
-            if self.typed_roms_ref == self._loaded_roms_branch:
+            if self.roms_ref_is_branch:
                 kw["roms_ref_is_branch"] = True
         if self.typed_marbl_ref:
             kw["marbl_ref"] = self.typed_marbl_ref
         return kw
+
+    @property
+    def roms_ref_is_branch(self) -> bool:
+        """Whether the typed ucla-roms ref is the branch pin a loaded blueprint
+        carried, left alone: it then stays a branch, not a commit.
+        """
+        return bool(self.typed_roms_ref) and (
+            self.typed_roms_ref == self._loaded_roms_branch
+        )
 
     # ---- what the wizard sets ------------------------------------------------
     def apply_spec_defaults(self) -> None:
