@@ -46,6 +46,25 @@ _SHIPPED_BLUEPRINTS = sorted(
     ]
 )
 
+# The offline levels of the nested offline chain example need what the wizard does
+# not edit yet: it saves no `code.roms.branch` pin, and it cannot load a CDR-LiTE
+# blueprint in CDR mode "upscaled", whose tracer counts come from run_time_overrides.
+_WIZARD_CANNOT_EDIT = {
+    f"docs/developers/offline_nested_chain/forge_{level}_off.yaml": reason
+    for level, reason in (
+        ("salish", "the wizard saves no code.roms.branch pin"),
+        ("ccs", "the wizard cannot load an upscaled CDR-LiTE blueprint"),
+        ("pacific", "the wizard cannot load an upscaled CDR-LiTE blueprint"),
+    )
+}
+
+
+def _shipped_param(path: Path) -> Any:
+    reason = _WIZARD_CANNOT_EDIT.get(path.relative_to(_REPO).as_posix())
+    marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
+    return pytest.param(path, marks=marks, id=path.relative_to(_REPO).as_posix())
+
+
 # Keys a newer ucla-roms namelist tier added to the ModelSpec after a shipped file
 # was written. The wizard writes them at their default, which ROMS also gets when
 # the key is absent (an unset cppdef is undefined; the namelist default is False).
@@ -138,11 +157,7 @@ class TestLoadSaveKeepsTheData:
             "cstar/catalog/bundled/blueprints/forge/wio-toy-example.yaml",
         } <= names
 
-    @pytest.mark.parametrize(
-        "path",
-        _SHIPPED_BLUEPRINTS,
-        ids=lambda p: p.relative_to(_REPO).as_posix(),
-    )
+    @pytest.mark.parametrize("path", [_shipped_param(p) for p in _SHIPPED_BLUEPRINTS])
     def test_a_shipped_blueprint_saves_back_unchanged(self, path, tmp_path):
         saved = _save(_load(path), tmp_path / "saved.yaml")
 
