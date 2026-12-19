@@ -1,0 +1,329 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/wp/workplan_schema.1.0.0.json
+#
+# Nested offline CDR chain, shaped like Macoma: Salish Sea inside California Current
+# (CCS) inside Pacific. The CDR tracers are not run in the online model. Each level runs
+# online with MARBL and saves its physics; each level then runs again offline, child
+# before parent, advecting only the CDR tracers on that saved physics. The child's
+# tracer flux across its boundary is upscaled onto its parent's grid, and the offline
+# parent reads it as CDR forcing.
+#
+# STATUS: this example is validated with `cstar workplan check` and has NOT been run.
+# No step of it has been submitted, built or timed. It needs
+#   - the ucla-roms offline branch, claude/offline-0.18 on
+#     https://github.com/CWorthy-ocean/ucla-roms.git (the offline steps' forge blueprints
+#     pin it by branch name), and
+#   - the C-Star branch that adds forcing.offline_physics, the offline-physics-from
+#     directive and the offline namelist tier (claude/offline-run-type).
+# The online steps use ucla-roms 0.18.0 and MARBL.
+#
+# The domains are placeholders: the grids, forcing and the single ALK release are the
+# tiny nesting tutorial's (docs/tutorials/nesting_upscaling_tiny), a 400 km grid
+# north-west of Scotland, a 100 km grid inside it and, here, a 25 km grid inside that,
+# 24 x 24 cells each and 2 x 2 tiles. They carry the names of the Macoma levels and none
+# of their size or location. A real run replaces the domain, forcing, tiling, windows
+# and time limits; the steps and their wiring are the example.
+#
+#   Online (ucla-roms 0.18.0, MARBL). Each saves history and the carbonate
+#   sensitivities (_cdrgas); pacific and ccs also extract their child's boundaries:
+#
+#   forge_pacific  forge       pacific grid, 2012-01-01T00 -> 01-03T08
+#   forge_ccs      forge       ccs grid (nested in pacific), 01-02T06 -> 01-03T07
+#   forge_salish   forge       salish grid (nested in ccs), 01-02T18 -> 01-03T06
+#   pacific        ucla_roms   online run; writes ccs_bry.*.nc
+#   nest_ic_ccs    nest_ic     the pacific restart at 01-02T06 -> ccs initial conditions
+#   ccs            ucla_roms   online run; nest-from pacific; writes salish_bry.*.nc
+#   nest_ic_salish nest_ic     the ccs restart at 01-02T18 -> salish initial conditions
+#   salish         ucla_roms   online run; nest-from ccs
+#
+#   Offline (the ucla-roms offline branch, CDR-LiTE tracers, no MARBL). All three share
+#   one window, 01-02T18 -> 01-03T05, which ends an hour before the online runs'
+#   history does, because an offline run reads the history record after its end:
+#
+#   forge_salish_off   forge      salish grid again, with the ALK release
+#   forge_ccs_off      forge      ccs grid again, CDR mode "upscaled"
+#   forge_pacific_off  forge      pacific grid again, CDR mode "upscaled"
+#   salish_off     ucla_roms   offline-physics-from salish, carbonate-sensitivity-from
+#                              salish, nest-from ccs; releases the ALK; writes *_uscl.*.nc
+#   upscale_ccs    upscaler    salish_off *_uscl -> upscaled_cdr.nc on the ccs grid
+#   ccs_off        ucla_roms   offline-physics-from ccs, carbonate-sensitivity-from ccs,
+#                              nest-from pacific; upscaled_cdr.nc as its CDR forcing;
+#                              writes *_uscl.*.nc
+#   upscale_pacific upscaler   ccs_off *_uscl -> upscaled_cdr.nc on the pacific grid
+#   pacific_off    ucla_roms   offline-physics-from pacific, carbonate-sensitivity-from
+#                              pacific; upscaled_cdr.nc as its CDR forcing
+#
+#   pacific -> ccs -> salish  (online)  then  salish_off -> upscale_ccs -> ccs_off ->
+#   upscale_pacific -> pacific_off  (offline)
+#
+# Why the offline steps are wired as they are:
+#   - An offline run reads its physics from the history of its online twin on the same
+#     grid (offline-physics-from, kind history by default) and its carbonate
+#     sensitivities from the same twin (carbonate-sensitivity-from).
+#   - An offline parent cannot extract boundaries (ROMS stops on do_extract with
+#     offline on), so an offline child takes the boundary data its online twin took:
+#     nest-from names the online parent, not the offline one. The offline forge
+#     blueprints therefore list no children.
+#   - The online twin and the offline run of a level must advect their tracers the same
+#     way: numerics_settings.parabolic_splines and tracer_advection_settings
+#     passive_horizontal and passive_vertical. C-Star refuses a mismatch at run time.
+#     Both twins of every level here keep the 0.18.0 defaults (false, u3, default).
+#   - namelist_overrides sets offline_settings: {offline: true} on the offline steps.
+#
+# Known limit: every level is one chunk, with no time chunking. patterns.upscale_chain
+# refuses time-chunked levels, so a chain that needs a long window cannot be generated
+# from time chunks yet.
+#
+# The six forge blueprints were resolved from the bundled roms-marbl-0.18-default
+# ModelSpec (the offline three with bgc_mode cdr_lite and the branch pin). Like the
+# tiny tutorial's, they do not pin a roms-tools version, so `cstar workplan check`
+# warns about that.
+#
+# Where it runs: `launcher: local` below. The local time limits are generous bounds, not
+# estimates; each ROMS step starts 4 MPI ranks (2 x 2 tiles). Run from the directory
+# that holds this file and the six forge blueprints:
+#   cstar workplan check workplan.yaml
+name: offline-nested-chain
+description: Nested offline CDR chain, Pacific -> CCS -> Salish (placeholder domains), validated and not run; needs the ucla-roms offline branch
+state: draft
+
+compute_environment:
+  launcher: local
+
+steps:
+  # ------------------------------------------------------------------ online
+  # The forge steps share no output files, but on a cold cache the first downloads the
+  # source data the others reuse. So each waits for the one before it; on a warm cache
+  # the depends_on lines can go.
+  - name: forge_pacific
+    application: forge
+    blueprint: ./forge_pacific.yaml
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  - name: forge_ccs
+    application: forge
+    blueprint: ./forge_ccs.yaml
+    depends_on:
+      - forge_pacific
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: forge_salish
+    application: forge
+    blueprint: ./forge_salish.yaml
+    depends_on:
+      - forge_ccs
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: pacific
+    application: ucla_roms
+    blueprint:
+      from_step: forge_pacific
+    depends_on:
+      - forge_pacific
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  - name: nest_ic_ccs
+    application: nest_ic
+    blueprint: inline
+    depends_on:
+      - pacific
+      - forge_ccs
+    blueprint_overrides:
+      parent_grid: "{{root_dir: forge_pacific}}/input_data/offchain-pacific_grid.nc"
+      # the pacific restart that falls on ccs's start (restarts are 6-hourly)
+      parent_rst: "{{output_dir: pacific}}/output_rst.20120102060000.nc"
+      child_grid: "{{root_dir: forge_ccs}}/input_data/offchain-ccs_grid.nc"
+      pio: true
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: ccs
+    application: ucla_roms
+    blueprint:
+      from_step: forge_ccs
+    depends_on:
+      - forge_ccs
+      - nest_ic_ccs
+      - pacific
+    directives:
+      continue-from:
+        step: nest_ic_ccs
+      nest-from:
+        step: pacific
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  - name: nest_ic_salish
+    application: nest_ic
+    blueprint: inline
+    depends_on:
+      - ccs
+      - forge_salish
+    blueprint_overrides:
+      parent_grid: "{{root_dir: forge_ccs}}/input_data/offchain-ccs_grid.nc"
+      # the ccs restart that falls on salish's start
+      parent_rst: "{{output_dir: ccs}}/output_rst.20120102180000.nc"
+      child_grid: "{{root_dir: forge_salish}}/input_data/offchain-salish_grid.nc"
+      pio: true
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: salish
+    application: ucla_roms
+    blueprint:
+      from_step: forge_salish
+    depends_on:
+      - forge_salish
+      - nest_ic_salish
+      - ccs
+    directives:
+      continue-from:
+        step: nest_ic_salish
+      nest-from:
+        step: ccs
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  # ----------------------------------------------------------------- offline
+  # The three offline forge steps also wait for the online forge steps (they reuse the
+  # source data those downloaded).
+  - name: forge_salish_off
+    application: forge
+    blueprint: ./forge_salish_off.yaml
+    depends_on:
+      - forge_salish
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: forge_ccs_off
+    application: forge
+    blueprint: ./forge_ccs_off.yaml
+    depends_on:
+      - forge_salish_off
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: forge_pacific_off
+    application: forge
+    blueprint: ./forge_pacific_off.yaml
+    depends_on:
+      - forge_ccs_off
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  # Salish offline, the finest level: the ALK release (in its forge blueprint), saved
+  # physics and carbonate sensitivities from the online salish, boundaries from the
+  # online ccs.
+  - name: salish_off
+    application: ucla_roms
+    blueprint:
+      from_step: forge_salish_off
+    depends_on:
+      - forge_salish_off
+      - salish
+      - ccs
+    blueprint_overrides:
+      namelist_overrides:
+        offline_settings:
+          offline: true
+    directives:
+      offline-physics-from:
+        step: salish
+      carbonate-sensitivity-from:
+        step: salish
+      nest-from:
+        step: ccs                  # the online parent: an offline parent writes no boundaries
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  - name: upscale_ccs
+    application: upscaler
+    blueprint: inline
+    depends_on:
+      - salish_off
+    blueprint_overrides:
+      uscl_file_location: "{{output_dir: salish_off}}"
+      pio: true
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  # CCS offline is both a parent (it reads salish's upscaled flux as CDR forcing) and a
+  # child (it takes pacific's boundaries and writes its own upscaling export).
+  - name: ccs_off
+    application: ucla_roms
+    blueprint:
+      from_step: forge_ccs_off
+    depends_on:
+      - forge_ccs_off
+      - ccs
+      - pacific
+      - upscale_ccs
+    blueprint_overrides:
+      namelist_overrides:
+        offline_settings:
+          offline: true
+      cdr_forcing:
+        data:
+          - location: "{{output_dir: upscale_ccs}}/upscaled_cdr.nc"
+    directives:
+      offline-physics-from:
+        step: ccs
+      carbonate-sensitivity-from:
+        step: ccs
+      nest-from:
+        step: pacific
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
+
+  - name: upscale_pacific
+    application: upscaler
+    blueprint: inline
+    depends_on:
+      - ccs_off
+    blueprint_overrides:
+      uscl_file_location: "{{output_dir: ccs_off}}"
+      pio: true
+    compute_overrides:
+      local:
+        max_walltime: "00:30:00"
+
+  - name: pacific_off
+    application: ucla_roms
+    blueprint:
+      from_step: forge_pacific_off
+    depends_on:
+      - forge_pacific_off
+      - pacific
+      - upscale_pacific
+    blueprint_overrides:
+      namelist_overrides:
+        offline_settings:
+          offline: true
+      cdr_forcing:
+        data:
+          - location: "{{output_dir: upscale_pacific}}/upscaled_cdr.nc"
+    directives:
+      offline-physics-from:
+        step: pacific
+      carbonate-sensitivity-from:
+        step: pacific
+    compute_overrides:
+      local:
+        max_walltime: "02:00:00"
