@@ -476,7 +476,115 @@ class TestBulkHeights:
         _sim_of(sim, _online_run(tmp_path / "online", "&surf_frc_settings\n  = = (\n"))
         log = _check(sim, _with_heights(_namelist(bulk=True), (5.0, 5.0)))
         log.warning.assert_called_once()
-        assert "does not hold a number" in log.warning.call_args.args[0]
+        text = log.warning.call_args.args[0]
+        assert "could not read" in text
+        assert "does not hold a number" not in text
+
+    def test_malformed_input_f90nml_asserts_on_warns_and_passes(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(
+            sim,
+            _online_run(
+                tmp_path / "online",
+                "&surf_frc_settings\n bulk_tair_height = (1,2\n/\n",
+            ),
+        )
+        log = _check(sim, _with_heights(_namelist(bulk=True), (5.0, 5.0)))
+        log.warning.assert_called_once()
+        assert "could not read" in log.warning.call_args.args[0]
+
+    def test_a_symlinked_output_directory_finds_the_namelist(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        location = _online_run(tmp_path / "real", _heights("10.0", "2.0"))
+        # a run whose output directory lives elsewhere
+        run = RomsFileSystemManager(tmp_path / "run")
+        run.run_dir.mkdir(parents=True)
+        (run.run_dir / GENERATED_NAMELIST_NAME).write_text(_heights("10.0", "2.0"))
+        run.output_dir.symlink_to(Path(location).parent, target_is_directory=True)
+        _sim_of(sim, str(run.output_dir / Path(location).name))
+        # the real directory holds a namelist too; only the linked run's counts
+        (
+            RomsFileSystemManager(tmp_path / "real").run_dir / GENERATED_NAMELIST_NAME
+        ).unlink()
+        with pytest.raises(ValueError, match="bulk heights differ") as err:
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+        assert str(run.run_dir / GENERATED_NAMELIST_NAME) in str(err.value)
+
+    def test_a_linked_output_directory_is_judged_by_the_run_that_wrote_it(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """B/output links to A/output: A's namelist, not B's, made the files."""
+        location = _online_run(tmp_path / "a", _heights("10.0", "2.0"))
+        b = RomsFileSystemManager(tmp_path / "b")
+        b.run_dir.mkdir(parents=True)
+        (b.run_dir / GENERATED_NAMELIST_NAME).write_text(_heights("2.0", "2.0"))
+        b.output_dir.symlink_to(Path(location).parent, target_is_directory=True)
+        _sim_of(sim, str(b.output_dir / Path(location).name))
+        with pytest.raises(ValueError, match="bulk heights differ") as err:
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+        a_namelist = RomsFileSystemManager(tmp_path / "a").run_dir
+        assert str(a_namelist / GENERATED_NAMELIST_NAME) in str(err.value)
+
+    def test_a_symlinked_file_in_the_output_directory_finds_the_namelist(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        run = RomsFileSystemManager(tmp_path / "run")
+        run.run_dir.mkdir(parents=True)
+        run.output_dir.mkdir(parents=True)
+        (run.run_dir / GENERATED_NAMELIST_NAME).write_text(_heights("10.0", "2.0"))
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        target = _write(elsewhere / "his.nc")
+        (run.output_dir / "output_his.nc").symlink_to(target)
+        _sim_of(sim, str(run.output_dir / "output_his.nc"))
+        with pytest.raises(ValueError, match="bulk heights differ"):
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+
+    def test_a_directory_of_symlinks_to_a_runs_output_finds_the_namelist(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        location = _online_run(tmp_path / "online", _heights("10.0", "2.0"))
+        gathered = tmp_path / "gathered_output"
+        gathered.mkdir()
+        (gathered / "his.nc").symlink_to(location)
+        _sim_of(sim, str(gathered / "his.nc"))
+        with pytest.raises(ValueError, match="bulk heights differ"):
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+
+    def test_a_source_that_is_not_a_local_file_warns_and_passes(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        source = Path(_write(tmp_path / "gone.nc"))
+        staged = Path(_write(tmp_path / "staged.nc"))
+        sim.offline_physics = [ROMSOfflinePhysics(location=str(source))]
+        source.unlink()
+        with (
+            mock.patch.object(
+                ROMSOfflinePhysics,
+                "exists_locally",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                ROMSOfflinePhysics, "_working_copy_files", return_value=[staged]
+            ),
+        ):
+            log = _check(sim, _namelist(bulk=True))
+        log.warning.assert_called_once()
+        assert "is not a local file C-Star can read" in log.warning.call_args.args[0]
+
+    def test_the_warning_names_one_file_and_counts_the_rest(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(
+            sim,
+            *[_online_run(tmp_path / f"r{i}", None) for i in range(3)],
+        )
+        text = _check(sim, _namelist(bulk=True)).warning.call_args.args[0]
+        assert text.count("output_his.20120101000000.nc") == 1
+        assert "and 2 more" in text
 
     def test_each_online_run_is_checked(
         self, sim: ROMSSimulation, tmp_path: Path
@@ -513,17 +621,15 @@ class TestOnlineBulkHeightDifferences:
         path = self._file(tmp_path, _heights("2", "10.0"))
         assert online_bulk_height_differences(
             path, _with_heights(_namelist(), (2.0, 10.0))
-        ) == (
-            [],
-            [],
-        )
+        ) == ([], [], False)
 
     def test_differences_name_both_values(self, tmp_path: Path) -> None:
         path = self._file(tmp_path, _heights("10.0", "10.0"))
-        differing, unknown = online_bulk_height_differences(
+        differing, unknown, bad = online_bulk_height_differences(
             path, _with_heights(_namelist(), (2.0, 10.0))
         )
         assert unknown == []
+        assert not bad
         assert differing == [
             "surf_frc_settings.bulk_tair_height is 2.0 here but 10.0 in the online run"
         ]
@@ -532,10 +638,7 @@ class TestOnlineBulkHeightDifferences:
         path = self._file(tmp_path, _heights("2.0000000001", "2.0"))
         assert online_bulk_height_differences(
             path, _with_heights(_namelist(), (2.0, 2.0))
-        ) == (
-            [],
-            [],
-        )
+        ) == ([], [], False)
 
     def test_absent_and_non_numeric_keys_are_unknown(self, tmp_path: Path) -> None:
         path = self._file(
@@ -547,6 +650,7 @@ class TestOnlineBulkHeightDifferences:
                 "surf_frc_settings.bulk_tair_height",
                 "surf_frc_settings.bulk_qair_height",
             ],
+            False,
         )
 
     def test_a_logical_is_not_a_height(self, tmp_path: Path) -> None:
@@ -554,13 +658,30 @@ class TestOnlineBulkHeightDifferences:
         assert online_bulk_height_differences(path, _namelist()) == (
             [],
             ["surf_frc_settings.bulk_tair_height"],
+            False,
         )
 
-    def test_an_unreadable_file_leaves_every_key_unknown(self, tmp_path: Path) -> None:
-        for path in (self._file(tmp_path, "&&& ((("), str(tmp_path / "missing.nml")):
-            differing, unknown = online_bulk_height_differences(path, _namelist())
-            assert differing == []
-            assert len(unknown) == 2
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # f90nml asserts on this one instead of raising its own error
+            "&surf_frc_settings\n bulk_tair_height = (1,2\n/\n",
+            _heights("2.0", "2.0") + _heights("3.0", "3.0"),  # the group twice
+            None,  # no such file
+        ],
+    )
+    def test_an_unreadable_file_leaves_every_key_unknown(
+        self, tmp_path: Path, text: str | None
+    ) -> None:
+        path = (
+            str(tmp_path / "missing.nml")
+            if text is None
+            else self._file(tmp_path, text)
+        )
+        differing, unknown, bad = online_bulk_height_differences(path, _namelist())
+        assert differing == []
+        assert len(unknown) == 2
+        assert bad
 
 
 class TestTimeVariable:

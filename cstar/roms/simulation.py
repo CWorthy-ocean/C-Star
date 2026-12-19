@@ -5176,24 +5176,33 @@ class ROMSSimulation(Simulation):
         """
         found: dict[Path, None] = {}
         unplaced: list[str] = []
+        not_local: list[str] = []
         for inp in self.offline_physics:
             first = self._source_pieces(inp)[0]
             if (
                 first.classification is not SourceClassification.LOCAL_BINARY_FILE
                 or not Path(first.location).is_file()
             ):
+                not_local.append(first.location)
                 continue
-            # the manager only resolves its root: it creates no directory
-            file = Path(first.location).resolve()
-            manager = RomsFileSystemManager(file.parent.parent)
-            online = manager.run_dir / GENERATED_NAMELIST_NAME
-            if file.parent == manager.output_dir and online.is_file():
-                found[online] = None
+            given = Path(os.path.abspath(first.location))
+            # resolved first: the run that wrote the file (a symlinked output
+            # directory, or a directory of symlinks to a run's files); as given
+            # only if that finds no namelist (a symlinked file in a run's own
+            # output directory)
+            for file in (given.resolve(), given):
+                # the manager resolves its root only: not the output directory
+                manager = RomsFileSystemManager(file.parent.parent)
+                online = manager.run_dir / GENERATED_NAMELIST_NAME
+                if file.parent.name == manager.output_dir.name and online.is_file():
+                    found[online] = None
+                    break
             else:
-                unplaced.append(file.name)
+                unplaced.append(given.name)
         unknown: dict[str, None] = {}
+        unreadable: list[Path] = []
         for online in found:
-            differing, missing = online_bulk_height_differences(str(online), nml)
+            differing, missing, bad = online_bulk_height_differences(str(online), nml)
             if differing:
                 raise ValueError(
                     f"The offline physics was made by the run whose namelist is "
@@ -5204,14 +5213,26 @@ class ROMSSimulation(Simulation):
                     "with. Set them in namelist_overrides to the online run's "
                     "values."
                 )
-            unknown.update(dict.fromkeys(missing))
+            if bad:
+                unreadable.append(online)
+            else:
+                unknown.update(dict.fromkeys(missing))
+
+        def some(names: list[str]) -> str:
+            more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+            return f"{names[0]}{more}"
+
         reasons: list[str] = []
+        if not_local:
+            reasons.append(f"{some(not_local)} is not a local file C-Star can read")
         if unplaced:
             reasons.append(
                 "no namelist C-Star wrote was found next to "
-                f"{', '.join(unplaced)} (expected {GENERATED_NAMELIST_NAME} in the "
+                f"{some(unplaced)} (expected {GENERATED_NAMELIST_NAME} in the "
                 "work directory beside its output directory)"
             )
+        if unreadable:
+            reasons.append(f"could not read {some([str(p) for p in unreadable])}")
         if unknown:
             reasons.append(
                 f"the online namelist does not hold a number for {', '.join(unknown)}"

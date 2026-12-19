@@ -3389,7 +3389,7 @@ def online_advection_differences(
 
 def online_bulk_height_differences(
     online_namelist: str, nml: RomsNamelistBase
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], bool]:
     """Compare the bulk-formula heights of the online run's namelist with those of
     the offline namelist (`OFFLINE_BULK_HEIGHT_KEYS`).
 
@@ -3402,21 +3402,26 @@ def online_bulk_height_differences(
 
     Returns
     -------
-    tuple[list[str], list[str]]
-        One message per key whose values differ, naming the key and both values,
-        and the keys that could not be compared: absent or not a number in the
-        online file (a release before 0.18.0 has no such keys), or in this
-        namelist's tier. All keys if the file cannot be parsed.
+    tuple[list[str], list[str], bool]
+        One message per key whose values differ, naming the key and both values;
+        the keys that could not be compared (absent or not a number in the online
+        file, as in a release before 0.18.0, or absent from this namelist's tier;
+        all of them if the file is unreadable); and whether the file is unreadable:
+        it does not parse, or holds ``&surf_frc_settings`` more than once.
     """
     group = "surf_frc_settings"
     all_keys = [f"{group}.{key}" for key in OFFLINE_BULK_HEIGHT_KEYS]
     mine = getattr(nml, group, None)
     try:
         online = f90nml.read(str(online_namelist)).get(group, {})
-    except (OSError, ValueError, StopIteration, AttributeError):
-        return [], all_keys
-    if mine is None or not isinstance(online, Mapping):
-        return [], all_keys
+    # f90nml's parser asserts (AssertionError, TypeError) on malformed input
+    # instead of raising its own error, so any failure means an unreadable file
+    except Exception:
+        return [], all_keys, True
+    if not isinstance(online, Mapping):  # the group is repeated: a list of groups
+        return [], all_keys, True
+    if mine is None:
+        return [], all_keys, False
     differing: list[str] = []
     unknown: list[str] = []
     for key in OFFLINE_BULK_HEIGHT_KEYS:
@@ -3433,7 +3438,7 @@ def online_bulk_height_differences(
             differing.append(
                 f"{group}.{key} is {here} here but {theirs} in the online run"
             )
-    return differing, unknown
+    return differing, unknown, False
 
 
 def _resolved_online_vertical(online: Mapping[str, str]) -> str | None:
