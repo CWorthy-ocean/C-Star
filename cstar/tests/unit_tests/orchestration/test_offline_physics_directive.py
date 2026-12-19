@@ -360,7 +360,7 @@ class TestSwflx:
 
     @staticmethod
     def _directive(
-        path: Path, start_swflx: float = 0, swflx: str | None = "history"
+        path: Path, swflx: str | None = "history"
     ) -> OfflinePhysicsDirective:
         """A directive that collected the physics and swflx files of `path`."""
         config = {OfflinePhysicsDirective.KEY_PATH: str(path)}
@@ -518,13 +518,59 @@ class TestSwflx:
         with pytest.raises(CstarError, match="offline_read_swflx = true"):
             self._directive(files).verify(_step(1, 10))
 
-    @pytest.mark.parametrize("value", [False, "true"])
+    @pytest.mark.parametrize("value", [False, "false", 0])
     def test_swflx_with_read_swflx_not_true_is_refused(
         self, files: Path, value: t.Any
     ) -> None:
         overrides = {"offline_settings": {"offline_read_swflx": value}}
         with pytest.raises(CstarError, match="does not set"):
             self._directive(files).verify(_step(1, 10, overrides))
+
+    @pytest.mark.parametrize("value", ["true", 1, "T"])
+    def test_read_swflx_is_read_as_the_namelist_model_reads_it(
+        self, files: Path, value: t.Any
+    ) -> None:
+        """The model coerces these to true, so they are not refused here."""
+        overrides = {"offline_settings": {"offline_read_swflx": value}}
+        self._directive(files).verify(_step(1, 10, overrides))
+        with pytest.raises(CstarError, match="names no swflx"):
+            self._directive(files, swflx=None).verify(_step(1, 10, overrides))
+
+    def test_invalid_offline_settings_are_left_to_the_prechecks(
+        self, files: Path
+    ) -> None:
+        overrides = {"offline_settings": {"offline_read_swflx": "maybe"}}
+        self._directive(files).verify(_step(1, 10, overrides))
+        self._directive(files, swflx=None).verify(_step(1, 10, overrides))
+
+    def test_the_start_hint_is_only_for_files_that_start_late(
+        self, files: Path
+    ) -> None:
+        """A gap, a missing time variable and a late end do not carry it."""
+        with pytest.raises(CstarError) as late:
+            self._directive(files).verify(_step(0, 10, self.READ_SWFLX))
+        assert "one output period after its start" in str(late.value)
+
+        (files / self.FLX_HIS).unlink()
+        _write_physics(files / "output_flx_his.20250101000000.nc", 1, 3)
+        _write_physics(files / "output_flx_his.20250111000000.nc", 9, 12)
+        with pytest.raises(CstarError, match="no record between") as gap:
+            self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+        assert "output period" not in str(gap.value)
+
+        _write_physics(files / "output_flx_his.20250101000000.nc", 1, 12)
+        (files / "output_flx_his.20250111000000.nc").unlink()
+        _write_physics(
+            files / "output_flx_his.20250101000000.nc", 1, 12, time_name="t_phys"
+        )
+        with pytest.raises(CstarError, match="offline_time_name") as missing:
+            self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+        assert "output period" not in str(missing.value)
+
+        _write_physics(files / "output_flx_his.20250101000000.nc", 1, 10)
+        with pytest.raises(CstarError, match="not after end_date") as early:
+            self._directive(files).verify(_step(1, 10, self.READ_SWFLX))
+        assert "output period" not in str(early.value)
 
     def test_read_swflx_without_the_key_is_refused(self, files: Path) -> None:
         directive = self._directive(files, swflx=None)

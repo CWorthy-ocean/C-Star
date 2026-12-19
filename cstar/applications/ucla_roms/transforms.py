@@ -24,7 +24,11 @@ from cstar.orchestration.transforms import (
 )
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.input_dataset import CARBONATE_SENSITIVITY_REMEDY
-from cstar.roms.namelist import OFFLINE_SWFLX_VARIABLE, offline_time_name
+from cstar.roms.namelist import (
+    OFFLINE_SWFLX_VARIABLE,
+    offline_read_swflx_of,
+    offline_time_name,
+)
 from cstar.roms.outputs import (
     EXTRACT_ROLE,
     AverageFile,
@@ -508,6 +512,7 @@ def verify_source_coverage(
     missing_hint: str = "",
     by_units: bool = False,
     record_after_end: bool = False,
+    late_start_hint: str = "",
 ) -> None:
     """Refuse the files a directive supplies when they do not cover the step's run.
 
@@ -535,6 +540,8 @@ def verify_source_coverage(
         saved physics of an offline run (see `check_source_coverage`).
     record_after_end : bool
         Require a record strictly after the step's `end_date`.
+    late_start_hint : str
+        Advice appended only when the first record is after the step's `start_date`.
 
     Raises
     ------
@@ -553,6 +560,7 @@ def verify_source_coverage(
         missing_hint=missing_hint,
         by_units=by_units,
         record_after_end=record_after_end,
+        late_start_hint=late_start_hint,
     )
 
 
@@ -1297,12 +1305,11 @@ _OFFLINE_SWFLX_HINT: t.Final[str] = (
 """Appended to not-found errors so users know what the producing step must write."""
 
 _OFFLINE_SWFLX_START_HINT: t.Final[str] = (
-    "The online run writes its first swflx record one output period after its "
-    "start (none at the start), and ROMS stops unless the files hold a record at "
-    "or before the offline run's start: start the offline run at or after that "
-    "first record, or give the surface-flux stream a record at the start."
+    "the online run writes its first swflx record one output period after its "
+    "start, and ROMS needs one at or before the offline run's start: start the "
+    "offline run at or after that record"
 )
-"""Appended to coverage errors of the saved swflx files."""
+"""Added to the coverage error of the saved swflx files that start after the run."""
 
 
 class OfflinePhysicsDirective(OverrideDirective):
@@ -1352,6 +1359,18 @@ class OfflinePhysicsDirective(OverrideDirective):
     def key(cls) -> str:
         return "offline-physics-from"
 
+    @staticmethod
+    def _choice_problems(
+        key: str, value: t.Any, allowed: Mapping[str, t.Any]
+    ) -> list[str]:
+        """Return the problem, if any, with `value` of `key` not naming one of `allowed`."""
+        if isinstance(value, str) and value in allowed:
+            return []
+        return [
+            f"Invalid offline physics transform configuration: {key!r} is "
+            f"{value!r}; use one of {', '.join(allowed)}"
+        ]
+
     @classmethod
     def _config_problems(cls, config: Mapping[str, t.Any]) -> list[str]:
         """Return config-shape problems in an `offline-physics-from` directive config.
@@ -1368,23 +1387,15 @@ class OfflinePhysicsDirective(OverrideDirective):
         problems = source_config_problems(
             config, "offline physics", (cls.KEY_KIND, cls.KEY_SWFLX)
         )
-        choices: list[tuple[str, t.Any, Mapping[str, t.Any]]] = [
-            (
-                cls.KEY_KIND,
-                config.get(cls.KEY_KIND, OFFLINE_PHYSICS_DEFAULT_KIND),
-                OFFLINE_PHYSICS_KINDS,
-            )
-        ]
+        problems += cls._choice_problems(
+            cls.KEY_KIND,
+            config.get(cls.KEY_KIND, OFFLINE_PHYSICS_DEFAULT_KIND),
+            OFFLINE_PHYSICS_KINDS,
+        )
         if cls.KEY_SWFLX in config:
-            choices.append(
-                (cls.KEY_SWFLX, config[cls.KEY_SWFLX], OFFLINE_SWFLX_STREAMS)
+            problems += cls._choice_problems(
+                cls.KEY_SWFLX, config[cls.KEY_SWFLX], OFFLINE_SWFLX_STREAMS
             )
-        problems += [
-            f"Invalid offline physics transform configuration: {key!r} is "
-            f"{value!r}; use one of {', '.join(allowed)}"
-            for key, value, allowed in choices
-            if not isinstance(value, str) or value not in allowed
-        ]
         return problems
 
     @classmethod
@@ -1494,10 +1505,10 @@ class OfflinePhysicsDirective(OverrideDirective):
         """
         overrides = t.cast("UclaRomsBlueprint", step.blueprint).namelist_overrides
         time_name = offline_time_name(overrides)
-        read_swflx = (
-            overrides.get("offline_settings", {}).get("offline_read_swflx") is True
-        )
-        if self._swflx_files and not read_swflx:
+        read_swflx = offline_read_swflx_of(overrides)
+        if read_swflx is None:
+            pass  # the run's prechecks report the invalid settings
+        elif self._swflx_files and not read_swflx:
             raise CstarError(
                 f"The `{self.key()}` directive names {self.KEY_SWFLX}: "
                 f"{self._config[self.KEY_SWFLX]}, but the blueprint does not set "
@@ -1505,7 +1516,7 @@ class OfflinePhysicsDirective(OverrideDirective):
                 f"so ROMS would not read the {OFFLINE_SWFLX_VARIABLE}. Set it, or "
                 f"remove {self.KEY_SWFLX} from the directive."
             )
-        if read_swflx and not self._swflx_files:
+        elif read_swflx and not self._swflx_files:
             raise CstarError(
                 "The blueprint sets offline_settings.offline_read_swflx = true, but "
                 f"the `{self.key()}` directive names no {self.KEY_SWFLX} (it "
@@ -1515,23 +1526,21 @@ class OfflinePhysicsDirective(OverrideDirective):
                 "offline_read_swflx = false."
             )
         if self._swflx_files:
-            try:
-                verify_source_coverage(
-                    self.key(),
-                    self._swflx_files,
-                    time_name,
-                    f"offline {OFFLINE_SWFLX_VARIABLE}",
-                    step,
-                    missing_hint=(
-                        f"ROMS reads the saved {OFFLINE_SWFLX_VARIABLE} on "
-                        f"{time_name!r}: set offline_settings.offline_time_name (in "
-                        "namelist_overrides) to the time variable of the files."
-                    ),
-                    by_units=True,
-                    record_after_end=True,
-                )
-            except CstarError as err:
-                raise CstarError(f"{err} {_OFFLINE_SWFLX_START_HINT}") from err
+            verify_source_coverage(
+                self.key(),
+                self._swflx_files,
+                time_name,
+                f"offline {OFFLINE_SWFLX_VARIABLE}",
+                step,
+                missing_hint=(
+                    f"ROMS reads the saved {OFFLINE_SWFLX_VARIABLE} on "
+                    f"{time_name!r}: set offline_settings.offline_time_name (in "
+                    "namelist_overrides) to the time variable of the files."
+                ),
+                by_units=True,
+                record_after_end=True,
+                late_start_hint=_OFFLINE_SWFLX_START_HINT,
+            )
         verify_source_coverage(
             self.key(),
             self._files,

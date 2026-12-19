@@ -237,6 +237,7 @@ def check_source_coverage(
     missing_hint: str = "",
     by_units: bool = False,
     record_after_end: bool = False,
+    late_start_hint: str = "",
 ) -> None:
     """Refuse forcing files whose records leave a gap or do not span a run.
 
@@ -282,6 +283,9 @@ def check_source_coverage(
         days: for the ``ocean_time`` of saved physics.
     record_after_end : bool
         Require a record strictly after `end_date` (see `reaches_end`).
+    late_start_hint : str
+        Advice appended to the refusal only when the first record is after
+        `start_date`.
 
     Raises
     ------
@@ -381,6 +385,7 @@ def check_source_coverage(
             problems.append(
                 f"the first record is at {when(first)} ({read[i].path}), after "
                 f"start_date {start_date}"
+                + (f" ({late_start_hint})" if late_start_hint else "")
             )
         if not reaches_end(timedelta(days=last - end), record_after_end):
             problems.append(

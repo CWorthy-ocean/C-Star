@@ -168,8 +168,11 @@ class ForcingConfiguration(ConfiguredBaseModel):
     ``u``, ``v`` and ``AKs``; ``ubar`` and ``vbar`` unless
     ``offline_settings.offline_ubar_from_u``; ``temp`` with CDR-LiTE tracers or
     ``offline_settings.offline_bulk_frc``; ``salt`` with
-    ``offline_settings.offline_read_ts``; ``swflx`` with
-    ``offline_settings.offline_read_swflx``. ROMS finds them by name in these files,
+    ``offline_settings.offline_read_ts``. With
+    ``offline_settings.offline_read_swflx``, ``swflx`` comes from the online run's
+    surface-flux output (``output_flx_his`` or ``output_flx_avg``, written with
+    ``surf_flx_output_settings.wrt_swflx``), listed here too. ROMS finds them by
+    name in these files,
     which it reads through ``frcfiles``. Requires ``offline_settings.offline = .true.``
     in the namelist. The files must hold a record at or before the start of the
     run and one strictly after its end, on the time variable

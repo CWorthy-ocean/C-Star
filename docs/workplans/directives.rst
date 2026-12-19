@@ -145,7 +145,9 @@ exactly one of ``step`` or ``path``, as for ``carbonate-sensitivity-from``
   evaporation ``swflx`` (in ``m/s``). It is listed in ``forcing.offline_physics``
   after the physics. Give it exactly when the blueprint's ``namelist_overrides``
   set ``offline_settings.offline_read_swflx`` to true, and set that when you give
-  it; the step stops otherwise. The online run writes its first ``swflx`` record
+  it; the step stops otherwise. The producing run must set
+  ``surf_flx_output_settings.wrt_swflx`` (with ``output_period_sflx`` at the
+  physics cadence) for these files to exist. The online run writes its first ``swflx`` record
   one output period after its start, so start the offline run at or after it.
 
 Before ROMS starts, the step stops with an error naming the files if they lack a

@@ -3197,6 +3197,33 @@ def offline_time_name(namelist_overrides: Mapping[str, Mapping[str, Any]]) -> st
     )
 
 
+def offline_read_swflx_of(
+    namelist_overrides: Mapping[str, Mapping[str, Any]],
+) -> bool | None:
+    """Whether a run's `namelist_overrides` set ``offline_read_swflx``, as the
+    namelist model reads the value (``"true"`` and ``1`` count as true).
+
+    Parameters
+    ----------
+    namelist_overrides : Mapping[str, Mapping[str, Any]]
+        The blueprint's `namelist_overrides`.
+
+    Returns
+    -------
+    bool | None
+        The value (false when the overrides do not set it), or None when the
+        ``offline_settings`` overrides are not valid, which the run's prechecks
+        report.
+    """
+    try:
+        group = OfflineSettings.model_validate(
+            namelist_overrides.get("offline_settings", {})
+        )
+    except ValueError:  # pydantic's ValidationError is one
+        return None
+    return group.offline_read_swflx
+
+
 def offline_settings_of(nml: RomsNamelistBase) -> OfflineSettings | None:
     """The `OfflineSettings` of `nml`; None for a namelist tier that has no such group."""
     return getattr(nml, "offline_settings", None)
