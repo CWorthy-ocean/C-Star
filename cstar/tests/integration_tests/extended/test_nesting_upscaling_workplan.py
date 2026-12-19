@@ -17,7 +17,7 @@ import re
 import time
 import typing as t
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -136,10 +136,11 @@ class NestingRun:
     data_home: Path
     statuses: dict[str, int | None]
     wall_seconds: float
+    run_id: str = RUN_ID
 
     def root(self, step: str) -> Path:
         """The directory ``step`` ran in; it holds ``output/`` and ``logs/``."""
-        return step_root(self.data_home, RUN_ID, step)
+        return step_root(self.data_home, self.run_id, step)
 
     def outputs(self, step: str, pattern: str) -> list[Path]:
         """The files of ``step``'s ``output/`` matching ``pattern``, ordered by name."""
@@ -304,39 +305,52 @@ def nesting_run(
 
 
 def _schedule_and_wait(
-    integration_test_data: dict[str, Path], shim: Path, root: Path
+    integration_test_data: dict[str, Path],
+    shim: Path,
+    root: Path,
+    *,
+    write: Callable[[Path, dict[str, Path]], Path] = write_workplan,
+    run_id: str = RUN_ID,
+    steps: Sequence[str] = STEPS,
 ) -> NestingRun:
-    """Run ``cstar workplan submit`` on the example and poll the sentinels to the end.
+    """Run ``cstar workplan submit`` on a workplan and poll the sentinels to the end.
+
+    ``write`` writes the workplan to a path, given the registry data; the default
+    is the example's. ``run_id`` and ``steps`` are the run's id and its step names.
 
     Returns
     -------
     NestingRun
         The finished run.
     """
-    workplan = write_workplan(root / "workplan.yaml", integration_test_data)
+    workplan = write(root / "workplan.yaml", integration_test_data)
     env = make_cli_env(root, shim)
 
     started = time.monotonic()
-    proc = run_cstar(env, "workplan", "submit", str(workplan), "--run-id", RUN_ID)
+    proc = run_cstar(env, "workplan", "submit", str(workplan), "--run-id", run_id)
     data_home = root / "data"
     output = f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     if proc.returncode != 0:
-        tails = run_log_tails(data_home, RUN_ID)
+        tails = run_log_tails(data_home, run_id)
         pytest.fail(f"workplan submit exited {proc.returncode}\n{output}\n{tails}")
     assert SCHEDULED_MESSAGE in proc.stdout, output
 
     statuses = wait_for_terminal(
-        root / "state", RUN_ID, STEPS, timeout=RUN_TIMEOUT, poll_interval=POLL_INTERVAL
+        root / "state", run_id, steps, timeout=RUN_TIMEOUT, poll_interval=POLL_INTERVAL
     )
     wall_seconds = time.monotonic() - started
     if not all(s in TERMINAL for s in statuses.values()):
-        kill_run(root / "state", RUN_ID, STEPS)
+        kill_run(root / "state", run_id, steps)
         pytest.fail(
             f"workplan did not finish within {RUN_TIMEOUT}s: {statuses}\n"
-            f"{run_log_tails(data_home, RUN_ID)}"
+            f"{run_log_tails(data_home, run_id)}"
         )
     return NestingRun(
-        env=env, data_home=data_home, statuses=statuses, wall_seconds=wall_seconds
+        env=env,
+        data_home=data_home,
+        statuses=statuses,
+        wall_seconds=wall_seconds,
+        run_id=run_id,
     )
 
 
