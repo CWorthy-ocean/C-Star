@@ -36,8 +36,11 @@
 #   salish         ucla_roms   online run; nest-from ccs
 #
 #   Offline (the ucla-roms offline branch, CDR-LiTE tracers, no MARBL). All three share
-#   one window, 01-02T18 -> 01-03T05, which ends an hour before the online runs'
-#   history does, because an offline run reads the history record after its end:
+#   one window, 01-02T18 -> 01-03T05, which ends at least an hour before each online
+#   run's history does, because an offline run reads the history record after its end.
+#   Their forge files were generated from the roms-marbl-0.18-default ModelSpec and then
+#   pinned to the offline branch with CDR-LiTE and no MARBL; their `composition` block
+#   still names that ModelSpec as unmodified:
 #
 #   forge_salish_off   forge      salish grid again, with the ALK release
 #   forge_ccs_off      forge      ccs grid again, CDR mode "upscaled"
