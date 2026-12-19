@@ -49,9 +49,9 @@ blueprint has these:
    files that an earlier MARBL run wrote as its ``_cdrgas`` output) and, for an
    offline run, ``offline_physics`` (the history or average output of an earlier
    run on the same grid) and, with ``offline_settings.offline_flux_cor``,
-   ``offline_flux_correction`` (the one correction file). An offline run sets ``offline_settings: {offline:
-   true}`` in ``namelist_overrides`` and pins the ucla-roms offline branch by
-   branch name.
+   ``offline_flux_correction`` (the one correction file). An offline run sets
+   ``offline_settings: {offline: true}`` in ``namelist_overrides`` and pins the
+   ucla-roms offline branch by branch name.
    List a long run's forcing in full: each run passes to ROMS only the files
    that hold records for its own window. A run whose forcing does not reach
    back to its start or on to its end is refused before ROMS is built: extend

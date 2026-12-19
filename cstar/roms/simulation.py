@@ -5197,6 +5197,12 @@ class ROMSSimulation(Simulation):
                 f"it has no global attribute {OFFLINE_FLUX_COR_DT_ATTRIBUTE!r}, which "
                 "ROMS compares with the run's time step and stops without"
             )
+        elif isinstance(made_for, str | bytes):
+            problems.append(
+                f"its global attribute {OFFLINE_FLUX_COR_DT_ATTRIBUTE!r} is text "
+                f"({made_for!r}), and ROMS cannot read it as a number (it stops "
+                "without a time step): write it as a numeric attribute"
+            )
         else:
             try:
                 differs = abs(float(made_for) - dt) > OFFLINE_FLUX_COR_DT_TOLERANCE
@@ -5241,7 +5247,7 @@ class ROMSSimulation(Simulation):
             )
             return []
         text = str(source)
-        if text == OFFLINE_SWFLX_SOURCE_NONE:
+        if text.rstrip(" ") == OFFLINE_SWFLX_SOURCE_NONE:
             if group.offline_read_swflx:
                 return [
                     f"{OFFLINE_SWFLX_SOURCE_ATTRIBUTE} = {text!r} says it was made for "
@@ -5279,9 +5285,10 @@ class ROMSSimulation(Simulation):
           or after the run's end (it stops at the last steps; a closing record
           exactly at the end suffices);
         - a record the steps meet, from the last at or before the start through the
-          first at or after the end, that lies off the step grid, that is not a
-          whole number of steps (to `OFFLINE_FLUX_COR_STEP_TOLERANCE`) from the start
-          of the run: ROMS stops mid-run on it.
+          first at or after the end, that is not a whole number of steps (to
+          `OFFLINE_FLUX_COR_STEP_TOLERANCE`) from the start of the run, so off the
+          step grid: ROMS stops at the first step that reads it. Only the first
+          such record is named, with the count of the others.
 
         Returns
         -------
@@ -5331,13 +5338,22 @@ class ROMSSimulation(Simulation):
             )
         lower = before[-1] if before else offsets[0]
         upper = after[0] if after else offsets[-1]
-        problems += [
-            f"the record at {start + timedelta(seconds=o * dt):%Y-%m-%d %H:%M:%S} "
-            f"lies {o:.6f} steps from the start of the run, and ROMS stops mid-run "
-            "('the correction file does not match this run's start time or dt')"
-            for o in offsets
-            if lower <= o <= upper and abs(o - round(o)) > tol
+        off_grid = [
+            o for o in offsets if lower <= o <= upper and abs(o - round(o)) > tol
         ]
+        if off_grid:
+            first = off_grid[0]
+            others = (
+                f" (and {len(off_grid) - 1} more off the step grid)"
+                if len(off_grid) > 1
+                else ""
+            )
+            problems.append(
+                f"the record at {start + timedelta(seconds=first * dt):%Y-%m-%d %H:%M:%S} "
+                f"lies {first:.6f} steps from the start of the run{others}, and ROMS "
+                "stops at the first step that reads it "
+                "('the correction file does not match this run's start time or dt')"
+            )
         return problems
 
     def _validate_river_count(self) -> None:

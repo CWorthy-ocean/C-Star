@@ -48,7 +48,7 @@ def _write_correction(
     records: t.Sequence[float],
     *,
     units: str | None = "second",
-    dt: float | None = DT,
+    dt: t.Any = DT,
     swflx_source: str | None = "none",
     variables: t.Sequence[str] = CORRECTION_VARIABLES,
     time_name: str = OFFLINE_FLUX_COR_TIME_VARIABLE,
@@ -429,6 +429,55 @@ class TestHeader:
         _with_correction(sim, tmp_path, _hourly(), dt=DT + 1e-7)
         _check(sim, _namelist())
 
+    def test_a_text_dt_is_refused(self, sim: ROMSSimulation, tmp_path: Path) -> None:
+        """ROMS reads dt into a real(8) with nf90_get_att and stops on text."""
+        _with_correction(sim, tmp_path, _hourly(), dt="900")
+        with pytest.raises(ValueError, match="text.*cannot read it as a number"):
+            _check(sim, _namelist())
+
+    @pytest.mark.parametrize(
+        "dt", [np.float64(DT), np.array([DT]), np.float32(DT)], ids=repr
+    )
+    def test_a_numeric_dt_of_any_numpy_kind_passes(
+        self, sim: ROMSSimulation, tmp_path: Path, dt: t.Any
+    ) -> None:
+        _with_correction(sim, tmp_path, _hourly(), dt=dt)
+        _check(sim, _namelist())
+
+    def test_none_with_trailing_blanks_is_none(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """Fortran's == ignores trailing blanks, so ROMS reads 'none  ' as 'none'."""
+        _with_correction(sim, tmp_path, _hourly(), swflx_source="none  ")
+        _check(sim, _namelist())
+        sim.offline_physics = [
+            ROMSOfflinePhysics(
+                location=_write_physics_with_swflx(tmp_path / "his_swflx.nc")
+            )
+        ]
+        with pytest.raises(ValueError, match="stops with offline_read_swflx = true"):
+            _check(sim, _namelist(read_swflx=True))
+
+    def test_none_with_leading_blanks_is_unknown(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_correction(sim, tmp_path, _hourly(), swflx_source="  none")
+        with pytest.raises(ValueError, match="is neither 'none' nor starts"):
+            _check(sim, _namelist())
+
+    def test_saved_with_leading_blanks_is_unknown(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """ROMS compares the first six characters, so leading blanks matter."""
+        _with_correction(sim, tmp_path, _hourly(), swflx_source=" saved:swflx")
+        sim.offline_physics = [
+            ROMSOfflinePhysics(
+                location=_write_physics_with_swflx(tmp_path / "his_swflx.nc")
+            )
+        ]
+        with pytest.raises(ValueError, match="is neither 'none' nor starts"):
+            _check(sim, _namelist(read_swflx=True))
+
     def test_an_unknown_swflx_source_is_refused(
         self, sim: ROMSSimulation, tmp_path: Path
     ) -> None:
@@ -518,23 +567,53 @@ class TestStepGrid:
         records = _hourly()
         records[5] += 450.0  # half a step
         _with_correction(sim, tmp_path, records)
-        with pytest.raises(ValueError, match="mid-run") as err:
+        with pytest.raises(
+            ValueError, match="stops at the first step that reads it"
+        ) as err:
             _check(sim, _namelist())
         assert "other.nc" in str(err.value)
         assert "2025-01-01 05:07:30" in str(err.value)
         assert "steps from the start" in str(err.value)
 
+    def test_one_message_names_the_first_off_grid_record_and_counts_the_rest(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        records = [r + 450.0 if 0 < r < DAY else r for r in _hourly()]
+        _with_correction(sim, tmp_path, records)
+        with pytest.raises(ValueError) as err:
+            _check(sim, _namelist())
+        message = str(err.value)
+        assert message.count("steps from the start") == 1
+        assert "2025-01-01 01:07:30" in message
+        assert "(and 22 more off the step grid)" in message
+        assert "02:07:30" not in message
+
+    def test_the_ROMS_clock_not_the_blueprint_start_sets_the_grid(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        """A restart starts ROMS at 00:07:30 whatever the blueprint's start_date."""
+        roms_start = START + timedelta(seconds=450)
+        on_roms_grid = [450.0 + k * HOUR for k in range(-1, 25)]
+        with mock.patch.object(ROMSSimulation, "_roms_start", return_value=roms_start):
+            _with_correction(sim, tmp_path, on_roms_grid)
+            _check(sim, _namelist())  # off the blueprint start's grid, on ROMS's
+            _with_correction(sim, tmp_path, _hourly())
+            with pytest.raises(
+                ValueError, match="stops at the first step that reads it"
+            ):
+                _check(sim, _namelist())
+
     def test_the_start_of_the_run_sets_the_grid(self, sim: ROMSSimulation) -> None:
         """Records on the hour are half a step off a run that starts at 00:07:30."""
         sim.start_date = START + timedelta(seconds=450)
         sim.end_date = START + timedelta(days=1)
-        with pytest.raises(ValueError, match="mid-run"):
+        with pytest.raises(ValueError, match="stops at the first step that reads it"):
             _check(sim, _namelist())
 
     def test_the_dt_sets_the_grid(self, sim: ROMSSimulation, tmp_path: Path) -> None:
         """Hourly records are off a grid of 7-minute steps (dt in the file matches)."""
         _with_correction(sim, tmp_path, _hourly(), dt=420.0)
-        with pytest.raises(ValueError, match="mid-run"):
+        with pytest.raises(ValueError, match="stops at the first step that reads it"):
             _check(sim, _namelist(dt=420.0))
 
     def test_records_beyond_the_bracketing_ones_are_not_checked(
@@ -561,7 +640,9 @@ class TestStepGrid:
         last = [*_hourly()[:-1], DAY + 300.0]
         for records in (first, last):
             _with_correction(sim, tmp_path, records)
-            with pytest.raises(ValueError, match="mid-run"):
+            with pytest.raises(
+                ValueError, match="stops at the first step that reads it"
+            ):
                 _check(sim, _namelist())
 
     def test_a_file_with_no_recorded_reference_date_is_checked(
@@ -571,7 +652,7 @@ class TestStepGrid:
         records = _hourly()
         records[5] += 450.0
         _with_correction(sim, tmp_path, records)  # no model_reference_date
-        with pytest.raises(ValueError, match="mid-run"):
+        with pytest.raises(ValueError, match="stops at the first step that reads it"):
             _check(sim, _namelist())
 
     def test_the_namelists_reference_date_is_the_epoch(
@@ -616,7 +697,9 @@ class TestStepGrid:
         records = [(r + shift) / DAY for r in _hourly()]
         _with_correction(sim, tmp_path, records, units="day")
         if shift:
-            with pytest.raises(ValueError, match="mid-run"):
+            with pytest.raises(
+                ValueError, match="stops at the first step that reads it"
+            ):
                 _check(sim, _namelist())
         else:
             _check(sim, _namelist())
