@@ -59,9 +59,15 @@ CDR_TIME_CONVENTION: t.Final[str] = (
 """`convention` attribute of ``cdr_time`` in ``upscaled_cdr.nc``."""
 
 BASE_TRACER_NAMES: t.Final[tuple[str, ...]] = ("ALK", "DIC")
-"""Tracers always written to ``cdr_trcflx_profile``: MARBL's ALK and DIC
-additionality (versus their ``ALT_CO2`` analogues), the first two columns."""
+"""MARBL's ALK and DIC additionality (versus their ``ALT_CO2`` analogues): the
+first two columns of ``cdr_trcflx_profile`` when the `_uscl` files hold them.
+ucla-roms writes them only for a run with the MARBL tracers; a run without MARBL
+(ucla-roms >= 0.17.0) writes only its CDR-lite tracers."""
 
+BASE_ADD_VAR_RE: t.Final[re.Pattern[str]] = re.compile(
+    rf"^(?P<tracer>{'|'.join(BASE_TRACER_NAMES)})_add_(?P<bry>north|south|east|west)$"
+)
+"""``_uscl`` variables holding MARBL's ALK and DIC additionality fluxes."""
 CDR_ADD_VAR_RE: t.Final[re.Pattern[str]] = re.compile(
     r"^(?P<tracer>CDR_(?P<family>OAE_ALK|OAE_DIC|DOR_DIC)(?P<index>\d+))"
     r"_add_(?P<bry>north|south|east|west)$"
@@ -71,10 +77,17 @@ CDR_ADD_VAR_RE: t.Final[re.Pattern[str]] = re.compile(
 BOUNDARY_SIDES: t.Final[tuple[str, ...]] = ("north", "east", "south", "west")
 """The boundaries a `_uscl` file can hold, in the order their columns are joined
 into profiles."""
+_THICKNESS_PREFIX: t.Final[str] = "h"
+"""Prefix of the `_uscl` layer thickness ``h_<side>``, which ucla-roms writes for
+every open boundary whatever tracers the run carries: it marks the boundaries."""
 UPSCALER_INPUT_VARIABLES: t.Final[tuple[str, ...]] = (
     _AVG_BEGIN,
     _AVG_END,
-    *(f"{prefix}_{side}" for prefix in ("h", "lat", "lon") for side in BOUNDARY_SIDES),
+    *(
+        f"{prefix}_{side}"
+        for prefix in (_THICKNESS_PREFIX, "lat", "lon")
+        for side in BOUNDARY_SIDES
+    ),
     *(f"{tracer}_add_*" for tracer in BASE_TRACER_NAMES),
     "CDR_*_add_*",
 )
@@ -92,13 +105,14 @@ _CDR_FAMILY_ORDER: t.Final[dict[str, tuple[int, int]]] = {
 pairs by index, then DOR DICs."""
 
 
-def discover_cdr_tracer_names(
+def discover_tracer_names(
     dataset: xr.Dataset, child_boundaries: dict[str, bool]
 ) -> list[str]:
-    """CDR-lite tracers whose fluxes are present on every active boundary, in ROMS
-    tracer order. A tracer missing from an active boundary is left out, with a
-    warning: ucla-roms writes every CDR-lite tracer on every open boundary, so a
-    gap means the `_uscl` files are incomplete.
+    """Tracers whose fluxes are present on every active boundary: MARBL's ALK and
+    DIC first, if the files hold them, then the CDR-lite tracers in ROMS tracer
+    order. A tracer missing from an active boundary is left out, with a warning:
+    ucla-roms writes each of these tracers on every open boundary, so a gap means
+    the `_uscl` files are incomplete.
     """
     active = {bry for bry, is_active in child_boundaries.items() if is_active}
     if not active:
@@ -106,12 +120,16 @@ def discover_cdr_tracer_names(
     present: dict[str, set[str]] = {}
     order: dict[str, tuple[int, int, int]] = {}
     for varname in dataset.variables:
-        m = CDR_ADD_VAR_RE.fullmatch(str(varname))
-        if m:
+        if m := BASE_ADD_VAR_RE.fullmatch(str(varname)):
             tracer = m.group("tracer")
-            present.setdefault(tracer, set()).add(m.group("bry"))
+            order[tracer] = (-1, BASE_TRACER_NAMES.index(tracer), 0)
+        elif m := CDR_ADD_VAR_RE.fullmatch(str(varname)):
+            tracer = m.group("tracer")
             group, slot = _CDR_FAMILY_ORDER[m.group("family")]
             order[tracer] = (group, int(m.group("index")), slot)
+        else:
+            continue
+        present.setdefault(tracer, set()).add(m.group("bry"))
     complete = []
     for tracer, brys in present.items():
         if missing := sorted(active - brys):
@@ -403,14 +421,20 @@ class CDRUpscaler:
     """
     Class for transforming CDR-relevant boundary tracers to CDR forcing profiles.
 
-    ALK and DIC additionality are always written to ``cdr_trcflx_profile``. If the
-    ``_uscl`` files also hold dedicated CDR-lite tracers (``CDR_OAE_ALK*``,
-    ``CDR_OAE_DIC*``, ``CDR_DOR_DIC*``, written by ucla-roms >= 0.11.0), their
-    fluxes follow along the tracer axis, and ``cdr_trc_name`` records which tracer
-    each column is. ROMS (>= 0.11.0) uses the names to apply each column to the
-    tracer of that name, skipping tracers the parent run does not have (e.g. ALK
-    and DIC without MARBL); older releases read the first two columns as ALK and
-    DIC. Without CDR-lite tracers the file is unchanged: two columns, no names.
+    The child's open boundaries are the sides with a layer thickness ``h_<side>``,
+    which ucla-roms writes for every open boundary. ALK and DIC additionality,
+    which ucla-roms writes only for a run with the MARBL tracers, come first in
+    ``cdr_trcflx_profile``. Dedicated CDR-lite tracers (``CDR_OAE_ALK*``,
+    ``CDR_OAE_DIC*``, ``CDR_DOR_DIC*``, written by ucla-roms >= 0.11.0, and the
+    only tracers of a run without MARBL from 0.17.0) follow along the tracer axis,
+    and ``cdr_trc_name`` records which tracer each column is. ROMS (>= 0.11.0)
+    uses the names to apply each column to the tracer of that name, skipping
+    tracers the parent run does not have (e.g. ALK and DIC without MARBL). Older
+    releases ignore the names and read the first two columns as ALK and DIC, so
+    a parent before 0.11.0 needs a child with MARBL: given a file without ALK
+    and DIC it would apply CDR-lite columns to them, or fail on a one-column
+    file. A file of ALK and DIC alone is the one without names: two columns, as
+    before.
 
     Time convention: each `_uscl` record is the child's average export over a
     window, and ROMS holds each ``cdr_trcflx_profile`` record from its ``cdr_time``
@@ -459,8 +483,9 @@ class CDRUpscaler:
         ValueError
             If the dimensions of the files do not match, only some files have
             averaging bounds, the concatenated `ocean_time` is not strictly
-            increasing, or the averaging windows are not contiguous (or, without
-            bounds, not of equal length).
+            increasing, the averaging windows are not contiguous (or, without
+            bounds, not of equal length), or the files hold no open boundary or
+            no tracer flux on every one of them.
         """
         self.files = sorted(files, key=_uscl_sort_key)
         self.validate()
@@ -500,9 +525,8 @@ class CDRUpscaler:
         # Determine active boundaries and add up all columns to get no. profiles
         self.child_boundaries: dict = {}
         self.n_profiles: int = 0
-        for bry in ["north", "south", "east", "west"]:
-            v = f"ALK_add_{bry}"
-            if v in self.uscl_dataset.variables:
+        for bry in BOUNDARY_SIDES:
+            if f"{_THICKNESS_PREFIX}_{bry}" in self.uscl_dataset.variables:
                 self.child_boundaries[bry] = True
                 rho_var = "eta_rho" if bry.endswith("st") else "xi_rho"
                 self.n_profiles = self.n_profiles + self.uscl_dataset.sizes.get(rho_var)
@@ -510,14 +534,24 @@ class CDRUpscaler:
             f"Found {self.n_profiles} boundary tracer profiles to convert to CDR forcing profiles"
         )
 
-        cdr_tracer_names = discover_cdr_tracer_names(
+        self.tracer_names: list[str] = discover_tracer_names(
             self.uscl_dataset, self.child_boundaries
         )
-        self.tracer_names: list[str] = list(BASE_TRACER_NAMES) + cdr_tracer_names
-        if cdr_tracer_names:
-            log.info(
-                "Found CDR tracers in `_uscl` files: " + ", ".join(cdr_tracer_names)
+        if not self.child_boundaries or not self.tracer_names:
+            self.uscl_dataset.close()
+            missing = (
+                f"no open boundary (no {_THICKNESS_PREFIX}_<side>)"
+                if not self.child_boundaries
+                else "no ALK, DIC or CDR-lite tracer whose flux "
+                "(<tracer>_add_<side>) is present on all of its open boundaries "
+                f"({', '.join(self.child_boundaries)})"
             )
+            msg = (
+                f"The `_uscl` files hold {missing}, so there is no CDR forcing to "
+                f"make from them: {', '.join(Path(f).name for f in self.files)}."
+            )
+            raise ValueError(msg)
+        log.info("Tracers in `_uscl` files: " + ", ".join(self.tracer_names))
 
         # Initialize CDR dataset
         self.cdr_dataset: xr.Dataset | None = None
@@ -590,15 +624,18 @@ class CDRUpscaler:
 
         Creates the following variables:
         - cdr_trcflx_profile: Series of time-evolving tracer flux profiles flux(time,depth,tracer,profile no.)
-          ALK and DIC are the first two tracers; CDR-lite tracers, if any, follow.
-        - cdr_trc_name: Tracer names along the tracer axis (only with CDR-lite tracers)
+          ALK and DIC, if in the files, are the first two tracers; CDR-lite
+          tracers, if any, follow.
+        - cdr_trc_name: Tracer names along the tracer axis (unless the tracers are
+          exactly ALK and DIC)
         - cdr_lon, cdr_lat: 1D arrays specifying where each tracer flux profile is located
         - cdr_layer_thickness: Series of time-evolving layer heights used to remap the profiles onto the parent grid
         """
         ds = xr.Dataset(attrs={"uscl_windows": self.windows.attribute})
         n_rec = self.windows.begin.size + 1
         n_trc = len(self.tracer_names)
-        named = n_trc > len(BASE_TRACER_NAMES)
+        # Without names, ucla-roms reads the first two columns as ALK and DIC.
+        named = self.tracer_names != list(BASE_TRACER_NAMES)
         trc_dim = "ntrc" if named else "two"
 
         ds["cdr_trcflx_profile"] = xr.DataArray(
@@ -719,7 +756,7 @@ class CDRUpscaler:
                 f"{name}_add"
             )
         log.info("Populating `cdr_layer_thickness`...")
-        thickness = window_profiles("h")
+        thickness = window_profiles(_THICKNESS_PREFIX)
         self.cdr_dataset["cdr_layer_thickness"][:-1] = thickness
         self.cdr_dataset["cdr_layer_thickness"][-1] = thickness[-1]
 

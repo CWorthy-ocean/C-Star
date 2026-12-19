@@ -128,12 +128,16 @@ def run_cstar(
     )
 
 
+def plain_output(text: str) -> str:
+    """The text without the colour codes rich adds where colour is forced (CI)."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def flat_output(text: str) -> str:
     """The text on one line, without the borders of rich's panels or the colour
     codes rich adds where colour is forced (CI), which can split a wrapped phrase.
     """
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
-    return re.sub(r"\s+", " ", re.sub(r"[│╭╮╰╯─]", " ", plain))
+    return re.sub(r"\s+", " ", re.sub(r"[│╭╮╰╯─]", " ", plain_output(text)))
 
 
 def sentinel_path(state_home: Path, run_id: str, step: str) -> Path:

@@ -246,12 +246,21 @@ class TestUpscalerRunnerUsclFiles:
 _N_TIME, _N_S_RHO, _N_XI, _N_ETA = 2, 4, 3, 2
 
 
-def _write_uscl(path: Path, cdr_tracers: dict[str, tuple[str, ...]]) -> xr.Dataset:
-    """Write a small joined `_uscl` file with a northern and an eastern boundary.
+def _write_uscl(
+    path: Path,
+    cdr_tracers: dict[str, tuple[str, ...]],
+    *,
+    marbl: bool = True,
+    boundaries: tuple[str, ...] = ("north", "east"),
+) -> xr.Dataset:
+    """Write a small joined `_uscl` file with open `boundaries` (by default a
+    northern and an eastern one).
 
     Each flux variable gets distinct values so a column mix-up shows.
     `cdr_tracers` maps a CDR-lite tracer name to the boundaries its
-    `<tracer>_add_<side>` variable is written for.
+    `<tracer>_add_<side>` variable is written for. Without `marbl` the file has
+    no ALK/DIC additionality, as ucla-roms >= 0.17.0 writes it for a run without
+    MARBL. `boundaries` are the open boundaries (`h_`, `lat_`, `lon_`).
     """
     sizes = {"north": _N_XI, "east": _N_ETA}
     along = {"north": "xi_rho", "east": "eta_rho"}
@@ -271,13 +280,14 @@ def _write_uscl(path: Path, cdr_tracers: dict[str, tuple[str, ...]]) -> xr.Datas
         shape = (_N_TIME, _N_S_RHO, sizes[bry])
         return seed * 1000 + np.arange(np.prod(shape), dtype=float).reshape(shape)
 
-    for bry in ("north", "east"):
+    for bry in boundaries:
         dims = ("time", "s_rho", along[bry])
         ds[f"lat_{bry}"] = (along[bry], np.linspace(10, 11, sizes[bry]))
         ds[f"lon_{bry}"] = (along[bry], np.linspace(20, 21, sizes[bry]))
         ds[f"h_{bry}"] = (dims, field(bry))
-        ds[f"ALK_add_{bry}"] = (dims, field(bry))
-        ds[f"DIC_add_{bry}"] = (dims, field(bry))
+        if marbl:
+            ds[f"ALK_add_{bry}"] = (dims, field(bry))
+            ds[f"DIC_add_{bry}"] = (dims, field(bry))
     for tracer, brys in cdr_tracers.items():
         for bry in brys:
             ds[f"{tracer}_add_{bry}"] = (("time", "s_rho", along[bry]), field(bry))
@@ -385,6 +395,96 @@ class TestCDRUpscalerTracers:
         assert upscaler.tracer_names == ["ALK", "DIC", "CDR_OAE_ALK1"]
         assert "Leaving CDR_OAE_DIC1 out of the CDR forcing" in caplog.text
         assert "['east']" in caplog.text
+
+    def test_dic_missing_from_an_active_boundary_is_left_out_and_columns_named(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """ALK and DIC follow the CDR-lite rule: a gap on an active boundary
+        drops the tracer, with a warning. The remaining columns are named, since
+        without names ucla-roms would read the first two as ALK and DIC.
+        """
+        uscl = tmp_path / "roms_uscl.20120101000000.nc"
+        src = _write_uscl(tmp_path / "complete.nc", {})
+        src.drop_vars("DIC_add_east").to_netcdf(uscl)
+
+        with caplog.at_level(logging.WARNING, logger="cstar.applications.upscaler"):
+            upscaler = _upscale(uscl, tmp_path / "cdr.nc")
+
+        assert upscaler.tracer_names == ["ALK"]
+        assert "Leaving DIC out of the CDR forcing" in caplog.text
+        with xr.open_dataset(tmp_path / "cdr.nc") as out:
+            assert out["cdr_trcflx_profile"].dims[2] == "ntrc"
+            assert list(out["cdr_trc_name"].values.astype(str)) == ["ALK"]
+            np.testing.assert_array_equal(
+                out["cdr_trcflx_profile"][:, :, 0, :],
+                _shifted(_profiles(src, "ALK_add")),
+            )
+
+    @pytest.mark.parametrize(
+        "expected",
+        [
+            pytest.param(["CDR_OAE_ALK1", "CDR_OAE_DIC1"], id="one-oae-pair"),
+            pytest.param(["CDR_DOR_DIC1"], id="one-dor"),
+        ],
+    )
+    def test_a_run_without_marbl_gives_its_cdr_lite_tracers_with_names(
+        self, tmp_path: Path, expected: list[str]
+    ) -> None:
+        """ucla-roms >= 0.17.0 without MARBL writes no ALK/DIC additionality: the
+        boundaries come from `h_<side>`, and the file holds only the CDR-lite
+        columns, named. Without names ucla-roms would read one OAE pair (two
+        columns) as ALK and DIC, and fail on a single DOR tracer's one column.
+        """
+        uscl = tmp_path / "roms_uscl.20120101000000.nc"
+        src = _write_uscl(
+            uscl,
+            {name: ("north", "east") for name in reversed(expected)},
+            marbl=False,
+        )
+
+        upscaler = _upscale(uscl, tmp_path / "cdr.nc")
+
+        assert upscaler.child_boundaries == {"north": True, "east": True}
+        assert upscaler.n_profiles == _N_XI + _N_ETA
+        assert upscaler.tracer_names == expected
+        with xr.open_dataset(tmp_path / "cdr.nc") as out:
+            assert out["cdr_trcflx_profile"].dims == (
+                "cdr_time",
+                "s_rho",
+                "ntrc",
+                "ncdr_prof",
+            )
+            assert list(out["cdr_trc_name"].values.astype(str)) == expected
+            for i, name in enumerate(expected):
+                np.testing.assert_array_equal(
+                    out["cdr_trcflx_profile"][:, :, i, :],
+                    _shifted(_profiles(src, f"{name}_add")),
+                )
+            thickness = _profiles(src, "h")
+            np.testing.assert_array_equal(
+                out["cdr_layer_thickness"].values,
+                np.concatenate([thickness[1:], thickness[-1:]]),
+            )
+            np.testing.assert_array_equal(out["cdr_lat"], _profiles(src, "lat"))
+            np.testing.assert_array_equal(out["cdr_lon"], _profiles(src, "lon"))
+
+    def test_files_without_a_tracer_flux_are_refused(self, tmp_path: Path) -> None:
+        """Open boundaries but no ALK, DIC or CDR-lite flux would give a file with
+        no tracer column for ucla-roms to apply.
+        """
+        uscl = tmp_path / "roms_uscl.20120101000000.nc"
+        _write_uscl(uscl, {}, marbl=False)
+
+        with pytest.raises(ValueError, match="no ALK, DIC or CDR-lite tracer whose"):
+            CDRUpscaler([uscl])
+
+    def test_files_without_an_open_boundary_are_refused(self, tmp_path: Path) -> None:
+        """Without `h_<side>` there is no boundary, hence no profile to write."""
+        uscl = tmp_path / "roms_uscl.20120101000000.nc"
+        _write_uscl(uscl, {}, boundaries=())
+
+        with pytest.raises(ValueError, match=r"no open boundary \(no h_<side>\)"):
+            CDRUpscaler([uscl])
 
     @pytest.mark.skipif(shutil.which("nccopy") is None, reason="nccopy not installed")
     def test_tracer_names_are_fixed_length_characters_after_cdf5_conversion(

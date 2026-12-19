@@ -26,11 +26,15 @@ ROMS CDR forcing file: one release profile per boundary column, at the
 column's position, with the flux of each tracer through each layer and the
 layer thicknesses, and one record per averaging window.
 
-Alkalinity and DIC are always included. When the child run also carried
-ucla-roms' dedicated CDR-LiTE tracers, their fluxes follow, and the file
-names each tracer so that the parent applies each column to the tracer of
-that name. Each record is stamped at the start of its window, so the parent
-applies the flux in the hour it left the child.
+A child run with MARBL writes the alkalinity and DIC perturbation, and those
+come first. When the child run carried ucla-roms' dedicated CDR-LiTE tracers,
+their fluxes follow; a child run without MARBL (ucla-roms 0.17 and later)
+writes only those. Unless the file holds alkalinity and DIC alone, it names
+each tracer so that the parent applies each column to the tracer of that
+name. A parent on ucla-roms before 0.11 ignores the names and reads the first
+two columns as alkalinity and DIC, so it needs a child run with MARBL. Each
+record is stamped at the start of its window, so the parent applies the flux
+in the hour it left the child.
 
 The upscaler checks the ``_uscl`` files as it reads them. Files from a run
 that was split into several steps must be given together, and a missing
