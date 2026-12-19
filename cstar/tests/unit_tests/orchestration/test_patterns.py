@@ -455,7 +455,7 @@ class TestUpscaleChain:
             depends_on=["a-01"],
             directives={"continue-from": {"step": "a-01"}},
         )
-        with pytest.raises(ValueError, match="not yet supported"):
+        with pytest.raises(ValueError, match="look like time chunks"):
             upscale_chain(
                 [first, second, self.level("outer")], use_pio_of=lambda _: True
             )
@@ -492,6 +492,194 @@ class TestUpscaleChain:
                 [self.level("inner"), self.level("outer"), self.level("outer_up")],
                 use_pio_of=lambda _: True,
             )
+
+    @staticmethod
+    def chunks(name: str = "inner", n: int = 3, **kwargs: t.Any) -> list[Step]:
+        base = Step(
+            name=name,
+            application="roms_marbl",
+            blueprint=f"/path/{name}.yaml",
+            **kwargs,
+        )
+        windows = equal_windows(dt(2012, 1, 1), dt(2012, 4, 1), n)
+        return chunk_steps(base, windows, prefix=name).steps
+
+    @staticmethod
+    def end_of(step: Step) -> t.Any:
+        return dig(step.blueprint_overrides, "runtime_params", "end_date")
+
+    def test_chunked_child_one_parent(self) -> None:
+        inner = self.chunks()
+        pre = self.level("pre")
+        outer = self.level(
+            "outer", depends_on=["pre"], directives={"nest-from": {"step": "x"}}
+        )
+        generated = upscale_chain([inner, outer], use_pio_of=lambda _: True)
+
+        assert [s.name for s in generated.steps] == [
+            "upscale_inner-01_outer",
+            "outer_up-01",
+            "upscale_inner-02_outer",
+            "outer_up-02",
+            "upscale_inner-03_outer",
+            "outer_up-03",
+        ]
+        ups = generated.steps[0::2]
+        reruns = generated.steps[1::2]
+        for k, (up, rerun, chunk) in enumerate(zip(ups, reruns, inner, strict=True)):
+            assert up.depends_on == [chunk.name]
+            assert up.blueprint_overrides == {
+                "uscl_file_location": "{{output_dir: " + chunk.name + "}}",
+                "pio": True,
+            }
+            assert self.end_of(rerun) == self.end_of(chunk)
+            assert dig(rerun.blueprint_overrides, "cdr_forcing", "data", 0) == {
+                "location": "{{output_dir: " + up.name + "}}/upscaled_cdr.nc"
+            }
+            assert rerun.blueprint_path == outer.blueprint_path
+            assert rerun.directives["nest-from"] == {"step": "x"}
+            if k == 0:
+                assert rerun.depends_on == ["pre", up.name]
+                assert "continue-from" not in rerun.directives
+            else:
+                assert rerun.depends_on == [reruns[k - 1].name, up.name]
+                assert rerun.directives["continue-from"] == {"step": reruns[k - 1].name}
+        assert "cdr_forcing" not in outer.blueprint_overrides
+        assert outer.directives == {"nest-from": {"step": "x"}}
+        Workplan(
+            name="u", description="u", steps=[*inner, pre, outer, *generated.steps]
+        )
+
+    def test_chunk_names_pad_to_chunk_count(self) -> None:
+        inner = self.chunks(n=100)
+        generated = upscale_chain(
+            [inner, self.level("outer")], use_pio_of=lambda _: False
+        )
+        assert generated.steps[1].name == "outer_up-001"
+        assert generated.steps[-1].name == "outer_up-100"
+        # drift guard: the suffix must match `_chain`'s padding
+        reruns = generated.steps[1::2]
+        for rerun, chunk in zip(reruns, inner, strict=True):
+            assert rerun.name.rsplit("-", 1)[1] == chunk.name.rsplit("-", 1)[1]
+
+    def test_three_levels_with_chunked_child(self) -> None:
+        inner = self.chunks()
+        middle = self.level("middle")
+        outer = self.level("outer")
+        generated = upscale_chain(
+            [inner, middle, outer], use_pio_of=lambda s: s.name == "outer"
+        )
+        by_name = {s.name: s for s in generated.steps}
+        assert len(by_name) == 12
+        for k in (1, 2, 3):
+            up2 = by_name[f"upscale_middle_up-0{k}_outer"]
+            assert up2.depends_on == [f"middle_up-0{k}"]
+            assert up2.blueprint_overrides == {
+                "uscl_file_location": "{{output_dir: middle_up-0" + str(k) + "}}",
+                "pio": True,
+            }
+            out = by_name[f"outer_up-0{k}"]
+            assert self.end_of(out) == self.end_of(inner[k - 1])
+            assert dig(
+                out.blueprint_overrides, "cdr_forcing", "data", 0, "location"
+            ) == ("{{output_dir: " + up2.name + "}}/upscaled_cdr.nc")
+        assert by_name["outer_up-02"].depends_on == [
+            "outer_up-01",
+            "upscale_middle_up-02_outer",
+        ]
+        assert by_name["outer_up-02"].directives["continue-from"] == {
+            "step": "outer_up-01"
+        }
+        Workplan(
+            name="u", description="u", steps=[*inner, middle, outer, *generated.steps]
+        )
+
+    def test_one_element_list_is_chunks(self) -> None:
+        inner = self.chunks(n=1)
+        assert len(inner) == 1
+        generated = upscale_chain(
+            [inner, self.level("outer")], use_pio_of=lambda _: True
+        )
+        assert [s.name for s in generated.steps] == [
+            "upscale_inner-01_outer",
+            "outer_up-01",
+        ]
+        assert self.end_of(generated.steps[1]) == self.end_of(inner[0])
+        bare = [inner[0].model_copy(update={"blueprint_overrides": {}})]
+        with pytest.raises(ValueError, match="end_date"):
+            upscale_chain([bare, self.level("outer")], use_pio_of=lambda _: True)
+
+    def test_first_chunk_continuing_within_level_is_refused(self) -> None:
+        inner = self.chunks(n=2)
+        inner[0] = inner[0].model_copy(
+            update={"directives": {"continue-from": {"step": "inner-02"}}}
+        )
+        with pytest.raises(ValueError, match="a later chunk"):
+            upscale_chain([inner, self.level("outer")], use_pio_of=lambda _: True)
+
+    def test_refuses_duplicated_chunk(self) -> None:
+        inner = self.chunks(n=2)
+        with pytest.raises(ValueError, match="does not continue from"):
+            upscale_chain(
+                [[inner[0], inner[0]], self.level("outer")], use_pio_of=lambda _: True
+            )
+
+    def test_first_chunk_may_continue_from_outside_the_level(self) -> None:
+        base = Step(name="inner", application="roms_marbl", blueprint="/path/i.yaml")
+        inner = chunk_steps(
+            base,
+            equal_windows(dt(2012, 1, 1), dt(2012, 3, 1), 2),
+            prefix="inner",
+            first_source=StepSource(step="nest_ic"),
+        ).steps
+        outer = self.level("outer", directives={"nest-from": {"step": "x"}})
+        generated = upscale_chain([inner, outer], use_pio_of=lambda _: True)
+        assert generated.steps[1].directives == {"nest-from": {"step": "x"}}
+        assert generated.steps[3].directives["continue-from"] == {"step": "outer_up-01"}
+
+    def test_pio_is_asked_once_per_parent(self) -> None:
+        asked: list[str] = []
+
+        def use_pio(step: Step) -> bool:
+            asked.append(step.name)
+            return True
+
+        upscale_chain([self.chunks(), self.level("outer")], use_pio_of=use_pio)
+        assert asked == ["outer"]
+
+    def test_refuses_chunked_parent(self) -> None:
+        with pytest.raises(ValueError, match="pass the parent as one step"):
+            upscale_chain(
+                [self.level("inner"), self.chunks("outer")],
+                use_pio_of=lambda _: True,
+            )
+
+    def test_refuses_chunk_without_end_date(self) -> None:
+        inner = self.chunks()
+        inner[1] = inner[1].model_copy(update={"blueprint_overrides": {}})
+        with pytest.raises(ValueError, match="end_date") as ex:
+            upscale_chain([inner, self.level("outer")], use_pio_of=lambda _: True)
+        assert "inner-02" in str(ex.value)
+
+    def test_refuses_broken_chain(self) -> None:
+        inner = self.chunks()
+        inner[2] = inner[2].model_copy(
+            update={"directives": {"continue-from": {"step": "inner-01"}}}
+        )
+        with pytest.raises(ValueError, match="does not continue from") as ex:
+            upscale_chain([inner, self.level("outer")], use_pio_of=lambda _: True)
+        assert "inner-03" in str(ex.value)
+
+    def test_refuses_chunks_on_different_blueprints(self) -> None:
+        inner = self.chunks()
+        inner[1] = inner[1].model_copy(update={"blueprint_path": "/path/other.yaml"})
+        with pytest.raises(ValueError, match="different blueprints"):
+            upscale_chain([inner, self.level("outer")], use_pio_of=lambda _: True)
+
+    def test_separate_levels_message_says_to_pass_one_list(self) -> None:
+        inner = self.chunks(n=2)
+        with pytest.raises(ValueError, match="together as one list"):
+            upscale_chain([*inner, self.level("outer")], use_pio_of=lambda _: True)
 
 
 class TestNormalizeLegacy:

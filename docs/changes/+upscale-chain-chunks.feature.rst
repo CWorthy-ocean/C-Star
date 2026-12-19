@@ -1,0 +1,1 @@
+``cstar.orchestration.patterns.upscale_chain`` accepts a time-chunked innermost level (the steps ``chunk_steps`` returns): each parent is re-run in the same chunks, named ``<parent>_up-NN``. Single-step levels give the same steps as before.

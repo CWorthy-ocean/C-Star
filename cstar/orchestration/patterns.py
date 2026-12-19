@@ -482,26 +482,91 @@ def forge_then_run(
     return Generated(steps=[forge_step, run_step], runs={})
 
 
-def _check_unchunked(levels: Sequence[Step]) -> None:
-    """Refuse levels that look like time chunks of one run."""
-    by_name = {step.name: step for step in levels}
-    for step in levels:
-        cont = step.directives.get(ContinuanceDirective.key())
+def _as_level(level: Step | Sequence[Step]) -> tuple[Step, ...]:
+    """Normalize one level of `upscale_chain` to a tuple of steps."""
+    steps = (level,) if isinstance(level, Step) else tuple(level)
+    if not steps:
+        msg = "a level needs at least one step; pass the step, or the chunks of a level"
+        raise ValueError(msg)
+    return steps
+
+
+def _end_date_of(step: Step) -> t.Any:
+    """The `runtime_params.end_date` a step's overrides set, or `None`."""
+    params = step.blueprint_overrides.get("runtime_params")
+    return params.get("end_date") if isinstance(params, Mapping) else None
+
+
+def _check_unchunked(levels: Sequence[tuple[Step, ...]]) -> None:
+    """Refuse chunks of one run that were passed as separate levels."""
+    owner = {s.name: i for i, level in enumerate(levels) for s in level}
+    by_name = {s.name: s for level in levels for s in level}
+    for i, level in enumerate(levels):
+        for step in level:
+            cont = step.directives.get(ContinuanceDirective.key())
+            name = (
+                str(cont.get(ContinuanceDirective.KEY_STEP, ""))
+                if isinstance(cont, Mapping)
+                else ""
+            )
+            source = by_name.get(name)
+            if (
+                source is not None
+                and owner[name] != i
+                and source.blueprint_path == step.blueprint_path
+            ):
+                msg = (
+                    f"Level {step.name!r} continues from {source.name!r} on the "
+                    "same blueprint, so they look like time chunks of one run "
+                    "passed as separate levels; pass a level's chunks together as "
+                    "one list (the `chunk_steps` output)"
+                )
+                raise ValueError(msg)
+
+
+def _check_chunks(level: tuple[Step, ...]) -> None:
+    """Refuse a chunked level that is not one chain with an end date per chunk."""
+    cont_key = ContinuanceDirective.key()
+    for i, step in enumerate(level):
+        if step.blueprint_path != level[0].blueprint_path:
+            msg = (
+                f"Chunks {level[0].name!r} and {step.name!r} use different "
+                "blueprints; pass the chunks of one run (the `chunk_steps` output)"
+            )
+            raise ValueError(msg)
+        cont = step.directives.get(cont_key)
         source = (
-            by_name.get(str(cont.get(ContinuanceDirective.KEY_STEP, "")))
+            cont.get(ContinuanceDirective.KEY_STEP)
             if isinstance(cont, Mapping)
             else None
         )
-        if source is not None and source.blueprint_path == step.blueprint_path:
+        if i == 0:
+            # the first chunk may continue from outside the level, not within it
+            if source in {s.name for s in level}:
+                msg = (
+                    f"Chunk {step.name!r} continues from {source!r}, a later chunk "
+                    "of the same level; pass the chunks of one run in order "
+                    "(the `chunk_steps` output)"
+                )
+                raise ValueError(msg)
+        else:
+            if source != level[i - 1].name:
+                msg = (
+                    f"Chunk {step.name!r} does not continue from "
+                    f"{level[i - 1].name!r}; pass the chunks of one run in order "
+                    "(the `chunk_steps` output)"
+                )
+                raise ValueError(msg)
+        if _end_date_of(step) is None:
             msg = (
-                f"Level {step.name!r} continues from {source.name!r} on the same "
-                "blueprint; upscaling time-chunked levels is not yet supported"
+                f"Chunk {step.name!r} sets no `runtime_params.end_date` override; "
+                "give every chunk one, as `chunk_steps` does"
             )
             raise ValueError(msg)
 
 
 def upscale_chain(
-    levels: Sequence[Step],
+    levels: Sequence[Step | Sequence[Step]],
     *,
     use_pio_of: Callable[[Step], bool],
 ) -> Generated:
@@ -512,10 +577,24 @@ def upscale_chain(
     its `cdr_forcing`. A later pair upscales from the previous pair's re-run
     parent rather than the original.
 
+    The innermost level may be time-chunked: pass its chained steps together
+    as one list, as `chunk_steps` returns them; a list, even of one step, is
+    treated as chunks. Each parent then re-runs in the same chunks. Chunk `k`
+    of the child feeds an upscaler (`upscale_<chunk>_<parent>`) and the
+    parent's re-run chunk `<parent>_up-<k>`, which ends on the same date as the
+    child's chunk and continues from `<parent>_up-<k-1>`. A later pair reads
+    the previous pair's re-run chunks the same way. The first re-run chunk keeps
+    the parent's own `depends_on` and directives. Single-step levels keep the
+    steps they always had: `upscale_<child>_<parent>` and `<parent>_up`.
+
     Parameters
     ----------
-    levels : Sequence[Step]
-        The `ucla_roms` steps, innermost grid first.
+    levels : Sequence[Step | Sequence[Step]]
+        The `ucla_roms` levels, innermost grid first. Each is one step, or the
+        chained chunks of one run, each with a `runtime_params.end_date`
+        override. Only the innermost level may have more than one step; a list
+        passed as the innermost level is always treated as chunks. A parent may
+        be one step or a one-step list; either counts as one step.
     use_pio_of : Callable[[Step], bool]
         Whether a level's build uses ParallelIO, which the upscaler must match.
 
@@ -526,47 +605,65 @@ def upscale_chain(
     Raises
     ------
     ValueError
-        If fewer than two levels are given, a level is not `ucla_roms`, is
-        time-chunked, or a parent already sets `cdr_forcing`.
+        If fewer than two levels are given, a level is empty, a step is not
+        `ucla_roms`, chunks are passed as separate levels, the steps of a
+        chunked level are not one chain on one blueprint with an end date each,
+        a parent level has more than one step, or a parent already sets
+        `cdr_forcing`.
     """
     if len(levels) < 2:
         msg = "upscaling needs at least two levels"
         raise ValueError(msg)
-    if bad := [s.name for s in levels if s.application != APP_NAME]:
+    grouped = [_as_level(level) for level in levels]
+    if bad := [s.name for level in grouped for s in level if s.application != APP_NAME]:
         msg = f"upscaling levels other than {APP_NAME} is not yet supported: {bad}"
         raise ValueError(msg)
-    _check_unchunked(levels)
-    if with_cdr := [
-        s.name for s in levels[1:] if "cdr_forcing" in s.blueprint_overrides
-    ]:
+    _check_unchunked(grouped)
+    if chunked_parents := [lv[0].name for lv in grouped[1:] if len(lv) > 1]:
+        msg = (
+            f"Parent level(s) {chunked_parents} have more than one step; pass the "
+            "parent as one step, its re-run follows the child's chunks "
+            "(time-chunked parents are not yet supported)"
+        )
+        raise ValueError(msg)
+    chunked = not isinstance(levels[0], Step)
+    if chunked:
+        _check_chunks(grouped[0])
+    parents = [lv[0] for lv in grouped[1:]]
+    if with_cdr := [s.name for s in parents if "cdr_forcing" in s.blueprint_overrides]:
         msg = (
             f"Parent level(s) {with_cdr} already set `cdr_forcing`; combining it with "
             "upscaled forcing is not yet supported"
         )
         raise ValueError(msg)
 
+    # the same zero-padding `_chain` gives chunk names
+    width = max(2, len(str(len(grouped[0]))))
+    cont_key = ContinuanceDirective.key()
+
     steps: list[Step] = []
-    child_source = levels[0]
-    for child, parent in itertools.pairwise(levels):
-        upscale_name = f"upscale_{child.name}_{parent.name}"
-        steps.append(
-            Step(
-                name=upscale_name,
-                application=_UPSCALER,
-                blueprint=InlineBlueprintRef(),
-                depends_on=[child_source.name],
-                blueprint_overrides={
-                    "uscl_file_location": "{{output_dir: " + child_source.name + "}}",
-                    "pio": use_pio_of(parent),
-                },
+    sources = list(grouped[0])
+    child = grouped[0][0]
+    for parent in parents:
+        use_pio = use_pio_of(parent)
+        reruns: list[Step] = []
+        for k, source in enumerate(sources, 1):
+            # a single-step level is named after the level, not its re-run
+            label = source.name if chunked else child.name
+            upscale_name = f"upscale_{label}_{parent.name}"
+            steps.append(
+                Step(
+                    name=upscale_name,
+                    application=_UPSCALER,
+                    blueprint=InlineBlueprintRef(),
+                    depends_on=[source.name],
+                    blueprint_overrides={
+                        "uscl_file_location": "{{output_dir: " + source.name + "}}",
+                        "pio": use_pio,
+                    },
+                )
             )
-        )
-        parent_up = Step(
-            name=f"{parent.name}_up",
-            application=parent.application,
-            blueprint=parent.blueprint_path,
-            depends_on=[*parent.depends_on, upscale_name],
-            blueprint_overrides=deep_merge(
+            overrides = deep_merge(
                 parent.blueprint_overrides,
                 {
                     "cdr_forcing": {
@@ -579,16 +676,41 @@ def upscale_chain(
                         ]
                     }
                 },
-            ),
-            compute_overrides=copy.deepcopy(parent.compute_overrides),
-            workflow_overrides=copy.deepcopy(parent.workflow_overrides),
-            directives=copy.deepcopy(parent.directives),
-        )
-        steps.append(parent_up)
-        child_source = parent_up
+            )
+            directives = copy.deepcopy(parent.directives)
+            if not chunked:
+                name = f"{parent.name}_up"
+                depends_on = [*parent.depends_on, upscale_name]
+            else:
+                name = f"{parent.name}_up-{k:0{width}d}"
+                overrides = deep_merge(
+                    overrides,
+                    {"runtime_params": {"end_date": _end_date_of(source)}},
+                )
+                if k == 1:
+                    depends_on = [*parent.depends_on, upscale_name]
+                else:
+                    depends_on = [reruns[-1].name, upscale_name]
+                    directives[cont_key] = {
+                        ContinuanceDirective.KEY_STEP: reruns[-1].name
+                    }
+            rerun = Step(
+                name=name,
+                application=parent.application,
+                blueprint=parent.blueprint_path,
+                depends_on=depends_on,
+                blueprint_overrides=overrides,
+                compute_overrides=copy.deepcopy(parent.compute_overrides),
+                workflow_overrides=copy.deepcopy(parent.workflow_overrides),
+                directives=directives,
+            )
+            reruns.append(rerun)
+            steps.append(rerun)
+        sources = reruns
+        child = parent
 
     safe_names: dict[str, list[str]] = {}
-    for step in [*levels, *steps]:
+    for step in [*(s for level in grouped for s in level), *steps]:
         safe_names.setdefault(step.safe_name, []).append(step.name)
     if collisions := [names for names in safe_names.values() if len(names) > 1]:
         msg = f"Generated step names collide with existing ones: {collisions}"
