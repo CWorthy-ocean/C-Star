@@ -109,6 +109,7 @@ that this model reads back.)
 from __future__ import annotations
 
 import functools
+import math
 import re
 import warnings
 from collections.abc import Mapping
@@ -3288,6 +3289,12 @@ OFFLINE_ADVECTION_KEYS: Final = (
 run must advect its tracers the same way."""
 
 
+OFFLINE_BULK_HEIGHT_KEYS: Final = ("bulk_tair_height", "bulk_qair_height")
+"""The ``&SURF_FRC_SETTINGS`` keys (heights, m) of the bulk formulas that an offline
+run with ``offline_bulk_frc`` recomputes rain and evaporation with: they must match
+the online run's, whose namelist is the only record of them."""
+
+
 def _namelist_text(value: object) -> str:
     """Write a value as the namelist does: ``.true.``, ``'u3'``, ``0``."""
     if isinstance(value, bool):
@@ -3377,6 +3384,55 @@ def online_advection_differences(
                 else f" ({theirs})"
             )
         )
+    return differing, unknown
+
+
+def online_bulk_height_differences(
+    online_namelist: str, nml: RomsNamelistBase
+) -> tuple[list[str], list[str]]:
+    """Compare the bulk-formula heights of the online run's namelist with those of
+    the offline namelist (`OFFLINE_BULK_HEIGHT_KEYS`).
+
+    Parameters
+    ----------
+    online_namelist : str
+        The path of the namelist file the online run was made with.
+    nml : RomsNamelistBase
+        The offline run's namelist, with its overrides applied.
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        One message per key whose values differ, naming the key and both values,
+        and the keys that could not be compared: absent or not a number in the
+        online file (a release before 0.18.0 has no such keys), or in this
+        namelist's tier. All keys if the file cannot be parsed.
+    """
+    group = "surf_frc_settings"
+    all_keys = [f"{group}.{key}" for key in OFFLINE_BULK_HEIGHT_KEYS]
+    mine = getattr(nml, group, None)
+    try:
+        online = f90nml.read(str(online_namelist)).get(group, {})
+    except (OSError, ValueError, StopIteration, AttributeError):
+        return [], all_keys
+    if mine is None or not isinstance(online, Mapping):
+        return [], all_keys
+    differing: list[str] = []
+    unknown: list[str] = []
+    for key in OFFLINE_BULK_HEIGHT_KEYS:
+        theirs = online.get(key)
+        here = getattr(mine, key, None)
+        if (
+            isinstance(theirs, bool)
+            or not isinstance(theirs, int | float)
+            or isinstance(here, bool)
+            or not isinstance(here, int | float)
+        ):
+            unknown.append(f"{group}.{key}")
+        elif not math.isclose(here, theirs):
+            differing.append(
+                f"{group}.{key} is {here} here but {theirs} in the online run"
+            )
     return differing, unknown
 
 

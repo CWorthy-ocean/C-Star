@@ -12,13 +12,16 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from cstar.roms.file_system import GENERATED_NAMELIST_NAME, RomsFileSystemManager
 from cstar.roms.input_dataset import ROMSOfflinePhysics
 from cstar.roms.namelist import (
     OFFLINE_ADVECTION_KEYS,
+    OFFLINE_BULK_HEIGHT_KEYS,
     RomsNamelistOfflineV0_18_0,
     is_offline,
     offline_physics_variables,
     offline_time_name,
+    online_bulk_height_differences,
 )
 from cstar.roms.simulation import ROMSSimulation
 
@@ -71,6 +74,14 @@ def _namelist(
     nml.offline_settings.offline_read_ts = read_ts
     nml.offline_settings.offline_ubar_from_u = ubar_from_u
     nml.offline_settings.offline_read_swflx = read_swflx
+    return nml
+
+
+def _with_heights(
+    nml: RomsNamelistOfflineV0_18_0, heights: tuple[float, float]
+) -> RomsNamelistOfflineV0_18_0:
+    nml.surf_frc_settings.bulk_tair_height = heights[0]
+    nml.surf_frc_settings.bulk_qair_height = heights[1]
     return nml
 
 
@@ -327,6 +338,229 @@ class TestOnlineSettings:
         assert "passive_horizontal" in text
         assert "passive_vertical" in text
         assert "parabolic_splines" not in text
+
+
+def _online_run(
+    root: Path,
+    namelist_text: str | None = "&surf_frc_settings\n"
+    "  bulk_tair_height = 2.0\n  bulk_qair_height = 2.0\n/\n",
+) -> str:
+    """Build the layout of a run (`RomsFileSystemManager`) under `root`: a physics
+    file in its output directory and, unless `namelist_text` is None, the
+    namelist C-Star wrote in its run directory. Return the file's location.
+    """
+    manager = RomsFileSystemManager(root)
+    manager.output_dir.mkdir(parents=True)
+    manager.run_dir.mkdir(parents=True)
+    if namelist_text is not None:
+        (manager.run_dir / GENERATED_NAMELIST_NAME).write_text(namelist_text)
+    return _write(manager.output_dir / "output_his.20120101000000.nc")
+
+
+def _heights(tair: str, qair: str) -> str:
+    return (
+        f"&surf_frc_settings\n  bulk_tair_height = {tair}\n"
+        f"  bulk_qair_height = {qair}\n/\n"
+    )
+
+
+def _sim_of(sim: ROMSSimulation, *locations: str) -> ROMSSimulation:
+    sim.offline_physics = [ROMSOfflinePhysics(location=loc) for loc in locations]
+    return sim
+
+
+class TestBulkHeights:
+    """With ``offline_bulk_frc`` the offline run recomputes P - E with the heights
+    of its own namelist: they must be the online run's.
+    """
+
+    def test_the_keys_exist_in_the_offline_namelist(self) -> None:
+        nml = _namelist()
+        for key in OFFLINE_BULK_HEIGHT_KEYS:
+            assert hasattr(nml.surf_frc_settings, key)
+
+    def test_equal_heights_pass_quietly(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online"))
+        assert not _check(sim, _namelist(bulk=True)).warning.called
+
+    @pytest.mark.parametrize(
+        ("online", "heights", "expected"),
+        [
+            (("10.0", "2.0"), (2.0, 2.0), "surf_frc_settings.bulk_tair_height is 2.0"),
+            (("2.0", "10.0"), (2.0, 2.0), "surf_frc_settings.bulk_qair_height is 2.0"),
+        ],
+    )
+    def test_a_different_height_is_refused(
+        self,
+        sim: ROMSSimulation,
+        tmp_path: Path,
+        online: tuple[str, str],
+        heights: tuple[float, float],
+        expected: str,
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", _heights(*online)))
+        with pytest.raises(ValueError, match="bulk heights differ") as err:
+            _check(sim, _with_heights(_namelist(bulk=True), heights))
+        assert expected in str(err.value)
+
+    def test_the_message_names_the_file_both_values_and_the_fix(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", _heights("10.0", "2.0")))
+        with pytest.raises(ValueError) as err:
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+        message = str(err.value)
+        online = RomsFileSystemManager(tmp_path / "online").run_dir
+        assert str(online / GENERATED_NAMELIST_NAME) in message
+        assert "bulk_tair_height is 2.0 here but 10.0 in the online run" in message
+        assert "offline_bulk_frc" in message
+        assert "namelist_overrides" in message
+
+    def test_without_offline_bulk_frc_nothing_is_read(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", _heights("10.0", "10.0")))
+        with mock.patch(
+            "cstar.roms.simulation.online_bulk_height_differences"
+        ) as compare:
+            log = _check(sim, _with_heights(_namelist(bulk=False), (2.0, 2.0)))
+        compare.assert_not_called()
+        assert not log.warning.called
+
+    def test_no_namelist_beside_the_file_warns_and_passes(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", None))
+        log = _check(sim, _namelist(bulk=True))
+        log.warning.assert_called_once()
+        text = log.warning.call_args.args[0]
+        assert "bulk_tair_height" in text
+        assert "no namelist C-Star wrote" in text
+        assert "output_his.20120101000000.nc" in text
+
+    def test_physics_outside_an_output_directory_warns_and_passes(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        # a namelist exists where the layout would put it, but the file is not
+        # in an output directory
+        manager = RomsFileSystemManager(tmp_path / "online")
+        manager.run_dir.mkdir(parents=True)
+        (manager.run_dir / GENERATED_NAMELIST_NAME).write_text(_heights("10", "10"))
+        other = tmp_path / "online" / "elsewhere"
+        other.mkdir()
+        _sim_of(sim, _write(other / "his.nc"))
+        log = _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+        log.warning.assert_called_once()
+        assert "no namelist C-Star wrote" in log.warning.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        "text",
+        ["&surf_frc_settings\n  surf_frc_type = 'bulk'\n/\n", "&other\n  a = 1\n/\n"],
+    )
+    def test_absent_keys_warn_and_pass(
+        self, sim: ROMSSimulation, tmp_path: Path, text: str
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", text))
+        log = _check(sim, _with_heights(_namelist(bulk=True), (5.0, 5.0)))
+        log.warning.assert_called_once()
+        message = log.warning.call_args.args[0]
+        assert "does not hold a number for" in message
+        assert "bulk_tair_height" in message
+        assert "bulk_qair_height" in message
+
+    def test_an_unparsable_namelist_warns_and_passes(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(sim, _online_run(tmp_path / "online", "&surf_frc_settings\n  = = (\n"))
+        log = _check(sim, _with_heights(_namelist(bulk=True), (5.0, 5.0)))
+        log.warning.assert_called_once()
+        assert "does not hold a number" in log.warning.call_args.args[0]
+
+    def test_each_online_run_is_checked(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(
+            sim,
+            _online_run(tmp_path / "a", _heights("2.0", "2.0")),
+            _online_run(tmp_path / "b", _heights("2.0", "10.0")),
+        )
+        with pytest.raises(ValueError) as err:
+            _check(sim, _with_heights(_namelist(bulk=True), (2.0, 2.0)))
+        assert str(tmp_path / "b") in str(err.value)
+        assert str(tmp_path / "a") not in str(err.value)
+
+    def test_one_warning_covers_every_dataset(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _sim_of(
+            sim,
+            _online_run(tmp_path / "a", None),
+            _online_run(tmp_path / "b", "&surf_frc_settings\n/\n"),
+        )
+        log = _check(sim, _namelist(bulk=True))
+        log.warning.assert_called_once()
+
+
+class TestOnlineBulkHeightDifferences:
+    def _file(self, tmp_path: Path, text: str) -> str:
+        path = tmp_path / "online.nml"
+        path.write_text(text)
+        return str(path)
+
+    def test_equal_and_integer_heights_agree(self, tmp_path: Path) -> None:
+        path = self._file(tmp_path, _heights("2", "10.0"))
+        assert online_bulk_height_differences(
+            path, _with_heights(_namelist(), (2.0, 10.0))
+        ) == (
+            [],
+            [],
+        )
+
+    def test_differences_name_both_values(self, tmp_path: Path) -> None:
+        path = self._file(tmp_path, _heights("10.0", "10.0"))
+        differing, unknown = online_bulk_height_differences(
+            path, _with_heights(_namelist(), (2.0, 10.0))
+        )
+        assert unknown == []
+        assert differing == [
+            "surf_frc_settings.bulk_tair_height is 2.0 here but 10.0 in the online run"
+        ]
+
+    def test_close_floats_are_equal(self, tmp_path: Path) -> None:
+        path = self._file(tmp_path, _heights("2.0000000001", "2.0"))
+        assert online_bulk_height_differences(
+            path, _with_heights(_namelist(), (2.0, 2.0))
+        ) == (
+            [],
+            [],
+        )
+
+    def test_absent_and_non_numeric_keys_are_unknown(self, tmp_path: Path) -> None:
+        path = self._file(
+            tmp_path, "&surf_frc_settings\n  bulk_qair_height = 'two'\n/\n"
+        )
+        assert online_bulk_height_differences(path, _namelist()) == (
+            [],
+            [
+                "surf_frc_settings.bulk_tair_height",
+                "surf_frc_settings.bulk_qair_height",
+            ],
+        )
+
+    def test_a_logical_is_not_a_height(self, tmp_path: Path) -> None:
+        path = self._file(tmp_path, _heights(".true.", "2.0"))
+        assert online_bulk_height_differences(path, _namelist()) == (
+            [],
+            ["surf_frc_settings.bulk_tair_height"],
+        )
+
+    def test_an_unreadable_file_leaves_every_key_unknown(self, tmp_path: Path) -> None:
+        for path in (self._file(tmp_path, "&&& ((("), str(tmp_path / "missing.nml")):
+            differing, unknown = online_bulk_height_differences(path, _namelist())
+            assert differing == []
+            assert len(unknown) == 2
 
 
 class TestTimeVariable:

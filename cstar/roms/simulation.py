@@ -171,6 +171,7 @@ from cstar.roms.input_dataset import (
     read_time_axis,
 )
 from cstar.roms.namelist import (
+    OFFLINE_BULK_HEIGHT_KEYS,
     OFFLINE_SWFLX_UNITS,
     OFFLINE_SWFLX_VARIABLE,
     OFFLINE_TIME_NAME_DEFAULT,
@@ -186,6 +187,7 @@ from cstar.roms.namelist import (
     offline_settings_of,
     offline_time_name,
     online_advection_differences,
+    online_bulk_height_differences,
     per_child_value,
 )
 from cstar.roms.outputs import (
@@ -4941,8 +4943,9 @@ class ROMSSimulation(Simulation):
         """Refuse an offline run whose saved physics or flux correction does not
         fit its namelist.
 
-        Reads the namelist (with `namelist_overrides`) and the headers of the
-        offline files, never their data. Refuses
+        Reads the namelist (with `namelist_overrides`), the headers of the
+        offline files, never their data, and, with ``offline_bulk_frc``, the
+        namelist of the online run that made the physics. Refuses
 
         - an offline namelist (`is_offline`) without `offline_physics`, and
           `offline_physics` with a namelist that is not offline;
@@ -5041,7 +5044,13 @@ class ROMSSimulation(Simulation):
         - physics files whose recorded ``settings`` advect tracers differently
           from this namelist (`OFFLINE_ADVECTION_KEYS`): the offline tracers must
           be advected as the online run advected them. Without the attribute, or
-          a key in it, one warning says the settings were not compared.
+          a key in it, one warning says the settings were not compared;
+        - with ``offline_bulk_frc``, physics made by an online run whose
+          namelist (the ``cstar_generated_roms.nml`` C-Star wrote beside the
+          file's output directory) has other `OFFLINE_BULK_HEIGHT_KEYS` than this
+          namelist: the offline run recomputes rain and evaporation with them.
+          Without such a namelist, or a key in it, one warning says the heights
+          were not compared.
 
         Raises
         ------
@@ -5121,6 +5130,9 @@ class ROMSSimulation(Simulation):
                 "offline_bulk_frc, offline_read_ts or offline_read_swflx to match the files."
             )
 
+        if group.offline_bulk_frc:
+            self._validate_offline_bulk_heights(nml)
+
         settings = headers[0].attributes.get(ONLINE_SETTINGS_ATTRIBUTE)
         not_compared = (
             "Could not compare the advection settings of the offline physics "
@@ -5145,6 +5157,70 @@ class ROMSSimulation(Simulation):
             self.log.warning(
                 f"{not_compared}the {ONLINE_SETTINGS_ATTRIBUTE!r} attribute of "
                 f"{files[0].name} does not hold {', '.join(unknown)}."
+            )
+
+    def _validate_offline_bulk_heights(self, nml: RomsNamelistBase) -> None:
+        """Refuse saved physics made with other bulk heights than this run uses.
+
+        With ``offline_bulk_frc`` ROMS recomputes rain and evaporation with
+        `OFFLINE_BULK_HEIGHT_KEYS`; ROMS does not record them in its output, so the
+        only record is the online run's namelist. It is found where C-Star puts it:
+        each dataset's first source file must lie in the output directory of a run
+        directory (`RomsFileSystemManager`) holding `GENERATED_NAMELIST_NAME`. Each
+        distinct namelist is compared once.
+
+        Raises
+        ------
+        ValueError
+            If a namelist's heights differ from `nml`'s.
+        """
+        found: dict[Path, None] = {}
+        unplaced: list[str] = []
+        for inp in self.offline_physics:
+            first = self._source_pieces(inp)[0]
+            if (
+                first.classification is not SourceClassification.LOCAL_BINARY_FILE
+                or not Path(first.location).is_file()
+            ):
+                continue
+            # the manager only resolves its root: it creates no directory
+            file = Path(first.location).resolve()
+            manager = RomsFileSystemManager(file.parent.parent)
+            online = manager.run_dir / GENERATED_NAMELIST_NAME
+            if file.parent == manager.output_dir and online.is_file():
+                found[online] = None
+            else:
+                unplaced.append(file.name)
+        unknown: dict[str, None] = {}
+        for online in found:
+            differing, missing = online_bulk_height_differences(str(online), nml)
+            if differing:
+                raise ValueError(
+                    f"The offline physics was made by the run whose namelist is "
+                    f"{online}, but its bulk heights differ from this run's: "
+                    f"{'; '.join(differing)}. With offline_settings.offline_bulk_frc "
+                    "this run recomputes rain and evaporation with these heights, "
+                    "so its P - E would differ from the one the physics was made "
+                    "with. Set them in namelist_overrides to the online run's "
+                    "values."
+                )
+            unknown.update(dict.fromkeys(missing))
+        reasons: list[str] = []
+        if unplaced:
+            reasons.append(
+                "no namelist C-Star wrote was found next to "
+                f"{', '.join(unplaced)} (expected {GENERATED_NAMELIST_NAME} in the "
+                "work directory beside its output directory)"
+            )
+        if unknown:
+            reasons.append(
+                f"the online namelist does not hold a number for {', '.join(unknown)}"
+            )
+        if reasons:
+            keys = ", ".join(f"surf_frc_settings.{k}" for k in OFFLINE_BULK_HEIGHT_KEYS)
+            self.log.warning(
+                f"Could not compare {keys} of the offline physics with the "
+                f"namelist's: {'; '.join(reasons)}."
             )
 
     def _validate_offline_flux_correction_file(
