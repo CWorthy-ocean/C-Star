@@ -19,6 +19,7 @@ from cstar.applications.compress.blueprint import (
     FileTypeMatch,
     FileTypeSettings,
 )
+from cstar.applications.flux_correction.blueprint import FluxCorrectionBlueprint
 from cstar.applications.hello_world import HelloWorldBlueprint
 from cstar.applications.nest_ic import NestIcBlueprint
 from cstar.applications.plotter import PlotterBlueprint
@@ -167,6 +168,15 @@ def _compress(tmp_path: Path) -> Blueprint:
     )
 
 
+def _flux_correction(tmp_path: Path) -> Blueprint:
+    return FluxCorrectionBlueprint(
+        name="test-flux-correction",
+        description="A test flux_correction blueprint.",
+        working_dir=tmp_path / "work",
+        offline_blueprint=str(tmp_path / "offline.yaml"),
+    )
+
+
 FACTORIES: dict[str, Callable[[Path], Blueprint]] = {
     "plotter": _plotter,
     "ucla_roms": _ucla_roms,
@@ -177,6 +187,7 @@ FACTORIES: dict[str, Callable[[Path], Blueprint]] = {
     "cdr_metrics": _cdr_metrics,
     "carbonate_process_model": _carbonate_process_model,
     "compress": _compress,
+    "flux_correction": _flux_correction,
 }
 """Factories building a minimal valid blueprint at its current schema version."""
 

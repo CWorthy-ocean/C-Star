@@ -175,6 +175,44 @@ nothing is partitioned.
         kind: average
         swflx: average
 
+flux-correction-from
+````````````````````
+
+Supplies the barotropic flux correction that an offline run with
+``offline_settings.offline_flux_cor`` reads, from the file a ``flux_correction``
+step wrote (see :doc:`../applications/transformations/flux_correction`). It sets
+the blueprint's ``forcing.offline_flux_correction`` and
+``offline_settings.offline_flux_cor``, and nothing else. Configure exactly one of:
+
+- ``step`` -- a ``flux_correction`` step, whose ``output/flux_correction.nc`` is used
+- ``path`` -- the file, or the directory that holds ``flux_correction.nc``
+
+ROMS reads one correction file, so neither takes several sources joined by ``;``.
+The step that uses it should list the ``flux_correction`` step in ``depends_on``.
+
+.. code-block:: yaml
+
+    directives:
+      flux-correction-from:
+        step: flux
+
+offline-settings-from
+`````````````````````
+
+Goes on a ``flux_correction`` step and names the offline run it makes the
+correction for. It sets the step's ``offline_blueprint`` to that run's blueprint as
+it will start, so the time step, saved physics, open sides, surface flux, river
+file and run window are written once, on the offline step. The only
+configuration is ``step``, the ``ucla_roms`` step whose ``flux-correction-from``
+names this step; list the steps that offline step reads from in this step's
+``depends_on`` too.
+
+.. code-block:: yaml
+
+    directives:
+      offline-settings-from:
+        step: offline
+
 Ordering
 --------
 

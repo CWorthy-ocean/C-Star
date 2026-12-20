@@ -303,6 +303,20 @@ class TestSmallApplicationArtifacts:
             "output/upscaled_cdr.nc": "cdr_forcing"
         }
 
+    def test_flux_correction(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path,
+            "output/flux_correction.nc",
+            "output/flux_correction.json",
+            "output/other.nc",
+        )
+
+        found = _expanded("flux_correction", tmp_path)
+
+        assert {p: (v.kind, v.metadata) for p, v in found.items()} == {
+            "output/flux_correction.nc": ("analysis", {"role": "flux_correction"})
+        }
+
     def test_plotter(self, tmp_path: Path) -> None:
         _touch(tmp_path, "temp_s0_t1.png", "notes.txt")
 

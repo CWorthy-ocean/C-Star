@@ -5,7 +5,7 @@ Smoke tests of the wiring on a four-step workplan (forge, online, flux, offline)
 """
 
 import typing as t
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -15,9 +15,16 @@ import yaml
 
 from cstar.applications.flux_correction.blueprint import FluxCorrectionBlueprint
 from cstar.applications.flux_correction.directives import OfflineSettingsDirective
+from cstar.applications.flux_correction.run import make_correction
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import FluxCorrectionDirective
 from cstar.base.exceptions import CstarError
+from cstar.orchestration.manifest import (
+    BlueprintIdentity,
+    Product,
+    StepRecord,
+    write_step_record,
+)
 from cstar.orchestration.orchestration import LiveStep, LiveWorkplan
 from cstar.orchestration.serialization import load_blueprint, serialize
 from cstar.orchestration.transforms import (
@@ -25,6 +32,8 @@ from cstar.orchestration.transforms import (
     collect_directive_problems,
 )
 from cstar.roms.input_dataset import FLUX_CORRECTION_FILENAME
+from cstar.roms.namelist import offline_settings_of
+from cstar.roms.simulation import ROMSSimulation
 from cstar.tests.unit_tests.applications.flux_correction import offline
 
 START = datetime(2025, 1, 1)
@@ -265,3 +274,159 @@ def test_flux_correction_from_config(
     if config:
         with pytest.raises(NotImplementedError, match=expected):
             FluxCorrectionDirective(config, workplan=plan.workplan)
+
+
+def record_products(plan: Plan, *paths: str, role: str = "flux_correction") -> None:
+    """Write the flux step's record listing `paths` (made on disk) as correction files."""
+    root = plan.root / "flux"
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(b"x")
+    write_step_record(
+        root,
+        StepRecord(
+            step="flux",
+            application="flux_correction",
+            blueprint=BlueprintIdentity(
+                kind="Blueprint", application="flux_correction", name="flux"
+            ),
+            outcome="completed",
+            finished_at=datetime(2026, 1, 1, tzinfo=UTC),
+            products=[
+                Product(
+                    kind="analysis",
+                    path=path,
+                    metadata={"role": role},
+                )
+                for path in paths
+            ],
+        ),
+    )
+
+
+def test_flux_correction_from_a_recorded_step(tmp_path: Path) -> None:
+    """The file the record lists is the one used, not a file of the same name elsewhere."""
+    plan = make_plan(tmp_path)
+    record_products(plan, "output/flux_correction.nc")
+    directive = FluxCorrectionDirective({"step": "flux"}, workplan=plan.workplan)
+    (location,) = directive._system_overrides["forcing"]["offline_flux_correction"][
+        "data"
+    ]
+    assert (
+        location["location"]
+        == (plan.root / "flux/output/flux_correction.nc").as_posix()
+    )
+
+
+def test_a_record_with_two_correction_files_is_refused(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    record_products(plan, "output/flux_correction.nc", "output/second.nc")
+    with pytest.raises(CstarError, match="lists 2 flux correction files"):
+        FluxCorrectionDirective({"step": "flux"}, workplan=plan.workplan)
+
+
+def test_a_recorded_file_that_is_missing_is_refused(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    record_products(plan, "output/flux_correction.nc")
+    (plan.root / "flux/output/flux_correction.nc").unlink()
+    with pytest.raises(CstarError, match="flux_correction.nc.*missing"):
+        FluxCorrectionDirective({"step": "flux"}, workplan=plan.workplan)
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("continue-from", "offline-physics-from", "flux-correction-from"),
+        ("flux-correction-from", "offline-physics-from", "continue-from"),
+        ("offline-physics-from", "flux-correction-from", "continue-from"),
+    ],
+)
+def test_flux_correction_from_composes_with_the_other_offline_directives(
+    tmp_path: Path, order: tuple[str, ...]
+) -> None:
+    """In any order, the blueprint has the physics, the restart start and the correction."""
+    plan = make_plan(tmp_path)
+    file = make_correction_step(plan)
+    (plan.root / "online" / "output" / "output_rst.20250101120000.nc").write_bytes(b"x")
+    configs = {
+        "continue-from": {"step": "online"},
+        "offline-physics-from": {"step": "online", "swflx": "history"},
+        "flux-correction-from": {"step": "flux"},
+    }
+    directives: dict[str, t.Any] = {
+        "apply-overrides": plan.offline.directives["apply-overrides"],
+        **{key: configs[key] for key in order},
+    }
+    directives_file = tmp_path / "directives.yaml"
+    directives_file.write_text(yaml.safe_dump({"directives": directives}))
+    final = DirectiveConfig.apply_directives(
+        str(directives_file), str(plan.offline.blueprint_path), workplan=plan.workplan
+    )
+    bp = load_blueprint(Path(final), UclaRomsBlueprint)
+    assert bp.forcing.offline_flux_correction is not None
+    assert [d.location for d in bp.forcing.offline_flux_correction.data] == [
+        file.as_posix()
+    ]
+    assert bp.namelist_overrides["offline_settings"]["offline_flux_cor"] is True
+    assert bp.forcing.offline_physics is not None
+    assert len(bp.forcing.offline_physics.data) == 2
+    assert bp.runtime_params.start_date == datetime(2025, 1, 1, 12)
+
+
+def offline_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dt: int = offline.DT
+) -> t.Callable[[], None]:
+    """Make the correction for the offline run, then return the offline step's setup check of it.
+
+    The offline run the file is read by has time step `dt`; the file is made for `offline.DT`.
+    """
+    offline.stage_namelist(monkeypatch)
+    offline_dir = tmp_path / "offline"
+    offline_dir.mkdir()
+    data = offline.offline_blueprint("offline", offline_dir)
+    blueprint = offline.write_blueprint(tmp_path / "offline.yaml", data)
+    flux_dir = tmp_path / "flux"
+    flux_dir.mkdir()
+    make_correction(
+        FluxCorrectionBlueprint(
+            name="flux",
+            description="d",
+            working_dir=flux_dir,
+            offline_blueprint=str(blueprint),
+        ),
+        lambda line: None,
+    )
+    file = flux_dir / "output" / FLUX_CORRECTION_FILENAME
+    data["forcing"]["offline_flux_correction"] = {
+        "data": [{"location": str(file), "partitioned": False}]
+    }
+    data["namelist_overrides"]["offline_settings"]["offline_flux_cor"] = True
+    data["namelist_overrides"]["time_stepping"]["dt"] = dt
+    simulation = ROMSSimulation.from_blueprint_model(
+        UclaRomsBlueprint.model_validate(data), directory=offline_dir
+    )
+    simulation.runtime_code.get(simulation.fs_manager.runtime_code_dir)
+    nml = simulation.composed_namelist()
+    group = offline_settings_of(nml)
+    assert group is not None and group.offline_flux_cor
+
+    def check() -> None:
+        simulation._validate_offline_flux_correction_file(nml, group)
+
+    return check
+
+
+def test_a_file_the_runner_wrote_passes_the_offline_steps_own_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setup check of the offline step (header, dt, swflx source, record times) accepts the step's file."""
+    offline_check(tmp_path, monkeypatch)()  # raises if refused
+
+
+def test_that_check_refuses_a_file_made_for_another_time_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard of the test above: the same check does refuse a file that does not fit."""
+    check = offline_check(tmp_path, monkeypatch, dt=2 * offline.DT)
+    with pytest.raises(ValueError, match="made for dt = 900"):
+        check()

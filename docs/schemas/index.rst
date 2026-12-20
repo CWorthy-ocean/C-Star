@@ -195,6 +195,14 @@ The `compress` blueprint compresses the data files of a finished run in place.
   declares the optional ``$schema`` key that names the schema a blueprint follows.
 
 
+Flux Correction Blueprint
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `flux_correction` blueprint names the offline run whose barotropic flux correction is built.
+
+- :download:`Flux Correction Blueprint Schema v1.0.0 <https://raw.githubusercontent.com/CWorthy-ocean/C-Star/refs/heads/main/docs/schemas/bp/flux_correction/flux_correction_schema.1.0.0.json>`
+
+
 Forge Blueprint
 ~~~~~~~~~~~~~~~
 

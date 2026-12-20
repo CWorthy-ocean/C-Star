@@ -51,7 +51,8 @@ blueprint has these:
    run on the same grid and, with ``offline_settings.offline_read_swflx``, its
    surface-flux output ``output_flx_his`` or ``output_flx_avg``, written with
    ``surf_flx_output_settings.wrt_swflx``) and, with ``offline_settings.offline_flux_cor``,
-   ``offline_flux_correction`` (the one correction file). An offline run sets
+   ``offline_flux_correction`` (the one correction file, which a
+   :doc:`flux_correction step <../transformations/flux_correction>` makes). An offline run sets
    ``offline_settings: {offline: true}`` in ``namelist_overrides`` and pins the
    ucla-roms offline branch by branch name.
    List a long run's forcing in full: each run passes to ROMS only the files

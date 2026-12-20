@@ -27,6 +27,10 @@ applications that ship with C-Star are:
    run's restart into initial conditions for a child grid, the second turns a
    child's boundary fluxes into carbon dioxide removal forcing for the parent.
    See :doc:`transformations/index`.
+``flux_correction``
+   Builds the barotropic flux correction that a UCLA-ROMS offline run reads,
+   from the physics an online run saved. See
+   :doc:`transformations/flux_correction`.
 ``cdr_metrics`` and ``plotter``
    Analyses of a run's output: the CO2 uptake and efficiency of a carbon
    dioxide removal release, and a small plotting demonstration. See
