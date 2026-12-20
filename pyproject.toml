@@ -82,6 +82,9 @@ dependencies = [
     # `cstar run compress` (cstar.base.netcdf_compress) reads and writes netCDF
     # directly; >=1.6 for netCDF-C's native quantization (`significant_digits`).
     "netCDF4>=1.6",
+    # `flux_correction` (cstar.applications.flux_correction.tool) builds a sparse
+    # Poisson operator with scipy.sparse; it used to arrive only through roms-tools.
+    "scipy",
     # -- the wizard (cstar.wizard) -- kitchen-sink decision: the wizard ships
     # as a core dependency, not an optional extra, so `pip install cstar-ocean`
     # is enough to run it --
