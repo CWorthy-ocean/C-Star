@@ -702,7 +702,7 @@ class ROMSGpuSimulation(ROMSSimulation):
                 "the restoring file from the blueprint's forcing."
             )
 
-        settings = self.composed_namelist().surface_restoring_settings
+        settings = self._composed_namelist().surface_restoring_settings
         switches = {
             switch: bool(getattr(settings, switch))
             for _, switch, _ in GPU_RESTORING_DATA
@@ -849,7 +849,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         bool
             `True` when `nt_cdr_oae + nt_cdr_dor` is above zero.
         """
-        param_settings = self.composed_namelist().param_settings
+        param_settings = self._composed_namelist().param_settings
         n_cdr = getattr(param_settings, "nt_cdr_oae", 0) + getattr(
             param_settings, "nt_cdr_dor", 0
         )
@@ -879,7 +879,7 @@ class ROMSGpuSimulation(ROMSSimulation):
                 f"The {TOOLCHAIN} toolchain of {get_sysmgr().name} names no GPU "
                 "architecture (gpu_arch), which the GPU build needs for -gpu=<arch>."
             )
-        nml = self.composed_namelist()
+        nml = self._composed_namelist()
         return GpuBuildKey(
             compiler=toolchain.compiler,
             gpu_arch=toolchain.gpu_arch,
@@ -1018,7 +1018,7 @@ class ROMSGpuSimulation(ROMSSimulation):
         self._gpu_environment()
         # Rule G before the compile, on the namelist file and the overrides; the
         # forcing list derived from the staged inputs is checked before launch
-        check_gpu_array_sizes(self.composed_namelist())
+        check_gpu_array_sizes(self._composed_namelist())
         key = self._gpu_build_key()
 
         build_dir = codebase_copy.path / GPU_BUILD_DIR_NAME

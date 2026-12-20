@@ -8,6 +8,7 @@ import typing as t
 from datetime import UTC, datetime
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pytest
 import xarray as xr
@@ -65,6 +66,7 @@ def make_plan(
     *,
     days: float = 4.0,
     flux_depends_on: tuple[str, ...] = ("forge", "online"),
+    online_depends_on: tuple[str, ...] = ("forge",),
     offline_flux: str = "flux",
     deferred: bool = False,
 ) -> Plan:
@@ -97,7 +99,7 @@ def make_plan(
 
     steps = [
         step("forge", "hello_world"),
-        step("online", "hello_world", depends_on=["forge"]),
+        step("online", "hello_world", depends_on=list(online_depends_on)),
         step(
             "flux",
             "flux_correction",
@@ -187,6 +189,20 @@ def test_the_flux_step_must_depend_on_what_the_offline_step_reads(
     plan = make_plan(tmp_path, flux_depends_on=("forge",))
     (problem,) = collect_directive_problems(list(plan.workplan.steps))
     assert "'online'" in problem and "not an upstream dependency" in problem
+
+
+def test_the_flux_step_must_depend_on_the_step_that_makes_the_offline_blueprint(
+    tmp_path: Path,
+) -> None:
+    """An offline blueprint of ``{from_step: forge}`` is read from forge's output."""
+    plan = make_plan(
+        tmp_path,
+        deferred=True,
+        online_depends_on=(),
+        flux_depends_on=("online",),
+    )
+    (problem,) = collect_directive_problems(list(plan.workplan.steps))
+    assert "'forge'" in problem and "not an upstream dependency" in problem
 
 
 @pytest.mark.parametrize(
@@ -374,17 +390,26 @@ def test_flux_correction_from_composes_with_the_other_offline_directives(
 
 
 def offline_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dt: int = offline.DT
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    made_with: dict[str, dict[str, t.Any]] | None = None,
+    used_with: dict[str, dict[str, t.Any]] | None = None,
+    edit_file: t.Callable[[Path], None] | None = None,
 ) -> t.Callable[[], None]:
-    """Make the correction for the offline run, then return the offline step's setup check of it.
+    """Make the correction for an offline run, then return the setup check of an offline run reading it.
 
-    The offline run the file is read by has time step `dt`; the file is made for `offline.DT`.
+    The file is made with the namelist overrides `made_with`; the offline run that
+    reads it has `used_with` (each a mapping of group to keys, over the run's own
+    settings). `edit_file` changes the file in between.
     """
     offline.stage_namelist(monkeypatch)
     offline_dir = tmp_path / "offline"
     offline_dir.mkdir()
-    data = offline.offline_blueprint("offline", offline_dir)
-    blueprint = offline.write_blueprint(tmp_path / "offline.yaml", data)
+    blueprint = offline.write_blueprint(
+        tmp_path / "offline.yaml",
+        offline.offline_blueprint("offline", offline_dir, overrides=made_with),
+    )
     flux_dir = tmp_path / "flux"
     flux_dir.mkdir()
     make_correction(
@@ -397,16 +422,18 @@ def offline_check(
         lambda line: None,
     )
     file = flux_dir / "output" / FLUX_CORRECTION_FILENAME
+    if edit_file is not None:
+        edit_file(file)
+    data = offline.offline_blueprint("offline", offline_dir, overrides=used_with)
     data["forcing"]["offline_flux_correction"] = {
         "data": [{"location": str(file), "partitioned": False}]
     }
     data["namelist_overrides"]["offline_settings"]["offline_flux_cor"] = True
-    data["namelist_overrides"]["time_stepping"]["dt"] = dt
-    simulation = ROMSSimulation.from_blueprint_model(
+    simulation = ROMSSimulation._from_blueprint_model(
         UclaRomsBlueprint.model_validate(data), directory=offline_dir
     )
     simulation.runtime_code.get(simulation.fs_manager.runtime_code_dir)
-    nml = simulation.composed_namelist()
+    nml = simulation._composed_namelist()
     group = offline_settings_of(nml)
     assert group is not None and group.offline_flux_cor
 
@@ -427,6 +454,77 @@ def test_that_check_refuses_a_file_made_for_another_time_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The guard of the test above: the same check does refuse a file that does not fit."""
-    check = offline_check(tmp_path, monkeypatch, dt=2 * offline.DT)
+    check = offline_check(
+        tmp_path, monkeypatch, used_with={"time_stepping": {"dt": 2 * offline.DT}}
+    )
     with pytest.raises(ValueError, match="made for dt = 900"):
         check()
+
+
+@pytest.mark.parametrize(
+    ("used_with", "message"),
+    [
+        ({"boundary_settings": {"obc_west": True}}, "open_sides = 'ESN'.*'WESN'"),
+        ({"boundary_settings": {"obc_north": False}}, "open_sides = 'ESN'.*'ES'"),
+        (
+            {"offline_settings": {"offline_ubar_from_u": False}},
+            "flux_from = 'u'.*'ubar'",
+        ),
+        (
+            {"river_frc_settings": {"river_source": True, "nriv": 1}},
+            r"no river \(river_file\).*river file 'river.nc'.*`--river <path to river.nc>`",
+        ),
+    ],
+    ids=["open_west", "close_north", "flux_from", "river"],
+)
+def test_that_check_refuses_a_file_made_for_other_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    used_with: dict[str, dict[str, t.Any]],
+    message: str,
+) -> None:
+    """The file is the correction of one flux source, set of open sides and river: another run refuses it."""
+    check = offline_check(tmp_path, monkeypatch, used_with=used_with)
+    with pytest.raises(ValueError, match=message) as error:
+        check()
+    assert "make the correction again for this run's settings" in str(error.value)
+
+
+def test_that_check_refuses_a_river_the_run_does_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    river = {"river_frc_settings": {"river_source": True, "nriv": 1}}
+    check = offline_check(tmp_path, monkeypatch, made_with=river)
+    with pytest.raises(
+        ValueError,
+        match=r"river file 'river.nc' \(river_file\).*no river.*`--river none`",
+    ):
+        check()
+
+
+def test_that_check_accepts_the_river_the_file_was_made_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    river = {"river_frc_settings": {"river_source": True, "nriv": 1}}
+    offline_check(tmp_path, monkeypatch, made_with=river, used_with=river)()
+
+
+def test_that_check_only_warns_about_a_file_without_the_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file from an older tool names no settings: like a missing swflx_source, one warning."""
+
+    def drop(file: Path) -> None:
+        with netCDF4.Dataset(file, "a") as ds:
+            for name in ("flux_from", "open_sides", "river_file"):
+                ds.delncattr(name)
+
+    check = offline_check(
+        tmp_path,
+        monkeypatch,
+        used_with={"boundary_settings": {"obc_west": True}},
+        edit_file=drop,
+    )
+    with caplog.at_level("WARNING"):
+        check()  # raises if refused
+    assert "no flux_from, open_sides, river_file attribute" in caplog.text

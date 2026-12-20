@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from cstar.applications.flux_correction.tool import print_log
 from cstar.tests.unit_tests.applications.flux_correction.tool.synthetic import (
     load_fields,
 )
@@ -23,3 +24,10 @@ def _quiet_numpy(request: Any) -> Any:
     """Land holds NaN in the synthetic fields; comparisons with it are meant, so numpy warnings stay off."""
     with np.errstate(invalid="ignore"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _tool_log_on_stdout() -> Any:
+    """The tests that call the tool's functions directly read its log lines from stdout, as on the command line."""
+    print_log()
+    yield

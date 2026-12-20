@@ -36,7 +36,10 @@ The flux correction tests check the file (header, step grid, record), that the o
 carries the online ``zeta`` to `ZETA_GATE` (the same run without the correction does not;
 the test prints how far ``offline_swflx`` drifts), the skill of ``offline_fluxcor``, and its
 log. The run directory keeps ``output/flux_correction.nc``, the step's
-``work/flux_correction.nml`` and its log for a comparison with the tool's own command line.
+``work/flux_correction.nml`` and its log for a comparison with the tool's own command line,
+which `test_flux_correction_matches_a_command_line_run` makes with the vendored command
+line; a by-hand comparison against S3's ``make_flux_cor.py`` at offline-ccs-cdr 95bbab3, on
+this fixture's output, gave byte-identical arrays.
 
 The refusal tests run the check a user meets before ROMS computes anything on the finished
 run's files with one thing changed: an edited copy of a file, a folder that leaves files
@@ -67,6 +70,8 @@ skips it.
 import contextlib
 import re
 import shutil
+import subprocess
+import sys
 import time
 import typing as t
 from collections.abc import Callable, Iterator, Sequence
@@ -923,6 +928,75 @@ def test_flux_correction_file(run: OfflineRun) -> None:
     tol = OFFLINE_FLUX_COR_STEP_TOLERANCE * DT
     assert seconds.min() <= model_seconds(run, OFFLINE_START) + tol, seconds[:3]
     assert seconds.max() >= model_seconds(run, OFFLINE_END) - tol, seconds[-3:]
+
+
+def test_flux_correction_matches_a_command_line_run(
+    run: OfflineRun, tmp_path: Path
+) -> None:
+    """The step's file holds the arrays the tool's command line writes for the same run.
+
+    The command line gets the finished online run's files and every setting as an argument
+    (no ``--namelist``): the grid, the saved physics and surface flux, the time step, the
+    flux source and open sides ROMS read (from the namelist it wrote), no river, and the
+    offline run's start and end. The seven arrays (``cor_time``, ``du_cor0`` to
+    ``dv_cor2``) must be byte for byte those of ``output/flux_correction.nc``.
+    """
+    nml = RomsNamelistOfflineV0_18_0.read(
+        run.root(OFFLINE_FLUXCOR) / "work" / GENERATED_NAMELIST_NAME
+    )
+    group = offline_settings_of(nml)
+    assert group is not None
+    boundary = nml.boundary_settings
+    sides = "".join(
+        side
+        for side, is_open in zip(
+            "WESN",
+            (
+                boundary.obc_west,
+                boundary.obc_east,
+                boundary.obc_south,
+                boundary.obc_north,
+            ),
+            strict=True,
+        )
+        if is_open
+    )
+    (grid,) = (run.root(FORGE_STEP) / "input_data").glob("*_grid.nc")
+    swflx = run.outputs(ONLINE, "output_flx_his.*.nc")
+    by_hand = tmp_path / "by_hand.nc"
+    argv = [sys.executable, "-m", "cstar.applications.flux_correction.tool"]
+    argv += ["--grid", str(grid)]
+    for path in run.outputs(ONLINE, "output_his.*.nc"):
+        argv += ["--phys", str(path)]
+    for path in swflx:
+        argv += ["--swflx-from", str(path)]
+    argv += [
+        "--swflx",
+        "swflx",
+        "--dt",
+        repr(nml.time_stepping.dt),
+        "--flux-from",
+        "u" if group.offline_ubar_from_u else "ubar",
+        "--open",
+        sides or "none",
+        "--river",
+        "none",
+        "--start",
+        repr(model_seconds(run, OFFLINE_START)),
+        "--end",
+        repr(model_seconds(run, OFFLINE_END)),
+        "--out",
+        str(by_hand),
+    ]
+    subprocess.run(argv, check=True, capture_output=True, text=True)
+
+    names = ["cor_time"] + [f"d{c}_cor{k}" for c in "uv" for k in range(3)]
+    with (
+        open_dataset(by_hand) as hand,
+        open_dataset(run.root(FLUX_STEP) / "output" / FLUX_CORRECTION_FILENAME) as step,
+    ):
+        for name in names:
+            assert hand[name].values.tobytes() == step[name].values.tobytes(), name
 
 
 def test_carried_zeta_matches_the_online_history(

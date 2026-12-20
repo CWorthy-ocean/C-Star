@@ -4,15 +4,10 @@ import typing as t
 
 from pydantic import Field
 
-from cstar.orchestration.models import Blueprint
-from cstar.roms.input_dataset import FLUX_CORRECTION_APPLICATION
+from cstar.orchestration.models import Application, Blueprint
 
-APP_NAME: t.Final[str] = FLUX_CORRECTION_APPLICATION
+APP_NAME: t.Final[str] = Application.FLUX_CORRECTION.value
 """The unique identifier for the flux_correction application type."""
-
-CHECK_TOLERANCE_M: t.Final[float] = 1e-10
-"""The largest deviation (m) between the zeta the offline driver carries with the
-correction file and the saved zeta that the step accepts; the tool's own gate."""
 
 OFFLINE_BLUEPRINT_FIELD: t.Final[str] = "offline_blueprint"
 """The `FluxCorrectionBlueprint` field the `offline-settings-from` directive sets."""

@@ -19,7 +19,6 @@ from cstar.orchestration.transforms import (
     DirectiveConfig,
     OverrideDirective,
     allowed_directives,
-    ancestor_map,
     lookup_step,
     resolve_deferred_blueprint,
 )
@@ -107,6 +106,7 @@ class OfflineSettingsDirective(OverrideDirective):
         config: Mapping[str, t.Any],
         step: LiveStep,
         steps: Sequence[LiveStep],
+        ancestors: Mapping[str, set[str]],
     ) -> Sequence[str]:
         """Check the offline step against this step and the steps upstream of it.
 
@@ -124,6 +124,8 @@ class OfflineSettingsDirective(OverrideDirective):
             The step the directive is configured on.
         steps : Sequence[LiveStep]
             Every step of the workplan.
+        ancestors : Mapping[str, set[str]]
+            Each step's name to its transitive `depends_on` ancestors.
 
         Returns
         -------
@@ -148,14 +150,14 @@ class OfflineSettingsDirective(OverrideDirective):
                 f"(`{fcf}: {{step: {step.name}}}`), so that it reads the file this "
                 f"step writes"
             ]
-        ancestors = ancestor_map(steps)[step.name]
+        upstream = ancestors[step.name]
         problems = []
         for needed in cls._steps_needed_by(offline):
             try:
                 token = str(StepRef.parse(needed))
             except ValueError:
                 continue  # reported for the offline step itself
-            if token not in ancestors:
+            if token not in upstream:
                 problems.append(
                     f"step {name!r} reads from step {needed!r}, which is not an "
                     f"upstream dependency of this step (via depends_on): add it to "

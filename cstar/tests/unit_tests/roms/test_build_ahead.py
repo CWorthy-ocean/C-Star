@@ -380,7 +380,7 @@ class TestSetupLookup:
 def test_from_blueprint_model_only_differs_by_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`from_blueprint` is `from_blueprint_model` after loading the blueprint."""
+    """`from_blueprint` is `_from_blueprint_model` after loading the blueprint."""
     bp = mock.MagicMock()
     created: list[dict[str, Any]] = []
 
@@ -410,8 +410,8 @@ def test_from_blueprint_model_only_differs_by_directory(
     ):
         with mock.patch("cstar.roms.simulation.load_blueprint", return_value=bp):
             ROMSSimulation.from_blueprint("some.yaml")
-        ROMSSimulation.from_blueprint_model(bp)
-        ROMSSimulation.from_blueprint_model(bp, directory=tmp_path / "staging")
+        ROMSSimulation._from_blueprint_model(bp)
+        ROMSSimulation._from_blueprint_model(bp, directory=tmp_path / "staging")
 
     loaded, direct, staged = created
     assert loaded.keys() == direct.keys()
@@ -451,7 +451,7 @@ def ahead(
 
     with (
         mock.patch.object(
-            ROMSSimulation, "from_blueprint_model", classmethod(from_model)
+            ROMSSimulation, "_from_blueprint_model", classmethod(from_model)
         ),
         mock.patch.object(
             step,

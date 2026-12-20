@@ -1610,7 +1610,7 @@ def _canonical(token: str) -> str:
         return token
 
 
-def ancestor_map(steps: Sequence[LiveStep]) -> dict[str, set[str]]:
+def _ancestor_map(steps: Sequence[LiveStep]) -> dict[str, set[str]]:
     """Map each step's name to the set of its transitive `depends_on` ancestors.
 
     Parameters
@@ -1681,7 +1681,7 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
         One message per problem found, each prefixed with the step and
         directive it concerns; empty when every step's directives are valid.
     """
-    ancestors = ancestor_map(steps)
+    ancestors = _ancestor_map(steps)
     step_names = {step.name for step in steps}
     problems: list[str] = []
 
@@ -1711,7 +1711,9 @@ def collect_directive_problems(steps: Sequence[LiveStep]) -> list[str]:
             )
             problems.extend(
                 f"step {step.name!r} directive {key!r}: {problem}"
-                for problem in directive_cls.workplan_problems(config, step, steps)
+                for problem in directive_cls.workplan_problems(
+                    config, step, steps, ancestors
+                )
             )
 
             for token in directive_cls.referenced_steps(config):
@@ -1809,6 +1811,7 @@ class Directive(Transform[LiveStep], t.Protocol):
         config: Mapping[str, t.Any],
         step: LiveStep,
         steps: Sequence[LiveStep],
+        ancestors: Mapping[str, set[str]],
     ) -> Sequence[str]:
         """Validate this directive's config against the other steps of the workplan.
 
@@ -1824,6 +1827,8 @@ class Directive(Transform[LiveStep], t.Protocol):
             The step the directive is configured on.
         steps : Sequence[LiveStep]
             Every step of the workplan, `step` included.
+        ancestors : Mapping[str, set[str]]
+            Each step's name to its transitive `depends_on` ancestors.
 
         Returns
         -------

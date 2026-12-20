@@ -8,7 +8,7 @@ import netCDF4 as nc
 import numpy as np
 import pytest
 
-from cstar.applications.flux_correction.tool import __main__ as flux_cli
+from cstar.applications.flux_correction.tool import cli as flux_cli
 from cstar.applications.flux_correction.tool import config, correction
 from cstar.applications.flux_correction.tool.grid import Grid
 from cstar.tests.unit_tests.applications.flux_correction.tool.synthetic import (
@@ -731,7 +731,7 @@ def test_offline_bulk_frc_true_or_absent_warns_that_the_driver_stops(
 
 def test_nothing_in_the_tool_says_the_driver_recomputes_p_minus_e_or_sets_swflx_zero():
     here = Path(flux_cli.__file__).parent
-    for f in [here / "__main__.py", here / "config.py", here / "series.py"]:
+    for f in [here / "cli.py", here / "config.py", here / "series.py"]:
         text = " ".join(f.read_text().split())
         for old in (
             "recomputes P - E",

@@ -1184,16 +1184,26 @@ OFFLINE_FLUX_COR_VARIABLES: Final = (
 )
 """The correction fields a flux-correction file holds."""
 
-FLUX_CORRECTION_APPLICATION: Final = "flux_correction"
-"""The application whose step writes the correction file an offline step reads."""
-
 FLUX_CORRECTION_FILENAME: Final = "flux_correction.nc"
 """The name of the correction file the `flux_correction` step writes into its
 ``output`` directory, which the `flux-correction-from` directive reads."""
 
 FLUX_CORRECTION_ROLE: Final = "flux_correction"
 """The ``role`` the `flux_correction` step records its correction file under, as an
-``analysis`` product."""
+``analysis`` product. A role token of its own (as the carbonate model's are), not the
+application's name, which `cstar.orchestration.models.Application` owns."""
+
+OFFLINE_FLUX_COR_FLUX_FROM_ATTRIBUTE: Final = "flux_from"
+"""The global attribute of a flux-correction file with the barotropic flux the run
+reads it for: ``u`` (the vertical sum of u, v) or ``ubar``."""
+
+OFFLINE_FLUX_COR_OPEN_SIDES_ATTRIBUTE: Final = "open_sides"
+"""The global attribute of a flux-correction file with the open sides it was made
+for: letters of ``WESN``, or ``none``."""
+
+OFFLINE_FLUX_COR_RIVER_ATTRIBUTE: Final = "river_file"
+"""The global attribute of a flux-correction file with the river file it subtracted
+(a path), or ``none``."""
 
 OFFLINE_FLUX_COR_DT_ATTRIBUTE: Final = "dt"
 """The global attribute of a flux-correction file with the time step (s) it was made for."""

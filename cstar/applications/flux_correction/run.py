@@ -8,6 +8,7 @@ step. The correction itself is made by `cstar.applications.flux_correction.tool`
 called as its command line is, with arguments built here.
 """
 
+import logging
 import re
 import typing as t
 from datetime import datetime, timedelta
@@ -16,12 +17,11 @@ from pathlib import Path
 from cstar.applications.core import RunnerResult
 from cstar.applications.flux_correction.blueprint import (
     APP_NAME,
-    CHECK_TOLERANCE_M,
     FluxCorrectionBlueprint,
 )
-from cstar.applications.flux_correction.tool import log_to
-from cstar.applications.flux_correction.tool.__main__ import build_parser
-from cstar.applications.flux_correction.tool.__main__ import run as run_tool
+from cstar.applications.flux_correction.tool import logger as tool_logger
+from cstar.applications.flux_correction.tool.cli import build_parser
+from cstar.applications.flux_correction.tool.cli import run as run_tool
 from cstar.applications.ucla_roms.models import UclaRomsBlueprint
 from cstar.applications.ucla_roms.transforms import OFFLINE_SWFLX_STREAMS
 from cstar.base.exceptions import CstarError
@@ -43,6 +43,11 @@ if t.TYPE_CHECKING:
 
     from cstar.orchestration.models import Dataset
     from cstar.roms.namelist import RomsNamelistBase, RomsNamelistV0_18_0
+
+CHECK_TOLERANCE_M: t.Final[float] = 1e-10
+"""The largest deviation (m) between the free surface the offline driver carries with
+the file and the saved one that the step accepts when `FluxCorrectionBlueprint.check`
+is set. The step's own gate: the tool only reports the deviation."""
 
 NAMELIST_NAME: t.Final[str] = "flux_correction.nml"
 """The namelist the correction was made for, written to the step's ``work`` directory."""
@@ -119,9 +124,21 @@ def _namelist_problems(nml: "RomsNamelistBase") -> list[str]:
     )
 
 
+class _Forward(logging.Handler):
+    """Hand each line the tool logs to a function, as the step's log takes it."""
+
+    def __init__(self, sink: "Callable[[str], None]") -> None:
+        super().__init__()
+        self._sink = sink
+
+    @t.override
+    def emit(self, record: logging.LogRecord) -> None:
+        self._sink(record.getMessage())
+
+
 def correction_arguments(
     offline: UclaRomsBlueprint,
-    simulation: ROMSSimulation,
+    start: datetime | None,
     nml: "RomsNamelistBase",
     namelist_file: Path,
     out: Path,
@@ -138,8 +155,8 @@ def correction_arguments(
     ----------
     offline : UclaRomsBlueprint
         The offline run's final blueprint, without the correction.
-    simulation : ROMSSimulation
-        The simulation of `offline`.
+    start : datetime | None
+        The model time ROMS starts from; none if the blueprint sets no start.
     nml : RomsNamelistBase
         The composed namelist, with the run length (`ntimes`) set.
     namelist_file : Path
@@ -183,13 +200,15 @@ def correction_arguments(
             "(offline_read_swflx = true), but its offline-physics-from directive "
             "lists no surface-flux files: add `swflx: history` or `swflx: average`."
         )
-    rivers = _local_files(offline.forcing.river, "river")
+    # a river file the run does not read is not subtracted: the tool is told none
+    reads_river = nml.river_frc_settings.river_source
+    rivers = _local_files(offline.forcing.river, "river") if reads_river else []
     if len(rivers) > 1:
         raise CstarError(
             f"The offline blueprint lists {len(rivers)} river files; the correction "
             "reads one. List the one the run reads in forcing.river."
         )
-    if nml.river_frc_settings.river_source and not rivers:
+    if reads_river and not rivers:
         raise CstarError(
             "The namelist sets river_frc_settings.river_source = true but the "
             "offline blueprint lists no forcing.river file, so the correction "
@@ -197,7 +216,6 @@ def correction_arguments(
             "river file, or set river_source = false."
         )
 
-    start = simulation.roms_start() or simulation.start_date
     if start is None:
         raise CstarError("The offline blueprint sets no runtime_params.start_date.")
     end = start + timedelta(seconds=nml.time_stepping.ntimes * nml.time_stepping.dt)
@@ -277,19 +295,21 @@ def make_correction(
     fs.output_dir.mkdir(parents=True, exist_ok=True)
 
     # staged under this step, not the offline step's directory
-    simulation = ROMSSimulation.from_blueprint_model(offline, directory=fs.root_dir)
-    simulation.runtime_code.get(simulation.fs_manager.runtime_code_dir)
-    nml = simulation.composed_namelist()
-    simulation.derive_ntimes(nml)
+    staged = ROMSSimulation.stage_namelist(offline, fs.root_dir)
+    nml = staged.namelist
     namelist_file = fs.run_dir / NAMELIST_NAME
     out = fs.output_dir / FLUX_CORRECTION_FILENAME
 
     argv = correction_arguments(
-        offline, simulation, nml, namelist_file, out, check=blueprint.check
+        offline, staged.roms_start, nml, namelist_file, out, check=blueprint.check
     )
     nml.write(namelist_file)
-    with log_to(log):
+    forward = _Forward(log)
+    tool_logger.addHandler(forward)
+    try:
         stats = run_tool(build_parser().parse_args(argv))
+    finally:
+        tool_logger.removeHandler(forward)
 
     if blueprint.check and (deviation := stats["check"]["dz_all"]) > CHECK_TOLERANCE_M:
         raise CstarError(

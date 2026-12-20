@@ -142,6 +142,9 @@ from cstar.roms.input_dataset import (
     CARBONATE_SENSITIVITY_VARIABLES,
     OFFLINE_FLUX_COR_DT_ATTRIBUTE,
     OFFLINE_FLUX_COR_DT_TOLERANCE,
+    OFFLINE_FLUX_COR_FLUX_FROM_ATTRIBUTE,
+    OFFLINE_FLUX_COR_OPEN_SIDES_ATTRIBUTE,
+    OFFLINE_FLUX_COR_RIVER_ATTRIBUTE,
     OFFLINE_FLUX_COR_STEP_TOLERANCE,
     OFFLINE_FLUX_COR_TIME_VARIABLE,
     OFFLINE_FLUX_COR_VARIABLES,
@@ -354,6 +357,16 @@ class IOLayout(StrEnum):
     JOINED = "joined"
     """The model reads whole input files and writes whole output files straight
     into `output`: no partitioning and no join."""
+
+
+@dataclass(frozen=True)
+class StagedNamelist:
+    """The namelist a blueprint's run reads, composed without staging its inputs."""
+
+    namelist: RomsNamelistBase
+    """The runtime namelist with `namelist_overrides` and the run length (`ntimes`)."""
+    roms_start: datetime | None
+    """The model time ROMS starts from; none if the blueprint sets no start."""
 
 
 @dataclass(frozen=True)
@@ -1183,7 +1196,7 @@ class ROMSSimulation(Simulation):
             and not Path(first.location).is_file()
         )
 
-    def roms_start(self) -> datetime | None:
+    def _roms_start(self) -> datetime | None:
         """Return the model time ROMS starts from.
 
         ROMS's clock comes from the initial-conditions file; a restart-named
@@ -1213,7 +1226,7 @@ class ROMSSimulation(Simulation):
             for inp in self._forcing_datasets
             if self._overlaps_simulation_dates(inp)
         ]
-        roms_start = self.roms_start() or self.start_date
+        roms_start = self._roms_start() or self.start_date
         start = min(self.start_date, roms_start)
         # The end is `end_date` (plus the restart offset), not R + ntimes*dt: this
         # runs before the runtime code (namelist, dt) is fetched, and
@@ -1697,12 +1710,12 @@ class ROMSSimulation(Simulation):
         if dt <= 0:
             raise ValueError(f"time_stepping.dt must be positive, got {dt}")
 
-        self.derive_ntimes(nml)
+        self._derive_ntimes(nml)
         self._check_runtime_settings(nml)
 
         return nml
 
-    def derive_ntimes(self, nml: RomsNamelistBase) -> None:
+    def _derive_ntimes(self, nml: RomsNamelistBase) -> None:
         """Set `nml`'s `ntimes` from the run length and its (effective) `dt`, unless
         `namelist_overrides` sets `ntimes` itself. `dt` must be positive.
         """
@@ -1847,7 +1860,7 @@ class ROMSSimulation(Simulation):
         nml = self._layer_namelist_overrides(nml, schema, chosen_by)
         if nml.time_stepping.dt <= 0:
             return
-        self.derive_ntimes(nml)
+        self._derive_ntimes(nml)
         self._check_output_settings(nml)
 
     @property
@@ -2220,10 +2233,10 @@ class ROMSSimulation(Simulation):
         else:
             bp = load_blueprint(blueprint, UclaRomsBlueprint)
 
-        return cls.from_blueprint_model(bp)
+        return cls._from_blueprint_model(bp)
 
     @classmethod
-    def from_blueprint_model(
+    def _from_blueprint_model(
         cls, bp: UclaRomsBlueprint, *, directory: Path | None = None
     ) -> "ROMSSimulation":
         """Create a `ROMSSimulation` from a loaded blueprint.
@@ -2275,6 +2288,38 @@ class ROMSSimulation(Simulation):
             cdr_forcing=CdrForcingAdapter(bp).adapt(),
             nesting_info=NestingInfoAdapter(bp).adapt(),
         )
+
+    @classmethod
+    def stage_namelist(cls, bp: UclaRomsBlueprint, directory: Path) -> StagedNamelist:
+        """Stage the runtime code's namelist of a blueprint's run and compose it.
+
+        For a caller that needs what ROMS would read, but not the run: only the
+        namelist is staged, under `directory`; no input file is touched.
+
+        Parameters
+        ----------
+        bp : UclaRomsBlueprint
+            The blueprint.
+        directory : Path
+            Where the simulation lives, so the namelist is staged under it and
+            not under the blueprint's own working directory.
+
+        Returns
+        -------
+        StagedNamelist
+            The composed namelist, with ``ntimes`` derived, and ROMS's start.
+
+        Raises
+        ------
+        ValueError
+            If the namelist cannot be staged, or it or the overrides fail
+            validation.
+        """
+        simulation = cls._from_blueprint_model(bp, directory=directory)
+        simulation.runtime_code.get(simulation.fs_manager.runtime_code_dir)
+        nml = simulation._composed_namelist()
+        simulation._derive_ntimes(nml)
+        return StagedNamelist(nml, simulation._roms_start() or simulation.start_date)
 
     def tree(self):
         """Display a tree-style representation of the ROMS simulation structure.
@@ -3206,7 +3251,7 @@ class ROMSSimulation(Simulation):
             # the toolchain's modules and env load on first use: before the
             # snapshot, so restoring the codebase variables keeps them
             _ = get_sysmgr().environment
-            simulation = cls.from_blueprint_model(blueprint, directory=staging)
+            simulation = cls._from_blueprint_model(blueprint, directory=staging)
             with _restored_codebase_environment(simulation.codebases):
                 simulation._stage_build_code()
                 key = simulation.build_key()
@@ -4408,7 +4453,7 @@ class ROMSSimulation(Simulation):
                 f"{CPPDEFS_FILE_NAME} <namelist> and use the namelist it writes."
             )
 
-        nml = cast("RomsNamelistV0_17_0", self.composed_namelist())
+        nml = cast("RomsNamelistV0_17_0", self._composed_namelist())
         if self.auto_tiling and not nml.param_settings.mpi_masking:
             raise ValueError(
                 "auto_tiling is True but param_settings.mpi_masking is .false. in "
@@ -4456,7 +4501,7 @@ class ROMSSimulation(Simulation):
             MAKE_VARIABLE_PIO: option(self.use_pio),
         }
 
-    def composed_namelist(self) -> RomsNamelistBase:
+    def _composed_namelist(self) -> RomsNamelistBase:
         """Read the runtime namelist and layer `namelist_overrides` onto it.
 
         What the model would read, but for the settings C-Star derives from the
@@ -4529,7 +4574,7 @@ class ROMSSimulation(Simulation):
         if self._reads_cppdefs_opt(nml):
             return self._staged_cppdefs()
         if nml is None:
-            nml = self.composed_namelist()
+            nml = self._composed_namelist()
         nml = cast("RomsNamelistV0_17_0", nml)
         use_marbl = nml.marbl_biogeochemistry_settings.use_marbl
         n_cdr_lite = nml.param_settings.nt_cdr_oae + nml.param_settings.nt_cdr_dor
@@ -5260,7 +5305,10 @@ class ROMSSimulation(Simulation):
           with ``offline_read_swflx`` and ``saved:...`` without it (a missing one
           only logs a warning, as ROMS only prints a note);
         - ``cor_time`` records that do not cover the run, or do not lie a whole
-          number of steps from its start (`_flux_correction_step_problems`).
+          number of steps from its start (`_flux_correction_step_problems`);
+        - a ``flux_from``, ``open_sides`` or ``river_file`` that differs from this
+          run's (`_flux_settings_problems`; a file without them, made by an older
+          tool, only logs a warning, as for ``swflx_source``).
 
         Parameters
         ----------
@@ -5331,6 +5379,7 @@ class ROMSSimulation(Simulation):
                     "to the file's"
                 )
         problems += self._swflx_source_problems(header, group)
+        problems += self._flux_settings_problems(header, nml, group)
         if problems:
             raise ValueError(
                 f"The offline flux correction {path.name} cannot be used by ROMS: "
@@ -5386,6 +5435,125 @@ class ROMSSimulation(Simulation):
             ]
         return []
 
+    def _flux_settings_problems(
+        self, header: "NetcdfHeader", nml: RomsNamelistBase, group: "OfflineSettings"
+    ) -> list[str]:
+        """Where a correction file's flux source, open sides or river differ from
+        this run's.
+
+        The tool records the settings it made the file for. The correction removes
+        the mismatch between the saved flow and the flow the driver reads, so a
+        file made for other settings is not the correction of this run, though
+        ROMS reads it. The river is compared by file name: a file staged
+        elsewhere is the same input. A file without an attribute (made by an
+        older tool) only logs one warning naming them.
+
+        Returns
+        -------
+        list[str]
+            One message per setting that differs; empty when they agree, or cannot
+            be judged.
+        """
+        boundary = nml.boundary_settings
+        run_sides = "".join(
+            side
+            for side, is_open in zip(
+                "WESN",
+                (
+                    boundary.obc_west,
+                    boundary.obc_east,
+                    boundary.obc_south,
+                    boundary.obc_north,
+                ),
+                strict=True,
+            )
+            if is_open
+        )
+        settings = {
+            OFFLINE_FLUX_COR_FLUX_FROM_ATTRIBUTE: (
+                "u" if group.offline_ubar_from_u else "ubar",
+                "offline_settings.offline_ubar_from_u = "
+                f"{str(group.offline_ubar_from_u).lower()}",
+            ),
+            OFFLINE_FLUX_COR_OPEN_SIDES_ATTRIBUTE: (
+                run_sides or "none",
+                "the open sides of boundary_settings.obc_*",
+            ),
+        }
+        hints = {
+            OFFLINE_FLUX_COR_FLUX_FROM_ATTRIBUTE: f"--flux-from {settings[OFFLINE_FLUX_COR_FLUX_FROM_ATTRIBUTE][0]}",
+            OFFLINE_FLUX_COR_OPEN_SIDES_ATTRIBUTE: f"--open {settings[OFFLINE_FLUX_COR_OPEN_SIDES_ATTRIBUTE][0]}",
+        }
+        problems: list[str] = []
+        missing: list[str] = []
+        for attribute, (expected, from_run) in settings.items():
+            found = header.attributes.get(attribute)
+            if found is None:
+                missing.append(attribute)
+            elif str(found).strip() != expected:
+                problems.append(
+                    f"it was made with {attribute} = {str(found).strip()!r}, but this "
+                    f"run has {expected!r} ({from_run}): make the correction again "
+                    "for this run's settings (a flux_correction step does; by hand, "
+                    f"pass the tool `--namelist <the run's namelist>` or "
+                    f"`{hints[attribute]}`)"
+                )
+        river = self._flux_river_problem(header, nml)
+        if river is None:
+            missing.append(OFFLINE_FLUX_COR_RIVER_ATTRIBUTE)
+        elif river:
+            problems.append(river)
+        if missing:
+            self.log.warning(
+                f"The offline flux correction has no {', '.join(missing)} "
+                "attribute, so C-Star cannot tell which settings it was made for."
+            )
+        return problems
+
+    def _flux_river_problem(
+        self, header: "NetcdfHeader", nml: RomsNamelistBase
+    ) -> str | None:
+        """How a correction file's ``river_file`` differs from the run's river.
+
+        Returns
+        -------
+        str | None
+            A message when they differ, an empty string when they agree or the
+            run's river file cannot be named, none when the file has no attribute.
+        """
+        found = header.attributes.get(OFFLINE_FLUX_COR_RIVER_ATTRIBUTE)
+        if found is None:
+            return None
+        made_with = str(found).strip()
+        reads = nml.river_frc_settings.river_source
+        if not reads:
+            names: set[str] = set()
+        elif self.river_forcing is None or not (
+            paths := self._offline_header_paths([self.river_forcing])
+        ):
+            return ""
+        else:
+            names = {path.name for path in paths}
+        made_name = None if made_with == "none" else Path(made_with).name
+        if made_name in names or (made_name is None and not names):
+            return ""
+        run_has = (
+            f"the river file {sorted(names)[0]!r}"
+            if names
+            else "no river (river_frc_settings.river_source is false)"
+        )
+        made_has = "no river" if made_name is None else f"the river file {made_name!r}"
+        # --namelist does not name the river file, so the hint is always --river
+        river_option = (
+            f"`--river <path to {sorted(names)[0]}>`" if names else "`--river none`"
+        )
+        return (
+            f"it was made with {made_has} ({OFFLINE_FLUX_COR_RIVER_ATTRIBUTE}), but "
+            f"this run has {run_has}: make the correction again for this run's "
+            f"settings (a flux_correction step does; by hand, pass the tool "
+            f"{river_option})"
+        )
+
     def _flux_correction_step_problems(
         self, path: Path, nml: RomsNamelistBase
     ) -> list[str]:
@@ -5412,11 +5580,11 @@ class ROMSSimulation(Simulation):
             end or positive ``dt``, or a time axis that cannot be read or whose units
             ROMS does not read (the header check reports those).
         """
-        start = self.roms_start() or self.start_date
+        start = self._roms_start() or self.start_date
         dt = nml.time_stepping.dt
         if start is None or self.start_date is None or self.end_date is None or dt <= 0:
             return []
-        self.derive_ntimes(nml)
+        self._derive_ntimes(nml)
         ntimes = nml.time_stepping.ntimes
         try:
             axis = read_time_axis(path, OFFLINE_FLUX_COR_TIME_VARIABLE)
@@ -5559,7 +5727,7 @@ class ROMSSimulation(Simulation):
         """Refuse a run whose staged forcing does not cover its window.
 
         ROMS asks for forcing at model times spanning exactly `[R, R + ntimes*dt]`,
-        where R is its clock (`roms_start`). A variable needs a record at or
+        where R is its clock (`_roms_start`). A variable needs a record at or
         before R, else startup fails ("First available forcing record is past
         current time"), and one at or after `R + ntimes*dt`, else ROMS fails at
         its last step, after the whole run ("Ran out of time records"). Reads
@@ -5590,8 +5758,8 @@ class ROMSSimulation(Simulation):
         dt = nml.time_stepping.dt
         if dt <= 0:
             return  # `roms_runtime_settings` reports it
-        self.derive_ntimes(nml)
-        start = self.roms_start() or self.start_date
+        self._derive_ntimes(nml)
+        start = self._roms_start() or self.start_date
         end = start + timedelta(seconds=nml.time_stepping.ntimes * dt)
 
         entries = [

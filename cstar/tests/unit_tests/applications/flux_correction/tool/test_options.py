@@ -4,7 +4,7 @@ import netCDF4 as nc
 import numpy as np
 import pytest
 
-from cstar.applications.flux_correction.tool import __main__ as flux_cli
+from cstar.applications.flux_correction.tool import cli as flux_cli
 from cstar.applications.flux_correction.tool import config
 from cstar.applications.flux_correction.tool.grid import Grid
 from cstar.tests.unit_tests.applications.flux_correction.tool.synthetic import (

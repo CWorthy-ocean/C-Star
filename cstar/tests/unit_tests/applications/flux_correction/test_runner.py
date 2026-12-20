@@ -3,17 +3,21 @@
 A smoke test of the wiring; the numerics are the tool's (`tool/`).
 """
 
+import argparse
 import json
+import logging
 import typing as t
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pytest
 
 from cstar.applications.flux_correction import run as run_module
+from cstar.applications.flux_correction import tool
 from cstar.applications.flux_correction.blueprint import FluxCorrectionBlueprint
 from cstar.applications.flux_correction.run import NAMELIST_NAME, make_correction
-from cstar.applications.flux_correction.tool.__main__ import main
+from cstar.applications.flux_correction.tool.cli import main
 from cstar.base.exceptions import CstarError
 from cstar.roms.input_dataset import FLUX_CORRECTION_FILENAME
 from cstar.tests.unit_tests.applications.flux_correction import offline
@@ -99,7 +103,7 @@ def test_the_step_equals_the_tool_command_line(tmp_path: Path) -> None:
             "--grid", str(synthetic.GRID),
             "--phys", str(synthetic.PHYS),
             "--swflx", "none",
-            "--river", str(synthetic.RIVER),
+            "--river", "none",  # the namelist's river_source is false
             "--time-name", "ocean_time",
             "--start", repr(start),
             "--end", repr(start + 12 * offline.DT),
@@ -204,7 +208,11 @@ def test_more_than_one_river_file_is_refused(tmp_path: Path) -> None:
     def two_rivers(data: dict[str, t.Any]) -> None:
         data["forcing"]["river"]["data"].append({"location": str(synthetic.RIVER)})
 
-    run = make_run(tmp_path, edit=two_rivers)
+    run = make_run(
+        tmp_path,
+        overrides={"river_frc_settings": {"river_source": True, "nriv": 1}},
+        edit=two_rivers,
+    )
     with pytest.raises(CstarError, match="2 river files"):
         make_correction(flux_blueprint(run), lambda line: None)
     assert not (run.root / "output" / FLUX_CORRECTION_FILENAME).exists()
@@ -221,3 +229,67 @@ def test_river_source_without_a_river_file_is_refused(tmp_path: Path) -> None:
     )
     with pytest.raises(CstarError, match="lists no forcing.river file"):
         make_correction(flux_blueprint(run), lambda line: None)
+
+
+def river_attribute(run: Run) -> str:
+    """The ``river_file`` global attribute of the step's correction file."""
+    with netCDF4.Dataset(run.root / "output" / FLUX_CORRECTION_FILENAME) as ds:
+        return str(ds.getncattr("river_file"))
+
+
+def test_a_river_the_run_does_not_read_is_not_subtracted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blueprint lists a river file, but river_source is false: the tool is told none."""
+    given: list[argparse.Namespace] = []
+
+    def spy(args: argparse.Namespace) -> dict[str, t.Any]:
+        given.append(args)
+        return run_tool(args)
+
+    run_tool = run_module.run_tool
+    monkeypatch.setattr(run_module, "run_tool", spy)
+    run = make_run(tmp_path)  # lists the synthetic river; river_source is false
+    make_correction(flux_blueprint(run), lambda line: None)
+    assert [args.river for args in given] == ["none"]
+    assert river_attribute(run) == "none"
+    assert settings_of(run)["settings"]["river"]["value"] == "none"
+
+
+def test_the_river_the_run_reads_is_subtracted(tmp_path: Path) -> None:
+    run = make_run(
+        tmp_path,
+        overrides={"river_frc_settings": {"river_source": True, "nriv": 1}},
+    )
+    make_correction(flux_blueprint(run), lambda line: None)
+    assert Path(river_attribute(run)).name == synthetic.RIVER.name
+
+
+def test_the_run_starts_from_the_restart_not_start_date(tmp_path: Path) -> None:
+    """ROMS starts from the restart file's time; the correction covers the run from there."""
+    restart = "https://example.com/output_rst.20120101010000.nc"
+
+    def from_restart(data: dict[str, t.Any]) -> None:
+        data["initial_conditions"]["data"][0]["location"] = restart
+
+    run = make_run(tmp_path, edit=from_restart)
+    make_correction(flux_blueprint(run), lambda line: None)
+    synthetic.validate_cor_file(
+        run.root / "output" / FLUX_CORRECTION_FILENAME,
+        dt=offline.DT,
+        nsteps=12,
+        start=synthetic.START + 3600.0,
+    )
+
+
+def test_the_tools_log_reaches_the_step_log_and_the_loggers_are_left_alone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The step's handler is removed when the tool returns; the lines also propagate to root."""
+    before = (tool.logger.level, tool.logger.propagate, list(tool.logger.handlers))
+    lines: list[str] = []
+    with caplog.at_level(logging.INFO, logger=tool.logger.name):
+        make_correction(flux_blueprint(make_run(tmp_path)), lines.append)
+    assert any(line.startswith("wrote ") for line in lines)
+    assert any(r.getMessage().startswith("wrote ") for r in caplog.records)
+    assert (tool.logger.level, tool.logger.propagate, tool.logger.handlers) == before

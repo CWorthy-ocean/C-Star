@@ -6,35 +6,34 @@ cites "the README" means ``scripts/flux_cor/README.md`` in that repository at
 that commit.
 """
 
+import logging
+import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from typing import Any
 
 __version__ = "1.0"
 SOURCE_COMMIT = "95bbab3"
 
-_sink: Callable[[str], None] | None = None
-"""Where `log` sends a line instead of printing it; None on the command line."""
-
-
-@contextmanager
-def log_to(sink: Callable[[str], None]) -> Iterator[None]:
-    """Send the lines `log` writes to `sink` (one string per call) inside the block, then restore printing."""
-    global _sink
-    previous, _sink = _sink, sink
-    try:
-        yield
-    finally:
-        _sink = previous
+logger = logging.getLogger(__name__)
+"""The tool's log, the provenance log of a correction; `log` writes to it."""
+logger.setLevel(logging.INFO)
 
 
 def log(*a: Any) -> None:
-    """Print the arguments after a time stamp; these lines are the provenance log.
+    """Write the arguments, joined by spaces, as one line of the tool's log."""
+    logger.info(" ".join(str(x) for x in a))
 
-    Inside `log_to` the line goes to its sink, without the time stamp (the sink's own log adds one).
-    """
-    if _sink is not None:
-        _sink(" ".join(str(x) for x in a))
-        return
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+class StdoutHandler(logging.Handler):
+    """Print each line to the current ``sys.stdout`` after a time stamp, as the command line does."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Print `record` as ``HH:MM:SS message``."""
+        stamp = time.strftime("%H:%M:%S", time.localtime(record.created))
+        print(stamp, record.getMessage(), file=sys.stdout, flush=True)
+
+
+def print_log() -> None:
+    """Print the tool's log lines on stdout, for the command line; once, however often it is called."""
+    if not any(isinstance(h, StdoutHandler) for h in logger.handlers):
+        logger.addHandler(StdoutHandler())

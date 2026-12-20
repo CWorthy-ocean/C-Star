@@ -188,7 +188,7 @@ the blueprint's ``forcing.offline_flux_correction`` and
 - ``path`` -- the file, or the directory that holds ``flux_correction.nc``
 
 ROMS reads one correction file, so neither takes several sources joined by ``;``.
-The step that uses it should list the ``flux_correction`` step in ``depends_on``.
+The step that uses it must list the ``flux_correction`` step in ``depends_on``.
 
 .. code-block:: yaml
 
@@ -204,8 +204,8 @@ correction for. It sets the step's ``offline_blueprint`` to that run's blueprint
 it will start, so the time step, saved physics, open sides, surface flux, river
 file and run window are written once, on the offline step. The only
 configuration is ``step``, the ``ucla_roms`` step whose ``flux-correction-from``
-names this step; list the steps that offline step reads from in this step's
-``depends_on`` too.
+names this step; this step's ``depends_on`` must list the steps that offline
+step reads from, and scheduling refuses the workplan if it does not.
 
 .. code-block:: yaml
 

@@ -15,6 +15,7 @@ from cstar.orchestration.manifest import (
     recorded_files_in,
     require_recorded_files,
 )
+from cstar.orchestration.models import Application
 from cstar.orchestration.orchestration import LiveStep
 from cstar.orchestration.transforms import (
     ApplyOverridesDirective,
@@ -25,7 +26,6 @@ from cstar.orchestration.transforms import (
 from cstar.roms.file_system import RomsFileSystemManager
 from cstar.roms.input_dataset import (
     CARBONATE_SENSITIVITY_REMEDY,
-    FLUX_CORRECTION_APPLICATION,
     FLUX_CORRECTION_FILENAME,
     FLUX_CORRECTION_ROLE,
 )
@@ -1577,7 +1577,7 @@ class OfflinePhysicsDirective(OverrideDirective):
 
 
 _FLUX_CORRECTION_HINT: t.Final[str] = (
-    f"The correction file comes from a `{FLUX_CORRECTION_APPLICATION}` step, which "
+    f"The correction file comes from a `{Application.FLUX_CORRECTION}` step, which "
     f"writes `{FLUX_CORRECTION_FILENAME}` into its `output` directory."
 )
 """Appended to not-found errors so users know what the producing step must write."""
@@ -1689,7 +1689,7 @@ class FluxCorrectionDirective(OverrideDirective):
         """
         workplan = self.workplan
         producer = lookup_step(workplan, name)
-        if producer.application != FLUX_CORRECTION_APPLICATION:
+        if producer.application != Application.FLUX_CORRECTION:
             raise CstarError(
                 f"The `{self.key()}` directive names step {name!r}, which runs "
                 f"{producer.application!r}. {_FLUX_CORRECTION_HINT}"

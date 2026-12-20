@@ -50,6 +50,7 @@ def _write_correction(
     units: str | None = "second",
     dt: t.Any = DT,
     swflx_source: str | None = "none",
+    run_settings: bool = True,
     variables: t.Sequence[str] = CORRECTION_VARIABLES,
     time_name: str = OFFLINE_FLUX_COR_TIME_VARIABLE,
     reference: bool = False,
@@ -59,7 +60,8 @@ def _write_correction(
     ``reference_date`` (2025-01-01) sets; return its location.
 
     Like the files of the correction tool, it records no reference date unless
-    `reference` is set.
+    `reference` is set. Unless `run_settings` is unset, it records the flux source,
+    open sides and river of the test namelist, as the tool does.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     values = np.asarray(records, dtype=float)
@@ -68,6 +70,28 @@ def _write_correction(
         attrs["dt"] = dt  # type: ignore[assignment]
     if swflx_source is not None:
         attrs["swflx_source"] = swflx_source
+    if run_settings:
+        nml = _namelist()
+        boundary = nml.boundary_settings
+        attrs["flux_from"] = "u" if nml.offline_settings.offline_ubar_from_u else "ubar"
+        attrs["open_sides"] = (
+            "".join(
+                side
+                for side, is_open in zip(
+                    "WESN",
+                    (
+                        boundary.obc_west,
+                        boundary.obc_east,
+                        boundary.obc_south,
+                        boundary.obc_north,
+                    ),
+                    strict=True,
+                )
+                if is_open
+            )
+            or "none"
+        )
+        attrs["river_file"] = "none"
     time_attrs = {} if units is None else {"units": units}
     xr.Dataset(
         {name: ((time_name, "x"), np.zeros((values.size, 2))) for name in variables}
@@ -522,6 +546,14 @@ class TestHeader:
         log.warning.assert_called_once()
         assert "no 'swflx_source' attribute" in log.warning.call_args.args[0]
 
+    def test_a_file_without_the_run_settings_only_warns(
+        self, sim: ROMSSimulation, tmp_path: Path
+    ) -> None:
+        _with_correction(sim, tmp_path, _hourly(), run_settings=False)
+        log = _check(sim, _namelist())
+        log.warning.assert_called_once()
+        assert "no flux_from, open_sides, river_file" in log.warning.call_args.args[0]
+
     def test_every_problem_is_listed_at_once(
         self, sim: ROMSSimulation, tmp_path: Path
     ) -> None:
@@ -595,7 +627,7 @@ class TestStepGrid:
         """A restart starts ROMS at 00:07:30 whatever the blueprint's start_date."""
         roms_start = START + timedelta(seconds=450)
         on_roms_grid = [450.0 + k * HOUR for k in range(-1, 25)]
-        with mock.patch.object(ROMSSimulation, "roms_start", return_value=roms_start):
+        with mock.patch.object(ROMSSimulation, "_roms_start", return_value=roms_start):
             _with_correction(sim, tmp_path, on_roms_grid)
             _check(sim, _namelist())  # off the blueprint start's grid, on ROMS's
             _with_correction(sim, tmp_path, _hourly())
