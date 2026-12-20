@@ -47,8 +47,8 @@ from the dates (`window_begins`, `record_times_s`) and compare every record:
   R7 gated them (`CHILD_EXPORT_MIN_SS`, `CHILD_INVENTORY_MIN_SS`, `child_skill`);
 - the upscaled forcing carries what the offline child exported, window by window;
 - the offline parent's inventory is its starting inventory plus the forcing integrated over the
-  same interval, to roundoff (`parent_budget`). The parents are closed but for the one open side
-  farthest from the release (`PARENT_OPEN_SIDE`); the online parent obeys the same budget (the control that the
+  same interval, to roundoff (`parent_budget`). The parents have every side open (`PARENT_OPEN_SIDES`) and the release is far from each
+  edge, so nothing leaves; the online parent obeys the same budget (the control that the
   accounting is right);
 - the offline parent's CDR fields against the online parent's, by the skill of
   ``test_offline_cdr_lite_workplan`` (`PARENT_MIN_SKILL`).
@@ -184,14 +184,22 @@ PARTITIONING = {"n_procs_x": 2, "n_procs_y": 1, "auto_tiling": False, "n_cores":
 """Two MPI ranks."""
 SIDES = ("west", "east", "south", "north")
 OBC_KEYS = tuple(f"obc_{side}" for side in SIDES)
-PARENT_OPEN_SIDE = "west"
-"""The one open side of the parents, the one farthest from the release. The release (the child's
-east side, 60.378 N, 5.628 W) is, on the 400 km parent grid, about 308 km from the west edge,
-242 km from the south, 158 km from the north and 92 km from the east. The parents are otherwise
-closed, so almost no tracer can leave and the inventory budget is exact to the tracer that
-reaches the open side; a parent with no open side segfaults in ucla-roms (reported). The
-open side's rim maximum is printed (``test_the_open_side_rim_diagnostic``) to explain any
-budget miss."""
+PARENT_OPEN_SIDES = SIDES
+"""The open sides of the parents: all four. The release must then sit far from every parent
+edge, or its tracer reaches an open side and leaves the parent, which breaks the parent's
+inventory budget (ucla-roms R7 and run 1: the east rim, 92 km from the release, held 2e-4 of
+the maximum). A parent with no open side segfaults in ucla-roms, and one with only the west
+side open (308 km from the release) was exact but made the child export drift, so the child is
+placed instead (see the comment on the child's grid in the example blueprint)."""
+CHILD_CENTER = {"center_lon": -8.22, "center_lat": 59.91}
+"""The child's centre, moved from the example's (6.5 W, 60.4 N), which puts the release 92 km
+from the parent's east edge. The parent is 400 km square about (7.5 W, 60.0 N). The release is
+2.1 km inside the child's east edge (`release_site`), about 8 km east and 12 km south of the
+parent's centre, so its distances to the parent's edges are 208 km (west), 192 km (east),
+188 km (south) and 212 km (north), each at least 180 km
+(``test_the_release_is_far_from_every_parent_edge`` computes and prints them). The child lies
+wholly inside the parent, over 600 to 1400 m of water and 790 m at the release; the example's
+site has about 700 m."""
 RIM_WIDTH = 3
 
 ALK, DIC = CDR_TRACERS
@@ -312,8 +320,12 @@ def tutorial_blueprint(step: str) -> dict[str, t.Any]:
     }[step]
     run["start_date"], run["end_date"] = start.isoformat(), end.isoformat()
     domain["partitioning"] = dict(PARTITIONING)
+    if step == "forge_child":
+        domain["grid_kwargs"].update(CHILD_CENTER)
+    for child in (domain.get("children") or {}).values():
+        child["grid_kwargs"].update(CHILD_CENTER)
     if step != "forge_child":
-        domain["open_boundaries"] = {side: side == PARENT_OPEN_SIDE for side in SIDES}
+        domain["open_boundaries"] = {side: side in PARENT_OPEN_SIDES for side in SIDES}
 
     dt = domain["dt"]
     per_hour = round(RESTART_PERIOD / dt)
@@ -1092,8 +1104,8 @@ def test_the_offline_parent_inventory_is_what_the_child_exported(
 
     - ALK has no gas exchange. DIC does, so DIC is checked in ``parent_off_nogas``, whose
       sensitivity file gives ROMS no gas exchange.
-    - nothing leaves through the boundaries but the one open side, far from the release
-      (``test_the_open_side_rim_diagnostic`` prints what reaches it). The forcing has records from
+    - nothing leaves through the open boundaries, far from the release
+      (``test_the_rim_diagnostic`` prints what reaches each side). The forcing has records from
       `OFFLINE_START`, an hour before the run starts, and only what it adds after the start counts.
     """
     (path,) = run.outputs("upscale_off", "upscaled_cdr.nc")
@@ -1115,7 +1127,8 @@ def test_the_offline_parent_inventory_is_what_the_child_exported(
         print(
             f"\n{step} {tracer} budget: max |inventory change - forcing| / inventory change "
             f"{budget.error.max():.2e} over {budget.error.size} records "
-            f"(final {budget.forced[-1]:.6e} meq)"
+            f"(first {budget.error[0]:.2e}, mid {budget.error[budget.error.size // 2]:.2e}, "
+            f"last {budget.error[-1]:.2e}; final {budget.forced[-1]:.6e} meq)"
         )
     assert budget.error.max() <= BUDGET_RTOL
 
@@ -1142,10 +1155,8 @@ def test_the_budget_gate_rejects_a_shifted_forcing(run: NestingRun) -> None:
 @pytest.mark.parametrize(
     "step", ["parent", "parent_up", "parent_off", "parent_off_nogas"]
 )
-def test_the_parents_have_only_the_chosen_side_open(run: NestingRun, step: str) -> None:
-    """The namelist ROMS read for each parent step opens `PARENT_OPEN_SIDE` and closes the
-    other three sides.
-    """
+def test_the_parents_have_every_side_open(run: NestingRun, step: str) -> None:
+    """The namelist ROMS read for each parent step opens the sides of `PARENT_OPEN_SIDES`."""
     import f90nml
 
     (namelist,) = run.root(step).rglob(GENERATED_NAMELIST_NAME)
@@ -1155,25 +1166,29 @@ def test_the_parents_have_only_the_chosen_side_open(run: NestingRun, step: str) 
         for key, value in group.items()
         if key in OBC_KEYS
     }
-    assert found == {f"obc_{side}": side == PARENT_OPEN_SIDE for side in SIDES}, found
+    assert found == {f"obc_{side}": side in PARENT_OPEN_SIDES for side in SIDES}, found
 
 
 @pytest.mark.parametrize("step", ["parent_up", "parent_off", "parent_off_nogas"])
 @pytest.mark.parametrize("tracer", CDR_TRACERS)
-def test_the_open_side_rim_diagnostic(
+def test_the_rim_diagnostic(
     run: NestingRun, step: str, tracer: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Print the most ``tracer`` the open side's outer `RIM_WIDTH` columns hold at any record,
+    """Print the most ``tracer`` the outer `RIM_WIDTH` cells of each side hold at any record,
     relative to the most it holds anywhere. It gates nothing: it explains a budget miss.
     """
     _, field = read_fields(run, step, tracer)
     peak = np.abs(field).max()
     assert peak > 0, f"{step}: {tracer} is zero everywhere"
-    rim = np.abs(field[..., :RIM_WIDTH]).max()
+    rims = {
+        "west": field[..., :RIM_WIDTH],
+        "east": field[..., -RIM_WIDTH:],
+        "south": field[..., :RIM_WIDTH, :],
+        "north": field[..., -RIM_WIDTH:, :],
+    }
+    text = ", ".join(f"{k} {np.abs(v).max() / peak:.2e}" for k, v in rims.items())
     with capsys.disabled():
-        print(
-            f"\n{step} {tracer}: {PARENT_OPEN_SIDE} rim holds {rim / peak:.2e} of the maximum"
-        )
+        print(f"\n{step} {tracer}: rim holds, of the maximum: {text}")
 
 
 @pytest.mark.parametrize("tracer", CDR_TRACERS)
@@ -1202,6 +1217,40 @@ def test_offline_parent_skill(
 # ----------------------------------------------------------------------------------
 # the date arithmetic
 # ----------------------------------------------------------------------------------
+
+
+MIN_EDGE_DISTANCE_KM = 180.0
+"""The nearest the release may be to an edge of the parent, so that its tracer stays inside."""
+
+
+def test_the_release_is_far_from_every_parent_edge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The release sits at least `MIN_EDGE_DISTANCE_KM` from each edge of the parent grid.
+
+    Distances are on the plane of the (unrotated) parent grid, from the parent's centre, with
+    111.2 km per degree of latitude and 111.2 km times the cosine of the latitude per degree
+    of longitude: good to about a kilometre over this 400 km domain.
+    """
+    parent = tutorial_blueprint("forge_parent")["domain"]["grid_kwargs"]
+    child = tutorial_blueprint("forge_child")["domain"]["grid_kwargs"]
+    assert parent["rot"] == 0.0
+    lon, lat = release_site(child)
+    km = 111.2
+    x = (lon - parent["center_lon"]) * km * np.cos(np.radians(lat))
+    y = (lat - parent["center_lat"]) * km
+    far = {
+        "west": parent["size_x"] / 2 + x,
+        "east": parent["size_x"] / 2 - x,
+        "south": parent["size_y"] / 2 + y,
+        "north": parent["size_y"] / 2 - y,
+    }
+    with capsys.disabled():
+        print(
+            "\nrelease distance to the parent's edges (km): "
+            + ", ".join(f"{side} {d:.0f}" for side, d in far.items())
+        )
+    assert min(far.values()) >= MIN_EDGE_DISTANCE_KM, far
 
 
 def test_the_windows_and_records_line_up() -> None:
