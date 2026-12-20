@@ -200,6 +200,14 @@ parent's centre, so its distances to the parent's edges are 208 km (west), 192 k
 (``test_the_release_is_far_from_every_parent_edge`` computes and prints them). The child lies
 wholly inside the parent, over 600 to 1400 m of water and 790 m at the release; the example's
 site has about 700 m."""
+OFFLINE_PARENT_ZETA_MODE = "carry"
+"""``offline_zeta_mode`` of the offline parents. The default, ``diagnose``, restarts each step
+from the saved free surface, so the inventory jumps by about the sum of area * T * dzeta * Hz / H
+wherever there is tracer: it does not conserve inventory by design (ucla-roms
+``docs/model_settings/offline_tracers.md``, section 3). ``carry`` conserves it to roundoff, which
+the budget gate needs, but its free surface drifts from the saved one (about 1.3e-3 m by 5.8 h
+in ucla-roms' own check), which the parent skill gate sees. ``child_off`` stays in
+``diagnose``."""
 RIM_WIDTH = 3
 
 ALK, DIC = CDR_TRACERS
@@ -403,6 +411,7 @@ def offline_step(
     start: datetime = OFFLINE_START,
     forcing: str | None = None,
     nest: str | None = None,
+    zeta_mode: str = "diagnose",
 ) -> dict[str, t.Any]:
     """One offline ``ucla_roms`` step: the Forge blueprint run offline from `OFFLINE_START`.
 
@@ -410,7 +419,7 @@ def offline_step(
     restart of ``restart`` at ``start``, reads the carbonate sensitivities of
     ``sensitivity``, and ends at `OFFLINE_END`. ``forcing`` names the upscaler step whose
     ``upscaled_cdr.nc`` is the step's CDR forcing; ``nest`` the online parent that wrote its
-    boundaries (an offline parent writes none).
+    boundaries (an offline parent writes none). ``zeta_mode`` is ``offline_zeta_mode``.
 
     Returns
     -------
@@ -430,6 +439,7 @@ def offline_step(
                 "offline": True,
                 "offline_bulk_frc": False,
                 "offline_read_swflx": True,
+                "offline_zeta_mode": zeta_mode,
             }
         },
         "runtime_params": {"end_date": _iso(OFFLINE_END)},
@@ -548,6 +558,7 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
             sensitivity=sensitivity["parent"],
             start=PARENT_OFFLINE_START,
             forcing="upscale_off",
+            zeta_mode=OFFLINE_PARENT_ZETA_MODE,
         ),
         offline_step(
             "parent_off_nogas",
@@ -557,6 +568,7 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
             sensitivity=sensitivity["parent_nogas"],
             start=PARENT_OFFLINE_START,
             forcing="upscale_off",
+            zeta_mode=OFFLINE_PARENT_ZETA_MODE,
         ),
     ]
     assert [s["name"] for s in steps] == list(STEPS), [s["name"] for s in steps]
@@ -1167,6 +1179,32 @@ def test_the_parents_have_every_side_open(run: NestingRun, step: str) -> None:
         if key in OBC_KEYS
     }
     assert found == {f"obc_{side}": side in PARENT_OPEN_SIDES for side in SIDES}, found
+
+
+@pytest.mark.parametrize(
+    ("step", "mode"),
+    [
+        ("child_off", "diagnose"),
+        ("parent_off", OFFLINE_PARENT_ZETA_MODE),
+        ("parent_off_nogas", OFFLINE_PARENT_ZETA_MODE),
+    ],
+)
+def test_the_offline_steps_run_in_the_intended_zeta_mode(
+    run: NestingRun, step: str, mode: str
+) -> None:
+    """The namelist ROMS read has ``offline_zeta_mode`` ``mode``: carry for the offline parents,
+    diagnose for the offline child.
+    """
+    import f90nml
+
+    (namelist,) = run.root(step).rglob(GENERATED_NAMELIST_NAME)
+    found = [
+        value
+        for group in f90nml.read(namelist).values()
+        for key, value in group.items()
+        if key == "offline_zeta_mode"
+    ]
+    assert found == [mode], found
 
 
 @pytest.mark.parametrize("step", ["parent_up", "parent_off", "parent_off_nogas"])
