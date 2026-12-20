@@ -296,9 +296,8 @@ def write_carbonate_sensitivity(
     one point beyond each side), constant in space and time, at records every
     `SENSITIVITY_PERIOD` from the blueprint's ``start_date`` to its ``end_date``, and the
     matching ``*_time`` in days since its ``model_reference_date``. It is a CDF-5 file,
-    which ParallelIO needs to read it. The values are arbitrary: only the layout matters
-    here. ``ddic_dco2`` is the constant ``ddic_dco2``; ROMS applies no gas exchange where it
-    is not positive.
+    which ParallelIO needs to read it. ``ddic_dalk`` is `DDIC_DALK`; ROMS applies no gas
+    exchange where ``ddic_dco2`` is not positive.
 
     Returns
     -------
@@ -341,7 +340,7 @@ def write_carbonate_sensitivity(
     return directory
 
 
-def _iso(when: datetime) -> str:
+def iso(when: datetime) -> str:
     return when.isoformat(sep=" ")
 
 
@@ -373,7 +372,7 @@ def offline_step(
         physics["swflx"] = "history"
         directives["continue-from"] = {
             "step": ONLINE,
-            "timestamp": _iso(OFFLINE_START),
+            "timestamp": iso(OFFLINE_START),
         }
     return {
         "name": name,
@@ -382,7 +381,7 @@ def offline_step(
         "depends_on": [FORGE_STEP, ONLINE],
         "blueprint_overrides": {
             "namelist_overrides": {"offline_settings": offline_settings},
-            "runtime_params": {"end_date": _iso(OFFLINE_END)},
+            "runtime_params": {"end_date": iso(OFFLINE_END)},
         },
         "directives": directives,
         "compute_overrides": {"local": {"max_walltime": "01:00:00"}},
@@ -898,7 +897,7 @@ def set_end_date(end: datetime) -> Callable[[dict[str, t.Any]], None]:
 
     def edit(directives: dict[str, t.Any]) -> None:
         overrides = directives["apply-overrides"]["overrides"]
-        overrides["runtime_params"]["end_date"] = _iso(end)
+        overrides["runtime_params"]["end_date"] = iso(end)
 
     return edit
 

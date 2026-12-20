@@ -4,64 +4,96 @@ A tiny CDR-LiTE parent and child run online and then again offline on their save
 physics, the child's export feeding the parent through the upscaler. The workplan
 (`write_workplan`) has two halves on one pair of grids (the nesting example's 400 km
 parent and 100 km child, 24 x 24 x 10 cells, two MPI ranks each, no MARBL, ucla-roms
-``claude/offline-0.18`` by branch name):
+``claude/offline-0.18`` by branch name).
 
 Online (the nesting example's shape, `forge_blueprint`):
 
-- ``parent`` (``bgc_mode: none``, one open boundary, as for ``parent_up``) runs from the registry's GLORYS record, writes the
-  child's boundaries and an hourly restart. ``nest_ic`` turns its restart at `CHILD_START`
-  into the child's initial conditions.
-- ``child`` (CDR-LiTE, an alkalinity release in its last interior column, 2 km from the east
-  open boundary) runs from `CHILD_START` to `CHILD_END`. Every time step it saves the physics
-  the offline driver reads (``output_his``, and the surface flux ``output_flx_his``), it writes
-  the ``_cdrtrc`` tracers every `WINDOW` and the ``_uscl`` export in `WINDOW` means, and it
-  restarts every hour.
+- ``parent`` (``bgc_mode: none``, every side open) runs from the registry's GLORYS
+  record, writes the child's boundaries and an hourly restart. ``nest_ic`` turns its
+  restart at `CHILD_START` into the child's initial conditions.
+- ``child`` (CDR-LiTE, an alkalinity release in its last interior column, 2.1 km
+  from the east open boundary) runs from `CHILD_START` to `CHILD_END`. Every time step
+  it saves the physics the offline driver reads (``output_his``, and the surface flux
+  ``output_flx_his``), it writes the ``_cdrtrc`` tracers every `WINDOW` and the
+  ``_uscl`` export in `WINDOW` means, and it restarts every hour.
 - ``upscale_on`` turns the child's ``_uscl`` into CDR forcing on the parent grid.
-- ``parent_up`` is the online parent of the chain: CDR-LiTE in the ``upscaled`` CDR mode, it
-  runs from the ``parent`` restart at `CHILD_START` to `CHILD_END` with that forcing, saves its
-  physics every step as the child does, and restarts every hour.
+- ``parent_up`` is the online parent of the chain: CDR-LiTE in the ``upscaled`` CDR
+  mode, it runs from the ``parent`` restart at `CHILD_START` to `CHILD_END` with that
+  forcing, saves its physics every step as the child does, and restarts every hour.
 
-Offline (`offline_step`), from the online restarts at `OFFLINE_START`, one hour after the
-children start (the saved surface flux starts one step after a run does, so the offline
-runs start at the first restart after it) to `OFFLINE_END`, a window before the saved
-physics ends (an offline run reads the record after its end, and a window that does not
-complete writes no ``_uscl`` record):
+Offline (`offline_step`), from the online restarts to `OFFLINE_END`:
 
-- ``child_off`` runs the child offline on the ``child`` physics with ``do_upscale``, its
-  boundaries from the online ``parent`` (``nest-from``): it writes ``_uscl`` and ``_cdrtrc``.
+- ``child_off`` runs the child offline on the ``child`` physics with ``do_upscale``,
+  its boundaries from the online ``parent`` (``nest-from``): it writes ``_uscl`` and
+  ``_cdrtrc``.
 - ``upscale_off`` turns its ``_uscl`` into CDR forcing on the parent grid.
-- ``parent_off`` runs the parent offline on the ``parent_up`` physics with that forcing, from
-  the ``parent_up`` restart (``continue-from``) one hour later, at `PARENT_OFFLINE_START`.
-- ``parent_off_nogas`` is ``parent_off`` with a carbonate sensitivity file that gives no gas
-  exchange (``ddic_dco2`` of zero, which ROMS treats as no exchange). DIC1 has the parent's own
-  air-sea uptake besides what the child exports, which a 600 s snapshot cannot give to
-  roundoff, so this run is where the DIC1 inventory is checked exactly.
+- ``parent_off`` runs the parent offline on the ``parent_up`` physics with that
+  forcing, from the ``parent_up`` restart (``continue-from``) at
+  `PARENT_OFFLINE_START`.
+- ``parent_off_nogas`` is ``parent_off`` with a carbonate sensitivity file that gives
+  no gas exchange (``ddic_dco2`` of zero, which ROMS treats as no exchange). DIC1 has
+  the parent's own air-sea uptake besides what the child exports, which a 600 s
+  snapshot cannot give to roundoff, so this run is where the DIC1 inventory is
+  checked exactly.
 
-The ROMS steps wait for one another, so the module never starts more than two MPI ranks.
+The ROMS steps wait for one another, so the module never starts more than two MPI
+ranks.
 
-The gates, for ALK (``CDR_OAE_ALK1``) and DIC (``CDR_OAE_DIC1``), derive their record counts
-from the dates (`window_begins`, `record_times_s`) and compare every record:
+Setup choices. Each is made here once; the constants below give the value.
+
+- Open sides. With no open side on a parent, the ucla-roms branch used here crashes
+  under PIO (the same code is in 0.18.0).
+  With three sides closed, the offline child's export missed its gate, which was
+  not investigated. So every side of both online parents is open
+  (`PARENT_OPEN_SIDES`), and the release must sit at least `MIN_EDGE_DISTANCE_KM`
+  from every parent edge: otherwise tracer leaves the parent and no budget closes.
+- The child's position. `CHILD_CENTER` moves the child from the example's site to
+  where that holds, over water of a similar depth; the child stays wholly inside the
+  parent and its release stays 2.1 km inside its east edge, so it still exports.
+- Zeta modes. The offline parents run with ``offline_zeta_mode = carry``
+  (`OFFLINE_PARENT_ZETA_MODE`): the default, ``diagnose``, restarts each step from
+  the saved free surface, so the inventory is not conserved by design (ucla-roms
+  ``docs/model_settings/offline_tracers.md``, section 3) and the budget gate would
+  fail. ``carry`` conserves it to roundoff but lets the free surface drift from the
+  saved one. The offline child stays in ``diagnose`` (`OFFLINE_CHILD_ZETA_MODE`),
+  and its inventory is compared with the online child's by skill, not by budget.
+- Start times. The saved surface flux starts one step after a run does, so the
+  offline child starts at the first restart after it, `OFFLINE_START`. A ucla-roms
+  restart reuses the forcing record pair stored in it, which for the CDR forcing is
+  (t - 10 min, t), so a run needs a forcing record before its start: the CDR export
+  the offline parents read starts at `OFFLINE_START`, so their first restart with a
+  usable pair is `PARENT_OFFLINE_START`, an hour later. Every offline run ends at
+  `OFFLINE_END`, a whole number of windows and time steps after its start so that
+  every ``_uscl`` window is whole (ucla-roms writes an incomplete last window too,
+  with ``wrt_upscale_final``), and a window before the saved physics ends, since an
+  offline run reads the history record after its end.
+
+The gates, for ALK (``CDR_OAE_ALK1``) and DIC (``CDR_OAE_DIC1``), derive their record
+counts from the dates (`window_begins`, `record_times_s`) and compare every record:
 
 - every step is Done and every ROMS log is clean;
-- the offline child's export and column inventory against the online child's, as ucla-roms
-  R7 gated them (`CHILD_EXPORT_MIN_SS`, `CHILD_INVENTORY_MIN_SS`, `child_skill`);
+- the online child's alkalinity inventory is the release minus what its ``_uscl``
+  export took out (`child_budget`);
+- the offline child's export and column inventory against the online child's, at the
+  levels ucla-roms's own offline nesting check met (`CHILD_EXPORT_MIN_SS`,
+  `CHILD_INVENTORY_MIN_SS`, `child_skill`), and the same scores with the offline run
+  read one window late, which must fail them;
 - the upscaled forcing carries what the offline child exported, window by window;
-- the offline parent's inventory is its starting inventory plus the forcing integrated over the
-  same interval, to roundoff (`parent_budget`). The parents have every side open (`PARENT_OPEN_SIDES`) and the release is far from each
-  edge, so nothing leaves; the online parent obeys the same budget (the control that the
-  accounting is right);
+- the offline parent's inventory is its starting inventory plus the forcing integrated
+  over the same interval, to roundoff (`parent_budget`); the online parent obeys the
+  same budget, which says the accounting is right;
 - the offline parent's CDR fields against the online parent's, by the skill of
-  ``test_offline_cdr_lite_workplan`` (`PARENT_MIN_SKILL`).
+  ``test_offline_cdr_lite_workplan`` (`MIN_SKILL`).
 
-A run needs the conda environment activated (``CONDA_PREFIX`` is the environment's), network
-access to the ucla-roms branch on GitHub, and a few GB under pytest's ``--basetemp``. No
-ucla-roms release carries the offline driver yet, so the module is skipped unless
-``CSTAR_IT_ROMS_REF=claude/offline-0.18`` is set.
+A run needs the conda environment activated (``CONDA_PREFIX`` is the environment's),
+network access to the ucla-roms branch on GitHub, and a few GB under pytest's
+``--basetemp``. No ucla-roms release carries the offline driver yet, so the module is
+skipped unless ``CSTAR_IT_ROMS_REF=claude/offline-0.18`` is set.
 """
 
 import copy
 import typing as t
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -93,7 +125,9 @@ from cstar.tests.integration_tests.extended.test_nesting_upscaling_workplan impo
 )
 from cstar.tests.integration_tests.extended.test_offline_cdr_lite_workplan import (
     DDIC_DCO2,
+    MIN_SKILL,
     ROMS_BRANCH,
+    iso,
     layer_thickness,
     read_series,
     scratch_homes,  # noqa: F401  (an autouse fixture: the test process's C-Star homes)
@@ -134,7 +168,8 @@ STEPS = (
     "parent_off",
     "parent_off_nogas",
 )
-"""The workplan's steps in the order it lists them (and, with one more edge, runs them)."""
+"""The workplan's steps in the order it lists them (and, with one more edge, runs
+them)."""
 ALL_DONE = dict.fromkeys(STEPS, DONE)
 BGC_MODES: dict[str, "BgcMode"] = {
     "forge_parent": "none",
@@ -151,8 +186,14 @@ FORGE_OF = {
 }
 """The Forge step whose blueprint (and grid) each ROMS step runs."""
 
+# Copied from the nesting example's blueprints; `tutorial_blueprint` checks them.
 REFERENCE = datetime(2000, 1, 1)
 """The model reference date of the example's blueprints."""
+PARENT_DT = 60.0
+"""The parent's time step (s) in the example."""
+CHILD_DT = 30.0
+"""The child's time step (s) in the example."""
+
 PARENT_START = datetime(2012, 1, 1, 12)
 """The first record of the registry's GLORYS extract, where the parent starts."""
 CHILD_START = PARENT_START + timedelta(hours=6)
@@ -160,21 +201,16 @@ CHILD_START = PARENT_START + timedelta(hours=6)
 CHILD_END = CHILD_START + timedelta(hours=8)
 """Where the online child and ``parent_up`` end."""
 PARENT_END = CHILD_END + timedelta(hours=1)
-"""Where the online parent ends: the child's boundary file needs a record after its end."""
+"""Where the online parent ends: the child's boundary file needs a record after its
+end."""
 OFFLINE_START = CHILD_START + timedelta(hours=1)
-"""Where every offline run starts: the first restart after the saved surface flux begins."""
+"""Where the offline child starts (see the module docstring)."""
 WINDOW = timedelta(seconds=600)
 """The period of the ``_cdrtrc`` records and the length of the ``_uscl`` windows."""
 PARENT_OFFLINE_START = OFFLINE_START + timedelta(hours=1)
-"""Where the offline parent starts. A ucla-roms restart reuses the forcing record pair stored in
-it, which for the CDR forcing is (t - 10 min, t), so a run needs a forcing record before its
-start; the CDR export the offline parent reads starts at 19:00, so its first restart with a usable
-pair is 20:00."""
+"""Where the offline parents start (see the module docstring)."""
 OFFLINE_END = CHILD_END - WINDOW
-"""Where every offline run stops: the history needs a record after it, and the last window ends
-here."""
-PARENT_DT = 60.0
-CHILD_DT = 30.0
+"""Where every offline run stops (see the module docstring)."""
 RESTART_PERIOD = 3600.0
 """The online runs' restart period. ROMS stops unless each output file's rollover (its
 records times their period) divides it, so every stream has one hour per file."""
@@ -185,30 +221,24 @@ PARTITIONING = {"n_procs_x": 2, "n_procs_y": 1, "auto_tiling": False, "n_cores":
 SIDES = ("west", "east", "south", "north")
 OBC_KEYS = tuple(f"obc_{side}" for side in SIDES)
 PARENT_OPEN_SIDES = SIDES
-"""The open sides of the parents: all four. The release must then sit far from every parent
-edge, or its tracer reaches an open side and leaves the parent, which breaks the parent's
-inventory budget (ucla-roms R7 and run 1: the east rim, 92 km from the release, held 2e-4 of
-the maximum). A parent with no open side segfaults in ucla-roms, and one with only the west
-side open (308 km from the release) was exact but made the child export drift, so the child is
-placed instead (see the comment on the child's grid in the example blueprint)."""
+"""The open sides of the parents: all four (see the module docstring)."""
 CHILD_CENTER = {"center_lon": -8.22, "center_lat": 59.91}
-"""The child's centre, moved from the example's (6.5 W, 60.4 N), which puts the release 92 km
-from the parent's east edge. The parent is 400 km square about (7.5 W, 60.0 N). The release is
-2.1 km inside the child's east edge (`release_site`), about 8 km east and 12 km south of the
-parent's centre, so its distances to the parent's edges are 208 km (west), 192 km (east),
-188 km (south) and 212 km (north), each at least 180 km
-(``test_the_release_is_far_from_every_parent_edge`` computes and prints them). The child lies
-wholly inside the parent, over 600 to 1400 m of water and 790 m at the release; the example's
-site has about 700 m."""
+"""The child's centre (see the module docstring), moved from the example's (6.5 W,
+60.4 N). The parent is 400 km square about (7.5 W, 60.0 N). The release is 2.1 km
+inside the child's east edge (`release_site`), near the parent's centre; its distance
+to each parent edge is computed and printed by
+``test_the_release_is_far_from_every_parent_edge``. The child lies wholly inside the
+parent, over water of a depth like the example's."""
+MIN_EDGE_DISTANCE_KM = 180.0
+"""The nearest the release may be to an edge of the parent, so that its tracer stays
+inside."""
 OFFLINE_PARENT_ZETA_MODE = "carry"
-"""``offline_zeta_mode`` of the offline parents. The default, ``diagnose``, restarts each step
-from the saved free surface, so the inventory jumps by about the sum of area * T * dzeta * Hz / H
-wherever there is tracer: it does not conserve inventory by design (ucla-roms
-``docs/model_settings/offline_tracers.md``, section 3). ``carry`` conserves it to roundoff, which
-the budget gate needs, but its free surface drifts from the saved one (about 1.3e-3 m by 5.8 h
-in ucla-roms' own check), which the parent skill gate sees. ``child_off`` stays in
-``diagnose``."""
-RIM_WIDTH = 3
+"""``offline_zeta_mode`` of the offline parents (see the module docstring). Their free
+surface drifts from the saved one by about 2e-4 m at the end of the run (ROMS's
+``zeta_dmax``), which the parent skill gate does not see: it takes the layer
+thicknesses from ``parent_up`` for both runs."""
+OFFLINE_CHILD_ZETA_MODE = "diagnose"
+"""``offline_zeta_mode`` of the offline child, ucla-roms's default."""
 
 ALK, DIC = CDR_TRACERS
 USCL_GLOB = "*_uscl.*.nc"
@@ -216,24 +246,26 @@ CDRTRC_GLOB = "*_cdrtrc.*.nc"
 HIS_GLOB = "output_his.*.nc"
 
 CHILD_INVENTORY_MIN_SS = 99.95
-"""The lowest skill (percent) of the offline child's column inventory (``int_z_<tracer>``) at
-any record after its first hour: ucla-roms R7's level for a release at the open boundary."""
+"""The lowest skill (percent) of the offline child's column inventory
+(``int_z_<tracer>``) at any record after its first hour: the level ucla-roms's own
+offline nesting check met for a release at the open boundary."""
 CHILD_EXPORT_MIN_SS = 99.9
-"""The lowest skill (percent) of the offline child's ``_uscl`` export in any window after its
-first hour: ucla-roms R7's level."""
+"""The lowest skill (percent) of the offline child's ``_uscl`` export in any window
+after its first hour: the level ucla-roms's own offline nesting check met."""
 AFTER_HOUR = timedelta(hours=1)
-"""The offline child's first hour is left out of its skill, as in R7."""
+"""The offline child's first hour is left out of its skill, as in ucla-roms's check."""
 MIN_EXPORT_WINDOWS = 12
-"""The fewest windows after the first hour in which the online child's export is not zero: a
-gate on an export that is zero compares nothing."""
-PARENT_MIN_SKILL = 99.99
-"""The lowest skill (percent) of the offline parent's CDR fields at any record: item 8's."""
+"""The fewest windows after the first hour in which the online child's export is not
+zero: a gate on an export that is zero compares nothing."""
+ZERO_EXPORT_RTOL = 1e-12
+"""Where the online export is zero, the offline export must be at most this fraction of
+the online export's largest value."""
 BUDGET_RTOL = 1e-10
-"""How far (relative to the mass added) the offline parent's inventory may be from its starting
-inventory plus the integrated forcing, and the forcing from the child's export. ucla-roms R7
-measured 2.5e-13."""
+"""How far (relative to the mass added) an inventory may be from its starting inventory
+plus the integrated forcing (or release minus export), and the forcing from the child's
+export. ucla-roms's own check measured 2.5e-13."""
 SHIFT_DETECTED_RTOL = 1e-3
-"""The relative budget error a one-window shift of the forcing must cause (a control)."""
+"""The relative budget error a one-window shift of the forcing must cause."""
 
 
 # ----------------------------------------------------------------------------------
@@ -256,8 +288,8 @@ def window_begins(
 
 
 def record_times_s(start: datetime, end: datetime) -> np.ndarray:
-    """The model times (s) of the `_cdrtrc` records of a run from ``start`` to ``end``: every
-    `WINDOW` from one after its start to its end.
+    """The model times (s) of the `_cdrtrc` records of a run from ``start`` to ``end``:
+    every `WINDOW` from one after its start to its end.
     """
     return window_begins(start, end) + round(WINDOW.total_seconds())
 
@@ -267,16 +299,12 @@ def record_times_s(start: datetime, end: datetime) -> np.ndarray:
 # ----------------------------------------------------------------------------------
 
 
-def _iso(when: datetime) -> str:
-    return when.isoformat(sep=" ")
-
-
 def release_site(grid_kwargs: dict[str, t.Any]) -> tuple[float, float]:
-    """The longitude and latitude of the child's last interior rho column, mid-way along it.
+    """The longitude and latitude of the child's last interior rho column, mid-way.
 
-    That column is half a cell (2 km here) inside the east open boundary, where ucla-roms R7
-    placed its release: the tracer leaves the domain at once, so the child's export is large
-    in every window and the gates compare something.
+    That column is half a cell (2.1 km here) inside the east open boundary, where
+    ucla-roms's own check placed its release: the tracer leaves the domain at once, so
+    the child's export is large in every window and the gates compare something.
 
     Returns
     -------
@@ -295,17 +323,20 @@ def release_site(grid_kwargs: dict[str, t.Any]) -> tuple[float, float]:
 def tutorial_blueprint(step: str) -> dict[str, t.Any]:
     """The example's blueprint of ``step``, changed to this test's window and outputs.
 
-    ``forge_blueprint`` of the CDR-LiTE nesting test resolves it again from the dict. Here the
-    example's run window, partitioning and output settings are replaced:
+    ``forge_blueprint`` of the CDR-LiTE nesting test resolves it again from the dict.
+    Here the example's run window, partitioning and output settings are replaced:
 
-    - every online run restarts hourly, and the extract file of the parent holds one hour;
-    - ``forge_child`` and ``forge_parent_up`` save the offline driver's inputs every time step
-      (``output_his`` with ``wrt_aks`` and without the mixing coefficients ROMS refuses
-      offline, the surface flux ``output_flx_his``, temperature and salinity), one hour per file;
-    - the CDR-LiTE tracers are written as snapshots every `WINDOW` (``do_avg`` off), with the
-      vertical integrals and sources, one hour per file;
+    - every online run restarts hourly, and the extract file of the parent holds one
+      hour;
+    - ``forge_child`` and ``forge_parent_up`` save the offline driver's inputs every
+      time step (``output_his`` with ``wrt_aks`` and without the mixing coefficients
+      ROMS refuses offline, the surface flux ``output_flx_his``, temperature and
+      salinity), one hour per file;
+    - the CDR-LiTE tracers are written as snapshots every `WINDOW` (``do_avg`` off),
+      with the vertical integrals and sources, one hour per file;
     - the child's ``_uscl`` export is in `WINDOW` means, one hour per file;
-    - the child's alkalinity release runs the whole `CHILD_START` to `CHILD_END` window.
+    - the child's alkalinity release runs the whole `CHILD_START` to `CHILD_END`
+      window.
 
     Returns
     -------
@@ -321,6 +352,7 @@ def tutorial_blueprint(step: str) -> dict[str, t.Any]:
         blueprint["model_settings"],
     )
     assert datetime.fromisoformat(run["model_reference_date"]) == REFERENCE
+    assert domain["dt"] == (CHILD_DT if step == "forge_child" else PARENT_DT)
     start, end = {
         "forge_parent": (PARENT_START, PARENT_END),
         "forge_child": (CHILD_START, CHILD_END),
@@ -379,6 +411,35 @@ def tutorial_blueprint(step: str) -> dict[str, t.Any]:
     return blueprint
 
 
+def test_the_release_is_far_from_every_parent_edge(
+    report: Callable[..., None],
+) -> None:
+    """The release sits at least `MIN_EDGE_DISTANCE_KM` from every parent edge.
+
+    Distances are on the plane of the (unrotated) parent grid, from the parent's centre,
+    with 111.2 km per degree of latitude and 111.2 km times the cosine of the latitude
+    per degree of longitude: good to about a kilometre over this 400 km domain.
+    """
+    parent = tutorial_blueprint("forge_parent")["domain"]["grid_kwargs"]
+    child = tutorial_blueprint("forge_child")["domain"]["grid_kwargs"]
+    assert parent["rot"] == 0.0
+    lon, lat = release_site(child)
+    km = 111.2
+    x = (lon - parent["center_lon"]) * km * np.cos(np.radians(lat))
+    y = (lat - parent["center_lat"]) * km
+    far = {
+        "west": parent["size_x"] / 2 + x,
+        "east": parent["size_x"] / 2 - x,
+        "south": parent["size_y"] / 2 + y,
+        "north": parent["size_y"] / 2 - y,
+    }
+    report(
+        "release distance to the parent's edges (km): "
+        + ", ".join(f"{side} {d:.0f}" for side, d in far.items())
+    )
+    assert min(far.values()) >= MIN_EDGE_DISTANCE_KM, far
+
+
 def roms_step(
     name: str,
     depends_on: list[str],
@@ -386,7 +447,7 @@ def roms_step(
     directives: dict[str, t.Any] | None = None,
     blueprint_overrides: dict[str, t.Any] | None = None,
 ) -> dict[str, t.Any]:
-    """One ``ucla_roms`` step of the workplan, running the Forge blueprint of `FORGE_OF`."""
+    """One ``ucla_roms`` step of the workplan, running the blueprint of `FORGE_OF`."""
     step: dict[str, t.Any] = {
         "name": name,
         "application": "ucla_roms",
@@ -411,15 +472,16 @@ def offline_step(
     start: datetime = OFFLINE_START,
     forcing: str | None = None,
     nest: str | None = None,
-    zeta_mode: str = "diagnose",
+    zeta_mode: str = OFFLINE_CHILD_ZETA_MODE,
 ) -> dict[str, t.Any]:
-    """One offline ``ucla_roms`` step: the Forge blueprint run offline from `OFFLINE_START`.
+    """One offline ``ucla_roms`` step: the Forge blueprint run from ``start``.
 
-    It reads the saved physics and surface flux of the online step ``physics``, starts from the
-    restart of ``restart`` at ``start``, reads the carbonate sensitivities of
-    ``sensitivity``, and ends at `OFFLINE_END`. ``forcing`` names the upscaler step whose
-    ``upscaled_cdr.nc`` is the step's CDR forcing; ``nest`` the online parent that wrote its
-    boundaries (an offline parent writes none). ``zeta_mode`` is ``offline_zeta_mode``.
+    It reads the saved physics and surface flux of the online step ``physics``, starts
+    from the restart of ``restart`` at ``start``, reads the carbonate sensitivities of
+    ``sensitivity``, and ends at `OFFLINE_END`. ``forcing`` names the upscaler step
+    whose ``upscaled_cdr.nc`` is the step's CDR forcing; ``nest`` the online parent that
+    wrote its boundaries (an offline parent writes none). ``zeta_mode`` is
+    ``offline_zeta_mode``.
 
     Returns
     -------
@@ -429,7 +491,7 @@ def offline_step(
     directives: dict[str, t.Any] = {
         "offline-physics-from": {"step": physics, "swflx": "history"},
         "carbonate-sensitivity-from": {"path": str(sensitivity)},
-        "continue-from": {"step": restart, "timestamp": _iso(start)},
+        "continue-from": {"step": restart, "timestamp": iso(start)},
     }
     if nest:
         directives["nest-from"] = {"step": nest}
@@ -442,7 +504,7 @@ def offline_step(
                 "offline_zeta_mode": zeta_mode,
             }
         },
-        "runtime_params": {"end_date": _iso(OFFLINE_END)},
+        "runtime_params": {"end_date": iso(OFFLINE_END)},
     }
     if forcing:
         overrides["cdr_forcing"] = {
@@ -454,11 +516,11 @@ def offline_step(
 
 
 def write_workplan(path: Path, data: dict[str, Path]) -> Path:
-    """Write the workplan, its Forge blueprints and the carbonate sensitivity files beside ``path``.
+    """Write the workplan, blueprints and carbonate sensitivity files beside ``path``.
 
-    The steps wait for one another where the data needs it and, besides, ``child_off`` waits
-    for ``parent_up`` and ``parent_off_nogas`` for ``parent_off``, so that two ROMS steps never
-    run at once.
+    The steps wait for one another where the data needs it and, besides, ``child_off``
+    waits for ``parent_up`` and ``parent_off_nogas`` for ``parent_off``, so that two
+    ROMS steps never run at once.
 
     Returns
     -------
@@ -512,9 +574,16 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
             "blueprint": "inline",
             "depends_on": ["parent", "forge_child"],
             "blueprint_overrides": {
-                "parent_grid": "{{root_dir: forge_parent}}/input_data/nest-tiny-parent_grid.nc",
-                "parent_rst": f"{{{{output_dir: parent}}}}/output_rst.{CHILD_START:%Y%m%d%H%M%S}.nc",
-                "child_grid": "{{root_dir: forge_child}}/input_data/nest-tiny-child_grid.nc",
+                "parent_grid": (
+                    "{{root_dir: forge_parent}}/input_data/nest-tiny-parent_grid.nc"
+                ),
+                "parent_rst": (
+                    f"{{{{output_dir: parent}}}}"
+                    f"/output_rst.{CHILD_START:%Y%m%d%H%M%S}.nc"
+                ),
+                "child_grid": (
+                    "{{root_dir: forge_child}}/input_data/nest-tiny-child_grid.nc"
+                ),
             },
             "compute_overrides": walltime,
         },
@@ -532,7 +601,7 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
             "parent_up",
             ["forge_parent_up", "upscale_on", "parent"],
             directives={
-                "continue-from": {"step": "parent", "timestamp": _iso(CHILD_START)},
+                "continue-from": {"step": "parent", "timestamp": iso(CHILD_START)},
                 "carbonate-sensitivity-from": {"path": str(sensitivity["parent"])},
             },
             blueprint_overrides={
@@ -642,9 +711,35 @@ def run(
     kill_run(state_home, RUN_ID, STEPS)
 
 
+@pytest.fixture
+def report(capsys: pytest.CaptureFixture[str]) -> Callable[..., None]:
+    """A function that prints its lines to the terminal even without ``-s``."""
+
+    def _report(*lines: str) -> None:
+        with capsys.disabled():
+            print("\n" + "\n".join(lines))
+
+    return _report
+
+
 # ----------------------------------------------------------------------------------
 # reading the run
 # ----------------------------------------------------------------------------------
+
+
+def namelist_values(
+    run: NestingRun, step: str, keys: tuple[str, ...]
+) -> dict[str, t.Any]:
+    """The values of ``keys`` in the namelist ROMS read for ``step``, in any group."""
+    import f90nml
+
+    (namelist,) = run.root(step).rglob(GENERATED_NAMELIST_NAME)
+    return {
+        key: value
+        for group in f90nml.read(namelist).values()
+        for key, value in group.items()
+        if key in keys
+    }
 
 
 def forge_blueprint_of(run: NestingRun, step: str) -> dict[str, t.Any]:
@@ -663,7 +758,7 @@ class GridInfo:
 
 
 def read_grid(run: NestingRun, step: str) -> GridInfo:
-    """The depth, cell area (m2), wet mask and vertical grid of the grid ``step`` ran on."""
+    """The depth, cell area (m2), wet mask and vertical grid ``step`` ran on."""
     import xarray as xr
 
     forge = FORGE_OF[step]
@@ -683,7 +778,7 @@ def seconds(times: np.ndarray) -> np.ndarray:
 
 
 def positions(of: np.ndarray, in_: np.ndarray) -> np.ndarray:
-    """Where each of ``of`` is in ``in_`` (both sorted whole seconds); every one must be there."""
+    """Where each of ``of`` is in ``in_`` (sorted whole seconds); each must be there."""
     index = np.searchsorted(in_, of)
     assert (index < in_.size).all() and (in_[index] == of).all(), (of[:3], in_[:3])
     return index
@@ -697,8 +792,9 @@ def read_export(
     Returns
     -------
     tuple
-        The model time (s) at which each window begins, and the rate (meq/s, as the files
-        hold it) of every boundary cell of every open side, shape ``(windows, cells)``.
+        The model time (s) at which each window begins, and the rate (meq/s, as the
+        files hold it) of every boundary cell of every open side, shape
+        ``(windows, cells)``.
     """
     import xarray as xr
 
@@ -723,8 +819,8 @@ def read_export(
 def read_fields(
     run: NestingRun, step: str, variable: str
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The ``_cdrtrc`` ``variable`` of ``step`` at every record: the model times (s) and the
-    values, stacked along time.
+    """The ``_cdrtrc`` ``variable`` of ``step`` at every record: the model times (s) and
+    the values, stacked along time.
     """
     files = run.outputs(step, CDRTRC_GLOB)
     assert files, sorted(p.name for p in (run.root(step) / "output").iterdir())
@@ -733,9 +829,9 @@ def read_fields(
 
 
 def skill_pct(online: np.ndarray, offline: np.ndarray) -> float:
-    """SS = 1 - rms(online - offline) / rms(online), in percent: NaN if ``online`` is all zero.
+    """SS = 1 - rms(online - offline) / rms(online), in percent; NaN if online is all 0.
 
-    The rms is over every value of the record, as ucla-roms R7 took it.
+    The rms is over every value of the record, as ucla-roms's own check takes it.
     """
     norm = np.sqrt(np.mean(online**2))
     if not norm > 0:
@@ -745,7 +841,7 @@ def skill_pct(online: np.ndarray, offline: np.ndarray) -> float:
 
 @dataclass(frozen=True)
 class ChildSkill:
-    """The offline child's skill against the online child's, per `_uscl` window and record."""
+    """The offline child's skill against the online child's, per window and record."""
 
     window_begins: np.ndarray
     export: np.ndarray
@@ -753,19 +849,22 @@ class ChildSkill:
     inventory: np.ndarray
 
 
-def child_skill(run: NestingRun, tracer: str) -> ChildSkill:
-    """The skill of ``child_off`` against ``child`` for ``tracer``, at every window and record.
+def child_skill(run: NestingRun, tracer: str, shift_windows: int = 0) -> ChildSkill:
+    """The skill of ``child_off`` against ``child`` for ``tracer``, per window/record.
 
-    The export is each window's flux of every cell of every open side (``<tracer>_add_<side>``);
-    the column inventory is ``int_z_<tracer>``. The online run's windows and records are matched
-    to the offline run's by model time, and the offline run's must be exactly `window_begins`
-    and `record_times_s`: nothing is left out. A window or record in which the online value
-    is zero everywhere has no skill (NaN).
+    The export is each window's flux of every cell of every open side
+    (``<tracer>_add_<side>``); the column inventory is ``int_z_<tracer>``. The online
+    run's windows and records are matched to the offline run's by model time, and the
+    offline run's must be exactly `window_begins` and `record_times_s`: nothing is left
+    out. A window or record in which the online value is zero everywhere has no skill
+    (NaN). With ``shift_windows`` the online values are taken that many windows later (a
+    control).
     """
+    shift = shift_windows * round(WINDOW.total_seconds())
     b_on, x_on = read_export(run, "child", tracer)
     b_off, x_off = read_export(run, "child_off", tracer)
     np.testing.assert_array_equal(b_off, window_begins(), err_msg="windows compared")
-    i_on = positions(b_off, b_on)
+    i_on = positions(b_off + shift, b_on)
     export = np.array([skill_pct(x_on[i], x_off[k]) for k, i in enumerate(i_on)])
 
     t_on, f_on = read_fields(run, "child", f"int_z_{tracer}")
@@ -773,7 +872,7 @@ def child_skill(run: NestingRun, tracer: str) -> ChildSkill:
     np.testing.assert_array_equal(
         t_off, record_times_s(OFFLINE_START, OFFLINE_END), err_msg="records compared"
     )
-    i_on = positions(t_off, t_on)
+    i_on = positions(t_off + shift, t_on)
     inventory = np.array(
         [skill_pct(f_on[i].ravel(), f_off[k].ravel()) for k, i in enumerate(i_on)]
     )
@@ -781,8 +880,8 @@ def child_skill(run: NestingRun, tracer: str) -> ChildSkill:
 
 
 def upscaled_flux(path: Path, tracer: str) -> tuple[np.ndarray, np.ndarray]:
-    """The forcing ``tracer`` flux of the upscaled CDR forcing file ``path``, summed over its
-    depth and profile axes, with the model time (s) each record is held from.
+    """The forcing ``tracer`` flux of the upscaled CDR forcing file ``path``, summed
+    over its depth and profile axes, with the model time (s) each record is held from.
 
     The closing record (zero flux, which ROMS never applies) is left out.
 
@@ -809,9 +908,9 @@ def integrated_forcing(
 ) -> np.ndarray:
     """The forcing integrated from ``start`` to each of ``times`` (meq).
 
-    ``flux`` (meq/s) is held from each of ``begins`` (s) for one `WINDOW`, as ROMS holds a
-    ``cdr_trcflx_profile`` record from its ``cdr_time`` to the next, so the integral over a
-    window is its flux times the length of its overlap with the interval.
+    ``flux`` (meq/s) is held from each of ``begins`` (s) for one `WINDOW`, as ROMS holds
+    a ``cdr_trcflx_profile`` record from its ``cdr_time`` to the next, so the integral
+    over a window is its flux times the length of its overlap with the interval.
     """
     length = WINDOW.total_seconds()
     out = []
@@ -844,13 +943,17 @@ def inventory(run: NestingRun, step: str, tracer: str) -> tuple[np.ndarray, np.n
 
 @dataclass(frozen=True)
 class Budget:
-    """A parent's inventory against its starting inventory plus the integrated forcing."""
+    """An inventory against its starting inventory plus what entered it.
+
+    For a parent, what entered is its CDR forcing; for the child, the release minus
+    the export.
+    """
 
     times: np.ndarray
     added: np.ndarray
     """Inventory minus the starting inventory (meq) at each record."""
     forced: np.ndarray
-    """The forcing integrated from the start to each record (meq)."""
+    """What entered, integrated from the start to each record (meq)."""
 
     @property
     def error(self) -> np.ndarray:
@@ -864,17 +967,21 @@ def parent_budget(
     tracer: str,
     upscaled: tuple[np.ndarray, np.ndarray],
     start: datetime,
-    from_step: str,
+    from_step: str | None,
     shift_windows: int = 0,
 ) -> Budget:
     """The inventory budget of the parent run ``step`` for ``tracer`` from ``start``.
 
-    The starting inventory is that of ``from_step``'s record at ``start``: the restart ``step``
-    continues from. ``upscaled`` is the forcing (`upscaled_flux`) that ``step`` reads. With
-    ``shift_windows`` the forcing is read that many windows late (a control).
+    The starting inventory is that of ``from_step``'s record at ``start``: the restart
+    ``step`` continues from. It is zero when ``from_step`` is None: ``step`` starts
+    without the tracer. ``upscaled`` is the forcing (`upscaled_flux`) that ``step``
+    reads. With ``shift_windows`` the forcing is read that many windows late (a
+    control).
     """
-    t_from, inv_from = inventory(run, from_step, tracer)
-    initial = inv_from[positions(np.array([model_seconds(start)]), t_from)][0]
+    initial = 0.0
+    if from_step:
+        t_from, inv_from = inventory(run, from_step, tracer)
+        initial = inv_from[positions(np.array([model_seconds(start)]), t_from)][0]
     times, inv = inventory(run, step, tracer)
     begins, flux = upscaled
     forced = integrated_forcing(
@@ -886,11 +993,30 @@ def parent_budget(
     return Budget(times, inv - initial, forced)
 
 
+def child_budget(run: NestingRun) -> Budget:
+    """The online child's alkalinity inventory against the release minus its export.
+
+    The child starts without the tracer, so its inventory at every record is the release
+    (`RELEASE_FLUX`, constant) integrated from `CHILD_START`, minus the ``_uscl`` export
+    (summed over every cell and side, a mean over each window) integrated over the same
+    interval. The result is a `Budget` whose ``forced`` is that difference. Only ALK is
+    checked: the release is ALK only, and the child's DIC1 comes from gas exchange. The
+    offline child is not checked either: its ``diagnose`` zeta mode does not conserve
+    the inventory by design.
+    """
+    begins, export = read_export(run, "child", ALK)
+    times, inv = inventory(run, "child", ALK)
+    start = model_seconds(CHILD_START)
+    exported = integrated_forcing(begins, export.sum(axis=1), start, times)
+    released = RELEASE_FLUX * (times - start)
+    return Budget(times, inv, released - exported)
+
+
 def parent_skill(run: NestingRun, tracer: str) -> tuple[np.ndarray, np.ndarray]:
     """The skill of ``parent_off`` against ``parent_up`` for ``tracer`` at every record.
 
-    As in ``test_offline_cdr_lite_workplan``: D = Hz C area over the wet rho cells, with Hz from
-    ``parent_up``'s history ``zeta`` at the record's time for both runs.
+    As in ``test_offline_cdr_lite_workplan``: D = Hz C area over the wet rho cells, with
+    Hz from ``parent_up``'s history ``zeta`` at the record's time for both runs.
 
     Returns
     -------
@@ -930,7 +1056,7 @@ def test_workplan_status_shows_every_step_done(run: NestingRun) -> None:
 
 @pytest.mark.parametrize("step", ROMS_STEPS)
 def test_roms_logs_are_clean(run: NestingRun, step: str) -> None:
-    """The ROMS step's stdout shows time stepping ran and contains no ROMS failure markers."""
+    """The ROMS step's stdout shows time stepping ran and no ROMS failure markers."""
     lines = run.log_text(step).splitlines()
     assert any("started time-stepping" in line for line in lines), "ROMS never stepped"
     hits = [line.strip() for line in lines if ROMS_FAILURE_PATTERN.search(line)]
@@ -939,8 +1065,8 @@ def test_roms_logs_are_clean(run: NestingRun, step: str) -> None:
 
 @pytest.mark.parametrize("step", OFFLINE_STEPS)
 def test_offline_logs_show_no_skipped_check(run: NestingRun, step: str) -> None:
-    """The offline step's log shows no C-Star check was skipped, and that ROMS read the offline
-    namelist, the saved physics and the saved surface flux and finished.
+    """The offline step's log shows no C-Star check was skipped, and that ROMS read the
+    offline namelist, the saved physics and the saved surface flux and finished.
     """
     log = run.log_text(step)
     assert "Could not compare" not in log
@@ -951,10 +1077,14 @@ def test_offline_logs_show_no_skipped_check(run: NestingRun, step: str) -> None:
     assert "Simulation completed successfully" in log
 
 
-def test_the_offline_runs_start_at_the_online_restart(run: NestingRun) -> None:
-    """Each offline step's first record is one `WINDOW` after its start (`OFFLINE_START` for
-    the child, `PARENT_OFFLINE_START` for the parents): it continued from the online restart
-    there and ran to `OFFLINE_END`.
+def test_the_offline_runs_record_at_the_expected_times(run: NestingRun) -> None:
+    """Each offline step's ``_cdrtrc`` records are the expected ones: every `WINDOW`
+    from one after its start (`OFFLINE_START` for the child, `PARENT_OFFLINE_START` for
+    the parents) to `OFFLINE_END`.
+
+    This checks the record times only. The budgets show that the parents continued from
+    their restarts (their starting inventory is the one in the restart), and the skill
+    gates show it for ``child_off``.
     """
     for step, start in (
         ("child_off", OFFLINE_START),
@@ -967,73 +1097,146 @@ def test_the_offline_runs_start_at_the_online_restart(run: NestingRun) -> None:
         np.testing.assert_array_equal(times, expected, err_msg=step)
 
 
+@pytest.mark.parametrize(
+    ("step", "mode"),
+    [
+        ("child_off", OFFLINE_CHILD_ZETA_MODE),
+        ("parent_off", OFFLINE_PARENT_ZETA_MODE),
+        ("parent_off_nogas", OFFLINE_PARENT_ZETA_MODE),
+    ],
+)
+def test_the_offline_steps_run_in_the_intended_zeta_mode(
+    run: NestingRun, step: str, mode: str
+) -> None:
+    """The namelist ROMS read has ``offline_zeta_mode`` ``mode``: carry for the offline
+    parents, diagnose for the offline child.
+    """
+    found = namelist_values(run, step, ("offline_zeta_mode",))
+    assert found == {"offline_zeta_mode": mode}, found
+
+
+@pytest.mark.parametrize(
+    "step", ["parent", "parent_up", "parent_off", "parent_off_nogas"]
+)
+def test_the_parents_have_every_side_open(run: NestingRun, step: str) -> None:
+    """The namelist ROMS read for each parent opens the sides of `PARENT_OPEN_SIDES`."""
+    found = namelist_values(run, step, OBC_KEYS)
+    assert found == {f"obc_{side}": side in PARENT_OPEN_SIDES for side in SIDES}, found
+
+
 # ----------------------------------------------------------------------------------
-# the offline child against the online child
+# the child
 # ----------------------------------------------------------------------------------
+
+
+def test_the_online_child_inventory_is_what_it_released_minus_what_it_exported(
+    run: NestingRun, report: Callable[..., None]
+) -> None:
+    """The online child's alkalinity inventory is the release minus the ``_uscl``
+    export, at every record from `CHILD_START`, to `BUDGET_RTOL` (`child_budget`).
+
+    This ties the export to what actually left the child; the gates below compare the
+    offline child's export with the online one, which both come from the same writer.
+    ALK only, and the online child only: see `child_budget`.
+    """
+    budget = child_budget(run)
+    np.testing.assert_array_equal(
+        budget.times, record_times_s(CHILD_START, CHILD_END), err_msg="records compared"
+    )
+    assert (budget.added > 0).all()
+    assert (budget.forced > 0).all()
+    report(
+        f"online child {ALK} budget: max |inventory - (release - export)| / inventory "
+        f"{budget.error.max():.2e} over {budget.error.size} records"
+    )
+    assert budget.error.max() <= BUDGET_RTOL
+
+
+def after_first_hour(result: ChildSkill) -> tuple[np.ndarray, np.ndarray]:
+    """Masks of ``result``'s windows and records after the offline child's first hour."""
+    start = model_seconds(OFFLINE_START + AFTER_HOUR)
+    return result.window_begins >= start, result.record_times > start
 
 
 @pytest.mark.parametrize("tracer", CDR_TRACERS)
-def test_offline_child_export_and_inventory(
-    run: NestingRun, tracer: str, capsys: pytest.CaptureFixture[str]
+def test_offline_child_export(
+    run: NestingRun, tracer: str, report: Callable[..., None]
 ) -> None:
-    """The offline child's export and column inventory match the online child's after hour 1.
+    """The offline child's export matches the online child's after hour 1.
 
-    Every window and record of the offline run is compared (`child_skill`). After the offline
-    child's first hour the export must score `CHILD_EXPORT_MIN_SS` percent in every window
-    and the inventory `CHILD_INVENTORY_MIN_SS` percent at every record. At least
-    `MIN_EXPORT_WINDOWS` of those windows must have an online export that is not zero, and
-    in a window where it is zero the offline export must be zero too. The minima are printed.
+    Every window of the offline run is compared (`child_skill`). After its first hour
+    the export must score `CHILD_EXPORT_MIN_SS` percent in every window. At least
+    `MIN_EXPORT_WINDOWS` of those windows must have an online export that is not zero,
+    and in a window where it is zero the offline export must be at most
+    `ZERO_EXPORT_RTOL` of the online export's largest value. The minimum is printed.
     """
     result = child_skill(run, tracer)
-    start = model_seconds(OFFLINE_START + AFTER_HOUR)
-    later_windows = result.window_begins >= start
-    later_records = result.record_times > start
-    export, inventory_ss = result.export[later_windows], result.inventory[later_records]
+    later, _ = after_first_hour(result)
+    export = result.export[later]
     valid = np.isfinite(export)
-    lines = [
+    line = (
         f"child {tracer}: export min SS {np.nanmin(export):.5f} % at t="
-        f"{result.window_begins[later_windows][np.nanargmin(export)]} s "
-        f"({valid.sum()} of {export.size} windows after hour 1, {result.export.size} in all)",
-        f"child {tracer}: inventory min SS {np.nanmin(inventory_ss):.5f} % at t="
-        f"{result.record_times[later_records][np.nanargmin(inventory_ss)]} s "
-        f"({inventory_ss.size} records after hour 1, {result.inventory.size} in all)",
-    ]
-    with capsys.disabled():
-        print("\n" + "\n".join(lines))
-    assert valid.sum() >= MIN_EXPORT_WINDOWS, "\n".join(lines)
-    assert np.isfinite(inventory_ss).all(), (
-        "the online inventory is zero somewhere\n" + "\n".join(lines)
+        f"{result.window_begins[later][np.nanargmin(export)]} s "
+        f"({valid.sum()} of {export.size} windows after hour 1, "
+        f"{result.export.size} in all)"
     )
-    assert np.nanmin(export) >= CHILD_EXPORT_MIN_SS, "\n".join(lines)
-    assert inventory_ss.min() >= CHILD_INVENTORY_MIN_SS, "\n".join(lines)
-    # where the online export is zero, the offline export must be zero too
+    report(line)
+    assert valid.sum() >= MIN_EXPORT_WINDOWS, line
+    assert np.nanmin(export) >= CHILD_EXPORT_MIN_SS, line
     _, x_on = read_export(run, "child", tracer)
     _, x_off = read_export(run, "child_off", tracer)
     scale = np.abs(x_on).max()
-    for k in np.flatnonzero(later_windows & ~np.isfinite(result.export)):
-        assert np.abs(x_off[k]).max() <= 1e-12 * scale, f"window {k}"
+    for k in np.flatnonzero(later & ~np.isfinite(result.export)):
+        assert np.abs(x_off[k]).max() <= ZERO_EXPORT_RTOL * scale, f"window {k}"
 
 
-def test_the_child_gates_reject_swapped_tracers(run: NestingRun) -> None:
-    """The control for the gates above: the online ALK export against the offline DIC export
-    (a swapped column) and the online ALK inventory against the offline DIC one fail the gates.
+@pytest.mark.parametrize("tracer", CDR_TRACERS)
+def test_offline_child_inventory(
+    run: NestingRun, tracer: str, report: Callable[..., None]
+) -> None:
+    """The offline child's column inventory matches the online child's after hour 1.
+
+    Every record of the offline run is compared (`child_skill`). After its first hour
+    the inventory must score `CHILD_INVENTORY_MIN_SS` percent at every record. The
+    minimum is printed.
     """
-    b_on, x_on = read_export(run, "child", ALK)
-    b_off, x_off = read_export(run, "child_off", DIC)
-    i_on = positions(b_off, b_on)
-    later = b_off >= model_seconds(OFFLINE_START + AFTER_HOUR)
-    swapped = np.array([skill_pct(x_on[i], x_off[k]) for k, i in enumerate(i_on)])
-    assert np.nanmax(swapped[later]) < CHILD_EXPORT_MIN_SS
-    t_on, f_on = read_fields(run, "child", f"int_z_{ALK}")
-    t_off, f_off = read_fields(run, "child_off", f"int_z_{DIC}")
-    i_on = positions(t_off, t_on)
-    swapped = np.array(
-        [skill_pct(f_on[i].ravel(), f_off[k].ravel()) for k, i in enumerate(i_on)]
+    result = child_skill(run, tracer)
+    _, later = after_first_hour(result)
+    inventory_ss = result.inventory[later]
+    line = (
+        f"child {tracer}: inventory min SS {inventory_ss.min():.5f} % at t="
+        f"{result.record_times[later][np.argmin(inventory_ss)]} s "
+        f"({inventory_ss.size} records after hour 1, {result.inventory.size} in all)"
     )
-    assert (
-        swapped[t_off > model_seconds(OFFLINE_START + AFTER_HOUR)].max()
-        < CHILD_INVENTORY_MIN_SS
+    report(line)
+    assert np.isfinite(inventory_ss).all(), (
+        f"the online inventory is zero somewhere\n{line}"
     )
+    assert inventory_ss.min() >= CHILD_INVENTORY_MIN_SS, line
+
+
+@pytest.mark.parametrize("tracer", CDR_TRACERS)
+def test_the_child_gates_reject_a_shifted_comparison(
+    run: NestingRun, tracer: str, report: Callable[..., None]
+) -> None:
+    """The control for the gates above: the offline child's export and inventory scored
+    against the online child's one window later fail the gates in every window and
+    record.
+
+    The export and inventory change from one window to the next by more than the gates
+    allow; if they did not, the gates would pass without the windows being matched.
+    """
+    result = child_skill(run, tracer, shift_windows=1)
+    later_windows, later_records = after_first_hour(result)
+    export = result.export[later_windows]
+    inventory_ss = result.inventory[later_records]
+    report(
+        f"child {tracer}, read one window late: "
+        f"export max SS {np.nanmax(export):.5f} %, "
+        f"inventory max SS {np.nanmax(inventory_ss):.5f} %"
+    )
+    assert np.nanmax(export) < CHILD_EXPORT_MIN_SS
+    assert np.nanmax(inventory_ss) < CHILD_INVENTORY_MIN_SS
 
 
 # ----------------------------------------------------------------------------------
@@ -1045,11 +1248,13 @@ def test_the_child_gates_reject_swapped_tracers(run: NestingRun) -> None:
 def test_the_upscaled_forcing_is_what_the_offline_child_exported(
     run: NestingRun, tracer: str
 ) -> None:
-    """In every window, the offline parent's forcing is the offline child's export, to roundoff.
+    """In every window, the offline parent's forcing is the child's export, to roundoff.
 
-    ``upscale_off``'s ``upscaled_cdr.nc`` holds one record per `WINDOW` of the offline child's
-    run, beginning at `OFFLINE_START`, whose flux summed over its depth and profile axes is the
-    ``_uscl`` export summed over every cell and side.
+    ``upscale_off``'s ``upscaled_cdr.nc`` holds one record per `WINDOW` of the offline
+    child's run, beginning at `OFFLINE_START`, whose flux summed over its depth and
+    profile axes is the ``_uscl`` export summed over every cell and side. This compares
+    totals only: where and at what depth the upscaler puts the flux is not checked,
+    since both parents read the same upscaler's output.
     """
     (path,) = run.outputs("upscale_off", "upscaled_cdr.nc")
     begins, flux = upscaled_flux(path, tracer)
@@ -1075,50 +1280,50 @@ def test_the_online_parent_starts_without_cdr_tracers(run: NestingRun) -> None:
 
 
 def test_the_online_parent_budget_is_exact(
-    run: NestingRun, capsys: pytest.CaptureFixture[str]
+    run: NestingRun, report: Callable[..., None]
 ) -> None:
-    """The control for the offline budget: ``parent_up``'s ALK inventory is the integral of
-    the forcing it read, from its start to every record, to `BUDGET_RTOL`.
+    """The control for the offline budget: ``parent_up``'s ALK inventory is the integral
+    of the forcing it read, from its start to every record, to `BUDGET_RTOL`.
 
-    The online parent starts from the ``parent`` restart, with no CDR tracer. Its budget is the
-    same accounting as the offline parent's, so this says the accounting is right where the
-    online model, not the driver, makes the answer.
+    The online parent starts from the ``parent`` restart, with no CDR tracer. Its budget
+    is the same accounting as the offline parent's, so this says the accounting is right
+    where the online model, not the driver, makes the answer.
     """
     (path,) = run.outputs("upscale_on", "upscaled_cdr.nc")
-    times, inv = inventory(run, "parent_up", ALK)
-    forced = integrated_forcing(
-        *upscaled_flux(path, ALK), model_seconds(CHILD_START), times
+    budget = parent_budget(
+        run, "parent_up", ALK, upscaled_flux(path, ALK), CHILD_START, None
     )
     np.testing.assert_array_equal(
-        times, record_times_s(CHILD_START, CHILD_END), err_msg="records compared"
+        budget.times, record_times_s(CHILD_START, CHILD_END), err_msg="records compared"
     )
-    error = np.abs(inv - forced) / forced
-    with capsys.disabled():
-        print(
-            f"\nonline parent ALK budget: max error {error.max():.2e} over {error.size} records"
-        )
-    assert error.max() <= BUDGET_RTOL
+    assert (budget.forced > 0).all()
+    report(
+        f"online parent {ALK} budget: max error {budget.error.max():.2e} "
+        f"over {budget.error.size} records"
+    )
+    assert budget.error.max() <= BUDGET_RTOL
 
 
 @pytest.mark.parametrize(
     ("tracer", "step"), [(ALK, "parent_off"), (DIC, "parent_off_nogas")]
 )
 def test_the_offline_parent_inventory_is_what_the_child_exported(
-    run: NestingRun, tracer: str, step: str, capsys: pytest.CaptureFixture[str]
+    run: NestingRun, tracer: str, step: str, report: Callable[..., None]
 ) -> None:
-    """The offline parent's inventory change is the mass the offline child exported, to roundoff.
+    """The offline parent's inventory change is the child's export, to roundoff.
 
-    At every record from `PARENT_OFFLINE_START` to `OFFLINE_END`, the inventory of ``tracer``
-    (`inventory`) minus its inventory in the ``parent_up`` restart the run starts from equals
-    the forcing integrated over the same interval (`integrated_forcing`), which
-    ``test_the_upscaled_forcing_is_what_the_offline_child_exported`` ties to the ``_uscl``
-    export. The tracer has no other source or sink in the domain:
+    At every record from `PARENT_OFFLINE_START` to `OFFLINE_END`, the inventory of
+    ``tracer`` (`inventory`) minus its inventory in the ``parent_up`` restart the run
+    starts from equals the forcing integrated over the same interval
+    (`integrated_forcing`), which
+    ``test_the_upscaled_forcing_is_what_the_offline_child_exported`` ties to the
+    ``_uscl`` export. The tracer has no other source or sink in the domain:
 
-    - ALK has no gas exchange. DIC does, so DIC is checked in ``parent_off_nogas``, whose
-      sensitivity file gives ROMS no gas exchange.
-    - nothing leaves through the open boundaries, far from the release
-      (``test_the_rim_diagnostic`` prints what reaches each side). The forcing has records from
-      `OFFLINE_START`, an hour before the run starts, and only what it adds after the start counts.
+    - ALK has no gas exchange. DIC does, so DIC is checked in ``parent_off_nogas``,
+      whose sensitivity file gives ROMS no gas exchange.
+    - nothing leaves through the open boundaries, far from the release. The forcing
+      has records from `OFFLINE_START`, an hour before the run starts, and only what
+      it adds after the start counts.
     """
     (path,) = run.outputs("upscale_off", "upscaled_cdr.nc")
     budget = parent_budget(
@@ -1135,21 +1340,22 @@ def test_the_offline_parent_inventory_is_what_the_child_exported(
         err_msg="records compared",
     )
     assert (budget.forced > 0).all()
-    with capsys.disabled():
-        print(
-            f"\n{step} {tracer} budget: max |inventory change - forcing| / inventory change "
-            f"{budget.error.max():.2e} over {budget.error.size} records "
-            f"(first {budget.error[0]:.2e}, mid {budget.error[budget.error.size // 2]:.2e}, "
-            f"last {budget.error[-1]:.2e}; final {budget.forced[-1]:.6e} meq)"
-        )
-    assert budget.error.max() <= BUDGET_RTOL
+    error = budget.error
+    report(
+        f"{step} {tracer} budget: max |inventory change - forcing| / inventory change "
+        f"{error.max():.2e} over {error.size} records (first {error[0]:.2e}, "
+        f"mid {error[error.size // 2]:.2e}, last {error[-1]:.2e}; "
+        f"final {budget.forced[-1]:.6e} meq)"
+    )
+    assert error.max() <= BUDGET_RTOL
 
 
 def test_the_budget_gate_rejects_a_shifted_forcing(run: NestingRun) -> None:
     """The control for the budget: reading the offline forcing one window late misses.
 
-    The forcing grows with time, so the shifted integral differs from the inventory far above
-    `BUDGET_RTOL`; if it did not, the gate would pass without the windows being right.
+    The forcing grows with time, so the shifted integral differs from the inventory far
+    above `BUDGET_RTOL`; if it did not, the gate would pass without the windows being
+    right.
     """
     (path,) = run.outputs("upscale_off", "upscaled_cdr.nc")
     budget = parent_budget(
@@ -1164,81 +1370,16 @@ def test_the_budget_gate_rejects_a_shifted_forcing(run: NestingRun) -> None:
     assert budget.error.max() > SHIFT_DETECTED_RTOL
 
 
-@pytest.mark.parametrize(
-    "step", ["parent", "parent_up", "parent_off", "parent_off_nogas"]
-)
-def test_the_parents_have_every_side_open(run: NestingRun, step: str) -> None:
-    """The namelist ROMS read for each parent step opens the sides of `PARENT_OPEN_SIDES`."""
-    import f90nml
-
-    (namelist,) = run.root(step).rglob(GENERATED_NAMELIST_NAME)
-    found = {
-        key: value
-        for group in f90nml.read(namelist).values()
-        for key, value in group.items()
-        if key in OBC_KEYS
-    }
-    assert found == {f"obc_{side}": side in PARENT_OPEN_SIDES for side in SIDES}, found
-
-
-@pytest.mark.parametrize(
-    ("step", "mode"),
-    [
-        ("child_off", "diagnose"),
-        ("parent_off", OFFLINE_PARENT_ZETA_MODE),
-        ("parent_off_nogas", OFFLINE_PARENT_ZETA_MODE),
-    ],
-)
-def test_the_offline_steps_run_in_the_intended_zeta_mode(
-    run: NestingRun, step: str, mode: str
-) -> None:
-    """The namelist ROMS read has ``offline_zeta_mode`` ``mode``: carry for the offline parents,
-    diagnose for the offline child.
-    """
-    import f90nml
-
-    (namelist,) = run.root(step).rglob(GENERATED_NAMELIST_NAME)
-    found = [
-        value
-        for group in f90nml.read(namelist).values()
-        for key, value in group.items()
-        if key == "offline_zeta_mode"
-    ]
-    assert found == [mode], found
-
-
-@pytest.mark.parametrize("step", ["parent_up", "parent_off", "parent_off_nogas"])
-@pytest.mark.parametrize("tracer", CDR_TRACERS)
-def test_the_rim_diagnostic(
-    run: NestingRun, step: str, tracer: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Print the most ``tracer`` the outer `RIM_WIDTH` cells of each side hold at any record,
-    relative to the most it holds anywhere. It gates nothing: it explains a budget miss.
-    """
-    _, field = read_fields(run, step, tracer)
-    peak = np.abs(field).max()
-    assert peak > 0, f"{step}: {tracer} is zero everywhere"
-    rims = {
-        "west": field[..., :RIM_WIDTH],
-        "east": field[..., -RIM_WIDTH:],
-        "south": field[..., :RIM_WIDTH, :],
-        "north": field[..., -RIM_WIDTH:, :],
-    }
-    text = ", ".join(f"{k} {np.abs(v).max() / peak:.2e}" for k, v in rims.items())
-    with capsys.disabled():
-        print(f"\n{step} {tracer}: rim holds, of the maximum: {text}")
-
-
 @pytest.mark.parametrize("tracer", CDR_TRACERS)
 def test_offline_parent_skill(
-    run: NestingRun, tracer: str, capsys: pytest.CaptureFixture[str]
+    run: NestingRun, tracer: str, report: Callable[..., None]
 ) -> None:
     """The offline parent's CDR fields match the online parent's at every record.
 
-    The online parent is ``parent_up``, fed the online child's export; the offline parent is fed
-    the offline child's. The records compared are every `WINDOW` from one after `PARENT_OFFLINE_START`
-    to `OFFLINE_END`. The gate is `PARENT_MIN_SKILL` percent at every record; the minimum is
-    printed (``-s`` shows it).
+    The online parent is ``parent_up``, fed the online child's export; the offline
+    parent is fed the offline child's. The records compared are every `WINDOW` from one
+    after `PARENT_OFFLINE_START` to `OFFLINE_END`. The gate is `MIN_SKILL` percent at
+    every record; the minimum is printed (``-s`` shows it).
     """
     times, skill = parent_skill(run, tracer)
     assert np.isfinite(skill).all(), "the online tracer is zero at some record"
@@ -1247,9 +1388,8 @@ def test_offline_parent_skill(
         f"parent_off {tracer}: min SS {skill[low]:.5f} % at t={times[low]} s "
         f"({skill.size} records), last {skill[-1]:.5f} %"
     )
-    with capsys.disabled():
-        print("\n" + line)
-    assert skill.min() >= PARENT_MIN_SKILL, line
+    report(line)
+    assert skill.min() >= MIN_SKILL, line
 
 
 # ----------------------------------------------------------------------------------
@@ -1257,45 +1397,13 @@ def test_offline_parent_skill(
 # ----------------------------------------------------------------------------------
 
 
-MIN_EDGE_DISTANCE_KM = 180.0
-"""The nearest the release may be to an edge of the parent, so that its tracer stays inside."""
-
-
-def test_the_release_is_far_from_every_parent_edge(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The release sits at least `MIN_EDGE_DISTANCE_KM` from each edge of the parent grid.
-
-    Distances are on the plane of the (unrotated) parent grid, from the parent's centre, with
-    111.2 km per degree of latitude and 111.2 km times the cosine of the latitude per degree
-    of longitude: good to about a kilometre over this 400 km domain.
-    """
-    parent = tutorial_blueprint("forge_parent")["domain"]["grid_kwargs"]
-    child = tutorial_blueprint("forge_child")["domain"]["grid_kwargs"]
-    assert parent["rot"] == 0.0
-    lon, lat = release_site(child)
-    km = 111.2
-    x = (lon - parent["center_lon"]) * km * np.cos(np.radians(lat))
-    y = (lat - parent["center_lat"]) * km
-    far = {
-        "west": parent["size_x"] / 2 + x,
-        "east": parent["size_x"] / 2 - x,
-        "south": parent["size_y"] / 2 + y,
-        "north": parent["size_y"] / 2 - y,
-    }
-    with capsys.disabled():
-        print(
-            "\nrelease distance to the parent's edges (km): "
-            + ", ".join(f"{side} {d:.0f}" for side, d in far.items())
-        )
-    assert min(far.values()) >= MIN_EDGE_DISTANCE_KM, far
-
-
 def test_the_windows_and_records_line_up() -> None:
     """The dates give whole windows and steps, and the counts the gates derive.
 
-    A window ends where the next begins and the offline end is a whole number of both models'
-    time steps and windows after the start, so no step or window is partial.
+    The counts are pinned as literals, so a change to a date constant fails here first.
+
+    A window ends where the next begins and the offline end is a whole number of both
+    models' time steps and windows after the start, so no step or window is partial.
     """
     seconds_ = (OFFLINE_END - OFFLINE_START).total_seconds()
     assert seconds_ % WINDOW.total_seconds() == 0
@@ -1305,7 +1413,10 @@ def test_the_windows_and_records_line_up() -> None:
     assert SENSITIVITY_PERIOD.total_seconds() % RESTART_PERIOD == 0
     begins, records = window_begins(), record_times_s(OFFLINE_START, OFFLINE_END)
     assert begins.size == records.size == 41
+    assert begins.size == round((OFFLINE_END - OFFLINE_START) / WINDOW)
     assert (PARENT_OFFLINE_START - OFFLINE_START).total_seconds() == RESTART_PERIOD
-    assert record_times_s(PARENT_OFFLINE_START, OFFLINE_END).size == 35
+    parent_records = record_times_s(PARENT_OFFLINE_START, OFFLINE_END)
+    assert parent_records.size == 35
+    assert parent_records.size == round((OFFLINE_END - PARENT_OFFLINE_START) / WINDOW)
     np.testing.assert_array_equal(begins[1:], records[:-1])
     assert records[-1] == model_seconds(OFFLINE_END)
