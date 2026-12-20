@@ -824,7 +824,7 @@ class TestRestoringDataV0_2_0:
 
         assert sim._select_namelist_schema() is RomsGpuNamelistV0_2_0
         assert sim._reads_cppdefs_opt() is False
-        assert isinstance(sim._composed_namelist(), RomsGpuNamelistV0_2_0)
+        assert isinstance(sim.composed_namelist(), RomsGpuNamelistV0_2_0)
 
     def test_data_with_its_switch_on_passes(
         self,
@@ -1156,7 +1156,7 @@ class TestCdrLiteEnabled:
     ) -> None:
         namelist = mock.Mock(param_settings=mock.Mock(spec=["nt_bgc"]))
 
-        with mock.patch.object(sim, "_composed_namelist", return_value=namelist):
+        with mock.patch.object(sim, "composed_namelist", return_value=namelist):
             assert sim._cdr_lite_enabled() is False
 
     def test_the_setup_check_asks_it(self, make_simulation: SimulationFactory) -> None:

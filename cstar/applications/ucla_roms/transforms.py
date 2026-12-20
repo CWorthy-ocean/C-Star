@@ -23,7 +23,12 @@ from cstar.orchestration.transforms import (
     lookup_step,
 )
 from cstar.roms.file_system import RomsFileSystemManager
-from cstar.roms.input_dataset import CARBONATE_SENSITIVITY_REMEDY
+from cstar.roms.input_dataset import (
+    CARBONATE_SENSITIVITY_REMEDY,
+    FLUX_CORRECTION_APPLICATION,
+    FLUX_CORRECTION_FILENAME,
+    FLUX_CORRECTION_ROLE,
+)
 from cstar.roms.namelist import (
     OFFLINE_SWFLX_VARIABLE,
     offline_read_swflx_of,
@@ -87,7 +92,7 @@ class RestartFileTrxAdapter:
 
 
 def _forcing_data_overrides(
-    key: str, files: Sequence[TimestampedOutputFile]
+    key: str, files: Sequence[tuple[Path, bool]]
 ) -> dict[str, t.Any]:
     """Create the override that lists `files` as the blueprint's `forcing.<key>` dataset.
 
@@ -95,8 +100,9 @@ def _forcing_data_overrides(
     ----------
     key : str
         The name of the forcing dataset to set.
-    files : Sequence[TimestampedOutputFile]
-        The files making up the dataset, in order.
+    files : Sequence[tuple[Path, bool]]
+        The files making up the dataset, in order, each with whether it is
+        partitioned.
 
     Returns
     -------
@@ -106,15 +112,17 @@ def _forcing_data_overrides(
         "forcing": {
             key: {
                 "data": [
-                    {
-                        "location": file.path.as_posix(),
-                        "partitioned": file.is_partitioned,
-                    }
-                    for file in files
+                    {"location": path.as_posix(), "partitioned": partitioned}
+                    for path, partitioned in files
                 ],
             },
         },
     }
+
+
+def _data_files(files: Sequence[TimestampedOutputFile]) -> list[tuple[Path, bool]]:
+    """Name the path and partitioning of each of `files`, for `_forcing_data_overrides`."""
+    return [(file.path, file.is_partitioned) for file in files]
 
 
 class BoundaryFileTrxAdapter:
@@ -134,7 +142,7 @@ class BoundaryFileTrxAdapter:
         -------
         dict[str, t.Any]
         """
-        return _forcing_data_overrides("boundary", bry_files)
+        return _forcing_data_overrides("boundary", _data_files(bry_files))
 
 
 class CarbonateSensitivityTrxAdapter:
@@ -155,7 +163,7 @@ class CarbonateSensitivityTrxAdapter:
         -------
         dict[str, t.Any]
         """
-        return _forcing_data_overrides("carbonate_sensitivity", files)
+        return _forcing_data_overrides("carbonate_sensitivity", _data_files(files))
 
 
 _LEGACY_LAYOUT_HINT: t.Final[str] = (
@@ -1482,7 +1490,7 @@ class OfflinePhysicsDirective(OverrideDirective):
                 raise FileNotFoundError(f"{err} {_OFFLINE_SWFLX_HINT}") from err
 
         return _forcing_data_overrides(
-            "offline_physics", [*self._files, *self._swflx_files]
+            "offline_physics", _data_files([*self._files, *self._swflx_files])
         )
 
     @t.override
@@ -1568,9 +1576,222 @@ class OfflinePhysicsDirective(OverrideDirective):
         return "opfrom"
 
 
+_FLUX_CORRECTION_HINT: t.Final[str] = (
+    f"The correction file comes from a `{FLUX_CORRECTION_APPLICATION}` step, which "
+    f"writes `{FLUX_CORRECTION_FILENAME}` into its `output` directory."
+)
+"""Appended to not-found errors so users know what the producing step must write."""
+
+
+class FluxCorrectionDirective(OverrideDirective):
+    """A transform that supplies the barotropic flux correction an offline run
+    reads with ``offline_settings.offline_flux_cor`` (ucla-roms offline branch),
+    from the correction file a `flux_correction` step wrote.
+
+    The source is exactly one of `path` (the file, or the directory holding
+    `flux_correction.nc`) or `step` (a `flux_correction` step resolved via the
+    workplan); unlike the other sources, only one is read, because ROMS reads
+    exactly one correction file. The directive sets
+    `forcing.offline_flux_correction` and
+    ``offline_settings.offline_flux_cor = .true.`` and nothing else, so it
+    composes with the other directives in any order. The file's time step, surface
+    flux, variables and ``cor_time`` records are checked against the run by the
+    offline step's own setup, before ROMS is built or run.
+    """
+
+    REPLACE_LISTS = True
+
+    KEY_PATH: t.Final[str] = SOURCE_KEY_PATH
+    """Key used to specify a path as the source of the correction file."""
+    KEY_STEP: t.Final[str] = SOURCE_KEY_STEP
+    """Key used to specify a `flux_correction` step as the source of the correction file."""
+
+    @classmethod
+    def key(cls) -> str:
+        return "flux-correction-from"
+
+    @classmethod
+    def _config_problems(cls, config: Mapping[str, t.Any]) -> list[str]:
+        """Return config-shape problems in a `flux-correction-from` directive config.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        list[str]
+        """
+        problems = source_config_problems(config, "flux correction")
+        for key in (cls.KEY_PATH, cls.KEY_STEP):
+            if len(_split_sources(config.get(key) or "", SOURCE_DELIMITER)) > 1:
+                problems.append(
+                    f"Invalid flux correction transform configuration: {key!r} "
+                    f"lists several sources, but ROMS reads exactly one correction "
+                    f"file; name one."
+                )
+        return problems
+
+    @classmethod
+    def validate_directives(
+        cls, config: Mapping[str, t.Any], step: LiveStep
+    ) -> Sequence[str]:
+        """Validate a `flux-correction-from` directive's config at schedule time.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+        step : LiveStep
+            The step the directive is configured on.
+
+        Returns
+        -------
+        Sequence[str]
+        """
+        return cls._config_problems(config)
+
+    @classmethod
+    def referenced_steps(cls, config: Mapping[str, t.Any]) -> Sequence[str]:
+        """Return the step named by this directive's `step` config, if any.
+
+        Parameters
+        ----------
+        config : Mapping[str, t.Any]
+            This directive's own configuration mapping.
+
+        Returns
+        -------
+        Sequence[str]
+        """
+        return referenced_step_names(config)
+
+    def _file_of_step(self, name: str) -> Path:
+        """Locate the correction file a `flux_correction` step wrote.
+
+        Parameters
+        ----------
+        name : str
+            The name of the step.
+
+        Returns
+        -------
+        Path
+
+        Raises
+        ------
+        CstarError
+            If the step is not a `flux_correction` step, its record lists more
+            than one correction file, or a file it lists is missing.
+        FileNotFoundError
+            If the step has no `output` directory or no correction file in it.
+        """
+        workplan = self.workplan
+        producer = lookup_step(workplan, name)
+        if producer.application != FLUX_CORRECTION_APPLICATION:
+            raise CstarError(
+                f"The `{self.key()}` directive names step {name!r}, which runs "
+                f"{producer.application!r}. {_FLUX_CORRECTION_HINT}"
+            )
+        root = resolve_step_root(workplan, name)
+        output_dir = _require_step_output_dir(root, name)
+        # resolved, so a linked directory reads the record of the step it links to
+        recorded = recorded_files_in(
+            output_dir.resolve(),
+            ArtifactKind.analysis,
+            lambda path: path,
+            role=FLUX_CORRECTION_ROLE,
+        )
+        if len(recorded) > 1:
+            names = ", ".join(path.name for path in recorded)
+            raise CstarError(
+                f"The record of step {name!r} lists {len(recorded)} flux correction "
+                f"files ({names}), but ROMS reads exactly one."
+            )
+        if recorded:
+            require_recorded_files(root, recorded)
+            return recorded[0]
+        if not (found := output_dir / FLUX_CORRECTION_FILENAME).is_file():
+            raise FileNotFoundError(
+                f"Step {name!r} has no {FLUX_CORRECTION_FILENAME} in {output_dir}; it "
+                f"may not have run yet. {_FLUX_CORRECTION_HINT}"
+            )
+        return found
+
+    def _file_of_path(self, value: str) -> Path:
+        """Locate the correction file `path` names, directly or in its directory.
+
+        Parameters
+        ----------
+        value : str
+            The directive's `path` value.
+
+        Returns
+        -------
+        Path
+
+        Raises
+        ------
+        FileNotFoundError
+            If there is no such file.
+        """
+        path = Path(value.strip()).expanduser()
+        found = path / FLUX_CORRECTION_FILENAME if path.is_dir() else path
+        if not found.is_file():
+            raise FileNotFoundError(
+                f"No flux correction file at {found}. {_FLUX_CORRECTION_HINT}"
+            )
+        return found
+
+    def _generate_overrides(self) -> dict[str, t.Any]:
+        """Create the overrides that list the correction file and turn the correction on.
+
+        Returns
+        -------
+        dict[str, t.Any]
+
+        Raises
+        ------
+        NotImplementedError
+            If the supplied configuration is not supported.
+        FileNotFoundError
+            If the source holds no correction file, or the step has no `output`
+            directory.
+        CstarError
+            If the step is not a `flux_correction` step, or a file its record
+            lists is missing.
+        """
+        if problems := self._config_problems(self._config):
+            raise NotImplementedError("; ".join(problems))
+
+        if path_value := self._config.get(self.KEY_PATH):
+            file = self._file_of_path(str(path_value))
+        else:
+            (name,) = self.referenced_steps(self._config)
+            file = self._file_of_step(name)
+
+        return {
+            **_forcing_data_overrides("offline_flux_correction", [(file, False)]),
+            "namelist_overrides": {"offline_settings": {"offline_flux_cor": True}},
+        }
+
+    @t.override
+    @staticmethod
+    def suffix() -> str:
+        """Return a suffix used when persisting a resource modified by this transform.
+
+        Returns
+        -------
+        str
+        """
+        return "fcfrom"
+
+
 DirectiveConfig.register(ContinuanceDirective.key(), ContinuanceDirective)
 DirectiveConfig.register(NestingDirective.key(), NestingDirective)
 DirectiveConfig.register(
     CarbonateSensitivityDirective.key(), CarbonateSensitivityDirective
 )
 DirectiveConfig.register(OfflinePhysicsDirective.key(), OfflinePhysicsDirective)
+DirectiveConfig.register(FluxCorrectionDirective.key(), FluxCorrectionDirective)

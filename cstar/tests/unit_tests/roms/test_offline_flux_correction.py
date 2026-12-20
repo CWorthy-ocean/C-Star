@@ -595,7 +595,7 @@ class TestStepGrid:
         """A restart starts ROMS at 00:07:30 whatever the blueprint's start_date."""
         roms_start = START + timedelta(seconds=450)
         on_roms_grid = [450.0 + k * HOUR for k in range(-1, 25)]
-        with mock.patch.object(ROMSSimulation, "_roms_start", return_value=roms_start):
+        with mock.patch.object(ROMSSimulation, "roms_start", return_value=roms_start):
             _with_correction(sim, tmp_path, on_roms_grid)
             _check(sim, _namelist())  # off the blueprint start's grid, on ROMS's
             _with_correction(sim, tmp_path, _hourly())

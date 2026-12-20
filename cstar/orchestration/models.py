@@ -378,6 +378,8 @@ class Application(StrEnum):
     """Application performing a nested simulation run."""
     UPSCALER = "upscaler"
     """Application performing an upscaled simulation run."""
+    FLUX_CORRECTION = "flux_correction"
+    """Application making the flux correction an offline run reads."""
 
 
 class BlueprintCore(ConfiguredBaseModel):

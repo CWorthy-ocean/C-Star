@@ -27,6 +27,7 @@ from cstar.applications.ucla_roms.resume import prepare_resume_blueprint
 from cstar.applications.ucla_roms.transforms import (
     CarbonateSensitivityDirective,
     ContinuanceDirective,
+    FluxCorrectionDirective,
     NestingDirective,
     OfflinePhysicsDirective,
 )
@@ -499,6 +500,7 @@ class UclaRomsApplication(ApplicationDefinition[UclaRomsBlueprint, UclaRomsRunne
         NestingDirective,
         CarbonateSensitivityDirective,
         OfflinePhysicsDirective,
+        FluxCorrectionDirective,
     )
     resumable = True
     pre_runnable = True

@@ -83,6 +83,7 @@ def all_applications() -> list[str]:
         "cdr_metrics",
         "carbonate_process_model",
         "compress",
+        "flux_correction",
     ]
 
 

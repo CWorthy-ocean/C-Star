@@ -1183,7 +1183,7 @@ class ROMSSimulation(Simulation):
             and not Path(first.location).is_file()
         )
 
-    def _roms_start(self) -> datetime | None:
+    def roms_start(self) -> datetime | None:
         """Return the model time ROMS starts from.
 
         ROMS's clock comes from the initial-conditions file; a restart-named
@@ -1213,7 +1213,7 @@ class ROMSSimulation(Simulation):
             for inp in self._forcing_datasets
             if self._overlaps_simulation_dates(inp)
         ]
-        roms_start = self._roms_start() or self.start_date
+        roms_start = self.roms_start() or self.start_date
         start = min(self.start_date, roms_start)
         # The end is `end_date` (plus the restart offset), not R + ntimes*dt: this
         # runs before the runtime code (namelist, dt) is fetched, and
@@ -1697,12 +1697,12 @@ class ROMSSimulation(Simulation):
         if dt <= 0:
             raise ValueError(f"time_stepping.dt must be positive, got {dt}")
 
-        self._derive_ntimes(nml)
+        self.derive_ntimes(nml)
         self._check_runtime_settings(nml)
 
         return nml
 
-    def _derive_ntimes(self, nml: RomsNamelistBase) -> None:
+    def derive_ntimes(self, nml: RomsNamelistBase) -> None:
         """Set `nml`'s `ntimes` from the run length and its (effective) `dt`, unless
         `namelist_overrides` sets `ntimes` itself. `dt` must be positive.
         """
@@ -1847,7 +1847,7 @@ class ROMSSimulation(Simulation):
         nml = self._layer_namelist_overrides(nml, schema, chosen_by)
         if nml.time_stepping.dt <= 0:
             return
-        self._derive_ntimes(nml)
+        self.derive_ntimes(nml)
         self._check_output_settings(nml)
 
     @property
@@ -2220,10 +2220,10 @@ class ROMSSimulation(Simulation):
         else:
             bp = load_blueprint(blueprint, UclaRomsBlueprint)
 
-        return cls._from_blueprint_model(bp)
+        return cls.from_blueprint_model(bp)
 
     @classmethod
-    def _from_blueprint_model(
+    def from_blueprint_model(
         cls, bp: UclaRomsBlueprint, *, directory: Path | None = None
     ) -> "ROMSSimulation":
         """Create a `ROMSSimulation` from a loaded blueprint.
@@ -3206,7 +3206,7 @@ class ROMSSimulation(Simulation):
             # the toolchain's modules and env load on first use: before the
             # snapshot, so restoring the codebase variables keeps them
             _ = get_sysmgr().environment
-            simulation = cls._from_blueprint_model(blueprint, directory=staging)
+            simulation = cls.from_blueprint_model(blueprint, directory=staging)
             with _restored_codebase_environment(simulation.codebases):
                 simulation._stage_build_code()
                 key = simulation.build_key()
@@ -4408,7 +4408,7 @@ class ROMSSimulation(Simulation):
                 f"{CPPDEFS_FILE_NAME} <namelist> and use the namelist it writes."
             )
 
-        nml = cast("RomsNamelistV0_17_0", self._composed_namelist())
+        nml = cast("RomsNamelistV0_17_0", self.composed_namelist())
         if self.auto_tiling and not nml.param_settings.mpi_masking:
             raise ValueError(
                 "auto_tiling is True but param_settings.mpi_masking is .false. in "
@@ -4456,7 +4456,7 @@ class ROMSSimulation(Simulation):
             MAKE_VARIABLE_PIO: option(self.use_pio),
         }
 
-    def _composed_namelist(self) -> RomsNamelistBase:
+    def composed_namelist(self) -> RomsNamelistBase:
         """Read the runtime namelist and layer `namelist_overrides` onto it.
 
         What the model would read, but for the settings C-Star derives from the
@@ -4529,7 +4529,7 @@ class ROMSSimulation(Simulation):
         if self._reads_cppdefs_opt(nml):
             return self._staged_cppdefs()
         if nml is None:
-            nml = self._composed_namelist()
+            nml = self.composed_namelist()
         nml = cast("RomsNamelistV0_17_0", nml)
         use_marbl = nml.marbl_biogeochemistry_settings.use_marbl
         n_cdr_lite = nml.param_settings.nt_cdr_oae + nml.param_settings.nt_cdr_dor
@@ -5412,11 +5412,11 @@ class ROMSSimulation(Simulation):
             end or positive ``dt``, or a time axis that cannot be read or whose units
             ROMS does not read (the header check reports those).
         """
-        start = self._roms_start() or self.start_date
+        start = self.roms_start() or self.start_date
         dt = nml.time_stepping.dt
         if start is None or self.start_date is None or self.end_date is None or dt <= 0:
             return []
-        self._derive_ntimes(nml)
+        self.derive_ntimes(nml)
         ntimes = nml.time_stepping.ntimes
         try:
             axis = read_time_axis(path, OFFLINE_FLUX_COR_TIME_VARIABLE)
@@ -5559,7 +5559,7 @@ class ROMSSimulation(Simulation):
         """Refuse a run whose staged forcing does not cover its window.
 
         ROMS asks for forcing at model times spanning exactly `[R, R + ntimes*dt]`,
-        where R is its clock (`_roms_start`). A variable needs a record at or
+        where R is its clock (`roms_start`). A variable needs a record at or
         before R, else startup fails ("First available forcing record is past
         current time"), and one at or after `R + ntimes*dt`, else ROMS fails at
         its last step, after the whole run ("Ran out of time records"). Reads
@@ -5590,8 +5590,8 @@ class ROMSSimulation(Simulation):
         dt = nml.time_stepping.dt
         if dt <= 0:
             return  # `roms_runtime_settings` reports it
-        self._derive_ntimes(nml)
-        start = self._roms_start() or self.start_date
+        self.derive_ntimes(nml)
+        start = self.roms_start() or self.start_date
         end = start + timedelta(seconds=nml.time_stepping.ntimes * dt)
 
         entries = [

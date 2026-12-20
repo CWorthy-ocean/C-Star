@@ -8083,7 +8083,7 @@ class TestForcingWindow:
         # ROMS starts from the restart's time, day 12 (2025-01-13)
         ic = self._write(tmp_path / "ic" / "run_rst.20250113000000.nc", 0, 1)
         sim.initial_conditions = ROMSInitialConditions(location=ic)
-        assert sim._roms_start() == datetime(2025, 1, 13)
+        assert sim.roms_start() == datetime(2025, 1, 13)
         assert self._names(sim) == ["g1.nc", "g2.nc"]
 
     def test_ntimes_override_keeps_files_after_the_start(

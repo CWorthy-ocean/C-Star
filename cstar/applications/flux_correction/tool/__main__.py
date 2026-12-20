@@ -134,9 +134,12 @@ def peak_rss_mb() -> float:
     return rss / 2**20 if sys.platform == "darwin" else rss / 1024.0
 
 
-def main(argv: list[str] | None = None) -> dict[str, Any]:
+def run(args: argparse.Namespace) -> dict[str, Any]:
+    """Resolve the settings of the parsed `args`, write the correction file and its json; return the statistics.
+
+    The one path the command line and the C-Star step both take.
+    """
     t0 = time.time()
-    args = build_parser().parse_args(argv)
     setup = config.resolve(args)
     try:
         stats = correction.build(setup, check=args.check)
@@ -159,6 +162,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         f"peak RSS {stats['peak_rss_mb']:.0f} MB, elapsed {stats['elapsed_s']:.1f} s"
     )
     return stats
+
+
+def main(argv: list[str] | None = None) -> dict[str, Any]:
+    """Parse the command line `argv` and `run` it."""
+    return run(build_parser().parse_args(argv))
 
 
 if __name__ == "__main__":
