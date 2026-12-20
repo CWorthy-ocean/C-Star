@@ -286,7 +286,9 @@ def forge_blueprint(data: dict[str, Path]) -> dict[str, t.Any]:
     return with_registry_sources(yaml.safe_load(blueprint.to_yaml_str()), data)
 
 
-def write_carbonate_sensitivity(directory: Path, blueprint: dict[str, t.Any]) -> Path:
+def write_carbonate_sensitivity(
+    directory: Path, blueprint: dict[str, t.Any], ddic_dco2: float = DDIC_DCO2
+) -> Path:
     """Write the constant carbonate sensitivity file a CDR-LiTE run without MARBL reads.
 
     The file stands in for the ``_cdrgas`` output of a MARBL run. It holds ``ddic_dco2``
@@ -295,7 +297,8 @@ def write_carbonate_sensitivity(directory: Path, blueprint: dict[str, t.Any]) ->
     `SENSITIVITY_PERIOD` from the blueprint's ``start_date`` to its ``end_date``, and the
     matching ``*_time`` in days since its ``model_reference_date``. It is a CDF-5 file,
     which ParallelIO needs to read it. The values are arbitrary: only the layout matters
-    here.
+    here. ``ddic_dco2`` is the constant ``ddic_dco2``; ROMS applies no gas exchange where it
+    is not positive.
 
     Returns
     -------
@@ -323,7 +326,7 @@ def write_carbonate_sensitivity(directory: Path, blueprint: dict[str, t.Any]) ->
     dims = ("time", "eta_rho", "xi_rho")
     ds = xr.Dataset(
         {
-            "ddic_dco2": (dims, np.full((n_records, *shape), DDIC_DCO2, np.float32)),
+            "ddic_dco2": (dims, np.full((n_records, *shape), ddic_dco2, np.float32)),
             "ddic_dalk": (dims, np.full((n_records, *shape), DDIC_DALK, np.float32)),
             "ddic_dco2_time": ("time", days, attrs),
             "ddic_dalk_time": ("time", days, attrs),

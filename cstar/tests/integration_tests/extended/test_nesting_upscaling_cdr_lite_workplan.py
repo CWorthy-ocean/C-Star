@@ -139,9 +139,15 @@ pytestmark = [
 
 
 def forge_blueprint(
-    tutorial: dict[str, t.Any], bgc_mode: "BgcMode", data: dict[str, Path]
+    tutorial: dict[str, t.Any],
+    bgc_mode: "BgcMode",
+    data: dict[str, Path],
+    *,
+    roms_ref_is_branch: bool = False,
 ) -> dict[str, t.Any]:
     """Resolve the example's blueprint ``tutorial`` again as a build without MARBL.
+
+    ``roms_ref_is_branch`` pins ``ROMS_REF`` as a branch, as a ucla-roms branch needs.
 
     The domain, run window, partitioning, time step, topography, output settings and
     run-time overrides (the child's sponge on currents only) are the example's. The rest
@@ -225,6 +231,7 @@ def forge_blueprint(
         use_pio=tutorial["model_settings"]["cppdefs"]["use_pio"],
         bgc_mode=bgc_mode,
         roms_ref=ROMS_REF,
+        roms_ref_is_branch=roms_ref_is_branch,
         run_time_overrides=overrides,
         **cdr_kwargs,
     )
