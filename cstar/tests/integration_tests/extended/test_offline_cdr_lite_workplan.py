@@ -19,12 +19,24 @@ The workplan (`write_workplan`) runs the ucla-roms offline driver:
   ``offline_bulk_frc`` recomputing rain and evaporation with the bulk formulas (so with the
   bulk-height check on the online run's real namelist).
 
-Both offline runs stop one output period before the online run does: the last step of an
+- ``flux_correction`` builds the barotropic flux correction of ``offline_fluxcor`` from the
+  online run's saved physics and ``swflx`` (the ``flux_correction`` application, with the
+  ``offline-settings-from`` directive reading the settings from the offline step).
+- ``offline_fluxcor`` is ``offline_swflx`` in ``offline_zeta_mode = carry`` with that file
+  (``flux-correction-from``), so it carries the online free surface instead of its own.
+
+All offline runs stop one output period before the online run does: the last step of an
 offline run reads the physics record after its end.
 
 The tests check that every step is done and the offline runs' logs. They score each offline
 run against the online one: SS = 1 - rms(D_on - D_off) / rms(D_on), with D = Hz C area over
 the wet rho cells, for every CDR-LiTE tracer at every output record of the offline run.
+
+The flux correction tests check the file (header, step grid, record), that the offline run
+carries the online ``zeta`` to `ZETA_GATE` (the same run without the correction does not;
+the test prints how far ``offline_swflx`` drifts), the skill of ``offline_fluxcor``, and its
+log. The run directory keeps ``output/flux_correction.nc``, the step's
+``work/flux_correction.nml`` and its log for a comparison with the tool's own command line.
 
 The refusal tests run the check a user meets before ROMS computes anything on the finished
 run's files with one thing changed: an edited copy of a file, a folder that leaves files
@@ -45,7 +57,7 @@ offline runs do not set ``offline_flux_cor``; unit tests cover them.
 
 A run needs the conda environment activated (``CONDA_PREFIX`` is the environment's: an
 ambient base ``CONDA_PREFIX`` breaks the ParallelIO build), network access to the ucla-roms
-branch on GitHub, and about 1.1 GB under pytest's ``--basetemp``. It takes about 5 minutes on
+branch on GitHub, and about 1.5 GB (3 GB at most) under pytest's ``--basetemp``. It takes about 5 minutes on
 an idle Mac with the ROMS build, several times longer on a loaded one. No ucla-roms release
 carries the offline driver yet, so the module is skipped unless
 ``CSTAR_IT_ROMS_REF=claude/offline-0.18`` is set; the weekly job's ``roms_ref`` matrix
@@ -67,6 +79,7 @@ import numpy as np
 import pytest
 import yaml
 
+from cstar.applications.core import ArtifactKind
 from cstar.base.env import (
     ENV_CSTAR_CACHE_HOME,
     ENV_CSTAR_CONFIG_HOME,
@@ -75,10 +88,21 @@ from cstar.base.env import (
 )
 from cstar.base.exceptions import CstarError
 from cstar.base.utils import slugify
+from cstar.orchestration.manifest import recorded_files_in
 from cstar.orchestration.transforms import DirectiveConfig
 from cstar.roms.file_system import GENERATED_NAMELIST_NAME
-from cstar.roms.input_dataset import ROMSOfflinePhysics
-from cstar.roms.namelist import RomsNamelistOfflineV0_18_0
+from cstar.roms.input_dataset import (
+    FLUX_CORRECTION_FILENAME,
+    FLUX_CORRECTION_ROLE,
+    OFFLINE_FLUX_COR_STEP_TOLERANCE,
+    ROMSOfflinePhysics,
+    days_per_unit,
+)
+from cstar.roms.namelist import (
+    RomsNamelistOfflineV0_18_0,
+    is_offline,
+    offline_settings_of,
+)
 from cstar.roms.simulation import ROMSSimulation
 from cstar.tests.integration_tests.cases import MODEL_SPEC, ROMS_REF
 from cstar.tests.integration_tests.cli_harness import (
@@ -126,7 +150,10 @@ ONLINE = "online"
 OFFLINE_SWFLX = "offline_swflx"
 OFFLINE_BULK = "offline_bulk"
 OFFLINE_STEPS = (OFFLINE_SWFLX, OFFLINE_BULK)
-STEPS = (FORGE_STEP, ONLINE, *OFFLINE_STEPS)
+FLUX_STEP = "flux_correction"
+OFFLINE_FLUXCOR = "offline_fluxcor"
+"""``offline_swflx`` in carry mode with the correction `FLUX_STEP` builds."""
+STEPS = (FORGE_STEP, ONLINE, *OFFLINE_STEPS, FLUX_STEP, OFFLINE_FLUXCOR)
 ALL_DONE = dict.fromkeys(STEPS, DONE)
 
 START = datetime(2012, 1, 1, 12)
@@ -145,7 +172,11 @@ OFFLINE_START = START + RESTART_PERIOD
 record of the online run's ``swflx`` (one `PERIOD` after its start)."""
 OFFLINE_END = END - PERIOD
 """Where both offline runs stop: the history needs a record strictly after the end."""
-OFFLINE_RUN_START = {OFFLINE_SWFLX: OFFLINE_START, OFFLINE_BULK: START}
+OFFLINE_RUN_START = {
+    OFFLINE_SWFLX: OFFLINE_START,
+    OFFLINE_BULK: START,
+    OFFLINE_FLUXCOR: OFFLINE_START,
+}
 """Where each offline step starts."""
 RELEASE_HOURS = 2
 RELEASE_FLUX = 2.0e6
@@ -160,6 +191,10 @@ DIC_TRACER = "CDR_OAE_DIC1"
 CDR_TRACERS = (ALK_TRACER, DIC_TRACER)
 MIN_SKILL = 99.99
 """The lowest skill (percent) an offline run may score at any record."""
+ZETA_GATE = 1e-12
+"""The largest difference (m) between the free surface an offline run carries and the online
+history's. Item 8 measured 3.9e-15 m with the correction; without it the carried surface
+drifts by at least 3.6e-4 m (``diagnose`` mode, item 8)."""
 DDIC_DCO2 = 16.0
 DDIC_DALK = 0.85
 """The carbonate sensitivities of the constant file a CDR-LiTE run without MARBL reads."""
@@ -348,13 +383,14 @@ def offline_step(
     offline_settings: dict[str, t.Any],
     *,
     swflx: bool,
+    flux_step: str | None = None,
 ) -> dict[str, t.Any]:
     """One offline ``ucla_roms`` step of the workplan.
 
     The step reruns the Forge blueprint with ``offline_settings`` and the online run's saved
     physics. Its end is `OFFLINE_END`. With ``swflx`` it starts at `OFFLINE_START` from the
     online restart there and reads the saved surface flux; otherwise it starts at the Forge
-    initial conditions.
+    initial conditions. With ``flux_step`` it reads the correction that step builds.
 
     Returns
     -------
@@ -372,11 +408,15 @@ def offline_step(
             "step": ONLINE,
             "timestamp": _iso(OFFLINE_START),
         }
+    depends_on = [FORGE_STEP, ONLINE]
+    if flux_step:
+        directives["flux-correction-from"] = {"step": flux_step}
+        depends_on.append(flux_step)
     return {
         "name": name,
         "application": "ucla_roms",
         "blueprint": {"from_step": FORGE_STEP},
-        "depends_on": [FORGE_STEP, ONLINE],
+        "depends_on": depends_on,
         "blueprint_overrides": {
             "namelist_overrides": {"offline_settings": offline_settings},
             "runtime_params": {"end_date": _iso(OFFLINE_END)},
@@ -442,6 +482,26 @@ def write_workplan(path: Path, data: dict[str, Path]) -> Path:
                     "offline_read_swflx": False,
                 },
                 swflx=False,
+            ),
+            {
+                "name": FLUX_STEP,
+                "application": "flux_correction",
+                "blueprint": "inline",
+                "depends_on": [FORGE_STEP, ONLINE],
+                "directives": {"offline-settings-from": {"step": OFFLINE_FLUXCOR}},
+                "compute_overrides": walltime,
+            },
+            offline_step(
+                OFFLINE_FLUXCOR,
+                sensitivity,
+                {
+                    "offline": True,
+                    "offline_zeta_mode": "carry",
+                    "offline_bulk_frc": False,
+                    "offline_read_swflx": True,
+                },
+                swflx=True,
+                flux_step=FLUX_STEP,
             ),
         ],
     }
@@ -823,6 +883,134 @@ def test_offline_logs_show_no_skipped_check(run: OfflineRun, step: str) -> None:
 
 
 # ----------------------------------------------------------------------------------
+# flux correction
+# ----------------------------------------------------------------------------------
+
+
+def model_seconds(run: OfflineRun, when: datetime) -> float:
+    """The model time (s) of ``when``, from the blueprint's reference date."""
+    reference = datetime.fromisoformat(run.blueprint["run"]["model_reference_date"])
+    return (when - reference).total_seconds()
+
+
+def test_flux_correction_file(run: OfflineRun) -> None:
+    """The flux step wrote its file, with ``dt``, the flux source and the step grid ROMS reads.
+
+    The file is ``output/flux_correction.nc`` with its ``.json`` beside it; the step's record
+    lists it as an ``analysis`` product with the role the ``flux-correction-from`` directive
+    reads. Its ``cor_time`` records lie a whole number of steps from `OFFLINE_START`, from
+    at or before it to at or after `OFFLINE_END`.
+    """
+    output = run.root(FLUX_STEP) / "output"
+    path = output / FLUX_CORRECTION_FILENAME
+    assert path.is_file(), sorted(p.name for p in output.iterdir())
+    assert path.with_suffix(".json").is_file()
+    recorded = recorded_files_in(
+        output, ArtifactKind.analysis, lambda p: p, role=FLUX_CORRECTION_ROLE
+    )
+    assert [p.resolve() for p in recorded] == [path.resolve()]
+
+    with open_dataset(path) as ds:
+        assert float(ds.attrs["dt"]) == DT
+        assert ds.attrs["swflx_source"] == "saved:swflx"
+        units = ds["cor_time"].attrs["units"]
+        days = days_per_unit(units)
+        assert days is not None, units
+        seconds = np.asarray(ds["cor_time"].values, dtype=np.float64) * days * 86400
+    steps = (seconds - model_seconds(run, OFFLINE_START)) / DT
+    np.testing.assert_allclose(steps, np.rint(steps), atol=1e-6)
+    # the tolerance (in steps) of the coverage check `setup` makes on the file
+    tol = OFFLINE_FLUX_COR_STEP_TOLERANCE * DT
+    assert seconds.min() <= model_seconds(run, OFFLINE_START) + tol, seconds[:3]
+    assert seconds.max() >= model_seconds(run, OFFLINE_END) - tol, seconds[-3:]
+
+
+def test_carried_zeta_matches_the_online_history(
+    run: OfflineRun, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``offline_fluxcor`` carries the online free surface to `ZETA_GATE`.
+
+    The offline and online ``output_his`` records are matched by model time to the second.
+    An offline history file starts with the record at the run's start (as the online one
+    does), so the records are that one and every `PERIOD` to `OFFLINE_END`, and the online
+    history must hold every one of them. The maximum |zeta_offline - zeta_online|
+    over them is printed (``-s`` shows it), together with ``offline_swflx``'s, which has no
+    correction and carries its own free surface, as the uncorrected comparison.
+    """
+
+    def max_difference(step: str) -> tuple[float, int]:
+        t_on, on = read_series(run.outputs(ONLINE, "output_his.*.nc"), ["zeta"])
+        t_off, off = read_series(run.outputs(step, "output_his.*.nc"), ["zeta"])
+        sec_on, sec_off = (np.rint(x).astype(np.int64) for x in (t_on, t_off))
+        common = np.intersect1d(sec_on, sec_off)
+        expected = np.concatenate(
+            [
+                [round(model_seconds(run, OFFLINE_RUN_START[step]))],
+                expected_records(run, step),
+            ]
+        )
+        np.testing.assert_array_equal(
+            sec_off, expected, err_msg=f"{step}: the offline run's records"
+        )
+        np.testing.assert_array_equal(
+            common, expected, err_msg=f"{step}: records both runs hold"
+        )
+        diff = np.abs(
+            off["zeta"][np.searchsorted(sec_off, common)]
+            - on["zeta"][np.searchsorted(sec_on, common)]
+        )
+        assert np.isfinite(diff).all(), step
+        return float(diff.max()), common.size
+
+    corrected, n_records = max_difference(OFFLINE_FLUXCOR)
+    uncorrected, _ = max_difference(OFFLINE_SWFLX)
+    with capsys.disabled():
+        print(
+            f"\n{OFFLINE_FLUXCOR}: max |zeta_offline - zeta_online| {corrected:.3e} m "
+            f"over {n_records} records (gate {ZETA_GATE:g} m); without the correction "
+            f"({OFFLINE_SWFLX}): {uncorrected:.3e} m"
+        )
+    assert corrected <= ZETA_GATE
+
+
+def test_offline_fluxcor_skill(
+    run: OfflineRun, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each CDR-LiTE tracer of ``offline_fluxcor`` matches the online one at `MIN_SKILL`.
+
+    The same check as `test_offline_skill`, for the run that carries the online free surface.
+    """
+    test_offline_skill(run, OFFLINE_FLUXCOR, capsys)
+
+
+def test_offline_fluxcor_log(run: OfflineRun) -> None:
+    """ROMS read the correction, and no check on it was skipped.
+
+    The log shows the correction's ``dt`` and ``swflx_source``, and no skipped check. The
+    namelist ROMS read carries the free surface (``offline_zeta_mode = 'carry'``), has the
+    correction on, and lists the file among its forcing files.
+    """
+    log = run.log_text(OFFLINE_FLUXCOR)
+    assert "Could not compare" not in log
+    assert "were not checked" not in log
+    assert re.search(rf"\bdt\s*=\s*{DT:g}\b", log), "no dt of the correction in the log"
+    assert re.search(r"swflx_source\s*=\s*saved:swflx", log), (
+        "no swflx_source in the log"
+    )
+    assert "Simulation completed successfully" in log
+
+    nml = RomsNamelistOfflineV0_18_0.read(
+        run.root(OFFLINE_FLUXCOR) / "work" / GENERATED_NAMELIST_NAME
+    )
+    assert is_offline(nml)
+    group = offline_settings_of(nml)
+    assert group is not None
+    assert group.offline_zeta_mode == "carry"
+    assert group.offline_flux_cor is True
+    assert any(FLUX_CORRECTION_FILENAME in f for f in nml.forcing_files.frcfiles)
+
+
+# ----------------------------------------------------------------------------------
 # refusals
 # ----------------------------------------------------------------------------------
 #
@@ -853,11 +1041,13 @@ def apply_directives(
     step: str,
     edit: Callable[[dict[str, t.Any]], None] = lambda directives: None,
     physics: Path | None = None,
+    correction: Path | None = None,
 ) -> str:
     """Apply the real directives of ``step`` to the Forge blueprint, with ``edit`` applied.
 
     The online run's files are named by ``path`` where the workplan named the step: its
-    ``output`` directory, or ``physics`` for the saved physics. ``edit`` changes the
+    ``output`` directory, or ``physics`` for the saved physics; the flux step's by its
+    ``output`` directory, or ``correction`` (a file or its folder). ``edit`` changes the
     directives mapping.
 
     Returns
@@ -877,6 +1067,7 @@ def apply_directives(
     sources = {
         "offline-physics-from": physics or online,
         "continue-from": online,
+        "flux-correction-from": correction or run.root(FLUX_STEP) / "output",
     }
     for key, path in sources.items():
         if key in directives:
@@ -995,7 +1186,11 @@ def rewrite(path: Path, edit: Callable[["xr.Dataset"], None]) -> None:
 
 @contextlib.contextmanager
 def simulation_with_physics(
-    run: OfflineRun, tmp_path: Path, step: str, files: Sequence[Path] | None
+    run: OfflineRun,
+    tmp_path: Path,
+    step: str,
+    files: Sequence[Path] | None,
+    correction: Path | None = None,
 ) -> Iterator[ROMSSimulation]:
     """The `ROMSSimulation` of ``step``, listing ``files`` as its saved physics.
 
@@ -1003,6 +1198,7 @@ def simulation_with_physics(
     (`apply_directives`), and the namelist it reads is the one the step wrote
     (``cstar_generated_roms.nml``) with no overrides to layer. The files are named where
     they are; nothing is staged. With ``files`` ``None`` the simulation lists no physics.
+    ``correction`` is where a step with ``flux-correction-from`` finds its file.
 
     Yields
     ------
@@ -1010,7 +1206,9 @@ def simulation_with_physics(
         The simulation, with the namelist reads patched until the context exits.
     """
     (tmp_path / "directives").mkdir()
-    blueprint = apply_directives(run, tmp_path / "directives", step)
+    blueprint = apply_directives(
+        run, tmp_path / "directives", step, correction=correction
+    )
     sim = ROMSSimulation.from_blueprint(blueprint)
     sim.offline_physics = [ROMSOfflinePhysics(location=str(p)) for p in files or ()]
     nml = RomsNamelistOfflineV0_18_0.read(
@@ -1234,3 +1432,42 @@ def test_refuses_swflx_when_the_online_run_saved_none(
         FileNotFoundError, match=r"No surface-flux history files located"
     ):
         apply_directives(run, tmp_path, OFFLINE_SWFLX, physics=physics)
+
+
+def test_refuses_a_correction_made_for_another_time_step(
+    run: OfflineRun, tmp_path: Path
+) -> None:
+    """``offline_fluxcor`` given a copy of the correction whose ``dt`` is doubled.
+
+    The check is the one ``setup`` runs on the file (`ROMSSimulation`'s
+    ``_validate_offline_flux_correction_file``), which the directive reuses and does not
+    repeat. The unchanged copy is the control.
+    """
+    folder = tmp_path / "correction"
+    folder.mkdir()
+    copy = folder / FLUX_CORRECTION_FILENAME
+    shutil.copy(run.root(FLUX_STEP) / "output" / FLUX_CORRECTION_FILENAME, copy)
+    nml = RomsNamelistOfflineV0_18_0.read(
+        run.root(OFFLINE_FLUXCOR) / "work" / GENERATED_NAMELIST_NAME
+    )
+    group = offline_settings_of(nml)
+    assert group is not None
+    for name in ("control", "edited"):
+        (tmp_path / name).mkdir()
+
+    with simulation_with_physics(
+        run, tmp_path / "control", OFFLINE_FLUXCOR, None, folder
+    ) as sim:
+        sim._validate_offline_flux_correction_file(nml, group)
+
+    def double_dt(ds: "xr.Dataset") -> None:
+        ds.attrs["dt"] = 2 * DT
+
+    rewrite(copy, double_dt)
+    with (
+        simulation_with_physics(
+            run, tmp_path / "edited", OFFLINE_FLUXCOR, None, folder
+        ) as sim,
+        pytest.raises(ValueError, match=rf"made for dt = {2 * DT} s, but this run's"),
+    ):
+        sim._validate_offline_flux_correction_file(nml, group)
